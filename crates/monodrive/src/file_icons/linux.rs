@@ -207,8 +207,8 @@ fn icon_bases() -> Vec<PathBuf> {
         .collect()
 }
 
-/// The icon theme the desktop chose, as GNOME's settings or GTK's own
-/// file says.
+/// The icon theme the desktop chose, as GNOME's settings, Plasma's
+/// `kdeglobals` or GTK's own file says.
 fn chosen_theme() -> String {
     let from_gsettings = std::process::Command::new("gsettings")
         .args(["get", "org.gnome.desktop.interface", "icon-theme"])
@@ -223,6 +223,27 @@ fn chosen_theme() -> String {
                 .trim_matches('\'')
                 .to_owned()
         });
+    let from_kde = || {
+        let home = PathBuf::from(std::env::var_os("HOME")?);
+        let config_home = std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join(".config"));
+        let config_dirs = std::env::var("XDG_CONFIG_DIRS")
+            .ok()
+            .filter(|dirs| !dirs.is_empty())
+            .unwrap_or_else(|| "/etc/xdg".into());
+        let mut files = vec![config_home.join("kdeglobals")];
+        files.extend(
+            config_dirs
+                .split(':')
+                .map(|dir| Path::new(dir).join("kdeglobals")),
+        );
+        files.iter().find_map(|file| {
+            std::fs::read_to_string(file)
+                .ok()
+                .and_then(|text| kde_icon_theme(&text))
+        })
+    };
     let from_gtk = || {
         let home = PathBuf::from(std::env::var_os("HOME")?);
         let ini = std::fs::read_to_string(home.join(".config/gtk-3.0/settings.ini")).ok()?;
@@ -231,10 +252,38 @@ fn chosen_theme() -> String {
             Some(value.strip_prefix('=')?.trim().to_owned())
         })
     };
-    from_gsettings
+    pick_theme(from_gsettings, from_kde(), from_gtk())
+}
+
+/// The first theme a desktop named, in the order `chosen_theme` asks
+/// them, or the fallback theme every desktop ships a name for.
+fn pick_theme(gnome: Option<String>, kde: Option<String>, gtk: Option<String>) -> String {
+    gnome
         .filter(|theme| !theme.is_empty())
-        .or_else(from_gtk)
+        .or_else(|| kde.filter(|theme| !theme.is_empty()))
+        .or_else(|| gtk.filter(|theme| !theme.is_empty()))
         .unwrap_or_else(|| "Adwaita".into())
+}
+
+/// The icon theme a `kdeglobals` file names: the `Theme` key in its
+/// `[Icons]` group, which is where Plasma's settings write it. A `Theme`
+/// key in another group names something else, as the color scheme's.
+fn kde_icon_theme(text: &str) -> Option<String> {
+    let mut in_icons = false;
+    for line in text.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            in_icons = line == "[Icons]";
+            continue;
+        }
+        if in_icons && let Some(value) = line.strip_prefix("Theme=") {
+            let value = value.trim();
+            if !value.is_empty() {
+                return Some(value.to_owned());
+            }
+        }
+    }
+    None
 }
 
 /// `file` drawn `pixels` square, centered, as premultiplied BGRA.
@@ -269,4 +318,34 @@ fn draw_file(file: &Path, pixels: u32) -> Option<RenderImage> {
         gpui::swap_rgba_pa_to_bgra(&mut pixel.0);
     }
     Some(RenderImage::new(vec![image::Frame::new(buffer)]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{kde_icon_theme, pick_theme};
+
+    #[test]
+    fn kdeglobals_names_the_icon_theme_in_its_icons_group() {
+        let text = "[General]\nColorScheme=BreezeLight\n\n[Icons]\nTheme=breeze\n";
+        assert_eq!(kde_icon_theme(text).as_deref(), Some("breeze"));
+    }
+
+    #[test]
+    fn a_theme_key_outside_the_icons_group_is_not_the_icon_theme() {
+        let text = "[General]\nTheme=BreezeLight\n\n[KDE]\nTheme=Breeze\n";
+        assert_eq!(kde_icon_theme(text), None);
+        let text = "[Icons]\nTheme=breeze\n\n[General]\nTheme=BreezeLight\n";
+        assert_eq!(kde_icon_theme(text).as_deref(), Some("breeze"));
+    }
+
+    #[test]
+    fn the_desktops_choice_wins_over_the_adwaita_fallback() {
+        assert_eq!(pick_theme(None, Some("breeze".into()), None), "breeze");
+        assert_eq!(
+            pick_theme(Some("Adwaita".into()), Some("breeze".into()), None),
+            "Adwaita"
+        );
+        assert_eq!(pick_theme(None, None, None), "Adwaita");
+        assert_eq!(pick_theme(Some(String::new()), None, None), "Adwaita");
+    }
 }
