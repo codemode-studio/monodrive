@@ -3828,6 +3828,7 @@ dependencies = [
  "block2 0.6.2",
  "bzip2-rs",
  "caseless",
+ "chrono",
  "crc32fast",
  "flate2",
  "fsearch",
@@ -3859,7 +3860,9 @@ dependencies = [
  "tokio",
  "tokio-util",
  "toml 1.1.4+spec-1.1.0",
+ "uds_windows",
  "unicode-normalization",
+ "windows-sys 0.61.2",
  "zip",
  "zstd",
 ]
