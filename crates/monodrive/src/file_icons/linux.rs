@@ -252,16 +252,34 @@ fn chosen_theme() -> String {
             Some(value.strip_prefix('=')?.trim().to_owned())
         })
     };
-    pick_theme(from_gsettings, from_kde(), from_gtk())
+    let desktop = std::env::var("XDG_CURRENT_DESKTOP").ok();
+    pick_theme(desktop.as_deref(), from_gsettings, from_kde(), from_gtk())
 }
 
-/// The first theme a desktop named, in the order `chosen_theme` asks
-/// them, or the fallback theme every desktop ships a name for.
-fn pick_theme(gnome: Option<String>, kde: Option<String>, gtk: Option<String>) -> String {
-    gnome
-        .filter(|theme| !theme.is_empty())
-        .or_else(|| kde.filter(|theme| !theme.is_empty()))
-        .or_else(|| gtk.filter(|theme| !theme.is_empty()))
+/// The first theme a desktop named, or the fallback theme every desktop
+/// ships a name for. On KDE, `kdeglobals` answers first: with GNOME's
+/// schemas installed but nothing in dconf, gsettings prints its schema
+/// default, `Adwaita`, which would otherwise win over Plasma's own
+/// choice on a desktop that never synced the theme there. Everywhere
+/// else GNOME answers first, so a `kdeglobals` some KDE app left on a
+/// GNOME desktop does not take over its theme.
+fn pick_theme(
+    current_desktop: Option<&str>,
+    gnome: Option<String>,
+    kde: Option<String>,
+    gtk: Option<String>,
+) -> String {
+    let kde_first =
+        current_desktop.is_some_and(|desktop| desktop.split(':').any(|name| name == "KDE"));
+    let order = if kde_first {
+        [kde, gnome, gtk]
+    } else {
+        [gnome, kde, gtk]
+    };
+    order
+        .into_iter()
+        .flatten()
+        .find(|theme| !theme.is_empty())
         .unwrap_or_else(|| "Adwaita".into())
 }
 
@@ -340,12 +358,50 @@ mod tests {
 
     #[test]
     fn the_desktops_choice_wins_over_the_adwaita_fallback() {
-        assert_eq!(pick_theme(None, Some("breeze".into()), None), "breeze");
         assert_eq!(
-            pick_theme(Some("Adwaita".into()), Some("breeze".into()), None),
+            pick_theme(None, None, Some("breeze".into()), None),
+            "breeze"
+        );
+        assert_eq!(
+            pick_theme(None, Some("Adwaita".into()), Some("breeze".into()), None),
             "Adwaita"
         );
-        assert_eq!(pick_theme(None, None, None), "Adwaita");
-        assert_eq!(pick_theme(Some(String::new()), None, None), "Adwaita");
+        assert_eq!(pick_theme(None, None, None, None), "Adwaita");
+        assert_eq!(pick_theme(None, Some(String::new()), None, None), "Adwaita");
+    }
+
+    #[test]
+    fn on_kde_plasmas_choice_wins_over_gnomes_schema_default() {
+        // gsettings prints its schema default, Adwaita, when the schemas
+        // are installed but dconf holds no value; on KDE that default
+        // must not outrank the theme kdeglobals names.
+        assert_eq!(
+            pick_theme(
+                Some("KDE"),
+                Some("Adwaita".into()),
+                Some("breeze".into()),
+                None
+            ),
+            "breeze"
+        );
+        assert_eq!(
+            pick_theme(
+                Some("KDE"),
+                Some("breeze-dark".into()),
+                None,
+                Some("breeze".into())
+            ),
+            "breeze-dark"
+        );
+        // A kdeglobals left on a GNOME desktop changes nothing there.
+        assert_eq!(
+            pick_theme(
+                Some("GNOME"),
+                Some("Adwaita".into()),
+                Some("breeze".into()),
+                None
+            ),
+            "Adwaita"
+        );
     }
 }
