@@ -164,7 +164,7 @@ windows() {
     out=$(out_dir)-windows
     mkdir -p "$out"
     git archive -o "$out/checkout.tar" HEAD
-    "${ssh[@]}" "$host" "powershell -NoProfile -Command New-Item -ItemType Directory -Force .cache/monodrive-bench | Out-Null"
+    "${ssh[@]}" "$host" "powershell -NoProfile -Command \"New-Item -ItemType Directory -Force .cache/monodrive-bench | Out-Null\""
     "${scp[@]}" "$out/checkout.tar" "$host:.cache/monodrive-bench/checkout.tar"
     rm "$out/checkout.tar"
     # A checkout of its own that keeps its build between runs, and a fixture
