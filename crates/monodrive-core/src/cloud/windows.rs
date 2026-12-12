@@ -63,9 +63,9 @@ mod tests {
     use std::os::windows::ffi::OsStrExt as _;
 
     #[test]
-    fn an_item_windows_would_have_to_fetch_is_a_placeholder() {
+    fn an_item_windows_would_have_to_fetch_is_a_placeholder_nothing_reads() {
         let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("online only.txt");
+        let file = dir.path().join("online only.png");
         std::fs::write(&file, "x").unwrap();
         let meta = std::fs::metadata(&file).unwrap();
         assert_eq!(availability(&meta), Availability::Local);
@@ -78,5 +78,12 @@ mod tests {
         assert_ne!(set, 0);
         let meta = std::fs::metadata(&file).unwrap();
         assert_eq!(availability(&meta), Availability::Placeholder);
+        let listed = crate::entries::list_dir(dir.path(), false, Default::default()).unwrap();
+        assert_eq!(listed[0].availability, Availability::Placeholder);
+        assert_eq!(
+            crate::thumbnails::generate(&file, 64, &|| false).err(),
+            Some(crate::cloud::not_downloaded(&file))
+        );
+        assert_eq!(crate::cloud::refuse_placeholders(&file), Ok(()));
     }
 }

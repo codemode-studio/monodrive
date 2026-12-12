@@ -453,7 +453,7 @@ fn the_ssh_command_line_cant_be_changed_by_a_host() {
         "fe80::1%en0",
         "my_box-2",
     ] {
-        assert!(Source::new("a", fine, None).is_ok(), "{fine}");
+        assert!(Source::new("box", fine, None).is_ok(), "{fine}");
     }
     for bad in [
         "",
@@ -466,14 +466,14 @@ fn the_ssh_command_line_cant_be_changed_by_a_host() {
         "ssh://nas",
         "a\nb",
     ] {
-        assert!(Source::new("a", bad, None).is_err(), "{bad}");
+        assert!(Source::new("box", bad, None).is_err(), "{bad}");
     }
     for bad in ["", "a:b", "a/b", "a b", "-".repeat(65).as_str()] {
         assert!(Source::new(bad, "nas", None).is_err(), "{bad}");
     }
-    assert!(Source::new("a", "nas", Some("relative")).is_err());
+    assert!(Source::new("box", "nas", Some("relative")).is_err());
     assert_eq!(
-        Source::new("a", "nas", Some("/srv/"))
+        Source::new("box", "nas", Some("/srv/"))
             .unwrap()
             .start
             .as_deref(),
@@ -644,6 +644,12 @@ fn sources_save_beside_the_other_lists_and_forget_without_a_trace() {
     let taken = store.add_remote("box2", Some("work"), None).unwrap_err();
     assert!(taken.contains("already"), "{taken}");
     assert!(store.add_remote("-oProxyCommand=x", None, None).is_err());
+    #[cfg(windows)]
+    {
+        assert_eq!(store.add_remote("c", None, None).unwrap().id, "c-remote");
+        store.forget_remote("c-remote").unwrap();
+        assert!(store.add_remote("box", Some("d"), None).is_err());
+    }
     assert_eq!(store.remote("work"), Ok(named));
     assert_eq!(
         store.remote("gone"),

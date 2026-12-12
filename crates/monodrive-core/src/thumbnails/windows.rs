@@ -3,6 +3,7 @@
 
 use super::Bitmap;
 pub use super::decoded::picture;
+use crate::cloud::Availability;
 use std::path::Path;
 
 /// A picture of `path`, `side` pixels on its longer edge at most, when it's
@@ -12,5 +13,9 @@ pub fn generate(
     side: u32,
     _cancelled: &(impl Fn() -> bool + ?Sized),
 ) -> Result<Bitmap, String> {
+    let meta = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if !Availability::of(&meta).is_local() {
+        return Err(crate::cloud::not_downloaded(path));
+    }
     picture(path, side)
 }

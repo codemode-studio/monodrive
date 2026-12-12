@@ -22,7 +22,7 @@ pub use platform::{
 
 /// `SF_DATALESS` from <sys/stat.h>, which libc doesn't export: the kernel
 /// sets it on every placeholder, whichever provider made it.
-const SF_DATALESS: u32 = 0x4000_0000;
+pub(crate) const SF_DATALESS: u32 = 0x4000_0000;
 
 /// A folder iCloud Drive or a File Provider app keeps on this Mac.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -131,8 +131,13 @@ pub fn read_error(path: &Path, e: &std::io::Error) -> String {
 /// Refuses `path` when it or anything in it is a placeholder, for work that
 /// reads contents, such as a copy. Links aren't followed, and a placeholder
 /// folder isn't listed. Folders that can't be read are left to that work.
+/// Only macOS refuses: Linux has no placeholders, and Windows downloads one
+/// as a copy reads it, as Explorer's copies do.
 pub fn refuse_placeholders(path: &Path) -> Result<(), String> {
     let meta = std::fs::symlink_metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if !cfg!(target_os = "macos") {
+        return Ok(());
+    }
     if !Availability::of(&meta).is_local() {
         return Err(not_downloaded(path));
     }

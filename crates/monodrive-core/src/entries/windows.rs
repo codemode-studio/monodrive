@@ -1,6 +1,7 @@
 //! Listing a folder on Windows.
 
 use super::{Item, Kind};
+use crate::cloud::{Availability, SF_DATALESS};
 use crate::os_ext::{MetadataExt, OsStrExt};
 use std::os::windows::fs::MetadataExt as _;
 use std::path::Path;
@@ -21,6 +22,10 @@ pub(crate) fn each_item(
             Ok((name, meta)) => each(Ok(Item {
                 flags: if meta.file_attributes() & HIDDEN != 0 {
                     super::UF_HIDDEN
+                } else {
+                    0
+                } | if Availability::of(&meta) == Availability::Placeholder {
+                    SF_DATALESS
                 } else {
                     0
                 },

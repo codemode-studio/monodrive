@@ -244,6 +244,11 @@ fn check_id(id: &str) -> Result<(), String> {
             "{id}: a source's id takes letters, digits, -, _ and . only."
         ));
     }
+    if cfg!(windows) && id.len() == 1 {
+        return Err(format!(
+            "{id}: on Windows, {id}: is a drive. Give the source a longer id."
+        ));
+    }
     Ok(())
 }
 
@@ -271,7 +276,11 @@ pub(crate) fn id_for(host: &str) -> String {
         })
         .take(60)
         .collect();
-    if id.is_empty() { "remote".into() } else { id }
+    match id.len() {
+        0 => "remote".into(),
+        1 if cfg!(windows) => format!("{id}-remote"),
+        _ => id,
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
