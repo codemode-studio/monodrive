@@ -423,6 +423,8 @@ struct Got {
     /// Each offered file's type and preview, by name.
     shown: HashMap<String, (String, Option<String>)>,
     pin: Option<String>,
+    /// Each offered file's name, by id, for uploads on any connection.
+    names: HashMap<String, String>,
     uploads: HashMap<String, Vec<u8>>,
 }
 
@@ -454,7 +456,6 @@ fn receiver(status: u16) -> (Device, Arc<Mutex<Got>>) {
 
 async fn serve(stream: tokio::net::TcpStream, status: u16, got: Arc<Mutex<Got>>) {
     let mut stream = BufReader::new(stream);
-    let mut names: HashMap<String, String> = HashMap::new();
     loop {
         let mut line = String::new();
         if stream.read_line(&mut line).await.unwrap_or(0) == 0 {
@@ -519,14 +520,15 @@ async fn serve(stream: tokio::net::TcpStream, status: u16, got: Arc<Mutex<Got>>)
                         )
                     })
                     .collect();
-                names = request
+                got.names = request
                     .files
                     .iter()
                     .map(|(id, f)| (id.clone(), f.file_name.clone()))
                     .collect();
                 let reply = PrepareUploadResponseDtoV2 {
                     session_id: "s".into(),
-                    files: names
+                    files: got
+                        .names
                         .keys()
                         .map(|id| (id.clone(), format!("t{id}")))
                         .collect(),
@@ -540,7 +542,9 @@ async fn serve(stream: tokio::net::TcpStream, status: u16, got: Arc<Mutex<Got>>)
             "/api/localsend/v2/upload" => {
                 let id = param("fileId").unwrap();
                 assert_eq!(param("token"), Some(format!("t{id}")));
-                got.lock().unwrap().uploads.insert(names[&id].clone(), body);
+                let mut got = got.lock().unwrap();
+                let name = got.names[&id].clone();
+                got.uploads.insert(name, body);
                 (200, String::new())
             }
             _ => (200, String::new()),
