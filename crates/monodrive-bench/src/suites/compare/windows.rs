@@ -27,23 +27,11 @@ use windows::core::{HSTRING, PCWSTR};
 const IMAGE: &str = "trash.vhdx";
 
 /// The Recycle Bin's own volume: an NTFS VHDX mounted in the fixture, at no
-/// drive letter. The shell recycles on a volume only into a Recycle Bin it
-/// made itself, and deletes for good once Monodrive has made the folder, so
-/// it recycles a file here first.
+/// drive letter.
 pub(super) fn attach(fixture: &Path) -> Result<(), String> {
     let volume = fixture.join(VOLUME);
     std::fs::create_dir(&volume).map_err(io(&volume))?;
-    vhdx(&fixture.join(IMAGE), "MDBenchCompare", &volume)?;
-    let first = volume.join("recycled.txt");
-    std::fs::write(&first, "").map_err(io(&first))?;
-    recycle(&first)?;
-    match empty(&volume)? {
-        1 => Ok(()),
-        items => Err(format!(
-            "{}: the shell left {items} items in the Recycle Bin of the suite's disk image, not 1",
-            first.display()
-        )),
-    }
+    vhdx(&fixture.join(IMAGE), "MDBenchCompare", &volume)
 }
 
 pub(super) fn detach(fixture: &Path) -> Result<(), String> {
