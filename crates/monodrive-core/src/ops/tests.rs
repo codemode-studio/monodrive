@@ -76,6 +76,8 @@ fn rename_undoes_and_redoes_and_refuses_once_the_item_changed() {
             .contains("already exists")
     );
     assert!(run(&mut engine, rename(&a, "x/y")).is_err());
+    #[cfg(windows)]
+    assert!(run(&mut engine, rename(&a, r"..\a.txt")).is_err());
     // Nor onto another link to the same file, which a plain rename drops.
     std::fs::hard_link(&a, files.join("link.txt")).unwrap();
     assert!(run(&mut engine, rename(&a, "link.txt")).is_err());

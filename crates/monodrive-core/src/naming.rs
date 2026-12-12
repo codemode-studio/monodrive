@@ -4,7 +4,7 @@
 //! any rename, and nothing treats a file's text as an instruction.
 
 use crate::cloud;
-use crate::ops::check_name;
+use crate::disk::check_name;
 use crate::sizes::needs_consent;
 use serde::{Deserialize, Serialize};
 use std::io::Read;

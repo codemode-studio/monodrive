@@ -7,6 +7,7 @@
 #[cfg_attr(windows, path = "updates/windows.rs")]
 mod platform;
 
+use crate::os_ext::CommandExt as _;
 pub use platform::{install, installed_app, restart_into};
 use semver::Version;
 use serde::{Deserialize, Serialize};
@@ -17,7 +18,7 @@ use std::process::{Child, Command, Stdio};
 
 /// The curl the system ships: in /usr/bin on macOS and Linux, and in
 /// Windows' System32, which is on its PATH, since Windows 10.
-const CURL: &str = if cfg!(windows) {
+pub(crate) const CURL: &str = if cfg!(windows) {
     "curl.exe"
 } else {
     "/usr/bin/curl"
@@ -227,6 +228,7 @@ fn download(release: &Release, to: &Path, mut progress: impl FnMut(f32)) -> Resu
         .arg(&release.download)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
+        .windowless()
         .spawn()
         .map_err(|e| e.to_string())?;
     let mut percent = 0;
@@ -289,7 +291,7 @@ fn clear(path: &Path) -> Result<(), String> {
 /// Runs a system tool to its end and returns what it printed, or what it said
 /// went wrong.
 fn run(command: &mut Command) -> Result<Vec<u8>, String> {
-    let output = command.output().map_err(|e| e.to_string())?;
+    let output = command.windowless().output().map_err(|e| e.to_string())?;
     if output.status.success() {
         return Ok(output.stdout);
     }

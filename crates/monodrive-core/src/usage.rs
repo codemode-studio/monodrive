@@ -3,6 +3,7 @@
 //! and never a name, path or anything else about the user's files. PostHog
 //! makes no person profile and skips its location lookup for them.
 
+use crate::os_ext::CommandExt as _;
 use serde::Serialize;
 use std::process::Command;
 
@@ -113,7 +114,7 @@ fn body(key: &str, id: &str, event: &str) -> Result<String, String> {
 pub fn send(id: &str, event: &str) -> Result<(), String> {
     let Some(key) = KEY else { return Ok(()) };
     let body = body(key, id, event)?;
-    let output = Command::new("/usr/bin/curl")
+    let output = Command::new(crate::updates::CURL)
         .args([
             // Ignores ~/.curlrc, which could add headers or send it elsewhere.
             "--disable",
@@ -130,6 +131,7 @@ pub fn send(id: &str, event: &str) -> Result<(), String> {
         ])
         .arg(body)
         .arg(format!("{HOST}/i/v0/e/"))
+        .windowless()
         .output()
         .map_err(|e| e.to_string())?;
     if output.status.success() {

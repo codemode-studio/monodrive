@@ -17,7 +17,7 @@ pub use owner::{Client, Owner, run_owner};
 pub use trash::{TrashItem, trash_items, trashes};
 
 use crate::Origin;
-use crate::disk::{self, FileId, Stamp};
+use crate::disk::{self, FileId, Stamp, check_name};
 use crate::os_ext::MetadataExt;
 use crate::places;
 use crate::remote::RemotePath;
@@ -1445,18 +1445,6 @@ fn plan_rename(path: &Path, name: &str) -> Result<Plan, String> {
         stamp,
         keep: None,
     })
-}
-
-/// Why `name` can't name an item, if it can't. APFS and HFS+ both take 255
-/// UTF-16 units.
-pub(crate) fn check_name(name: &str) -> Result<(), String> {
-    if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\0']) {
-        return Err(format!("{name:?} can't be a name."));
-    }
-    if name.encode_utf16().count() > 255 {
-        return Err("Names can be at most 255 characters.".into());
-    }
-    Ok(())
 }
 
 /// The order to move `moving` in, so each item leaves before another takes

@@ -912,7 +912,7 @@ impl Connection {
                     if meter.cancel.load(Ordering::Relaxed) {
                         return Err(RemoteError::Cancelled);
                     }
-                    let (remote, local) = (from.path.joined(name)?, to.join(name));
+                    let (remote, local) = (from.path.joined(name)?, local(to, name)?);
                     match node {
                         Node::Dir(_) => make_dir(&local, None)?,
                         Node::File => self.fetch_file(&remote, &local, u64::MAX, meter)?,
@@ -1250,6 +1250,19 @@ impl RemotePath {
     }
 }
 
+/// Where the item at `relative`, a path in a server's tree, lands in `dir`.
+/// Each of its names must also be one here: a server's name may hold a `\`,
+/// which on Windows leads out of `dir`.
+fn local(dir: &Path, relative: &str) -> Result<PathBuf, RemoteError> {
+    relative
+        .split('/')
+        .try_fold(dir.to_path_buf(), |path, name| {
+            disk::check_name(name)
+                .map(|()| path.join(name))
+                .map_err(|why| RemoteError::BadPath(format!("{}: {why}", dir.display())))
+        })
+}
+
 fn local_error(path: &Path, e: &std::io::Error) -> RemoteError {
     if e.kind() == ErrorKind::AlreadyExists {
         return RemoteError::Failed(format!(
@@ -1431,7 +1444,7 @@ impl Previews {
         let part = preview.folder.join(".part");
         let real = connection.realpath(at.path())?;
         connection.fetch_file(&real, &part, preview.reserved, meter)?;
-        let path = preview.folder.join(name);
+        let path = local(&preview.folder, name)?;
         read_only(&part)
             .and_then(|()| std::fs::rename(&part, &path))
             .map_err(|e| local_error(&path, &e))?;

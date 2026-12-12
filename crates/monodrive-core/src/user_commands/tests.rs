@@ -87,7 +87,6 @@ fn definition(program: &Path, args: &[&str]) -> Definition {
     }
 }
 
-#[cfg(unix)]
 /// Starts `plan` as the owner does, returning the registry and the socket
 /// a run's end wakes.
 fn start(plan: Plan) -> (Arc<Runs>, UnixStream, u64) {
@@ -97,13 +96,11 @@ fn start(plan: Plan) -> (Arc<Runs>, UnixStream, u64) {
     (runs, woken, id)
 }
 
-#[cfg(unix)]
 fn ended(runs: &Runs, mut woken: UnixStream, id: u64) -> Run {
     woken.read_exact(&mut [0]).unwrap();
     runs.list().into_iter().find(|run| run.id == id).unwrap()
 }
 
-#[cfg(unix)]
 fn run(plan: Plan) -> Run {
     let (runs, woken, id) = start(plan);
     ended(&runs, woken, id)
@@ -532,6 +529,19 @@ fn what_a_command_leaves_running_in_its_group_stops_when_it_exits() {
     assert_eq!(done.progress[0].ended, Some(Ended::Exited(0)));
     assert_eq!(done.output.head, "exiting\n");
     assert!(!has_reader(&hold), "the grandchild is gone");
+}
+
+#[cfg(windows)]
+#[test]
+fn a_program_named_runs_from_the_path_with_what_windows_programs_need() {
+    let named = Definition {
+        cwd: Cwd::Home,
+        ..definition(Path::new("cmd"), &["/c", "echo %SystemRoot%"])
+    };
+    let done = run(preview(&named, &[]).unwrap());
+    assert_eq!(done.state, RunState::Completed);
+    let root = std::env::var("SystemRoot").unwrap();
+    assert_eq!(done.output.head, format!("{root}\r\n"));
 }
 
 #[cfg(unix)]

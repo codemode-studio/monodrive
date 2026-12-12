@@ -164,7 +164,7 @@ pub enum Asked {
     /// macOS took the request and does the work in the background; `info`
     /// shows when it's done and why it failed if it does.
     Requested,
-    /// Nothing to do: it's already downloaded, or already a placeholder.
+    /// Nothing left to do: it's downloaded, or already a placeholder.
     Unneeded,
 }
 

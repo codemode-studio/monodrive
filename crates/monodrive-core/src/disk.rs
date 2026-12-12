@@ -251,6 +251,24 @@ pub fn find_in_trash(
     platform::find_in_trash(id, original, taken)
 }
 
+/// Why `name` can't name an item, if it can't. APFS and HFS+ both take 255
+/// UTF-16 units. On Windows `\` and `C:` make paths too, and `a:b` names a
+/// hidden stream of `a`.
+pub fn check_name(name: &str) -> Result<(), String> {
+    const NOT_IN_NAMES: &[char] = if cfg!(windows) {
+        &['/', '\0', '\\', ':']
+    } else {
+        &['/', '\0']
+    };
+    if name.is_empty() || name == "." || name == ".." || name.contains(NOT_IN_NAMES) {
+        return Err(format!("{name:?} can't be a name."));
+    }
+    if name.encode_utf16().count() > 255 {
+        return Err("Names can be at most 255 characters.".into());
+    }
+    Ok(())
+}
+
 /// Renames `from` to `to`, failing if `to` already exists, even as another
 /// link to the same file.
 pub fn rename_new(from: &Path, to: &Path) -> io::Result<()> {

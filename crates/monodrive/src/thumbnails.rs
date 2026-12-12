@@ -20,13 +20,23 @@ pub struct Thumb {
     pub modified: u64,
 }
 
-/// What ImageIO decodes, as measured.
-const PICTURES: [&str; 11] = [
-    "png", "jpg", "jpeg", "gif", "webp", "bmp", "tif", "tiff", "heic", "heif", "avif",
-];
+/// What ImageIO decodes, as measured. Windows decodes through the `image`
+/// crate, which reads no HEIC or AVIF.
+const PICTURES: &[&str] = if cfg!(windows) {
+    &["png", "jpg", "jpeg", "gif", "webp", "bmp", "tif", "tiff"]
+} else {
+    &[
+        "png", "jpg", "jpeg", "gif", "webp", "bmp", "tif", "tiff", "heic", "heif", "avif",
+    ]
+};
 /// What the system's generator opened when measured. `.avi`, `.mkv` and `.webm`
-/// fail, and `.ts` is more often TypeScript than video.
-const VIDEOS: [&str; 5] = ["mov", "mp4", "m4v", "mpg", "3gp"];
+/// fail, and `.ts` is more often TypeScript than video. Windows' reads
+/// pictures only.
+const VIDEOS: &[&str] = if cfg!(windows) {
+    &[]
+} else {
+    &["mov", "mp4", "m4v", "mpg", "3gp"]
+};
 /// Bigger files aren't worth reading for a thumbnail.
 const LARGEST: u64 = 64 * 1024 * 1024;
 
@@ -363,7 +373,10 @@ mod tests {
         };
         assert!(wanted(&entry("wide.PNG", Kind::File, Availability::Local)));
         for video in ["clip.MOV", "clip.mp4", "clip.m4v", "clip.mpg", "clip.3gp"] {
-            assert!(wanted(&entry(video, Kind::File, Availability::Local)));
+            assert_eq!(
+                wanted(&entry(video, Kind::File, Availability::Local)),
+                !cfg!(windows)
+            );
             assert!(!wanted(&entry(
                 video,
                 Kind::File,

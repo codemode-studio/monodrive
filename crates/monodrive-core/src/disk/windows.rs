@@ -105,11 +105,22 @@ fn user_sid() -> Option<&'static str> {
     .as_deref()
 }
 
-/// This user's folder in the Recycle Bin of the drive `path` is on.
+/// This user's folder in the Recycle Bin of the drive `path` is on. A
+/// network drive has none: nothing lists one made on a server.
 fn bin_for(path: &Path) -> Option<PathBuf> {
     let absolute = std::path::absolute(path).ok()?;
     let root = absolute.ancestors().last()?;
+    if on_network(root) {
+        return None;
+    }
     Some(root.join("$Recycle.Bin").join(user_sid()?))
+}
+
+fn on_network(root: &Path) -> bool {
+    use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
+    const DRIVE_REMOTE: u32 = 4;
+    // SAFETY: `wide` is NUL-terminated.
+    unsafe { GetDriveTypeW(wide(root).as_ptr()) == DRIVE_REMOTE }
 }
 
 /// Whether `dir` is a user's folder in a Recycle Bin.

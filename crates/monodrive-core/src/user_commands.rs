@@ -30,8 +30,39 @@ pub const PATHS: &str = "{paths}";
 /// path.
 pub const PATH: &str = "{path}";
 /// Where a program given by name is looked for, and the `PATH` it runs
-/// with, unless the definition sets its own.
-pub const SEARCH_PATH: &str = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
+/// with, unless the definition sets its own. Windows programs install
+/// anywhere, so there it's the user's own `PATH`.
+fn search_path() -> OsString {
+    if cfg!(windows) {
+        std::env::var_os("PATH").unwrap_or_default()
+    } else {
+        "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin".into()
+    }
+}
+
+/// What a command's environment keeps of the owner's. Windows programs
+/// need where the system, the profile and temporary files are.
+const INHERITED: &[&str] = if cfg!(windows) {
+    &[
+        "SystemRoot",
+        "SystemDrive",
+        "windir",
+        "ComSpec",
+        "PATHEXT",
+        "HOME",
+        "USERPROFILE",
+        "USERNAME",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "ProgramData",
+        "ProgramFiles",
+        "ProgramFiles(x86)",
+        "TEMP",
+        "TMP",
+    ]
+} else {
+    &["HOME", "USER", "LOGNAME", "TMPDIR"]
+};
 
 const TIMEOUTS: RangeInclusive<u64> = 1..=86_400;
 const OUTPUT_LIMITS: RangeInclusive<u64> = 1 << 10..=1 << 20;
@@ -330,8 +361,8 @@ pub fn preview(definition: &Definition, paths: &[PathBuf]) -> Result<Plan, Strin
     let search = definition
         .env
         .get("PATH")
-        .map_or(SEARCH_PATH, String::as_str);
-    let program = resolve(&definition.program, search)?;
+        .map_or_else(search_path, OsString::from);
+    let program = resolve(&definition.program, &search)?;
     let groups: Vec<&[PathBuf]> = if each {
         paths.chunks(1).collect()
     } else {
@@ -391,7 +422,7 @@ fn source(path: &Path, sources: Sources) -> Result<(), String> {
 }
 
 /// The program at its absolute path, or the first of its name on `search`.
-fn resolve(program: &Path, search: &str) -> Result<PathBuf, String> {
+fn resolve(program: &Path, search: &OsStr) -> Result<PathBuf, String> {
     if program.is_absolute() {
         return if executable(program) {
             Ok(program.into())
@@ -399,11 +430,29 @@ fn resolve(program: &Path, search: &str) -> Result<PathBuf, String> {
             Err(format!("{} isn't an executable file.", program.display()))
         };
     }
+    // Windows finds `git` as `git.exe`, or npm's `git.cmd`.
+    let endings: &[&str] = if cfg!(windows) {
+        &["", ".exe", ".cmd", ".bat"]
+    } else {
+        &[""]
+    };
     std::env::split_paths(search)
         .filter(|dir| dir.is_absolute())
-        .map(|dir| dir.join(program))
+        .flat_map(|dir| {
+            endings.iter().map(move |ending| {
+                let mut path = dir.join(program).into_os_string();
+                path.push(ending);
+                PathBuf::from(path)
+            })
+        })
         .find(|path| executable(path))
-        .ok_or_else(|| format!("{} isn't on PATH ({search}).", program.display()))
+        .ok_or_else(|| {
+            format!(
+                "{} isn't on PATH ({}).",
+                program.display(),
+                search.display()
+            )
+        })
 }
 
 /// The folder an invocation on `paths` runs in.
@@ -437,11 +486,11 @@ fn folder(cwd: &Cwd, paths: &[PathBuf]) -> Result<PathBuf, String> {
 /// An environment of Monodrive's own, the same whichever process started
 /// the owner, then the definition's additions.
 fn environment(plan: &Plan) -> BTreeMap<OsString, OsString> {
-    let mut env: BTreeMap<OsString, OsString> = ["HOME", "USER", "LOGNAME", "TMPDIR"]
-        .into_iter()
-        .filter_map(|key| Some((key.into(), std::env::var_os(key)?)))
+    let mut env: BTreeMap<OsString, OsString> = INHERITED
+        .iter()
+        .filter_map(|&key| Some((key.into(), std::env::var_os(key)?)))
         .collect();
-    env.insert("PATH".into(), SEARCH_PATH.into());
+    env.insert("PATH".into(), search_path());
     env.insert("LANG".into(), "en_US.UTF-8".into());
     env.extend(
         plan.env
@@ -588,8 +637,8 @@ impl Live {
     /// it. Stopping it, on cancel, at the timeout, or when it has exited
     /// but something it started still holds its output, sends SIGTERM to
     /// the group, then SIGKILL after `GRACE`. Whatever is left in the group
-    /// once it has exited gets SIGKILL too. On Windows only the program
-    /// itself is stopped, not what it started.
+    /// once it has exited gets SIGKILL too. Windows has no signal to ask
+    /// first, so there the group, a job object, ends at once.
     fn invoke(
         self: &Arc<Self>,
         invocation: &Invocation,
@@ -638,7 +687,16 @@ impl Live {
             return Ended::Failed(format!("Couldn't run {shown}: its pid is out of range."));
         };
         #[cfg(windows)]
-        let group = std::os::windows::io::AsRawHandle::as_raw_handle(&child) as usize;
+        let job = match Job::holding(&child) {
+            Ok(job) => job,
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return fail(e);
+            }
+        };
+        #[cfg(windows)]
+        let group = &job;
 
         let (live, closed) = (Arc::clone(self), tx.clone());
         std::thread::spawn(move || {
@@ -765,17 +823,43 @@ fn stop(group: libc::pid_t, force: bool) {
     unsafe { libc::killpg(group, if force { libc::SIGKILL } else { libc::SIGTERM }) };
 }
 
-/// Ends the invocation's process, whose handle `process` is, at once:
-/// Windows has no signal to ask it first.
+/// The job object an invocation's process is in, and with it every process
+/// it starts.
 #[cfg(windows)]
-fn stop(process: usize, _force: bool) {
-    // SAFETY: the `Child` holding the handle is alive until after this.
-    unsafe {
-        windows_sys::Win32::System::Threading::TerminateProcess(
-            process as windows_sys::Win32::Foundation::HANDLE,
-            1,
-        )
-    };
+struct Job(windows_sys::Win32::Foundation::HANDLE);
+
+#[cfg(windows)]
+impl Job {
+    fn holding(child: &std::process::Child) -> io::Result<Self> {
+        use std::os::windows::io::AsRawHandle as _;
+        use windows_sys::Win32::System::JobObjects::{AssignProcessToJobObject, CreateJobObjectW};
+        // SAFETY: no name or attributes; the handle is closed on drop.
+        let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+        if job.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let job = Self(job);
+        // SAFETY: both handles are open; `child` isn't reaped.
+        if unsafe { AssignProcessToJobObject(job.0, child.as_raw_handle()) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(job)
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Job {
+    fn drop(&mut self) {
+        // SAFETY: the handle is this job's own, open since `holding`.
+        unsafe { windows_sys::Win32::Foundation::CloseHandle(self.0) };
+    }
+}
+
+/// Ends every process in the invocation's job at once.
+#[cfg(windows)]
+fn stop(job: &Job, _force: bool) {
+    // SAFETY: the job's handle is open while `job` lives.
+    unsafe { windows_sys::Win32::System::JobObjects::TerminateJobObject(job.0, 1) };
 }
 
 #[cfg(unix)]

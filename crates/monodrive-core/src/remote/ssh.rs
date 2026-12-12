@@ -14,7 +14,13 @@ use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-pub const SSH: &str = "/usr/bin/ssh";
+/// The ssh the system ships: in /usr/bin on macOS and Linux, and in
+/// Windows' System32, whose OpenSSH folder is on its PATH, since Windows 10.
+pub const SSH: &str = if cfg!(windows) {
+    "ssh.exe"
+} else {
+    "/usr/bin/ssh"
+};
 /// How long ssh gets to reach the host. `Limits::connect` bounds the rest.
 const CONNECT_SECONDS: u64 = 15;
 /// How much of what ssh says on stderr is kept: the end.

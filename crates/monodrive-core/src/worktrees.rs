@@ -3,7 +3,7 @@
 //! keeps only the repositories the user registered, in places.json.
 
 use crate::disk::{executable, exited};
-use crate::os_ext::OsStrExt;
+use crate::os_ext::{CommandExt as _, OsStrExt};
 use crate::places::{self, Registration};
 use serde::{Deserialize, Serialize};
 use std::io::{self, Read};
@@ -217,6 +217,7 @@ impl Git {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
+            .windowless()
             .spawn()
             .map_err(|e| format!("Couldn't run {}: {e}", self.program.display()))?;
 

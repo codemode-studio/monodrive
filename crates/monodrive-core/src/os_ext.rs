@@ -18,6 +18,10 @@ pub trait CommandExt {
     /// own), so Ctrl-C in a terminal doesn't reach it, and its whole group
     /// can be stopped.
     fn detached(&mut self) -> &mut Self;
+
+    /// On Windows, with no console window of its own, which would flash
+    /// open over the app while a console program runs.
+    fn windowless(&mut self) -> &mut Self;
 }
 
 impl CommandExt for std::process::Command {
@@ -29,13 +33,25 @@ impl CommandExt for std::process::Command {
     #[cfg(windows)]
     fn detached(&mut self) -> &mut Self {
         const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         std::os::windows::process::CommandExt::creation_flags(
             self,
             CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW,
         )
     }
+
+    #[cfg(unix)]
+    fn windowless(&mut self) -> &mut Self {
+        self
+    }
+
+    #[cfg(windows)]
+    fn windowless(&mut self) -> &mut Self {
+        std::os::windows::process::CommandExt::creation_flags(self, CREATE_NO_WINDOW)
+    }
 }
+
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 #[cfg(windows)]
 mod windows {
@@ -43,8 +59,8 @@ mod windows {
     use std::os::windows::fs::MetadataExt as _;
     use std::time::UNIX_EPOCH;
 
-    /// Names as bytes: WTF-8, as `as_encoded_bytes` gives them. Every byte
-    /// string the crate turns back into a name came from one, or is UTF-8.
+    /// Names as bytes: WTF-8, as `as_encoded_bytes` gives them. Bytes that
+    /// aren't, as a file's may not be, read as one U+FFFD.
     pub trait OsStrExt {
         fn from_bytes(slice: &[u8]) -> &Self;
         fn as_bytes(&self) -> &[u8];
@@ -54,8 +70,9 @@ mod windows {
         fn from_bytes(slice: &[u8]) -> &OsStr {
             match std::str::from_utf8(slice) {
                 Ok(s) => OsStr::new(s),
-                // Safety: not UTF-8, so it came from `as_encoded_bytes` (see above).
-                Err(_) => unsafe { OsStr::from_encoded_bytes_unchecked(slice) },
+                // Safety: WTF-8 is what `as_encoded_bytes` gives.
+                Err(_) if wtf8(slice) => unsafe { OsStr::from_encoded_bytes_unchecked(slice) },
+                Err(_) => OsStr::new("\u{FFFD}"),
             }
         }
 
@@ -72,9 +89,29 @@ mod windows {
         fn from_vec(vec: Vec<u8>) -> OsString {
             match String::from_utf8(vec) {
                 Ok(s) => s.into(),
-                // Safety: as `OsStrExt::from_bytes`.
-                Err(e) => unsafe { OsString::from_encoded_bytes_unchecked(e.into_bytes()) },
+                Err(e) => OsStr::from_bytes(e.as_bytes()).to_os_string(),
             }
+        }
+    }
+
+    /// Whether `bytes` are WTF-8: UTF-8, except that a UTF-16 surrogate may
+    /// stand alone, never as half of a pair.
+    fn wtf8(mut bytes: &[u8]) -> bool {
+        let mut lead_before = false;
+        loop {
+            let Err(e) = std::str::from_utf8(bytes) else {
+                return true;
+            };
+            let (valid, rest) = bytes.split_at(e.valid_up_to());
+            let [0xED, second @ 0xA0..=0xBF, 0x80..=0xBF, ..] = *rest else {
+                return false;
+            };
+            let trail = second >= 0xB0;
+            if trail && lead_before && valid.is_empty() {
+                return false;
+            }
+            lead_before = !trail;
+            bytes = &rest[3..];
         }
     }
 
@@ -205,6 +242,23 @@ mod windows {
                 }
             }
             Ok(())
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::OsStrExt as _;
+        use std::ffi::{OsStr, OsString};
+        use std::os::windows::ffi::OsStringExt as _;
+
+        #[test]
+        fn bytes_read_back_as_the_name_they_came_from_or_as_a_replacement() {
+            let lone = OsString::from_wide(&[u16::from(b'a'), 0xD800, u16::from(b'b')]);
+            assert_eq!(OsStr::from_bytes(lone.as_encoded_bytes()), lone);
+            let paired = b"\xED\xA0\x80\xED\xB0\x80";
+            for not_wtf8 in [&b"a\xFFb"[..], &paired[..], b"\xED\xA0"] {
+                assert_eq!(OsStr::from_bytes(not_wtf8), "\u{FFFD}");
+            }
         }
     }
 }
