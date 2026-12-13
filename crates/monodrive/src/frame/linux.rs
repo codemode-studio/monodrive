@@ -19,7 +19,7 @@ pub(super) fn resize(_part: Size<f32>, _in_place: bool, _window: &mut Window, _c
 /// Hyprland does.
 #[cfg(target_os = "linux")]
 pub fn tiling() -> bool {
-    hyprland::running()
+    hyprland::takes_window_rules()
 }
 
 /// Has a tiling desktop open the next window as `placement` says.

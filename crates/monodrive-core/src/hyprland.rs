@@ -3,11 +3,14 @@
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
+use std::sync::OnceLock;
 use std::time::Duration;
 
-/// Whether Monodrive runs inside Hyprland.
-pub fn running() -> bool {
-    socket(".socket.sock").is_some_and(|socket| socket.exists())
+/// Whether Monodrive runs inside a Hyprland that takes window rules over
+/// IPC: 0.55 and later, which run Lua. Asked once.
+pub fn takes_window_rules() -> bool {
+    static TAKES: OnceLock<bool> = OnceLock::new();
+    *TAKES.get_or_init(|| request("eval assert(hl.window_rule)").is_ok_and(|reply| reply == "ok"))
 }
 
 /// Has Hyprland float the windows of `class` as they map, centered at the
@@ -15,12 +18,13 @@ pub fn running() -> bool {
 /// Hyprland forgets a rule added this way when its config reloads, so send
 /// this before each window opens.
 pub fn float_windows(class: &str, float: bool) -> Result<(), String> {
+    let name = format!("{class}-placement");
     let rule = if float {
         format!(
-            r#"{{ name = "{class}", match = {{ class = "^({class})$" }}, float = true, center = true }}"#
+            r#"{{ name = "{name}", match = {{ class = "^({class})$" }}, float = true, center = true }}"#
         )
     } else {
-        format!(r#"{{ name = "{class}", enabled = false }}"#)
+        format!(r#"{{ name = "{name}", enabled = false }}"#)
     };
     match request(&format!("eval hl.window_rule({rule})"))?.as_str() {
         "ok" => Ok(()),
