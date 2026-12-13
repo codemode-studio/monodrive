@@ -12,8 +12,8 @@ mod transfers;
 mod worktree_tests;
 
 use super::{
-    Engine, Outcome, Record, Request, Spot, Step, Submission, TrashItem, existing, trash_step,
-    trashable,
+    Engine, Outcome, Record, Request, Spot, Step, Submission, TrashItem, existing, inspect,
+    trash_step, trashable,
 };
 use crate::Origin;
 use crate::archives::{self, Archive, Make};
@@ -1284,7 +1284,10 @@ impl Item<'_> {
     fn copy_or_move(&mut self, cancel: &AtomicBool, copied: &AtomicU64) -> Next {
         let source = self.work.source.clone();
         let fail = |why: String| Next::Done(Done::Failed(why));
-        let (id, stamp) = match existing(&source) {
+        let disk::Inspection {
+            found: (id, stamp),
+            tally,
+        } = match inspect(&source) {
             Ok(found) => found,
             Err(e) => return fail(e),
         };
@@ -1329,7 +1332,9 @@ impl Item<'_> {
         let result = if same_volume {
             self.move_here(id, stamp, &to, replacing)
         } else {
-            self.work.bytes = disk::tally(&source).map_or(self.work.bytes, |(_, bytes)| bytes);
+            if let Some((_, bytes)) = tally {
+                self.work.bytes = bytes;
+            }
             self.copy_here(id, stamp, &to, replacing, cancel, copied)
         };
         Next::Done(match result {
@@ -1344,13 +1349,13 @@ impl Item<'_> {
     /// source has none here.
     pub(super) fn claim(
         &self,
-        mut to: PathBuf,
+        to: PathBuf,
         source: &Path,
         read: Option<&Path>,
     ) -> Result<(PathBuf, Option<Step>), Next> {
-        let Ok((there, there_stamp)) = disk::stamp(&to) else {
+        if disk::id(&to).is_none() {
             return Ok((to, None));
-        };
+        }
         match self.spec.conflict {
             Conflict::Skip => Err(Next::Done(Done::Skipped(format!(
                 "{} already exists, so {} was skipped.",
@@ -1368,28 +1373,20 @@ impl Item<'_> {
                         to.display()
                     ))));
                 };
-                to = free;
-                Ok((to, None))
-            }
-            Conflict::Replace
-                if read
-                    .is_some_and(|read| holders(read).is_none_or(|held| held.contains(&there))) =>
-            {
-                Err(Next::Done(Done::Failed(format!(
-                    "{}: can't be replaced by {}, which it is or holds.",
-                    to.display(),
-                    source.display()
-                ))))
+                Ok((free, None))
             }
             Conflict::Replace => {
-                let replacing = Step {
-                    id: there,
-                    undone: Spot::Path(to.clone()),
-                    done: Spot::Trash(None),
-                    applied: false,
-                    stamp: there_stamp,
-                    keep: None,
+                let Ok((there, stamp)) = disk::stamp(&to) else {
+                    return Ok((to, None));
                 };
+                if read.is_some_and(|read| holders(read).is_none_or(|held| held.contains(&there))) {
+                    return Err(Next::Done(Done::Failed(format!(
+                        "{}: can't be replaced by {}, which it is or holds.",
+                        to.display(),
+                        source.display()
+                    ))));
+                }
+                let replacing = trashing(&to, there, stamp);
                 Ok((to, Some(replacing)))
             }
         }
@@ -1551,10 +1548,12 @@ impl Item<'_> {
         self.make_here(to, replacing, cancel, |temp| {
             disk::copy(&source, temp, Some(&meter))
                 .map_err(|e| format!("{}: {e}", source.display()))?;
-            let whole = matches!(
-                (disk::tally(&source), disk::tally(temp)),
-                (Ok(from), Ok(to)) if from == to
-            ) && disk::stamp(&source).ok() == Some((id, stamp));
+            // On NTFS the first listing of a new copy can show stale folder
+            // times. Count it here and let make_here stamp it afterwards.
+            let whole = disk::tally(temp).is_ok_and(|tally| {
+                disk::inspect(&source)
+                    .is_ok_and(|now| now.found == (id, stamp) && now.tally == Some(tally))
+            });
             if whole {
                 Ok(())
             } else {
