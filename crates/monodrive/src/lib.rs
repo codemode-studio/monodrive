@@ -605,6 +605,8 @@ fn show_window(
             frame::cascaded(bounds, others)
         })
     });
+    #[cfg(target_os = "linux")]
+    frame::place(cx.global::<Preferences>().window_placement);
     let opened = cx.open_window(
         WindowOptions {
             window_bounds: bounds,

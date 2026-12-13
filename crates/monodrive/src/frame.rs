@@ -8,6 +8,8 @@ use gpui::{App, Bounds, Pixels, Size, Window, point, px};
 #[cfg_attr(not(target_os = "macos"), path = "frame/linux.rs")]
 mod platform;
 pub use platform::in_front;
+#[cfg(target_os = "linux")]
+pub use platform::{place, tiling};
 
 pub const MIN_WIDTH: f32 = 720.;
 pub const MIN_HEIGHT: f32 = 440.;

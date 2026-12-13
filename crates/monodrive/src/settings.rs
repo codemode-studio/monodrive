@@ -20,6 +20,8 @@ use crate::frame;
 use crate::motion;
 use crate::native::native;
 use crate::palettes::{self, PALETTES};
+#[cfg(target_os = "linux")]
+use crate::preferences::WindowPlacement;
 use crate::preferences::{
     self, GRID_ICON_SIZES, GroupBy, Preferences, RowSize, Theme, UI_SCALE_PERCENTS, View,
     WORKTREE_LIMITS, WindowSize, WorkspaceStyle,

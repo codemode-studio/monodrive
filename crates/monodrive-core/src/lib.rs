@@ -7,6 +7,8 @@ pub mod cloud;
 pub mod disk;
 pub mod edits;
 pub mod entries;
+#[cfg(target_os = "linux")]
+pub mod hyprland;
 pub mod index;
 pub mod info;
 pub mod localsend;

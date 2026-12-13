@@ -35,6 +35,17 @@ pub enum WindowSize {
     LastUsed,
 }
 
+/// How a new window opens on a tiling desktop.
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WindowPlacement {
+    /// Wherever the desktop's own rules put it, which tile it.
+    Tiled,
+    /// Above the tiles, centered, at the size `WindowSize` gives it.
+    Floating,
+}
+
 /// A window frame in screen points, as saved for `WindowSize::LastUsed`.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Frame {
@@ -227,6 +238,8 @@ pub struct Preferences {
     /// How folders are grouped, if they are.
     pub group: Option<GroupBy>,
     pub window_size: WindowSize,
+    #[cfg(target_os = "linux")]
+    pub window_placement: WindowPlacement,
     /// The last window frame, kept while `window_size` is `LastUsed`.
     pub window_frame: Option<Frame>,
     pub row_size: RowSize,
@@ -338,6 +351,8 @@ impl Default for Preferences {
             sort: Default::default(),
             group: None,
             window_size: WindowSize::Reasonable,
+            #[cfg(target_os = "linux")]
+            window_placement: WindowPlacement::Tiled,
             window_frame: None,
             row_size: RowSize::Medium,
             view: View::List,

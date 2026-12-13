@@ -5,40 +5,7 @@ use super::*;
 impl SettingsView {
     pub(super) fn window_page(&self, p: &Preferences, cx: &mut Context<Self>) -> Vec<AnyElement> {
         vec![
-            group(
-                "Window",
-                None,
-                vec![row(
-                    "Default size",
-                    Some(if cfg!(target_os = "macos") {
-                        "Reasonable is 70% of the screen and Almost Full 90%, centered."
-                    } else {
-                        "New windows open at 70% of the screen with Reasonable, or 90% with Almost Full."
-                    }),
-                    self.focusable(
-                        "window-size",
-                        true,
-                        segmented(
-                            "window-size",
-                            "Default size",
-                            p.window_size,
-                            &[
-                                (WindowSize::Reasonable, "Reasonable"),
-                                (WindowSize::AlmostFull, "Almost Full"),
-                                (WindowSize::LastUsed, "Last Used"),
-                            ],
-                            |p, size| p.window_size = size,
-                        )
-                        // Picking the size already chosen restores it after
-                        // a manual resize; a new choice resizes once more,
-                        // to the same frame.
-                        .on_click(|_, window, cx| {
-                            frame::apply(cx.global::<Preferences>().window_size, window, cx)
-                        }),
-                        cx,
-                    ),
-                )],
-            ),
+            group("Window", None, self.window_rows(p, cx)),
             group(
                 "View",
                 None,
@@ -212,6 +179,64 @@ impl SettingsView {
                 )],
             ),
         ]
+    }
+
+    /// Default size, and on a tiling desktop whether new windows float.
+    fn window_rows(&self, p: &Preferences, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let size = row(
+            "Default size",
+            Some(if cfg!(target_os = "macos") {
+                "Reasonable is 70% of the screen and Almost Full 90%, centered."
+            } else {
+                "New windows open at 70% of the screen with Reasonable, or 90% with Almost Full."
+            }),
+            self.focusable(
+                "window-size",
+                true,
+                segmented(
+                    "window-size",
+                    "Default size",
+                    p.window_size,
+                    &[
+                        (WindowSize::Reasonable, "Reasonable"),
+                        (WindowSize::AlmostFull, "Almost Full"),
+                        (WindowSize::LastUsed, "Last Used"),
+                    ],
+                    |p, size| p.window_size = size,
+                )
+                // Picking the size already chosen restores it after
+                // a manual resize; a new choice resizes once more,
+                // to the same frame.
+                .on_click(|_, window, cx| {
+                    frame::apply(cx.global::<Preferences>().window_size, window, cx)
+                }),
+                cx,
+            ),
+        );
+        #[cfg(target_os = "linux")]
+        if frame::tiling() {
+            let placement = row(
+                "New windows",
+                Some("Floating ones open centered, at Default size."),
+                self.focusable(
+                    "window-placement",
+                    true,
+                    segmented(
+                        "window-placement",
+                        "New windows",
+                        p.window_placement,
+                        &[
+                            (WindowPlacement::Tiled, "Tiled"),
+                            (WindowPlacement::Floating, "Floating"),
+                        ],
+                        |p, placement| p.window_placement = placement,
+                    ),
+                    cx,
+                ),
+            );
+            return vec![size, placement];
+        }
+        vec![size]
     }
 
     /// A row for each drive Hide from Sidebar took out of Locations, with
