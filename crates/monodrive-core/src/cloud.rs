@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 
 #[cfg_attr(target_os = "macos", path = "cloud/macos.rs")]
 #[cfg_attr(target_os = "linux", path = "cloud/linux.rs")]
+#[cfg_attr(windows, path = "cloud/windows.rs")]
 mod platform;
 pub use platform::{
     HERE, download, folders, free_space, fully_downloaded, progress, remove_download,
@@ -21,7 +22,7 @@ pub use platform::{
 
 /// `SF_DATALESS` from <sys/stat.h>, which libc doesn't export: the kernel
 /// sets it on every placeholder, whichever provider made it.
-const SF_DATALESS: u32 = 0x4000_0000;
+pub(crate) const SF_DATALESS: u32 = 0x4000_0000;
 
 /// A folder iCloud Drive or a File Provider app keeps on this Mac.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -120,7 +121,7 @@ fn readable(path: &Path, availability: Availability) -> Result<(), String> {
 /// Reading `path` failed with `e`: as `not_downloaded` when `without_downloads`
 /// stopped it from downloading.
 pub fn read_error(path: &Path, e: &std::io::Error) -> String {
-    if e.raw_os_error() == Some(libc::EDEADLK) {
+    if cfg!(unix) && e.raw_os_error() == Some(libc::EDEADLK) {
         not_downloaded(path)
     } else {
         format!("{}: {e}", path.display())
@@ -130,8 +131,13 @@ pub fn read_error(path: &Path, e: &std::io::Error) -> String {
 /// Refuses `path` when it or anything in it is a placeholder, for work that
 /// reads contents, such as a copy. Links aren't followed, and a placeholder
 /// folder isn't listed. Folders that can't be read are left to that work.
+/// Only macOS refuses: Linux has no placeholders, and Windows downloads one
+/// as a copy reads it, as Explorer's copies do.
 pub fn refuse_placeholders(path: &Path) -> Result<(), String> {
     let meta = std::fs::symlink_metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if !cfg!(target_os = "macos") {
+        return Ok(());
+    }
     if !Availability::of(&meta).is_local() {
         return Err(not_downloaded(path));
     }
@@ -163,7 +169,7 @@ pub enum Asked {
     /// macOS took the request and does the work in the background; `info`
     /// shows when it's done and why it failed if it does.
     Requested,
-    /// Nothing to do: it's already downloaded, or already a placeholder.
+    /// Nothing left to do: it's downloaded, or already a placeholder.
     Unneeded,
 }
 

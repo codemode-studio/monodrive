@@ -1445,8 +1445,8 @@ mod tests {
         // The saved SFTP servers land above it, where its index now is another's.
         view.update(cx, |view, cx| {
             view.remotes = vec![
-                Source::new("a", "a.local", None).unwrap(),
-                Source::new("b", "b.local", None).unwrap(),
+                Source::new("aa", "a.local", None).unwrap(),
+                Source::new("bb", "b.local", None).unwrap(),
             ];
             view.refresh(cx);
         });
@@ -1456,7 +1456,7 @@ mod tests {
             view.now.servers.pop();
             view.refresh(cx);
         });
-        assert_eq!(view.read_with(cx, under_keys).as_deref(), Some("a"));
+        assert_eq!(view.read_with(cx, under_keys).as_deref(), Some("aa"));
     }
 
     #[test]

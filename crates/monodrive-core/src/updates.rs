@@ -1,11 +1,13 @@
 //! Finds newer releases on GitHub and installs one over the running app,
 //! each platform from its own download: the signed disk image on macOS, the
-//! tarball on Linux.
+//! tarball on Linux, the ZIP on Windows.
 
 #[cfg_attr(target_os = "macos", path = "updates/macos.rs")]
 #[cfg_attr(target_os = "linux", path = "updates/linux.rs")]
+#[cfg_attr(windows, path = "updates/windows.rs")]
 mod platform;
 
+use crate::os_ext::CommandExt as _;
 pub use platform::{install, installed_app, restart_into};
 use semver::Version;
 use serde::{Deserialize, Serialize};
@@ -13,6 +15,14 @@ use std::fs::File;
 use std::io::{Read, Write};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
+
+/// The curl the system ships: in /usr/bin on macOS and Linux, and in
+/// Windows' System32, which is on its PATH, since Windows 10.
+pub(crate) const CURL: &str = if cfg!(windows) {
+    "curl.exe"
+} else {
+    "/usr/bin/curl"
+};
 
 const RELEASES: &str = "https://api.github.com/repos/donnes/monodrive/releases?per_page=100";
 
@@ -93,7 +103,7 @@ struct Asset {
 /// The releases on `channel` newer than this build, newest first. Blocks on
 /// the network, so call it off the UI thread.
 pub fn pending(channel: Channel) -> Result<Vec<Release>, String> {
-    let listed = run(Command::new("/usr/bin/curl").args([
+    let listed = run(Command::new(CURL).args([
         "--fail",
         "--silent",
         "--show-error",
@@ -212,12 +222,13 @@ pub fn saved_channel() -> Channel {
 /// Saves the download to `to`. curl writes it to a pipe, so the bytes can be
 /// counted as they arrive.
 fn download(release: &Release, to: &Path, mut progress: impl FnMut(f32)) -> Result<(), String> {
-    let mut curl = Command::new("/usr/bin/curl")
+    let mut curl = Command::new(CURL)
         .args(["--fail", "--silent", "--show-error", "--location"])
         .args(["--proto", "=https"])
         .arg(&release.download)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
+        .windowless()
         .spawn()
         .map_err(|e| e.to_string())?;
     let mut percent = 0;
@@ -280,7 +291,7 @@ fn clear(path: &Path) -> Result<(), String> {
 /// Runs a system tool to its end and returns what it printed, or what it said
 /// went wrong.
 fn run(command: &mut Command) -> Result<Vec<u8>, String> {
-    let output = command.output().map_err(|e| e.to_string())?;
+    let output = command.windowless().output().map_err(|e| e.to_string())?;
     if output.status.success() {
         return Ok(output.stdout);
     }

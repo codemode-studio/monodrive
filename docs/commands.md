@@ -6,7 +6,7 @@ A user command is a program the user saved to run on a selection. `user_commands
 
 Definitions live in `places.json`, under the same flock and atomic rename as the favorites. `Store::save_command` validates one and replaces any saved under its name.
 
-- **Program.** An absolute path, or a name looked up when it runs on `/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin`, or on the definition's own `PATH`.
+- **Program.** An absolute path, or a name looked up when it runs on `/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin`, or on the definition's own `PATH`. On Windows the name is looked up on the user's `PATH`, as itself or ending in `.exe`, `.cmd` or `.bat`.
 - **Arguments.** A whole argument `{paths}` becomes every selected path, each its own argument, in one invocation. A whole argument `{path}` runs the command once per path, one at a time. The two can't mix, and neither can sit inside a longer argument, so a name is never joined into a string. Without either, the command runs once and ignores the paths.
 - **Folder.** `selection` is the folder holding the items, or with `{path}`, each item's own. `{paths}` over several folders is refused, since no one folder holds them. `home` and `folder` are fixed.
 - **Sources.** `files`, `folders` or `both`, following links to decide. Remote sources are refused: `remote` doesn't decode, and a path that isn't absolute, such as `sftp://host/a`, fails the preview, so a remote path is never read as a local one.
@@ -21,7 +21,7 @@ Paths must be absolute, so each starts with `/` and no program can read a file n
 
 A shell or script is allowed as the program, and paths still arrive as `$1` and on: `/bin/sh -c 'for f; do echo "$f"; done' sh {paths}`. Saving refuses a placeholder right after a flag that runs its next argument as code, such as `sh -c {path}`, `bash -lc {path}`, `python3 -c {path}`, `perl -e`, `node -e` or `osascript -e`. This check knows those interpreters by name, so it stops the common mistake and can't stop every one: `/usr/bin/env sh -c {path}` passes it.
 
-Each invocation gets an environment of Monodrive's own: `HOME`, `USER`, `LOGNAME` and `TMPDIR` from the owner, `PATH` as above and `LANG=en_US.UTF-8`, then the definition's additions. The owner may have been started by the window or by an agent's server, so inheriting its environment would make a command behave differently depending on which came first. Standard input is empty.
+Each invocation gets an environment of Monodrive's own: `HOME`, `USER`, `LOGNAME` and `TMPDIR` from the owner (on Windows, where the system, the profile and temporary files are), `PATH` as above and `LANG=en_US.UTF-8`, then the definition's additions. The owner may have been started by the window or by an agent's server, so inheriting its environment would make a command behave differently depending on which came first. Standard input is empty.
 
 `preview` returns each invocation's exact arguments and folder, reading the disk and running nothing. The owner works the plan out again from what's saved when it runs, and the run keeps that plan, so a client can always see what really started.
 
@@ -38,6 +38,8 @@ The owner keeps every run going and the newest 20 ended, and refuses a ninth at 
 Each invocation is the leader of a process group Monodrive made for it, and only that group is ever signalled, never a name or a pattern. A thread waits for the leader with `waitid(WNOWAIT)`, which leaves it unreaped, so its pid and group id can't go to another process before the last signal.
 
 Cancel and the timeout send SIGTERM to the group, then SIGKILL 2 seconds later unless the leader has exited and the output has closed. Cancel stops the invocations still to come; after a timeout or a failure the rest still run. When the leader exits by itself, anything still holding its output gets the same SIGTERM and SIGKILL, and anything else left in the group gets SIGKILL, so a command never leaves processes Monodrive can't show or cancel. A command that wants something to outlive it must start it outside its group, such as with `open`. A process that leaves the group itself is out of Monodrive's reach, and if it keeps the output open, the run stops waiting for it 2 seconds after the leader is gone.
+
+On Windows the group is a job object holding the invocation and everything it starts. Windows has no SIGTERM, so stopping ends the whole job at once.
 
 ## Output and results
 

@@ -6,18 +6,23 @@
 
 use crate::Origin;
 use crate::disk::{executable, exited};
+use crate::os_ext::CommandExt as _;
+use crate::os_ext::OsStrExt;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Read, Write};
 use std::ops::RangeInclusive;
-use std::os::unix::ffi::OsStrExt;
+#[cfg(unix)]
 use std::os::unix::net::UnixStream;
-use std::os::unix::process::{CommandExt, ExitStatusExt};
+#[cfg(unix)]
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+#[cfg(windows)]
+use uds_windows::UnixStream;
 
 /// An argument that stands for every selected path, each its own argument.
 pub const PATHS: &str = "{paths}";
@@ -25,8 +30,39 @@ pub const PATHS: &str = "{paths}";
 /// path.
 pub const PATH: &str = "{path}";
 /// Where a program given by name is looked for, and the `PATH` it runs
-/// with, unless the definition sets its own.
-pub const SEARCH_PATH: &str = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
+/// with, unless the definition sets its own. Windows programs install
+/// anywhere, so there it's the user's own `PATH`.
+fn search_path() -> OsString {
+    if cfg!(windows) {
+        std::env::var_os("PATH").unwrap_or_default()
+    } else {
+        "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin".into()
+    }
+}
+
+/// What a command's environment keeps of the owner's. Windows programs
+/// need where the system, the profile and temporary files are.
+const INHERITED: &[&str] = if cfg!(windows) {
+    &[
+        "SystemRoot",
+        "SystemDrive",
+        "windir",
+        "ComSpec",
+        "PATHEXT",
+        "HOME",
+        "USERPROFILE",
+        "USERNAME",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "ProgramData",
+        "ProgramFiles",
+        "ProgramFiles(x86)",
+        "TEMP",
+        "TMP",
+    ]
+} else {
+    &["HOME", "USER", "LOGNAME", "TMPDIR"]
+};
 
 const TIMEOUTS: RangeInclusive<u64> = 1..=86_400;
 const OUTPUT_LIMITS: RangeInclusive<u64> = 1 << 10..=1 << 20;
@@ -325,8 +361,8 @@ pub fn preview(definition: &Definition, paths: &[PathBuf]) -> Result<Plan, Strin
     let search = definition
         .env
         .get("PATH")
-        .map_or(SEARCH_PATH, String::as_str);
-    let program = resolve(&definition.program, search)?;
+        .map_or_else(search_path, OsString::from);
+    let program = resolve(&definition.program, &search)?;
     let groups: Vec<&[PathBuf]> = if each {
         paths.chunks(1).collect()
     } else {
@@ -386,7 +422,7 @@ fn source(path: &Path, sources: Sources) -> Result<(), String> {
 }
 
 /// The program at its absolute path, or the first of its name on `search`.
-fn resolve(program: &Path, search: &str) -> Result<PathBuf, String> {
+fn resolve(program: &Path, search: &OsStr) -> Result<PathBuf, String> {
     if program.is_absolute() {
         return if executable(program) {
             Ok(program.into())
@@ -394,11 +430,29 @@ fn resolve(program: &Path, search: &str) -> Result<PathBuf, String> {
             Err(format!("{} isn't an executable file.", program.display()))
         };
     }
+    // Windows finds `git` as `git.exe`, or npm's `git.cmd`.
+    let endings: &[&str] = if cfg!(windows) {
+        &["", ".exe", ".cmd", ".bat"]
+    } else {
+        &[""]
+    };
     std::env::split_paths(search)
         .filter(|dir| dir.is_absolute())
-        .map(|dir| dir.join(program))
+        .flat_map(|dir| {
+            endings.iter().map(move |ending| {
+                let mut path = dir.join(program).into_os_string();
+                path.push(ending);
+                PathBuf::from(path)
+            })
+        })
         .find(|path| executable(path))
-        .ok_or_else(|| format!("{} isn't on PATH ({search}).", program.display()))
+        .ok_or_else(|| {
+            format!(
+                "{} isn't on PATH ({}).",
+                program.display(),
+                search.display()
+            )
+        })
 }
 
 /// The folder an invocation on `paths` runs in.
@@ -432,11 +486,11 @@ fn folder(cwd: &Cwd, paths: &[PathBuf]) -> Result<PathBuf, String> {
 /// An environment of Monodrive's own, the same whichever process started
 /// the owner, then the definition's additions.
 fn environment(plan: &Plan) -> BTreeMap<OsString, OsString> {
-    let mut env: BTreeMap<OsString, OsString> = ["HOME", "USER", "LOGNAME", "TMPDIR"]
-        .into_iter()
-        .filter_map(|key| Some((key.into(), std::env::var_os(key)?)))
+    let mut env: BTreeMap<OsString, OsString> = INHERITED
+        .iter()
+        .filter_map(|&key| Some((key.into(), std::env::var_os(key)?)))
         .collect();
-    env.insert("PATH".into(), SEARCH_PATH.into());
+    env.insert("PATH".into(), search_path());
     env.insert("LANG".into(), "en_US.UTF-8".into());
     env.extend(
         plan.env
@@ -583,7 +637,8 @@ impl Live {
     /// it. Stopping it, on cancel, at the timeout, or when it has exited
     /// but something it started still holds its output, sends SIGTERM to
     /// the group, then SIGKILL after `GRACE`. Whatever is left in the group
-    /// once it has exited gets SIGKILL too.
+    /// once it has exited gets SIGKILL too. Windows has no signal to ask
+    /// first, so there the group, a job object, ends at once.
     fn invoke(
         self: &Arc<Self>,
         invocation: &Invocation,
@@ -617,7 +672,7 @@ impl Live {
             .stdin(Stdio::null())
             .stdout(writer)
             .stderr(errors)
-            .process_group(0);
+            .detached();
         let spawned = command.spawn();
         // It holds the pipe's write end, which must close for the output
         // to end.
@@ -627,9 +682,21 @@ impl Live {
             Err(e) => return fail(e),
         };
         let pid = child.id();
+        #[cfg(unix)]
         let Ok(group) = libc::pid_t::try_from(pid) else {
             return Ended::Failed(format!("Couldn't run {shown}: its pid is out of range."));
         };
+        #[cfg(windows)]
+        let job = match Job::holding(&mut child) {
+            Ok(job) => job,
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return fail(e);
+            }
+        };
+        #[cfg(windows)]
+        let group = &job;
 
         let (live, closed) = (Arc::clone(self), tx.clone());
         std::thread::spawn(move || {
@@ -655,7 +722,7 @@ impl Live {
         let mut grace: Option<Instant> = None;
         let term = |grace: &mut Option<Instant>| {
             if grace.is_none() {
-                signal(group, libc::SIGTERM);
+                stop(group, false);
                 *grace = Instant::now().checked_add(GRACE);
             }
         };
@@ -683,7 +750,7 @@ impl Live {
         }
         // The leader isn't reaped yet, so its group's id can't belong to
         // anyone else.
-        signal(group, libc::SIGKILL);
+        stop(group, true);
         while !done {
             if let Ok(Event::Exited) = rx.recv() {
                 done = true;
@@ -705,7 +772,7 @@ impl Live {
             (Some(why), _) => why,
             (None, Ok(status)) => match status.code() {
                 Some(code) => Ended::Exited(code),
-                None => Ended::Signaled(status.signal().unwrap_or(0)),
+                None => Ended::Signaled(signal_of(status)),
             },
             (None, Err(e)) => Ended::Failed(format!("{shown}: {e}")),
         }
@@ -747,11 +814,68 @@ impl Live {
     }
 }
 
-/// Signals the process group Monodrive made for an invocation.
-fn signal(group: libc::pid_t, sig: libc::c_int) {
+/// Stops the process group Monodrive made for an invocation: SIGTERM, or
+/// SIGKILL when `force`.
+#[cfg(unix)]
+fn stop(group: libc::pid_t, force: bool) {
     // SAFETY: killpg has no memory preconditions; `group` is the group of
     // a child this process hasn't reaped.
-    unsafe { libc::killpg(group, sig) };
+    unsafe { libc::killpg(group, if force { libc::SIGKILL } else { libc::SIGTERM }) };
+}
+
+/// The job object an invocation's process is in, and with it every process
+/// it starts.
+#[cfg(windows)]
+struct Job(windows_sys::Win32::Foundation::HANDLE);
+
+#[cfg(windows)]
+impl Job {
+    /// A job holding `child`, which is left out if it has already exited,
+    /// since Windows won't add a process that has.
+    fn holding(child: &mut std::process::Child) -> io::Result<Self> {
+        use std::os::windows::io::AsRawHandle as _;
+        use windows_sys::Win32::System::JobObjects::{AssignProcessToJobObject, CreateJobObjectW};
+        // SAFETY: no name or attributes; the handle is closed on drop.
+        let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+        if job.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let job = Self(job);
+        // SAFETY: both handles are open; `child` isn't reaped.
+        if unsafe { AssignProcessToJobObject(job.0, child.as_raw_handle()) } == 0 {
+            let error = io::Error::last_os_error();
+            if !matches!(child.try_wait(), Ok(Some(_))) {
+                return Err(error);
+            }
+        }
+        Ok(job)
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Job {
+    fn drop(&mut self) {
+        // SAFETY: the handle is this job's own, open since `holding`.
+        unsafe { windows_sys::Win32::Foundation::CloseHandle(self.0) };
+    }
+}
+
+/// Ends every process in the invocation's job at once.
+#[cfg(windows)]
+fn stop(job: &Job, _force: bool) {
+    // SAFETY: the job's handle is open while `job` lives.
+    unsafe { windows_sys::Win32::System::JobObjects::TerminateJobObject(job.0, 1) };
+}
+
+#[cfg(unix)]
+fn signal_of(status: std::process::ExitStatus) -> i32 {
+    status.signal().unwrap_or(0)
+}
+
+/// Every Windows exit has a code.
+#[cfg(windows)]
+fn signal_of(_status: std::process::ExitStatus) -> i32 {
+    0
 }
 
 /// The owner's runs, newest first: those going and the latest ended.

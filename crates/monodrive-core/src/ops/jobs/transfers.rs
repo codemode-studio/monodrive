@@ -9,9 +9,9 @@ use crate::cloud;
 use crate::disk::{self, Meter};
 use crate::entries::Kind;
 use crate::ops::Conflict;
+use crate::os_ext::MetadataExt;
 use crate::remote::{Connection, RemoteEntry, RemoteError, RemotePath, Tree, walk_local};
 use std::hash::{BuildHasher, RandomState};
-use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -72,6 +72,9 @@ impl Item<'_> {
         let Some(name) = from.name().map(str::to_owned) else {
             return fail(format!("{from}: has no name to copy."));
         };
+        if let Err(why) = disk::check_name(&name) {
+            return fail(format!("{from}: {why}"));
+        }
         let connection = match self.shared.connect(from.source()) {
             Ok(connection) => connection,
             Err(e) => return ended(e, &label),

@@ -3,6 +3,7 @@
 //! and never a name, path or anything else about the user's files. PostHog
 //! makes no person profile and skips its location lookup for them.
 
+use crate::os_ext::CommandExt as _;
 use serde::Serialize;
 use std::process::Command;
 
@@ -26,7 +27,23 @@ pub fn new_id() -> String {
     let mut bytes = [0u8; 16];
     // SAFETY: getentropy fills exactly `bytes.len()` bytes, at most 256, of
     // a live buffer.
-    unsafe { libc::getentropy(bytes.as_mut_ptr().cast(), bytes.len()) };
+    #[cfg(unix)]
+    unsafe {
+        libc::getentropy(bytes.as_mut_ptr().cast(), bytes.len())
+    };
+    // SAFETY: fills exactly `bytes.len()` bytes of a live buffer.
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::Security::Cryptography::{
+            BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom,
+        };
+        BCryptGenRandom(
+            std::ptr::null_mut(),
+            bytes.as_mut_ptr(),
+            bytes.len() as u32,
+            BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+        )
+    };
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
@@ -69,6 +86,12 @@ fn os() -> (&'static str, String) {
     ("Linux", release.trim().to_owned())
 }
 
+/// Windows' version isn't read yet.
+#[cfg(windows)]
+fn os() -> (&'static str, String) {
+    ("Windows", String::new())
+}
+
 fn body(key: &str, id: &str, event: &str) -> Result<String, String> {
     let (os, os_version) = os();
     serde_json::to_string(&Capture {
@@ -91,7 +114,7 @@ fn body(key: &str, id: &str, event: &str) -> Result<String, String> {
 pub fn send(id: &str, event: &str) -> Result<(), String> {
     let Some(key) = KEY else { return Ok(()) };
     let body = body(key, id, event)?;
-    let output = Command::new("/usr/bin/curl")
+    let output = Command::new(crate::updates::CURL)
         .args([
             // Ignores ~/.curlrc, which could add headers or send it elsewhere.
             "--disable",
@@ -108,6 +131,7 @@ pub fn send(id: &str, event: &str) -> Result<(), String> {
         ])
         .arg(body)
         .arg(format!("{HOST}/i/v0/e/"))
+        .windowless()
         .output()
         .map_err(|e| e.to_string())?;
     if output.status.success() {

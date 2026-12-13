@@ -3,7 +3,7 @@
 
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
 
 /// The name agents know the server by.
 /// A dev build registers under its own name, so adding or removing it leaves
@@ -272,27 +272,14 @@ impl Harness {
     }
 }
 
-/// Runs a harness's CLI through the user's login shell: an app opened from
-/// the Dock gets launchd's PATH, not the one where agent CLIs live.
 fn run(cli: &str, args: &[String]) -> Result<(), String> {
-    let line = std::iter::once(cli)
-        .chain(args.iter().map(String::as_str))
-        .map(shell_quote)
-        .collect::<Vec<_>>()
-        .join(" ");
-    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
-    let out = Command::new(shell)
-        .args(["-ilc", &line])
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|e| format!("Couldn't run {cli}: {e}"))?;
-    if out.status.success() {
-        return Ok(());
-    }
-    if out.status.code() == Some(127) {
+    let Some(out) = output(cli, args).map_err(|e| format!("Couldn't run {cli}: {e}"))? else {
         return Err(format!(
             "{cli} isn't installed, or isn't on your shell's PATH."
         ));
+    };
+    if out.status.success() {
+        return Ok(());
     }
     let said = [&out.stderr, &out.stdout]
         .into_iter()
@@ -307,6 +294,44 @@ fn run(cli: &str, args: &[String]) -> Result<(), String> {
         .last()
         .unwrap_or_else(|| format!("exit status {}", out.status));
     Err(format!("{cli} failed: {said}"))
+}
+
+/// Runs a harness's CLI through the user's login shell: an app opened from
+/// the Dock gets launchd's PATH, not the one where agent CLIs live. `None`
+/// when the shell can't find it.
+#[cfg(unix)]
+fn output(cli: &str, args: &[String]) -> std::io::Result<Option<Output>> {
+    let line = std::iter::once(cli)
+        .chain(args.iter().map(String::as_str))
+        .map(shell_quote)
+        .collect::<Vec<_>>()
+        .join(" ");
+    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
+    let out = Command::new(shell)
+        .args(["-ilc", &line])
+        .stdin(Stdio::null())
+        .output()?;
+    Ok((out.status.code() != Some(127)).then_some(out))
+}
+
+/// Runs a harness's CLI from the PATH, with no console window: an `.exe`,
+/// or the `.cmd` npm installs. `None` when there's neither.
+#[cfg(windows)]
+fn output(cli: &str, args: &[String]) -> std::io::Result<Option<Output>> {
+    use std::os::windows::process::CommandExt as _;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    for program in [cli.to_owned(), format!("{cli}.cmd")] {
+        let out = Command::new(program)
+            .args(args)
+            .stdin(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .output();
+        match out {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            out => return out.map(Some),
+        }
+    }
+    Ok(None)
 }
 
 /// Puts `entry` under `key.monodrive` in the JSON config at `path`, or takes

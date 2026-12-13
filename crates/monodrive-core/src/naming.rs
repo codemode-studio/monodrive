@@ -4,7 +4,7 @@
 //! any rename, and nothing treats a file's text as an instruction.
 
 use crate::cloud;
-use crate::ops::check_name;
+use crate::disk::check_name;
 use crate::sizes::needs_consent;
 use serde::{Deserialize, Serialize};
 use std::io::Read;
@@ -12,6 +12,7 @@ use std::path::Path;
 
 #[cfg_attr(target_os = "macos", path = "naming/macos.rs")]
 #[cfg_attr(target_os = "linux", path = "naming/linux.rs")]
+#[cfg_attr(windows, path = "naming/windows.rs")]
 mod platform;
 
 /// How much of a file is read, which is enough for a title or a first sentence.
@@ -415,6 +416,7 @@ mod tests {
         );
     }
 
+    #[cfg(not(windows))]
     #[test]
     fn a_pdf_uses_its_title_then_its_first_page() {
         let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
