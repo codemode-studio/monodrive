@@ -429,12 +429,22 @@ fn test_trash(path: &Path) -> Option<Result<PathBuf, String>> {
         });
     };
     let name = path.file_name()?;
-    let landed = free_name(&trash.join(name));
-    Some(
-        rename_new(path, &landed)
-            .map(|()| landed)
-            .map_err(|e| format!("{}: {e}", path.display())),
-    )
+    // Tests running at once share a Trash, so a free name can be taken
+    // before the move.
+    let mut tries = 0;
+    loop {
+        let landed = free_name(&trash.join(name));
+        match rename_new(path, &landed) {
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists && tries < 64 => tries += 1,
+            moved => {
+                return Some(
+                    moved
+                        .map(|()| landed)
+                        .map_err(|e| format!("{}: {e}", path.display())),
+                );
+            }
+        }
+    }
 }
 
 /// A folder whose items are on this Mac, so listing it downloads nothing.
