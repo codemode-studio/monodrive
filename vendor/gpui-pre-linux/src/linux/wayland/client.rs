@@ -1,3 +1,6 @@
+// Modified by Monodrive: a window can be a dialog of another app's window
+// (`WindowOptions::foreign_parent`), and other changes marked "Modified by
+// Monodrive" below.
 use std::{
     cell::{RefCell, RefMut},
     hash::Hash,
@@ -69,6 +72,8 @@ use wayland_protocols::xdg::shell::client::{
     xdg_popup, xdg_positioner, xdg_surface, xdg_toplevel, xdg_wm_base,
 };
 use wayland_protocols::xdg::system_bell::v1::client::xdg_system_bell_v1;
+// Modified by Monodrive: imports another app's toplevel to parent a dialog to.
+use wayland_protocols::xdg::foreign::zv2::client::{zxdg_imported_v2, zxdg_importer_v2};
 use wayland_protocols::{
     wp::cursor_shape::v1::client::{wp_cursor_shape_device_v1, wp_cursor_shape_manager_v1},
     xdg::dialog::v1::client::xdg_wm_dialog_v1::{self, XdgWmDialogV1},
@@ -263,6 +268,8 @@ pub struct Globals {
     pub gesture_manager: Option<zwp_pointer_gestures_v1::ZwpPointerGesturesV1>,
     pub dialog: Option<xdg_wm_dialog_v1::XdgWmDialogV1>,
     pub system_bell: Option<xdg_system_bell_v1::XdgSystemBellV1>,
+    // Modified by Monodrive: see `WindowOptions::foreign_parent`.
+    pub importer: Option<zxdg_importer_v2::ZxdgImporterV2>,
     pub executor: ForegroundExecutor,
     pub frame_ping: Ping,
 }
@@ -314,6 +321,7 @@ impl Globals {
             gesture_manager: globals.bind(&qh, 1..=3, ()).ok(),
             dialog: globals.bind(&qh, dialog_v..=dialog_v, ()).ok(),
             system_bell: globals.bind(&qh, 1..=1, ()).ok(),
+            importer: globals.bind(&qh, 1..=1, ()).ok(),
             executor,
             qh,
             frame_ping,
@@ -3178,6 +3186,32 @@ impl Dispatch<XdgWmDialogV1, ()> for WaylandClientStatePtr {
         _: &mut Self,
         _: &XdgWmDialogV1,
         _: <XdgWmDialogV1 as Proxy>::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+// Modified by Monodrive: the importer has no events, and an imported toplevel
+// that's gone leaves the dialog without a parent, which needs nothing.
+impl Dispatch<zxdg_importer_v2::ZxdgImporterV2, ()> for WaylandClientStatePtr {
+    fn event(
+        _: &mut Self,
+        _: &zxdg_importer_v2::ZxdgImporterV2,
+        _: <zxdg_importer_v2::ZxdgImporterV2 as Proxy>::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<zxdg_imported_v2::ZxdgImportedV2, ()> for WaylandClientStatePtr {
+    fn event(
+        _: &mut Self,
+        _: &zxdg_imported_v2::ZxdgImportedV2,
+        _: <zxdg_imported_v2::ZxdgImportedV2 as Proxy>::Event,
         _: &(),
         _: &Connection,
         _: &QueueHandle<Self>,

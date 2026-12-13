@@ -6,6 +6,8 @@ pub mod app_icon;
 pub mod assets;
 mod background;
 pub mod browser;
+#[cfg(target_os = "linux")]
+mod chooser;
 pub mod commands;
 pub mod connect;
 pub mod downloads;
@@ -130,11 +132,17 @@ pub(crate) fn lock(ops: &Mutex<ops::Client>) -> MutexGuard<'_, ops::Client> {
 pub struct SharedIndex(pub Arc<OnceLock<Result<Index, String>>>);
 impl Global for SharedIndex {}
 
-/// Whether a browser window is open.
+/// Whether a browser window is open. Another app's dialog isn't one.
 pub(crate) fn any_window(cx: &App) -> bool {
     cx.windows()
         .iter()
-        .any(|window| window.downcast::<browser::Browser>().is_some())
+        .any(|window| browsing(*window, cx).is_some())
+}
+
+/// `window` as a browser window, unless it's another app's dialog.
+fn browsing(window: gpui::AnyWindowHandle, cx: &App) -> Option<WindowHandle<browser::Browser>> {
+    let window = window.downcast::<browser::Browser>()?;
+    (!window.read(cx).ok()?.choosing()).then_some(window)
 }
 
 /// What Wayland and X11 know the windows by, the name of the desktop entry
@@ -177,13 +185,23 @@ pub(crate) fn deliver(cx: &mut App) {
         .filter(|last| {
             open.iter()
                 .any(|window| window.window_id() == last.window_id())
-        });
+        })
+        .and_then(|last| browsing(last.into(), cx));
     let front = cx
         .active_window()
-        .and_then(|window| window.downcast::<browser::Browser>())
+        .and_then(|window| browsing(window, cx))
         .or(last)
-        .or_else(|| open.iter().find_map(|window| window.downcast()));
+        .or_else(|| open.iter().find_map(|window| browsing(*window, cx)));
     let Some(front): Option<WindowHandle<browser::Browser>> = front else {
+        // Started for a dialog, the app has no window of its own to land
+        // what another app asks to see in, so it opens one.
+        #[cfg(target_os = "linux")]
+        if cx.has_global::<DialogsOnly>() {
+            let waiting = cx.default_global::<finder::Waiting>();
+            if !waiting.moves.is_empty() || !waiting.sending.is_empty() {
+                open_window(Opening::Folder(home()), cx);
+            }
+        }
         return;
     };
     let finder::Waiting {
@@ -236,7 +254,7 @@ fn show_page(page: Shows, cx: &mut App) {
         .into_iter()
         .flatten()
         .chain(cx.windows())
-        .find_map(|window| window.downcast::<browser::Browser>());
+        .find_map(|window| browsing(window, cx));
     if let Some(window) = front {
         let _ = window.update(cx, |browser, window, cx| browser.show(page, window, cx));
     }
@@ -247,6 +265,19 @@ fn show_page(page: Shows, cx: &mut App) {
 enum Opening {
     Folder(PathBuf),
     Restored(WindowState),
+    /// Another app's Open or Save dialog.
+    #[cfg(target_os = "linux")]
+    Choose(chooser::Ask),
+}
+
+/// What the app was started for.
+pub enum Launch {
+    /// The windows of the last session, or a folder.
+    Folder(Option<PathBuf>),
+    /// Another app's Open or Save dialog, by the portal. It quits with the
+    /// dialog's window.
+    #[cfg(target_os = "linux")]
+    FileChooser,
 }
 
 /// How long launch holds its windows back for their listings: a 10,000 entry
@@ -254,16 +285,25 @@ enum Opening {
 const LISTING_WAIT: Duration = Duration::from_millis(40);
 /// How long after launch the Overview's folders start being measured.
 const MEASURE_AFTER: Duration = Duration::from_secs(10);
+/// How long a launch for a dialog waits for one. The portal starts its
+/// backend when it starts, as well as for a dialog.
+#[cfg(target_os = "linux")]
+const UNASKED: Duration = Duration::from_secs(30);
 
-/// Opens the app: onboarding if it's due, else the windows. With a `folder`,
+/// Opens the app: onboarding if it's due, else the windows. With a folder,
 /// only the window, and the session stays as it was for the next launch
-/// without one.
-pub fn run(folder: Option<PathBuf>) {
+/// without one. Started for a dialog, only that.
+pub fn run(launch: Launch) {
+    let (folder, choosing) = match launch {
+        Launch::Folder(folder) => (folder, false),
+        #[cfg(target_os = "linux")]
+        Launch::FileChooser => (None, true),
+    };
     // Before launch finishes: a Show in Finder that launches the app arrives
     // before `run`'s callback does. Claimed before the platform starts, so a
     // second launch hands off without connecting to the display.
     let (requests, arrived) = async_channel::unbounded();
-    finder::claim(&requests, folder.as_deref());
+    finder::claim(&requests, folder.as_deref(), choosing);
     let platform = gpui_platform::current_platform(false);
     let app = gpui::Application::with_platform(platform).with_assets(assets::Assets);
     let opened = requests.clone();
@@ -362,9 +402,28 @@ pub fn run(folder: Option<PathBuf>) {
         cx.on_action(|_: &ShowWelcome, cx| onboarding::show(onboarding::Step::Welcome, cx));
         window_commands(cx);
         finder::serve(requests, arrived, cx);
+        #[cfg(target_os = "linux")]
+        hear_dialogs(cx);
+        hear_notifications(cx);
+        #[cfg(target_os = "linux")]
+        if choosing {
+            // As for a folder asked for by name: no onboarding, and the index
+            // starts with the dialog's window.
+            onboarding::launch(true, setup, |_| {}, open_main_window, cx);
+            cx.set_global(DialogsOnly);
+            cx.spawn(async |cx| {
+                cx.background_executor().timer(UNASKED).await;
+                cx.update(|cx| {
+                    if cx.windows().is_empty() {
+                        cx.quit();
+                    }
+                });
+            })
+            .detach();
+            return;
+        }
         updates::start(cx);
         localsend::start(cx);
-        hear_notifications(cx);
         usage::start(cx);
         // Once the first listings are done, so it doesn't compete with them.
         cx.spawn(async |cx| {
@@ -539,6 +598,43 @@ fn window_commands(cx: &mut App) {
     .detach();
 }
 
+/// The app was started for another app's dialog, and has no window of its
+/// own until something asks for one.
+#[cfg(target_os = "linux")]
+struct DialogsOnly;
+#[cfg(target_os = "linux")]
+impl Global for DialogsOnly {}
+
+/// Opens a window for each dialog an app asks for. Quitting waits, within
+/// GPUI's shutdown time, for each dialog's answer to be on its way: closing
+/// the last window quits, and a dialog's window can close with its answer
+/// still to send.
+#[cfg(target_os = "linux")]
+fn hear_dialogs(cx: &mut App) {
+    let pending: std::rc::Rc<std::cell::RefCell<Vec<chooser::Done>>> = Default::default();
+    let asked = chooser::asked();
+    let waiting = pending.clone();
+    cx.spawn(async move |cx| {
+        while let Ok(ask) = asked.recv().await {
+            let mut waiting = waiting.borrow_mut();
+            waiting.retain(|done| !done.is_done());
+            waiting.push(ask.reply.done());
+            drop(waiting);
+            cx.update(|cx| open_window(Opening::Choose(ask), cx));
+        }
+    })
+    .detach();
+    cx.on_app_quit(move |_| {
+        let answers = std::mem::take(&mut *pending.borrow_mut());
+        async move {
+            for answered in answers {
+                answered.wait().await;
+            }
+        }
+    })
+    .detach();
+}
+
 /// Opens a window straight away, for an app that's already running.
 fn open_window(opening: Opening, cx: &mut App) {
     let view = browser_for(opening, cx);
@@ -552,6 +648,8 @@ fn browser_for(opening: Opening, cx: &mut App) -> Entity<browser::Browser> {
         let mut browser = match opening {
             Opening::Folder(folder) => browser::Browser::new(folder, cx),
             Opening::Restored(state) => browser::Browser::restored(state, cx),
+            #[cfg(target_os = "linux")]
+            Opening::Choose(ask) => browser::Browser::dialog(ask, cx),
         };
         browser.start_index(cx);
         let (jobs, volumes, lists) = {
@@ -582,6 +680,9 @@ fn show_window(
         .map(|display| display.bounds())
         .collect();
     let others = cx.windows().len();
+    let title = view.read(cx).window_title();
+    #[cfg(target_os = "linux")]
+    let foreign_parent = view.read(cx).dialog_parent();
     // The part clear of the menu bar and the Dock, as `frame::apply` uses.
     // Wayland names no primary display, so there the first one sizes it.
     let screen = cx
@@ -613,11 +714,14 @@ fn show_window(
             window_min_size: Some(size(px(frame::MIN_WIDTH), px(frame::MIN_HEIGHT))),
             window_background: WindowBackgroundAppearance::Blurred,
             app_id: Some(APP_ID.into()),
+            // Another app's dialog floats over that app's window.
+            #[cfg(target_os = "linux")]
+            foreign_parent,
             // GPUI draws the titlebar; AppKit must not treat its
             // buttons as drag or double-click targets.
             app_owns_titlebar_drag: true,
             titlebar: Some(TitlebarOptions {
-                title: Some(monodrive_core::APP_NAME.into()),
+                title: Some(title),
                 appears_transparent: true,
                 traffic_light_position: Some(point(
                     px(12.),

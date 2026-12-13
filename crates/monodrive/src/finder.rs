@@ -53,6 +53,9 @@ pub struct Status {
     pub blocked: Option<Blocked>,
     /// Why switching it on just now failed.
     pub failed: Option<String>,
+    /// Apps' Open and Save dialogs come here too while it's on.
+    #[cfg(target_os = "linux")]
+    pub dialogs: bool,
 }
 
 /// Files another app asked to see.

@@ -23,10 +23,10 @@ pub struct App {
 #[cfg_attr(windows, path = "apps/windows.rs")]
 mod platform;
 #[cfg(target_os = "linux")]
-pub use platform::icon_names;
-#[cfg(target_os = "linux")]
 pub(crate) use platform::mime_by_name;
 pub use platform::{can_open, default_for, make_default, open_with, with_bundle_id};
+#[cfg(target_os = "linux")]
+pub use platform::{globs_for, icon_names, name_matches};
 
 #[cfg(test)]
 mod tests {

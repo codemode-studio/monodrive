@@ -40,3 +40,5 @@ cp -a %{root}/. %{buildroot}/
 /usr/share/applications/monodrive.desktop
 /usr/share/icons/hicolor/512x512/apps/monodrive.png
 /usr/share/icons/hicolor/512x512@2/apps/monodrive.png
+/usr/share/xdg-desktop-portal/portals/monodrive.portal
+/usr/share/dbus-1/services/org.freedesktop.impl.portal.desktop.monodrive.service

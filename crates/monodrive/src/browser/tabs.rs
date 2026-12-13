@@ -86,6 +86,11 @@ impl Browser {
         let index = self.index.clone();
         let drag = self.drag.clone();
         let pane = cx.new(|cx| Pane::new(opening, index, drag, cx));
+        #[cfg(target_os = "linux")]
+        {
+            let pick = self.pick();
+            pane.update(cx, |pane, cx| pane.set_pick(pick, cx));
+        }
         cx.subscribe(&pane, Self::pane_event).detach();
         cx.observe(&pane, |_, _, cx| cx.notify()).detach();
         pane

@@ -100,7 +100,7 @@ impl Browser {
         Some(
             div()
                 .absolute()
-                .bottom(px(16. + bar))
+                .bottom(px(16. + bar + self.tray_room()))
                 .left_0()
                 .right_0()
                 .flex()
@@ -245,7 +245,7 @@ impl Browser {
         Some(
             div()
                 .absolute()
-                .bottom(px(16. + bar))
+                .bottom(px(16. + bar + self.tray_room()))
                 .left_0()
                 .right_0()
                 .flex()

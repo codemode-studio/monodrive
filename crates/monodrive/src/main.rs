@@ -30,6 +30,12 @@ fn main() {
         // The operation owner, started by the window or `mcp` when needed.
         Some("ops") => std::process::exit(monodrive_core::ops::run_owner()),
         Some("--version" | "-V") => println!("Monodrive {}", monodrive_core::VERSION),
+        // Started by the portal for another app's Open or Save dialog.
+        #[cfg(target_os = "linux")]
+        Some("--file-chooser") => {
+            monodrive_core::log_to_file();
+            monodrive::run(monodrive::Launch::FileChooser)
+        }
         Some(other) if other.starts_with('-') => usage(),
         // Relative to where it was started, and without `..`: the window
         // and the owner only take absolute paths, and the path bar shows it.
@@ -44,10 +50,10 @@ fn main() {
                 return;
             }
             monodrive_core::log_to_file();
-            monodrive::run(folder.map(|folder| {
+            monodrive::run(monodrive::Launch::Folder(folder.map(|folder| {
                 let folder = monodrive_core::expand_home(folder);
                 resolve(&folder).unwrap_or(folder)
-            }))
+            })))
         }
     }
 }

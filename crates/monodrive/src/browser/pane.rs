@@ -133,6 +133,9 @@ pub(super) enum PaneEvent {
     },
     /// What should be there on the next launch changed.
     Moved,
+    /// Answer the dialog the window answers with these, opened in it.
+    #[cfg(target_os = "linux")]
+    Pick(Vec<PathBuf>),
 }
 
 /// What a toast's button does.
@@ -348,6 +351,9 @@ pub struct Pane {
     pub(super) scroll: UniformListScrollHandle,
     /// The listing or search in flight. Replacing it drops the stale one.
     loading: Task<()>,
+    /// What the dialog the window answers takes.
+    #[cfg(target_os = "linux")]
+    pick: Option<super::chooser::Pick>,
     /// Whether the listing on screen includes hidden files, and its order.
     pub(super) show_hidden: bool,
     /// This folder shows its hidden files anyway, because Go to Folder was
@@ -514,6 +520,8 @@ impl Pane {
             selection: Selection::default(),
             scroll: UniformListScrollHandle::new(),
             loading: Task::ready(()),
+            #[cfg(target_os = "linux")]
+            pick: None,
             show_hidden,
             sort,
             group,
@@ -1328,6 +1336,11 @@ pub(super) fn lists_hidden(dir: &Path, wanted: bool, tidy: &[PathBuf]) -> bool {
 pub(super) fn real(dir: &Path) -> PathBuf {
     monodrive_core::paths::canonical(dir).unwrap_or_else(|_| dir.to_path_buf())
 }
+
+/// Another app's dialog's tray, which floats over the rows: its height, and
+/// the gap under it.
+pub(super) const TRAY_HEIGHT: f32 = 36.;
+pub(super) const TRAY_GAP: f32 = 16.;
 
 /// More files than this at once ask before opening.
 pub(super) const OPEN_WITHOUT_ASKING: usize = 20;

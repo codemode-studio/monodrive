@@ -27,7 +27,7 @@ pub fn set(_on: bool) -> Status {
     status()
 }
 
-pub fn claim(_requests: &async_channel::Sender<Request>, _folder: Option<&Path>) {}
+pub fn claim(_requests: &async_channel::Sender<Request>, _folder: Option<&Path>, _choosing: bool) {}
 
 pub(super) fn offer_service(_requests: async_channel::Sender<Request>) {}
 

@@ -50,6 +50,12 @@ install -Dm644 packaging/linux/monodrive.desktop "$root/usr/share/applications/m
 # Both scales: a scale-1 desktop never looks in the @2 folder.
 install -Dm644 assets/prod/monodrive-universal-1024.png "$root/usr/share/icons/hicolor/512x512/apps/monodrive.png"
 install -Dm644 assets/prod/monodrive-universal-1024.png "$root/usr/share/icons/hicolor/512x512@2/apps/monodrive.png"
+# Other apps' Open and Save dialogs, for every portal: before 1.20.1 one
+# reads its backends from /usr alone. Neither does anything until the
+# default file browser switch names Monodrive in portals.conf.
+install -Dm644 packaging/linux/monodrive.portal "$root/usr/share/xdg-desktop-portal/portals/monodrive.portal"
+install -Dm644 packaging/linux/org.freedesktop.impl.portal.desktop.monodrive.service \
+  "$root/usr/share/dbus-1/services/org.freedesktop.impl.portal.desktop.monodrive.service"
 
 if command -v dpkg-deb >/dev/null; then
   deb=$dist/deb

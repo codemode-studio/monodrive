@@ -1,6 +1,8 @@
 //! The file browser window: a sidebar of places, a folder listing, and
 //! search over the whole-disk index.
 
+#[cfg(target_os = "linux")]
+mod chooser;
 mod drag;
 mod facts;
 mod inspector;
@@ -195,6 +197,8 @@ pub fn bind(cx: &mut App) {
             KeyBinding::new("shift-f10", ShowContextMenu, Some("FileList")),
         ],
     );
+    #[cfg(target_os = "linux")]
+    chooser::bind(cx);
 }
 
 /// How long a window move or resize must settle before its frame is kept.
@@ -310,6 +314,9 @@ pub struct Browser {
     session_key: Option<u64>,
     /// Working out what to save. A newer save replaces it.
     session_save: Task<()>,
+    /// The dialog the window answers, for another app.
+    #[cfg(target_os = "linux")]
+    chooser: Option<chooser::Chooser>,
 }
 
 impl Browser {
@@ -429,8 +436,12 @@ impl Browser {
         })
     }
 
-    /// Keeps this window's state under `key` from now on.
+    /// Keeps this window's state under `key` from now on. A dialog's window
+    /// isn't kept.
     pub fn keep_session(&mut self, key: u64, cx: &mut Context<Self>) {
+        if self.choosing() {
+            return;
+        }
         self.session_key = Some(key);
         self.save_session(cx);
     }
@@ -547,6 +558,8 @@ impl Browser {
             frame: None,
             session_key: None,
             session_save: Task::ready(()),
+            #[cfg(target_os = "linux")]
+            chooser: None,
         };
         // AirDrop and LocalSend don't wait for the drives to be listed.
         browser.arrange_locations(cx);
@@ -699,7 +712,44 @@ impl Browser {
             PaneEvent::Eject(mount) => self.eject(mount.clone(), cx),
             PaneEvent::Fetch { at, size, look } => self.fetch(at.clone(), *size, *look, cx),
             PaneEvent::Moved => self.save_session(cx),
+            #[cfg(target_os = "linux")]
+            PaneEvent::Pick(paths) => self.picked(paths.clone(), cx),
         }
+    }
+
+    /// Whether the window answers another app's dialog.
+    #[cfg(target_os = "linux")]
+    pub fn choosing(&self) -> bool {
+        self.chooser.is_some()
+    }
+    #[cfg(not(target_os = "linux"))]
+    pub fn choosing(&self) -> bool {
+        false
+    }
+
+    /// The other app's window this one is a dialog of.
+    #[cfg(target_os = "linux")]
+    pub fn dialog_parent(&self) -> Option<gpui::ForeignParent> {
+        self.chooser.as_ref().and_then(chooser::Chooser::parent)
+    }
+
+    /// What the window's title says: the dialog's, or the app's.
+    pub fn window_title(&self) -> gpui::SharedString {
+        #[cfg(target_os = "linux")]
+        if let Some(title) = self.chooser.as_ref().and_then(chooser::Chooser::title) {
+            return title;
+        }
+        monodrive_core::APP_NAME.into()
+    }
+
+    /// What a dialog's tray keeps clear at the bottom of the panes, for the
+    /// toasts that sit above it.
+    fn tray_room(&self) -> f32 {
+        #[cfg(target_os = "linux")]
+        if self.chooser.is_some() {
+            return pane::TRAY_HEIGHT + pane::TRAY_GAP / 2.;
+        }
+        0.
     }
 
     /// A listing or search is on its way to a pane on screen.
@@ -1411,6 +1461,8 @@ impl Focusable for Browser {
 impl Render for Browser {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.settle_drag(window, cx);
+        #[cfg(target_os = "linux")]
+        self.follow_dialog(window, cx);
         if let Some(path) = self.look_at.take() {
             self.preview_fetched(path, window, cx);
         }
@@ -1437,6 +1489,10 @@ impl Render for Browser {
         }
         let boxy = prefs.workspace_style == WorkspaceStyle::Boxy;
         let split = self.tabs[self.active].second.is_some();
+        #[cfg(target_os = "linux")]
+        let dialog_tray = self.dialog_tray(window, cx);
+        #[cfg(not(target_os = "linux"))]
+        let dialog_tray: Option<AnyElement> = None;
         // The menu gives way to whatever took the keys from it.
         if self
             .menu
@@ -1508,6 +1564,8 @@ impl Render for Browser {
             .when(!sheet && self.menu.is_none(), |d| d.key_context("Browser"))
             .track_focus(&self.focus);
         let root = self.drags(root, cx);
+        #[cfg(target_os = "linux")]
+        let root = self.dialog_keys(root, cx);
         let root = root.on_modifiers_changed(cx.listener(|this, _, window, cx| {
             if this.sidebar.command_held != sidebar::command_held(window) {
                 cx.notify();
@@ -1568,6 +1626,10 @@ impl Render for Browser {
                             return;
                         }
                         if this.stop_editing(cx) {
+                            return;
+                        }
+                        #[cfg(target_os = "linux")]
+                        if this.escape_dialog(cx) {
                             return;
                         }
                         this.pane()
@@ -1753,6 +1815,7 @@ impl Render for Browser {
                                     .h_full()
                                     .flex()
                                     .child(self.split_view(boxy, window, cx))
+                                    .children(dialog_tray)
                                     .children(self.fetching_toast(cx))
                                     .children(self.localsend_toast(cx))
                                     .children(self.toast_view(cx)),

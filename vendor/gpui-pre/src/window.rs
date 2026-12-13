@@ -1,4 +1,5 @@
 // Modified for gpui-pre (snapshot of zed@a36d485): use AccessKit 0.25's TreeInfo type.
+// Modified by Monodrive: passes `WindowOptions::foreign_parent` to the platform.
 #[cfg(feature = "profiler")]
 use crate::DebugFrameOverlayMode;
 #[cfg(any(feature = "inspector", debug_assertions))]
@@ -1676,6 +1677,8 @@ impl Window {
             tabbing_identifier,
             #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
             use_display_p3,
+            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+            foreign_parent,
         } = options;
 
         let initial_window_title = titlebar
@@ -1721,6 +1724,8 @@ impl Window {
                 tabbing_identifier,
                 #[cfg(target_os = "macos")]
                 use_display_p3,
+                #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+                foreign_parent,
             },
         )?;
 

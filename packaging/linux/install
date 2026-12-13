@@ -52,6 +52,27 @@ case "${1:-}" in
         mv -n "$service.before-monodrive" "$service"
       fi
     fi
+    # And these while it answers other apps' Open and Save dialogs.
+    chooser=org.freedesktop.impl.portal.desktop.monodrive
+    backend=$data/xdg-desktop-portal/portals/monodrive.portal
+    chooser_service=$data/dbus-1/services/$chooser.service
+    if [[ -f "$chooser_service" && ! -L "$chooser_service" ]] &&
+      printf '[D-BUS Service]\nName=%s\nExec=%s --file-chooser\n' "$chooser" "$exec" | cmp -s - "$chooser_service"; then
+      rm -f "$chooser_service"
+    fi
+    if [[ -f "$backend" && ! -L "$backend" ]] &&
+      printf '[portal]\nDBusName=%s\nInterfaces=org.freedesktop.impl.portal.FileChooser;\n' "$chooser" | cmp -s - "$backend"; then
+      rm -f "$backend"
+    fi
+    # Monodrive leads the FileChooser line of the portals.conf it edited, or
+    # is all of it; either way it goes, and a reinstall starts afresh.
+    key=org.freedesktop.impl.portal.FileChooser
+    for conf in "${XDG_CONFIG_HOME:-$HOME/.config}"/xdg-desktop-portal/*portals.conf; do
+      if [[ -f "$conf" ]] && grep -q "^$key=monodrive" "$conf"; then
+        sed -i --follow-symlinks -e "/^$key=monodrive\$/d" -e "s/^$key=monodrive;/$key=/" "$conf"
+      fi
+    done
+    rm -f "$data/monodrive/file-chooser"
     rm -f "$bin" "$entry" "${icons[@]}"
     refresh
     echo "Removed Monodrive. Its settings and index stay in $data/monodrive and $data/fsearch."
