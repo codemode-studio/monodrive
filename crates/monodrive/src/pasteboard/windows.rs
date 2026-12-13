@@ -1,4 +1,4 @@
-use gpui::Global;
+use gpui::{App, Global};
 use std::ffi::OsString;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::PathBuf;
@@ -40,7 +40,7 @@ impl Pasteboard {
     }
 
     /// Replaces what's on the clipboard with these files.
-    pub fn write_files(&self, paths: &[PathBuf]) {
+    pub fn write_files(&self, paths: &[PathBuf], _cx: &App) {
         if self.system {
             put(paths);
         } else {
@@ -49,7 +49,7 @@ impl Pasteboard {
     }
 
     /// The files on the clipboard, whichever app put them there.
-    pub fn files(&self) -> Vec<PathBuf> {
+    pub fn files(&self, _cx: &App) -> Vec<PathBuf> {
         if self.system {
             dropped()
         } else {
