@@ -69,6 +69,13 @@ macro_rules! this_computer {
 
 pub const DEV: bool = option_env!("MONODRIVE_VERSION").is_none();
 
+/// What the app calls itself. Windows' is an alpha.
+pub const APP_NAME: &str = if cfg!(windows) {
+    "Monodrive Alpha"
+} else {
+    "Monodrive"
+};
+
 #[cfg(any(target_os = "macos", windows))]
 const INSTALLED: &str = "Monodrive";
 #[cfg(target_os = "linux")]

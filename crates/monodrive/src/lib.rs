@@ -615,7 +615,7 @@ fn show_window(
             // buttons as drag or double-click targets.
             app_owns_titlebar_drag: true,
             titlebar: Some(TitlebarOptions {
-                title: Some("Monodrive".into()),
+                title: Some(monodrive_core::APP_NAME.into()),
                 appears_transparent: true,
                 traffic_light_position: Some(point(
                     px(12.),

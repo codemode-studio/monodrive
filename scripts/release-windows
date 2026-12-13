@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# Builds a release Monodrive for Windows and packs it with its installer.
+# Builds a release Monodrive for Windows.
 # .github/workflows/release.yml runs this in Git Bash; running it here
 # publishes nothing.
 #
 #   scripts/release-windows <version>
-#     target/release/dist/Monodrive-<version>-windows-<arch>.zip and its .sha256
+#     target/release/dist/Monodrive-<version>-windows-<arch>.exe and its .sha256
 #
-# The ZIP holds one folder with monodrive.exe and install.ps1, which puts it
-# in %LOCALAPPDATA%\Programs\Monodrive with a Start menu shortcut.
+# Opened from where it was downloaded, the program installs itself in
+# %LOCALAPPDATA%\Programs\Monodrive with a Start menu shortcut.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -29,11 +29,8 @@ fi
 
 dist=target/release/dist
 arch=$(rustc -vV | sed -n 's/^host: \([^-]*\)-.*/\1/p')
-name=Monodrive-$version-windows-$arch
-rm -rf "${dist:?}/$name" "$dist/$name.zip"
-mkdir -p "$dist/$name"
-cp "$binary" packaging/windows/install.ps1 "$dist/$name/"
-(cd "$dist" && powershell.exe -NoProfile -Command "Compress-Archive -Path '$name' -DestinationPath '$name.zip'")
-rm -rf "${dist:?}/$name"
-(cd "$dist" && sha256sum "$name.zip" > "$name.zip.sha256")
-echo "$dist/$name.zip"
+name=Monodrive-$version-windows-$arch.exe
+mkdir -p "$dist"
+cp "$binary" "$dist/$name"
+(cd "$dist" && sha256sum "$name" > "$name.sha256")
+echo "$dist/$name"

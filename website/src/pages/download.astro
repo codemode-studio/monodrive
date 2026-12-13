@@ -3,7 +3,7 @@ import Base from "../layouts/Base.astro";
 import AppIcon from "../components/AppIcon.astro";
 import { RELEASES_URL, trackReleases, type Platform, type Release, type Track } from "../lib/github";
 import { markSvg } from "../lib/icons";
-import { APPLE, LINUX } from "../lib/logos";
+import { APPLE, LINUX, WINDOWS } from "../lib/logos";
 import starsArt from "../../../assets/nightly/app-icon.icon/Assets/stars.svg?raw";
 import nebulaLeft from "../assets/nightly/nebula-left.webp";
 import nebulaRight from "../assets/nightly/nebula-right.webp";
@@ -48,7 +48,7 @@ interface PlatformFiles {
   logo: string;
   install: boolean;
   files: { platform: Platform; name: string; kind: string }[];
-  note: string;
+  note?: string;
 }
 
 const platforms: PlatformFiles[] = [
@@ -74,6 +74,13 @@ const platforms: PlatformFiles[] = [
       { platform: "linuxArm64", name: "Other distros (ARM64)", kind: ".tar.gz" },
     ],
     note: "Ubuntu 24.04+ or Debian 13+ for .deb, Fedora 40+ for .rpm. On other distros, extract the .tar.gz and run ./install.",
+  },
+  {
+    id: "windows",
+    name: "Windows",
+    logo: WINDOWS,
+    install: false,
+    files: [{ platform: "windows", name: "Windows 10, 11", kind: ".exe" }],
   },
 ];
 ---
@@ -151,7 +158,7 @@ const platforms: PlatformFiles[] = [
                 </div>
               </div>
             ))}
-            <p class="note">{p.note}</p>
+            {p.note && <p class="note">{p.note}</p>}
           </section>
         ))
       }

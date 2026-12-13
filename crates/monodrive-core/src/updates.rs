@@ -8,6 +8,8 @@
 mod platform;
 
 use crate::os_ext::CommandExt as _;
+#[cfg(windows)]
+pub use platform::install_self;
 pub use platform::{install, installed_app, restart_into};
 use semver::Version;
 use serde::{Deserialize, Serialize};

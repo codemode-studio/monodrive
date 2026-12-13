@@ -386,7 +386,7 @@ fn open(step: Step, then: Option<Then>, cx: &mut App) {
             app_id: Some(crate::APP_ID.into()),
             app_owns_titlebar_drag: true,
             titlebar: Some(TitlebarOptions {
-                title: Some("Welcome to Monodrive".into()),
+                title: Some(format!("Welcome to {}", monodrive_core::APP_NAME).into()),
                 appears_transparent: true,
                 traffic_light_position: Some(point(
                     px(12.),
