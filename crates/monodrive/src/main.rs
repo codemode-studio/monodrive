@@ -34,6 +34,15 @@ fn main() {
         // Relative to where it was started, and without `..`: the window
         // and the owner only take absolute paths, and the path bar shows it.
         folder => {
+            #[cfg(windows)]
+            if let Some(installed) = monodrive_core::updates::install_self()
+                && std::process::Command::new(installed)
+                    .args(folder)
+                    .spawn()
+                    .is_ok()
+            {
+                return;
+            }
             monodrive_core::log_to_file();
             monodrive::run(folder.map(|folder| {
                 let folder = monodrive_core::expand_home(folder);

@@ -1,17 +1,69 @@
-//! Updates on Windows: the release's ZIP, checked against the checksum
-//! published beside it and against the version its program reports, then
-//! put where the running program is. Windows won't replace a running
-//! program, but it renames one: the old one steps aside and goes at the
-//! next update.
+//! Updates on Windows: the release's program, checked against the checksum
+//! published beside it and against the version it reports, then put where
+//! the running program is. Windows won't replace a running program, but it
+//! renames one: the old one steps aside and goes at the next update. A
+//! release opened from anywhere else installs itself for the user first.
 
 use super::{CURL, Release, clear, download, run};
 use semver::Version;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// The release's ZIP, as `scripts/release-windows` names it.
+/// The release's program, as `scripts/release-windows` names it.
 pub(super) fn asset(version: &Version) -> String {
-    format!("Monodrive-{version}-windows-{}.zip", std::env::consts::ARCH)
+    format!("Monodrive-{version}-windows-{}.exe", std::env::consts::ARCH)
+}
+
+/// Where a release lives for this user, as apps installed per user do.
+fn home() -> Option<PathBuf> {
+    let programs = PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Programs");
+    Some(programs.join("Monodrive").join("monodrive.exe"))
+}
+
+/// A release opened from anywhere but its home, such as Downloads, installs
+/// itself: it copies itself home unless a copy as new is there, and adds a
+/// Start menu shortcut. The program at home, for the caller to open instead.
+pub fn install_self() -> Option<PathBuf> {
+    if crate::DEV {
+        return None;
+    }
+    let here = std::env::current_exe().ok()?;
+    let home = home()?;
+    let canonical = |path: &Path| std::fs::canonicalize(path).ok();
+    if canonical(&here).is_some_and(|here| Some(here) == canonical(&home)) {
+        return None;
+    }
+    let ours = Version::parse(crate::VERSION).ok()?;
+    if reported(&home).is_none_or(|theirs| theirs < ours) {
+        std::fs::create_dir_all(home.parent()?).ok()?;
+        put(&here, &home, &ours).ok()?;
+        // The download's mark of the web came along with the copy; without
+        // it, SmartScreen doesn't ask again each time the shortcut opens it.
+        let mut mark = home.clone().into_os_string();
+        mark.push(":Zone.Identifier");
+        forget(Path::new(&mark));
+    }
+    let shortcut = format!(
+        "$s = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path ([Environment]::GetFolderPath('Programs')) '{}.lnk')); $s.TargetPath = '{}'; $s.WorkingDirectory = $env:USERPROFILE; $s.Save()",
+        crate::APP_NAME,
+        home.display().to_string().replace('\'', "''"),
+    );
+    run(Command::new("powershell.exe").args([
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        &shortcut,
+    ]))
+    .ok()?;
+    Some(home)
+}
+
+/// The version the program at `exe` reports. `--version` opens no window, so
+/// it doesn't start the index.
+fn reported(exe: &Path) -> Option<Version> {
+    let said = run(Command::new(exe).arg("--version")).ok()?;
+    let said = String::from_utf8_lossy(&said);
+    Version::parse(said.trim().strip_prefix("Monodrive ")?).ok()
 }
 
 /// The program this process runs from, if it's a release that can update
@@ -59,58 +111,43 @@ fn replace(
     app: &Path,
     progress: impl FnMut(f32),
 ) -> Result<(), String> {
-    let zip = work.join("Monodrive.zip");
-    download(release, &zip, progress)?;
+    let program = work.join("monodrive.exe");
+    download(release, &program, progress)?;
     let published = run(Command::new(CURL)
         .args(["--fail", "--silent", "--show-error", "--location"])
         .args(["--proto", "=https", "--max-time", "30"])
         .arg(format!("{}.sha256", release.download)))?;
-    put_in_place(
-        &zip,
-        &String::from_utf8_lossy(&published),
-        &release.version,
-        app,
-    )
-}
-
-/// Puts the program in `zip` at `app`, once the ZIP matches the `published`
-/// checksum line and its program reports `version`.
-fn put_in_place(zip: &Path, published: &str, version: &Version, app: &Path) -> Result<(), String> {
+    let published = String::from_utf8_lossy(&published);
     let expected = published
         .split_whitespace()
         .next()
         .unwrap_or_default()
         .to_ascii_lowercase();
-    if expected.is_empty() || expected != sha256(zip)? {
+    if expected.is_empty() || expected != sha256(&program)? {
         return Err("The download doesn't match its published checksum.".into());
     }
-    let work = zip.parent().ok_or("The download has no folder.")?;
-    run(Command::new("tar.exe")
-        .arg("-xf")
-        .arg(zip)
-        .arg("-C")
-        .arg(work))?;
-    let program = work
-        .join(asset(version).trim_end_matches(".zip"))
-        .join("monodrive.exe");
-    // --version opens no window, so it doesn't start the index.
-    let reported = run(Command::new(&program).arg("--version"))?;
-    let reported = String::from_utf8_lossy(&reported);
-    if reported.trim() != format!("Monodrive {version}") {
+    if reported(&program).as_ref() != Some(&release.version) {
         return Err(format!(
-            "The download reports \"{}\", expected {version}.",
-            reported.trim()
+            "The download doesn't report version {}.",
+            release.version
         ));
     }
+    put(&program, app, &release.version)
+}
+
+/// Puts `program`, at `version`, at `app`, whether or not one is there.
+fn put(program: &Path, app: &Path, version: &Version) -> Result<(), String> {
     // Beside the program, so neither rename crosses volumes.
     let staged = app.with_file_name(format!(".monodrive-{version}.exe"));
     let old = app.with_file_name(".monodrive-old.exe");
-    std::fs::copy(&program, &staged).map_err(|e| format!("{}: {e}", staged.display()))?;
+    std::fs::copy(program, &staged).map_err(|e| format!("{}: {e}", staged.display()))?;
     forget(&old);
-    std::fs::rename(app, &old).map_err(|e| {
-        forget(&staged);
-        format!("{}: {e}", app.display())
-    })?;
+    if app.exists() {
+        std::fs::rename(app, &old).map_err(|e| {
+            forget(&staged);
+            format!("{}: {e}", app.display())
+        })?;
+    }
     std::fs::rename(&staged, app).map_err(|e| {
         let _ = std::fs::rename(&old, app);
         forget(&staged);

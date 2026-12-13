@@ -12,7 +12,7 @@
   <img width="1680" alt="Monodrive's Overview on macOS, measuring the disk and suggesting what can be freed" src="public/monodrive-macos-overview.webp" />
 </p>
 
-A fast file manager for macOS and Linux heavily inspired by [Monocode](https://github.com/hardbeat920/monocode), built with [GPUI](https://www.gpui.rs) and searching the whole disk through [fsearch](https://github.com/noahdunnagan/fsearch). It also runs as an MCP server, so coding agents search your files through the same index instead of Spotlight or `find`. Windows support is planned in [RFC #149](https://github.com/donnes/monodrive/issues/149).
+A fast file manager for macOS and Linux heavily inspired by [Monocode](https://github.com/hardbeat920/monocode), built with [GPUI](https://www.gpui.rs) and searching the whole disk through [fsearch](https://github.com/noahdunnagan/fsearch). It also runs as an MCP server, so coding agents search your files through the same index instead of Spotlight or `find`. On Windows it's an alpha, Monodrive Alpha.
 
 Focused fixes are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a PR, and report vulnerabilities through [SECURITY.md](SECURITY.md).
 
@@ -25,8 +25,9 @@ Focused fixes are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) before openin
 | Fedora          | 40 or later                    | x86_64, ARM64  | `.rpm`                                       |
 | Arch            | Rolling                        | x86_64         | [`monodrive-bin`](packaging/aur/PKGBUILD) on the AUR |
 | Other distros   | —                              | x86_64, ARM64  | `.tar.gz`                                    |
+| Windows (alpha) | 10, 11                         | x86_64         | `.exe`                                       |
 
-Every package is on the [download page](https://monodrive.app/download) and the [releases](https://github.com/donnes/monodrive/releases). Linux builds run under Wayland or X11. The app updates itself on macOS and when installed in `~/.local`; the `.deb`, `.rpm` and AUR packages update through the package manager.
+Every package is on the [download page](https://monodrive.app/download) and the [releases](https://github.com/donnes/monodrive/releases). Linux builds run under Wayland or X11. The app updates itself on macOS, on Windows, and on Linux when installed in `~/.local`; the `.deb`, `.rpm` and AUR packages update through the package manager.
 
 <table>
   <tr>
@@ -58,6 +59,10 @@ Every package is on the [download page](https://monodrive.app/download) and the 
 ### macOS
 
 Download the disk image from [monodrive.app/download](https://monodrive.app/download) and drag Monodrive to Applications. Grant it Full Disk Access to index protected folders; without it, the index skips them instead of asking.
+
+### Windows
+
+Download the `.exe` from [monodrive.app/download](https://monodrive.app/download) and open it. It installs itself in `%LOCALAPPDATA%\Programs\Monodrive` with a Start menu shortcut, Monodrive Alpha, and updates itself there. It isn't signed yet, so SmartScreen asks before it runs. It has no video, audio or PDF previews yet.
 
 ### Linux
 

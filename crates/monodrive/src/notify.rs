@@ -54,7 +54,7 @@ pub fn post(kind: Kind, tag: String, body: String, actions: &[(&str, &str)], cx:
         tag: tag.into(),
         title: match kind {
             Kind::LocalSendOffer | Kind::LocalSendEnded => "LocalSend",
-            Kind::LowDisk | Kind::Worktrees => "Monodrive",
+            Kind::LowDisk | Kind::Worktrees => monodrive_core::APP_NAME,
         }
         .into(),
         body: body.into(),

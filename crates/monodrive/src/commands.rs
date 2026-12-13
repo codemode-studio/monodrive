@@ -211,7 +211,7 @@ impl Group {
 
     pub fn label(self) -> &'static str {
         match self {
-            Group::App => "Monodrive",
+            Group::App => monodrive_core::APP_NAME,
             Group::File => "File",
             Group::Edit => "Edit",
             Group::Go => "Go",
