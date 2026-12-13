@@ -877,7 +877,7 @@ fn archives_list_like_folders_and_create_and_extract_as_jobs() {
 
     let result = call(&mut server, "list_dir", json!({"path": archive}));
     assert_eq!(text(&result), "proj/\n");
-    let docs = archive.join("proj/docs");
+    let docs = archive.join("proj").join("docs");
     let result = call(&mut server, "list_dir", json!({"path": docs, "limit": 1}));
     assert_eq!(text(&result).lines().next(), Some("a.txt"));
     assert_eq!(

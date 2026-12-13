@@ -184,9 +184,13 @@ fn locate(path: &str) -> Where {
             continue;
         };
         if meta.is_file() && crate::archives::named_archive(archive) {
+            // An archive's own paths take `/`, whatever the system's take.
             let inside = full
                 .strip_prefix(archive)
-                .map(|rest| rest.to_string_lossy().into_owned())
+                .map(|rest| {
+                    let names: Vec<_> = rest.iter().map(|name| name.to_string_lossy()).collect();
+                    names.join("/")
+                })
                 .unwrap_or_default();
             return Where::Archive {
                 archive: archive.to_path_buf(),
