@@ -17,12 +17,16 @@ pub fn free_space(_folder: &CloudFolder) -> Option<Quota> {
     None
 }
 
+/// A folder's contents are listed when it's opened, as Explorer does, so
+/// only a file can be a placeholder.
 pub(super) fn availability(meta: &Metadata) -> Availability {
     use std::os::windows::fs::MetadataExt as _;
     const OFFLINE: u32 = 0x1000;
     const RECALL_ON_OPEN: u32 = 0x4_0000;
     const RECALL_ON_DATA_ACCESS: u32 = 0x40_0000;
-    if meta.file_attributes() & (OFFLINE | RECALL_ON_OPEN | RECALL_ON_DATA_ACCESS) == 0 {
+    if meta.is_dir()
+        || meta.file_attributes() & (OFFLINE | RECALL_ON_OPEN | RECALL_ON_DATA_ACCESS) == 0
+    {
         Availability::Local
     } else {
         Availability::Placeholder

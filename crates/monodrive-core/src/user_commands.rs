@@ -687,7 +687,7 @@ impl Live {
             return Ended::Failed(format!("Couldn't run {shown}: its pid is out of range."));
         };
         #[cfg(windows)]
-        let job = match Job::holding(&child) {
+        let job = match Job::holding(&mut child) {
             Ok(job) => job,
             Err(e) => {
                 let _ = child.kill();
@@ -830,7 +830,9 @@ struct Job(windows_sys::Win32::Foundation::HANDLE);
 
 #[cfg(windows)]
 impl Job {
-    fn holding(child: &std::process::Child) -> io::Result<Self> {
+    /// A job holding `child`, which is left out if it has already exited,
+    /// since Windows won't add a process that has.
+    fn holding(child: &mut std::process::Child) -> io::Result<Self> {
         use std::os::windows::io::AsRawHandle as _;
         use windows_sys::Win32::System::JobObjects::{AssignProcessToJobObject, CreateJobObjectW};
         // SAFETY: no name or attributes; the handle is closed on drop.
@@ -841,7 +843,10 @@ impl Job {
         let job = Self(job);
         // SAFETY: both handles are open; `child` isn't reaped.
         if unsafe { AssignProcessToJobObject(job.0, child.as_raw_handle()) } == 0 {
-            return Err(io::Error::last_os_error());
+            let error = io::Error::last_os_error();
+            if !matches!(child.try_wait(), Ok(Some(_))) {
+                return Err(error);
+            }
         }
         Ok(job)
     }

@@ -1772,6 +1772,7 @@ fn restamp_holders(steps: &mut [Step], paths: &[&Path]) {
 
 fn plan_new(path: &Path, make: Make) -> Result<Plan, String> {
     absolute(path)?;
+    check_name(&path.file_name().unwrap_or_default().to_string_lossy())?;
     if disk::id(path).is_some() {
         return Err(format!("{} already exists.", path.display()));
     }

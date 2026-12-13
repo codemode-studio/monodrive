@@ -391,6 +391,16 @@ fn undo_refuses_to_trash_a_new_file_or_copied_folder_once_it_was_edited() {
             .unwrap_err()
             .contains("already exists")
     );
+    #[cfg(windows)]
+    assert!(
+        run(
+            &mut engine,
+            Request::NewFile {
+                path: files.join("draft.md:hidden")
+            }
+        )
+        .is_err()
+    );
     std::fs::write(&file, "work").unwrap();
     let refused = run(&mut engine, Request::Undo).unwrap_err();
     assert!(refused.contains("changed since"), "{refused}");
