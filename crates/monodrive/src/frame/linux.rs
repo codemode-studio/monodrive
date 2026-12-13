@@ -1,5 +1,7 @@
+#[cfg(target_os = "linux")]
 use crate::preferences::WindowPlacement;
 use gpui::{App, Size, Window};
+#[cfg(target_os = "linux")]
 use monodrive_core::hyprland;
 
 /// Whether a person is looking at the app. Only macOS is asked, so here a
@@ -15,11 +17,13 @@ pub(super) fn resize(_part: Size<f32>, _in_place: bool, _window: &mut Window, _c
 
 /// Whether the desktop tiles windows and lets the app float them instead:
 /// Hyprland does.
+#[cfg(target_os = "linux")]
 pub fn tiling() -> bool {
     hyprland::running()
 }
 
 /// Has a tiling desktop open the next window as `placement` says.
+#[cfg(target_os = "linux")]
 pub fn place(placement: WindowPlacement) {
     if !tiling() {
         return;
