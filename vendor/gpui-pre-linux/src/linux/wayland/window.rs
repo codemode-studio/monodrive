@@ -1,3 +1,6 @@
+// Modified by Monodrive: a window can be a dialog of another app's window
+// (`WindowOptions::foreign_parent`), and other changes marked "Modified by
+// Monodrive" below.
 use std::{
     cell::{Cell, Ref, RefCell, RefMut},
     ffi::c_void,
@@ -25,6 +28,7 @@ use wayland_protocols::xdg::shell::client::xdg_popup;
 use wayland_protocols::xdg::shell::client::xdg_positioner;
 use wayland_protocols::xdg::shell::client::xdg_surface;
 use wayland_protocols::xdg::shell::client::xdg_toplevel::{self};
+use wayland_protocols::xdg::foreign::zv2::client::zxdg_imported_v2;
 use wayland_protocols::{
     wp::fractional_scale::v1::client::wp_fractional_scale_v1,
     xdg::dialog::v1::client::xdg_dialog_v1::XdgDialogV1,
@@ -40,7 +44,7 @@ use gpui::{
     PlatformFrameSignal, PlatformInput, PlatformInputHandler, PlatformWindow, Point, PromptButton,
     PromptLevel, RequestFrameOptions, ResizeEdge, Scene, Size, Tiling, WindowAppearance,
     WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowControls, WindowDecorations,
-    WindowKind, WindowParams, WindowVisibility,
+    ForeignParent, WindowKind, WindowParams, WindowVisibility,
     layer_shell::{Anchor, LayerShellNotSupportedError},
     popup::PopupOptions,
     px, size,
@@ -263,7 +267,19 @@ impl WaylandSurfaceState {
         let toplevel = xdg_surface.get_toplevel(&globals.qh, surface.id());
         let xdg_parent = parent.as_ref().and_then(|w| w.toplevel());
 
-        if params.kind == WindowKind::Floating || params.kind == WindowKind::Dialog {
+        // Modified by Monodrive: a dialog of another app's window takes that
+        // window as its parent, which the importer finds by its handle.
+        let foreign_parent = match (&params.foreign_parent, &globals.importer) {
+            (Some(ForeignParent::Wayland(handle)), Some(importer)) => {
+                let imported = importer.import_toplevel(handle.clone(), &globals.qh, ());
+                imported.set_parent_of(surface);
+                Some(imported)
+            }
+            _ => None,
+        };
+        if foreign_parent.is_none()
+            && (params.kind == WindowKind::Floating || params.kind == WindowKind::Dialog)
+        {
             toplevel.set_parent(xdg_parent.as_ref());
         }
 
@@ -300,6 +316,7 @@ impl WaylandSurfaceState {
             toplevel,
             decoration,
             dialog,
+            foreign_parent,
         }))
     }
 }
@@ -309,6 +326,8 @@ pub struct WaylandXdgSurfaceState {
     toplevel: xdg_toplevel::XdgToplevel,
     decoration: Option<zxdg_toplevel_decoration_v1::ZxdgToplevelDecorationV1>,
     dialog: Option<XdgDialogV1>,
+    // Modified by Monodrive: see `WindowOptions::foreign_parent`.
+    foreign_parent: Option<zxdg_imported_v2::ZxdgImportedV2>,
 }
 
 pub struct WaylandLayerSurfaceState {
@@ -518,10 +537,15 @@ impl WaylandSurfaceState {
                 toplevel,
                 decoration: _decoration,
                 dialog,
+                foreign_parent,
             }) => {
                 // drop the dialog before toplevel so compositor can explicitly unapply it's effects
                 if let Some(dialog) = dialog {
                     dialog.destroy();
+                }
+                // Modified by Monodrive: and lets go of the other app's toplevel.
+                if let Some(parent) = foreign_parent {
+                    parent.destroy();
                 }
 
                 // The role object (toplevel) must always be destroyed before the xdg_surface.

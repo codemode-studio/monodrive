@@ -1,3 +1,6 @@
+// Modified by Monodrive: a window can be a dialog of another app's window
+// (`WindowOptions::foreign_parent`), and other changes marked "Modified by
+// Monodrive" below.
 mod app_menu;
 mod keyboard;
 mod keystroke;
@@ -2797,6 +2800,22 @@ pub struct WindowOptions {
 
     /// Whether to render the window using the Display P3 color space on macOS.
     pub use_display_p3: bool,
+
+    /// Modified by Monodrive: another app's window this one is a dialog of,
+    /// which the compositor keeps it over. Linux only.
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    pub foreign_parent: Option<ForeignParent>,
+}
+
+/// Modified by Monodrive: a window of another app, by the identifier the XDG
+/// desktop portal passes for it.
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ForeignParent {
+    /// The handle `zxdg_exporter_v2` gave the other app for its toplevel.
+    Wayland(String),
+    /// The other window's X11 id.
+    X11(u32),
 }
 
 /// The variables that can be configured when creating a new window
@@ -2865,6 +2884,14 @@ pub struct WindowParams {
 
     #[cfg(target_os = "macos")]
     pub use_display_p3: bool,
+
+    /// Modified by Monodrive: see `WindowOptions::foreign_parent`.
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    #[cfg_attr(
+        not(any(feature = "x11", feature = "wayland")),
+        allow(dead_code)
+    )]
+    pub foreign_parent: Option<ForeignParent>,
 }
 
 /// Represents the status of how a window should be opened.
@@ -2930,6 +2957,8 @@ impl Default for WindowOptions {
             window_decorations: None,
             tabbing_identifier: None,
             use_display_p3: false,
+            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+            foreign_parent: None,
         }
     }
 }

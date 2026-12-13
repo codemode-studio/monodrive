@@ -1236,6 +1236,7 @@ impl Pane {
                             .track_scroll(&self.scroll)
                             .flex_1()
                             .p_1()
+                            .when(self.picking(), |d| d.pb(px(TRAY_HEIGHT + 2. * TRAY_GAP)))
                             .into_any_element()
                     } else {
                         self.grouped_grid(window, cx)
@@ -1248,6 +1249,8 @@ impl Pane {
                 .flex_1()
                 // Rows' corners run parallel to the pane's.
                 .p(px(theme::CARD_PADDING))
+                // The last rows scroll clear of a dialog's tray.
+                .when(self.picking(), |d| d.pb(px(TRAY_HEIGHT + 2. * TRAY_GAP)))
                 .into_any_element(),
         };
         // Thumbnails the last frame didn't draw (scrolled away, another folder,
@@ -1269,7 +1272,11 @@ impl Pane {
         let writable = !self.showing_archive();
         div()
             .id("file-list")
-            .key_context("FileList")
+            .key_context(if self.picking() {
+                "FileList Picking"
+            } else {
+                "FileList"
+            })
             .track_focus(&self.list_focus)
             .on_key_down(cx.listener(Self::type_to_search))
             .on_action(cx.listener(|this, _: &ScrollToTop, _, cx| {
@@ -1387,7 +1394,11 @@ impl Pane {
                 },
             )
             .when(
-                writable && self.renaming.is_none() && !self.selection.is_empty(),
+                writable
+                    && self.renaming.is_none()
+                    && !self.selection.is_empty()
+                    // ↩ picks in another app's dialog.
+                    && !self.picking(),
                 |d| {
                     d.on_action(
                         cx.listener(|this, _: &Rename, window, cx| {

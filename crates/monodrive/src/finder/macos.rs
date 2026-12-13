@@ -264,7 +264,12 @@ thread_local! {
 /// Answers Open in Monodrive under the bundle ID, `NSPortName` in the
 /// macOS keeps one copy of the app running and sends it what another launch
 /// asks for, as open-documents events.
-pub fn claim(_requests: &async_channel::Sender<Request>, _folder: Option<&std::path::Path>) {}
+pub fn claim(
+    _requests: &async_channel::Sender<Request>,
+    _folder: Option<&std::path::Path>,
+    _choosing: bool,
+) {
+}
 
 /// Info.plist: release and dev builds can run side by side, each with its
 /// own menu item. A binary outside a bundle has no Info.plist to offer it.

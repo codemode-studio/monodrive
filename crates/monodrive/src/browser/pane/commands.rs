@@ -91,6 +91,14 @@ impl Pane {
             let said = "Extract them to open them.".to_string();
             return self.toast(said, false, None, cx);
         }
+        if self.picking() {
+            let files = chosen
+                .into_iter()
+                .filter(|entry| entry.kind != Kind::Dir)
+                .map(|entry| entry.path.clone())
+                .collect();
+            return self.pick_files(files, cx);
+        }
         // An archive opens here, and only one at a time: in its app it
         // would be extracted outside the owner, with no Undo.
         let zips = chosen.iter().any(|entry| archive::opens_here(entry));
@@ -133,6 +141,9 @@ impl Pane {
     /// search result's or where a link leads, the disk says off the UI
     /// thread, and a link's target is what downloads.
     pub(in crate::browser) fn open_or_download(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if self.picking() {
+            return self.pick_files(vec![path], cx);
+        }
         let listed = self.entries.iter().find(|entry| entry.path == path);
         let needs = match listed.map(|entry| (entry.kind, entry.availability)) {
             Some((Kind::Link, _)) | Some((_, icloud::Availability::Unknown)) | None => {
@@ -186,7 +197,8 @@ impl Pane {
                 }
             };
         }
-        if archive::opens_here(entry) {
+        // A dialog takes the archive itself.
+        if archive::opens_here(entry) && !self.picking() {
             return self.open_archive(path, cx);
         }
         if !matches!(kind, Kind::Dir | Kind::Link) {
@@ -576,4 +588,72 @@ impl Pane {
             });
         })
     }
+}
+
+/// Another app's dialog, which the window answers.
+impl Pane {
+    /// The row on screen for `path`, if there is one.
+    #[cfg(target_os = "linux")]
+    pub(in crate::browser) fn listed(&self, path: &Path) -> Option<&Entry> {
+        self.entries.iter().find(|entry| entry.path == path)
+    }
+
+    /// Esc here would let go of nothing: no search, selection, rename bar or
+    /// review.
+    #[cfg(target_os = "linux")]
+    pub(in crate::browser) fn settled(&self) -> bool {
+        self.query.is_empty()
+            && self.selection.is_empty()
+            && self.batch.is_none()
+            && self.organizing.is_none()
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(in crate::browser) fn set_pick(
+        &mut self,
+        pick: Option<crate::browser::chooser::Pick>,
+        cx: &mut Context<Self>,
+    ) {
+        self.pick = pick;
+        cx.notify();
+    }
+
+    /// Whether the window answers another app's dialog, where opening a
+    /// file picks it.
+    #[cfg(target_os = "linux")]
+    pub(in crate::browser) fn picking(&self) -> bool {
+        self.pick.is_some()
+    }
+    #[cfg(not(target_os = "linux"))]
+    pub(in crate::browser) fn picking(&self) -> bool {
+        false
+    }
+
+    /// Whether the dialog the window answers can't take `entry`, which then
+    /// shows dimmed.
+    #[cfg(target_os = "linux")]
+    pub(in crate::browser) fn refuses(&self, entry: &Entry) -> bool {
+        self.pick.as_ref().is_some_and(|pick| pick.dims(entry))
+    }
+    #[cfg(not(target_os = "linux"))]
+    pub(in crate::browser) fn refuses(&self, _: &Entry) -> bool {
+        false
+    }
+
+    /// Answers the dialog with the opened `files` it takes.
+    #[cfg(target_os = "linux")]
+    pub(in crate::browser) fn pick_files(&mut self, files: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let taken = files
+            .into_iter()
+            .filter(|path| {
+                let listed = self.entries.iter().find(|entry| entry.path == *path);
+                listed.is_none_or(|entry| !self.refuses(entry))
+            })
+            .collect::<Vec<_>>();
+        if !taken.is_empty() {
+            cx.emit(PaneEvent::Pick(taken));
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    pub(in crate::browser) fn pick_files(&mut self, _: Vec<PathBuf>, _: &mut Context<Self>) {}
 }

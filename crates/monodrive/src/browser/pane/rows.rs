@@ -515,6 +515,7 @@ impl Pane {
                 }
                 let has_lines = self.matches.last_row_of(ix) != row_ix;
                 let missing = self.missing.contains(&entry.path);
+                let dimmed = missing || self.refuses(entry);
                 let depth = self.depths.get(ix).copied().unwrap_or(0);
                 let open = self.is_open_folder(ix);
                 let parent = searching
@@ -714,7 +715,7 @@ impl Pane {
                             }),
                         })
                     })
-                    .when(missing, |d| d.opacity(0.5))
+                    .when(dimmed, |d| d.opacity(0.5))
                     .when(self.drag.outlines(&Spot::Row(id, ix)), |d| {
                         d.relative().child(
                             self.drag
@@ -957,6 +958,7 @@ impl Pane {
         let entry = &self.entries[ix];
         let selected = self.selection.contains(&entry.path);
         let missing = self.missing.contains(&entry.path);
+        let dimmed = missing || self.refuses(entry);
         let picture = if archive {
             None
         } else {
@@ -1001,7 +1003,7 @@ impl Pane {
             .aria_selected(selected)
             .w(px(cell))
             .h(px(height))
-            .when(missing, |d| d.opacity(0.5))
+            .when(dimmed, |d| d.opacity(0.5))
             .flex_shrink_0()
             .flex()
             .flex_col()

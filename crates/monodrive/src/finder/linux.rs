@@ -4,11 +4,15 @@
 //! freedesktop.org's FileManager1 interface on the session bus, which the
 //! default browser answers.
 //!
+//! The default browser also answers other apps' Open and Save dialogs
+//! (`chooser.rs`).
+//!
 //! The first launch owns Monodrive's own bus name and serves FileManager1
 //! under it; a later one hands its folder to that one and exits, as a Mac
 //! keeps one copy of an app running.
 
 use super::{Asker, Blocked, Request, Status, Viewer};
+use crate::chooser;
 use monodrive_core::apps;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -25,7 +29,24 @@ pub const OFFER: &str = "Folders other apps open, open here.";
 
 /// Who opens folders now, read each time: another app may have taken it.
 pub fn status() -> Status {
-    let viewer = match apps::default_for(&crate::home()) {
+    let viewer = viewer();
+    // Once it opens folders, whether dialogs come here too; before, whether
+    // switching on would bring them.
+    let dialogs = match viewer {
+        Viewer::Monodrive => chooser::registered(),
+        _ => chooser::reachable(),
+    };
+    let blocked = (viewer != Viewer::Monodrive).then(blocker).flatten();
+    Status {
+        viewer,
+        blocked,
+        failed: None,
+        dialogs,
+    }
+}
+
+fn viewer() -> Viewer {
+    match apps::default_for(&crate::home()) {
         // A dev build shares the release's desktop entry, but the folders it
         // names open in the release.
         Some(app) if app.bundle_id.as_deref() == Some(DESKTOP_ID) && !monodrive_core::DEV => {
@@ -33,12 +54,6 @@ pub fn status() -> Status {
         }
         Some(app) => Viewer::Other(app.name),
         None => Viewer::Finder,
-    };
-    let blocked = (viewer != Viewer::Monodrive).then(blocker).flatten();
-    Status {
-        viewer,
-        blocked,
-        failed: None,
     }
 }
 
@@ -55,11 +70,16 @@ impl Status {
             (Some(Blocked::NoDesktopEntry), _) => {
                 "Install Monodrive's desktop entry to open your folders here.".into()
             }
-            (None, Viewer::Monodrive) => "Folders other apps open, open here.".into(),
+            (None, Viewer::Other(name)) if self.dialogs => {
+                format!("Other apps open folders and choose files here instead of {name}.")
+            }
             (None, Viewer::Other(name)) => {
                 format!("Folders other apps open, open here instead of {name}.")
             }
-            (None, Viewer::Finder) => "Folders other apps open, open here.".into(),
+            (None, Viewer::Monodrive | Viewer::Finder) if self.dialogs => {
+                "Other apps open folders and choose files here.".into()
+            }
+            (None, Viewer::Monodrive | Viewer::Finder) => OFFER.into(),
         }
     }
 }
@@ -90,7 +110,11 @@ pub fn set(on: bool) -> Status {
                 .ok_or_else(|| "Monodrive's desktop entry isn't installed.".to_string())
                 .and_then(|app| room_to_set_aside().map(|()| app))
                 .and_then(|app| apps::make_default(&app.path, &home))
-                .and_then(|()| answer_show_in_folder(true));
+                .and_then(|()| answer_show_in_folder(true))
+                .and_then(|()| match now.dialogs {
+                    true => answer_dialogs(true),
+                    false => Ok(()),
+                });
             failed = result.err();
         }
         (false, Viewer::Monodrive) => {
@@ -104,6 +128,7 @@ pub fn set(on: bool) -> Status {
             if let Some(app) = back {
                 failed = apps::make_default(&app.path, &home)
                     .and_then(|()| answer_show_in_folder(false))
+                    .and_then(|()| answer_dialogs(false))
                     .err();
             }
         }
@@ -184,10 +209,12 @@ impl Launches {
 }
 
 /// Makes this the copy that runs: it owns Monodrive's name on the session
-/// bus and answers there, and Show in Folder too while it opens folders.
-/// When another copy owns the name, hands it `folder`, or asks it for a
-/// window, and exits. Without a session bus, runs alone.
-pub fn claim(requests: &async_channel::Sender<Request>, folder: Option<&Path>) {
+/// bus and answers there, and Show in Folder and apps' dialogs too while it
+/// opens folders, or when it was started for a dialog (`choosing`). When
+/// another copy owns the name, hands it `folder`, or asks it for a window,
+/// and exits; one started for a dialog leaves that to the portal. Without a
+/// session bus, runs alone.
+pub fn claim(requests: &async_channel::Sender<Request>, folder: Option<&Path>, choosing: bool) {
     let built = zbus::blocking::connection::Builder::session()
         .and_then(|bus| {
             bus.serve_at(
@@ -205,6 +232,7 @@ pub fn claim(requests: &async_channel::Sender<Request>, folder: Option<&Path>) {
                 },
             )
         })
+        .and_then(|bus| bus.serve_at(chooser::PATH, chooser::Portal))
         .and_then(|bus| bus.build());
     let Ok(bus) = built else {
         return;
@@ -213,13 +241,25 @@ pub fn claim(requests: &async_channel::Sender<Request>, folder: Option<&Path>) {
     match bus.request_name_with_flags(OWN_NAME, flags) {
         Ok(_) => {}
         Err(zbus::Error::NameTaken) => {
-            hand_off(&bus, folder);
+            if !choosing {
+                hand_off(&bus, folder);
+            }
             std::process::exit(0);
         }
         Err(_) => return,
     }
-    if status().viewer == Viewer::Monodrive {
-        take_file_manager(&bus);
+    let default = viewer() == Viewer::Monodrive;
+    if default {
+        take_names(&bus);
+    } else if choosing {
+        let flags = RequestNameFlags::ReplaceExisting | RequestNameFlags::AllowReplacement;
+        let _ = bus.request_name_with_flags(chooser::NAME, flags);
+    }
+    // Monodrive may have become the default without the switch, as the only
+    // file browser installed, or stopped being it. Off the main thread: it
+    // asks the portal.
+    if let Ok(exe) = std::env::current_exe() {
+        std::thread::spawn(move || chooser::reconcile(default, &exe));
     }
     let _ = BUS.set(bus);
 }
@@ -253,11 +293,14 @@ fn hand_off(bus: &Connection, folder: Option<&Path>) {
     }
 }
 
-/// Answers Show in Folder from now on, taking it from the file manager
-/// that has it if that one lets go, or waiting in line until it quits.
-fn take_file_manager(bus: &Connection) {
+/// Answers Show in Folder and apps' dialogs from now on, taking them from
+/// the app that has them if that one lets go, or waiting in line until it
+/// quits.
+fn take_names(bus: &Connection) {
     let flags = RequestNameFlags::ReplaceExisting | RequestNameFlags::AllowReplacement;
-    let _ = bus.request_name_with_flags(FILE_MANAGER, flags);
+    for name in [FILE_MANAGER, chooser::NAME] {
+        let _ = bus.request_name_with_flags(name, flags);
+    }
 }
 
 /// Where the session bus looks first for what starts FileManager1, ahead of
@@ -292,9 +335,9 @@ fn answer_show_in_folder(on: bool) -> Result<(), String> {
     }
     if let Some(bus) = BUS.get() {
         if on {
-            take_file_manager(bus);
+            take_names(bus);
         } else {
-            release_file_manager(bus);
+            release_names(bus);
         }
         if let Ok(proxy) = zbus::blocking::fdo::DBusProxy::new(bus) {
             let _ = proxy.reload_config();
@@ -303,16 +346,29 @@ fn answer_show_in_folder(on: bool) -> Result<(), String> {
     Ok(())
 }
 
-/// Stops answering Show in Folder, and leaves the line for it. zbus forgets
-/// a name another connection took, though the bus keeps this one waiting.
-fn release_file_manager(bus: &Connection) {
-    if bus.release_name(FILE_MANAGER).unwrap_or(false) {
-        return;
+/// Stops answering Show in Folder and apps' dialogs, and leaves the line
+/// for them. zbus forgets a name another connection took, though the bus
+/// keeps this one waiting.
+fn release_names(bus: &Connection) {
+    for name in [FILE_MANAGER, chooser::NAME] {
+        if bus.release_name(name).unwrap_or(false) {
+            continue;
+        }
+        if let Ok(proxy) = zbus::blocking::fdo::DBusProxy::new(bus) {
+            let name = zbus::names::WellKnownName::from_static_str_unchecked(name);
+            let _ = proxy.release_name(name);
+        }
     }
-    if let Ok(proxy) = zbus::blocking::fdo::DBusProxy::new(bus) {
-        let name = zbus::names::WellKnownName::from_static_str_unchecked(FILE_MANAGER);
-        let _ = proxy.release_name(name);
+}
+
+/// Makes the portal hand apps' dialogs here, or back, and restarts it to
+/// read that.
+fn answer_dialogs(on: bool) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    if chooser::answer_dialogs(on, &exe)? {
+        chooser::restart_portal();
     }
+    Ok(())
 }
 
 /// The activation file Monodrive writes for the binary at `exe`.

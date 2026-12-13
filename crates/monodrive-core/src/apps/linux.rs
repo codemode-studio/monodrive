@@ -341,8 +341,8 @@ pub(crate) fn mime_by_name(file: &Path) -> Option<String> {
     best.map(|(_, _, mime)| mime)
 }
 
-/// The globs the database uses: a literal name, `*.ext`, or one with `*`
-/// and `?` elsewhere, which are rare enough to match simply.
+/// The globs the database uses: a literal name, `*.ext`, or one with `*`,
+/// `?` and `[…]` elsewhere, which are rare enough to match simply.
 fn glob_matches(glob: &str, name: &str) -> bool {
     if let Some(suffix) = glob.strip_prefix('*')
         && !suffix.contains(['*', '?', '['])
@@ -352,19 +352,130 @@ fn glob_matches(glob: &str, name: &str) -> bool {
     if !glob.contains(['*', '?', '[']) {
         return glob == name;
     }
-    wildcard(glob.as_bytes(), name.as_bytes())
+    let glob: Vec<char> = glob.chars().collect();
+    let name: Vec<char> = name.chars().collect();
+    wildcard(&glob, &name)
 }
 
-fn wildcard(glob: &[u8], name: &[u8]) -> bool {
-    match (glob.first(), name.first()) {
-        (None, None) => true,
-        (Some(b'*'), _) => {
-            wildcard(&glob[1..], name) || (!name.is_empty() && wildcard(glob, &name[1..]))
+/// Matches by moving through both once, going back only to just after the
+/// last `*`, so no pattern makes it slow.
+fn wildcard(glob: &[char], name: &[char]) -> bool {
+    let (mut g, mut n) = (0, 0);
+    let mut star: Option<(usize, usize)> = None;
+    while n < name.len() {
+        if glob.get(g) == Some(&'*') {
+            star = Some((g + 1, n));
+            g += 1;
+            continue;
         }
-        (Some(b'?'), Some(_)) => wildcard(&glob[1..], &name[1..]),
-        (Some(g), Some(n)) if g == n => wildcard(&glob[1..], &name[1..]),
-        _ => false,
+        if let Some(next) = step(glob, g, name[n]) {
+            g = next;
+            n += 1;
+            continue;
+        }
+        let Some((after, from)) = star else {
+            return false;
+        };
+        star = Some((after, from + 1));
+        g = after;
+        n = from + 1;
     }
+    glob[g..].iter().all(|c| *c == '*')
+}
+
+/// Where the pattern goes on from once the part at `g` takes `c`, if it does.
+fn step(glob: &[char], g: usize, c: char) -> Option<usize> {
+    match glob.get(g)? {
+        '?' => Some(g + 1),
+        '[' => match bracket(&glob[g + 1..]) {
+            Some((set, after)) => in_set(set, c).then(|| glob.len() - after.len()),
+            None => (c == '[').then_some(g + 1),
+        },
+        literal => (*literal == c).then_some(g + 1),
+    }
+}
+
+/// What a `[…]` holds and what follows it, given what follows its `[`. A
+/// `]` first in it is one of its characters.
+fn bracket(glob: &[char]) -> Option<(&[char], &[char])> {
+    let close = glob.iter().skip(1).position(|c| *c == ']')? + 1;
+    Some((&glob[..close], &glob[close + 1..]))
+}
+
+fn in_set(set: &[char], c: char) -> bool {
+    let (negated, set) = match set.split_first() {
+        Some(('!' | '^', rest)) => (true, rest),
+        _ => (false, set),
+    };
+    let mut found = false;
+    let mut i = 0;
+    while i < set.len() {
+        if i + 2 < set.len() && set[i + 1] == '-' {
+            found |= (set[i]..=set[i + 2]).contains(&c);
+            i += 3;
+        } else {
+            found |= set[i] == c;
+            i += 1;
+        }
+    }
+    found != negated
+}
+
+/// Whether `name` matches the shell pattern `glob`, whatever their case.
+pub fn name_matches(glob: &str, name: &str) -> bool {
+    glob_matches(&glob.to_lowercase(), &name.to_lowercase())
+}
+
+/// The name patterns the shared MIME database gives files of `mime`, or of
+/// a whole media type for `image/*`, and of each type that's a kind of it.
+/// Reads the database: call it off the UI thread.
+pub fn globs_for(mime: &str) -> Vec<String> {
+    let parents = subclasses();
+    let mut globs: Vec<String> = Vec::new();
+    for dir in mime_dirs() {
+        let Ok(text) = std::fs::read_to_string(dir.join("globs2")) else {
+            continue;
+        };
+        for glob in globs_in(&text, mime, &parents) {
+            if !globs.contains(&glob) {
+                globs.push(glob);
+            }
+        }
+    }
+    globs
+}
+
+/// The patterns in a `globs2` file for files of `wanted`.
+fn globs_in(globs2: &str, wanted: &str, parents: &HashMap<String, Vec<String>>) -> Vec<String> {
+    globs2
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .filter_map(|line| {
+            let mut fields = line.split(':');
+            let (_weight, mime, glob) = (fields.next()?, fields.next()?, fields.next()?);
+            is_a(mime, wanted, parents).then(|| glob.to_owned())
+        })
+        .collect()
+}
+
+/// Whether `mime` is `wanted`, in it when that's a `type/*`, or a kind of
+/// it through the database's subclasses.
+fn is_a(mime: &str, wanted: &str, parents: &HashMap<String, Vec<String>>) -> bool {
+    let media = wanted.strip_suffix("/*");
+    let mut lineage = vec![mime];
+    let mut i = 0;
+    while let Some(&mime) = lineage.get(i) {
+        if mime == wanted || media.is_some_and(|media| mime.split('/').next() == Some(media)) {
+            return true;
+        }
+        for parent in parents.get(mime).into_iter().flatten() {
+            if !lineage.contains(&parent.as_str()) {
+                lineage.push(parent);
+            }
+        }
+        i += 1;
+    }
+    false
 }
 
 /// The icon theme names that draw a file named like `file`, best first:
@@ -417,6 +528,48 @@ mod tests {
         assert!(!glob_matches("*.txt", "notes.txt.gz"));
         assert!(glob_matches("makefile", "makefile"));
         assert!(glob_matches("readme*", "readme.md"));
+        assert!(glob_matches("*.[1-9]", "ls.1"));
+        assert!(!glob_matches("*.[!1-9]", "ls.1"));
+    }
+
+    #[test]
+    fn a_choosers_patterns_match_whatever_the_case() {
+        assert!(name_matches("*.[pP][nN][gG]", "Shot.PNG"));
+        assert!(name_matches("*.JPG", "photo.jpg"));
+        assert!(!name_matches("*.png", "shot.png.txt"));
+        assert!(name_matches("*", "anything"));
+        assert!(name_matches("a*b*c", "aXbYc"));
+        assert!(!name_matches("a*b*c", "aXbY"));
+        assert!(name_matches("*.tar.*", "x.tar.gz"));
+    }
+
+    #[test]
+    fn a_pattern_of_many_stars_stays_quick() {
+        let glob = "*a".repeat(40) + "b";
+        let name = "a".repeat(200);
+        assert!(!name_matches(&glob, &name));
+    }
+
+    #[test]
+    fn a_type_takes_its_subtypes_and_a_media_type_all_of_its_own() {
+        let globs2 = "# comment\n50:image/png:*.png\n50:image/jpeg:*.jpg\n50:text/plain:*.txt\n50:text/rust:*.rs\n50:application/json:*.json\n";
+        let parents = HashMap::from([
+            ("text/rust".to_owned(), vec!["text/plain".to_owned()]),
+            (
+                "application/json".to_owned(),
+                vec!["application/javascript".to_owned()],
+            ),
+            (
+                "application/javascript".to_owned(),
+                vec!["text/plain".to_owned()],
+            ),
+        ]);
+        assert_eq!(globs_in(globs2, "image/*", &parents), ["*.png", "*.jpg"]);
+        assert_eq!(
+            globs_in(globs2, "text/plain", &parents),
+            ["*.txt", "*.rs", "*.json"]
+        );
+        assert_eq!(globs_in(globs2, "image/png", &parents), ["*.png"]);
     }
 
     #[test]

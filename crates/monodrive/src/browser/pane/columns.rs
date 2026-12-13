@@ -533,7 +533,8 @@ impl Pane {
                             .child(div().min_w_0().truncate().child(entry.name.clone()))
                             .children(badge),
                     )
-                    .when(folder, |d| d.child(chevron(ink)));
+                    .when(folder, |d| d.child(chevron(ink)))
+                    .when(self.refuses(&entry), |d| d.opacity(0.5));
                 // The gap is the row's, so a click there lands on it.
                 div()
                     .id(ix)

@@ -306,6 +306,8 @@ impl Setup for MadeUpSetup {
             },
             blocked: None,
             failed: None,
+            #[cfg(target_os = "linux")]
+            dialogs: true,
         }
     }
 

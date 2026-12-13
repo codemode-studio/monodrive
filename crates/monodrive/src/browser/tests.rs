@@ -1,4 +1,6 @@
 mod batch_rename;
+#[cfg(target_os = "linux")]
+mod chooser;
 mod cloud;
 pub(super) mod drag;
 mod duplicates;
