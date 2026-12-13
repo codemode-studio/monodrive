@@ -3,13 +3,13 @@
 //! corners Hyprland rounds windows with, and the desktop's font.
 
 use crate::disk::Watch;
+use crate::hyprland;
 use serde::Deserialize;
 use std::ffi::OsStr;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
 
 /// Where Omarchy keeps the theme it applied: `~/.local/state`, or
 /// `~/.config` in older releases. A switch replaces `theme` in it.
@@ -39,11 +39,7 @@ pub fn corners() -> Option<u32> {
     struct Rounding {
         int: u32,
     }
-    let mut socket = UnixStream::connect(hyprland_socket(".socket.sock")?).ok()?;
-    socket.set_read_timeout(Some(Duration::from_secs(1))).ok()?;
-    socket.write_all(b"j/getoption decoration:rounding").ok()?;
-    let mut reply = String::new();
-    socket.read_to_string(&mut reply).ok()?;
+    let reply = hyprland::request("j/getoption decoration:rounding").ok()?;
     serde_json::from_str::<Rounding>(&reply)
         .ok()
         .map(|rounding| rounding.int)
@@ -62,17 +58,6 @@ pub fn font() -> Option<String> {
     (!family.is_empty()).then(|| family.to_owned())
 }
 
-fn hyprland_socket(name: &str) -> Option<PathBuf> {
-    let runtime = std::env::var_os("XDG_RUNTIME_DIR")?;
-    let instance = std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE")?;
-    Some(
-        PathBuf::from(runtime)
-            .join("hypr")
-            .join(instance)
-            .join(name),
-    )
-}
-
 /// Calls `changed` on its own thread when another theme is applied, and when
 /// Hyprland reloads its config, as a theme switch and a corners change do.
 /// None off Omarchy.
@@ -83,7 +68,7 @@ pub fn watch(changed: impl Fn() + Send + Sync + 'static) -> Option<Watching> {
         .into_iter()
         .find(|folder| folder.is_dir())
         .and_then(|folder| Watch::start(&folder, OsStr::new("theme"), move || heard()).ok());
-    let reloads = hyprland_socket(".socket2.sock")
+    let reloads = hyprland::socket(".socket2.sock")
         .and_then(|path| UnixStream::connect(path).ok())
         .and_then(|socket| {
             let events = BufReader::new(socket.try_clone().ok()?);
