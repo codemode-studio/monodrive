@@ -530,7 +530,6 @@ pub(super) struct Entry {
     /// items doesn't copy its list for every one.
     spec: Arc<Spec>,
     pub(super) work: Vec<Work>,
-    cursor: usize,
     pub(super) state: State,
     /// The operation this run's changes join the history as: the job's id,
     /// then each continuation's.
@@ -584,7 +583,6 @@ impl Entry {
             spec: Arc::new(spec),
             fresh: vec![true; work.len()],
             work,
-            cursor: 0,
             state: State::Queued,
             run: id,
             started,
@@ -602,7 +600,6 @@ impl Entry {
         self.started = started;
         Arc::make_mut(&mut self.spec).conflict = conflict;
         self.state = State::Queued;
-        self.cursor = 0;
         self.cancel = Arc::default();
         self.archive = None;
         self.into_volume = None;
@@ -666,22 +663,16 @@ impl Entry {
 
     /// The next item to work on, or how the job ended when none is left or
     /// it was cancelled.
-    fn next(&mut self) -> Result<Pending, State> {
-        while self
-            .work
-            .get(self.cursor)
-            .is_some_and(|work| work.done.is_some())
-        {
-            self.cursor += 1;
-        }
+    fn next(&self) -> Result<Pending, State> {
+        let pending = self.work.iter().position(|work| work.done.is_none());
         let cancelled = self.cancel.load(Ordering::Relaxed);
-        match self.work.get(self.cursor) {
-            Some(work) if !cancelled => {
+        match pending {
+            Some(index) if !cancelled => {
                 self.copied.store(0, Ordering::Relaxed);
                 Ok(Pending {
-                    index: self.cursor,
+                    index,
                     spec: self.spec.clone(),
-                    work: work.clone(),
+                    work: self.work[index].clone(),
                     cancel: self.cancel.clone(),
                     copied: self.copied.clone(),
                 })
