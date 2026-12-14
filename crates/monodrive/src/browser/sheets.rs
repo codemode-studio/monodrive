@@ -10,7 +10,7 @@ use crate::empty_trash::{self, EmptyTrashView};
 use crate::goto::{GotoEvent, GotoView};
 use crate::localsend;
 use crate::localsend_ask::{OfferView, PinView};
-use crate::palette::{Now, PaletteEvent, PaletteView};
+use crate::palette::{Now, Page as PalettePage, PaletteEvent, PaletteView, TabChoice};
 use crate::preferences::Preferences;
 use crate::remove_worktree::{self, RemoveWorktreeView};
 use crate::review_duplicates::{self, ReviewDuplicatesView};
@@ -19,6 +19,7 @@ use crate::system::Places;
 use gpui::{App, Context, Entity, Focusable, Window, prelude::*};
 use monodrive_core::Origin;
 use monodrive_core::ops::{self, Request};
+use monodrive_core::remote::RemotePath;
 use std::path::PathBuf;
 
 /// The sheet over the window, one at a time.
@@ -46,6 +47,8 @@ pub(super) struct PaletteTarget {
     folder: PathBuf,
     /// What's selected, whatever order the rows are in.
     chosen: Vec<PathBuf>,
+    /// What's selected on a server, if a server folder is on screen.
+    remote: Vec<RemotePath>,
     /// The sidebar's row, while the sidebar has the keys.
     sidebar: Option<super::sidebar::RowTarget>,
 }
@@ -54,7 +57,7 @@ pub(super) struct PaletteTarget {
 /// off, and running a command or checking what would run reads the drawn frame.
 pub(super) enum AfterSheet {
     Run(Box<dyn gpui::Action>),
-    OpenPalette,
+    OpenPalette(PalettePage),
 }
 
 impl Browser {
@@ -131,13 +134,22 @@ impl Browser {
     /// Opens the palette on what would run now, which is read off the frame
     /// drawn last. Another sheet closes first, and the palette waits for it.
     pub(super) fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_palette_page(PalettePage::Root, window, cx);
+    }
+
+    pub(super) fn open_palette_page(
+        &mut self,
+        page: PalettePage,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(Sheet::Palette(view)) = &self.sheet {
             window.focus(&view.focus_handle(cx), cx);
             return;
         }
         if self.sheet_open() {
             self.close_sheet(window, cx);
-            self.after_sheet = Some(AfterSheet::OpenPalette);
+            self.after_sheet = Some(AfterSheet::OpenPalette(page));
             return;
         }
         self.remember_focus(window, cx);
@@ -163,13 +175,122 @@ impl Browser {
             volumes: self.sidebar.all_volumes.clone(),
             servers: self.sidebar.servers.clone(),
             files: self.pane().read(cx).chosen(),
+            tabs: self.tab_choices(cx),
             index: self.index.clone(),
         };
         self.palette_target = Some(self.target(window, cx));
-        let view = cx.new(|cx| PaletteView::new(now, cx));
+        let view = cx.new(|cx| PaletteView::new_on(now, page, cx));
         cx.subscribe_in(&view, window, Self::palette_event).detach();
         window.focus(&view.focus_handle(cx), cx);
         self.set_sheet(Some(Sheet::Palette(view)), cx);
+    }
+
+    /// The other tabs offered by Copy to Tab… and Move to Tab…, with why any
+    /// one can't take the current selection.
+    fn tab_choices(&self, cx: &App) -> Vec<TabChoice> {
+        let source = self.pane().read(cx);
+        let from_server = source.showing_remote();
+        let chosen = if from_server {
+            Vec::new()
+        } else {
+            source.chosen()
+        };
+        self.tabs
+            .iter()
+            .enumerate()
+            .filter(|(ix, _)| *ix != self.active)
+            .map(|(ix, tab)| {
+                let pane = tab.focused().read(cx);
+                let title = tab.title(cx);
+                if let Some(at) = pane.remote_folder() {
+                    let why_no_copy = from_server.then(|| {
+                        concat!(
+                            "Copy between a server and ",
+                            monodrive_core::this_computer!(),
+                            "."
+                        )
+                        .into()
+                    });
+                    TabChoice {
+                        ix,
+                        title,
+                        subtitle: at.to_string(),
+                        remote: true,
+                        can_copy: !from_server,
+                        can_move: false,
+                        why_no_copy,
+                        why_no_move: Some("Nothing moves to a server.".into()),
+                    }
+                } else if pane.takes_files(cx) {
+                    let folder = pane.folder();
+                    let subtitle = monodrive_core::paths::abbreviate(folder);
+                    if from_server {
+                        TabChoice {
+                            ix,
+                            title,
+                            subtitle,
+                            remote: false,
+                            can_copy: true,
+                            can_move: false,
+                            why_no_copy: None,
+                            why_no_move: Some("Nothing moves off a server.".into()),
+                        }
+                    } else if let Some(src) = chosen.iter().find(|s| folder.starts_with(s)) {
+                        let why = format!(
+                            "\"{}\" can't go inside itself.",
+                            monodrive_core::paths::name(src)
+                        );
+                        TabChoice {
+                            ix,
+                            title,
+                            subtitle,
+                            remote: false,
+                            can_copy: false,
+                            can_move: false,
+                            why_no_copy: Some(why.clone()),
+                            why_no_move: Some(why),
+                        }
+                    } else if !chosen.is_empty()
+                        && chosen.iter().all(|s| s.parent() == Some(folder))
+                    {
+                        let why = format!("Already in {title}");
+                        TabChoice {
+                            ix,
+                            title,
+                            subtitle,
+                            remote: false,
+                            can_copy: false,
+                            can_move: false,
+                            why_no_copy: Some(why.clone()),
+                            why_no_move: Some(why),
+                        }
+                    } else {
+                        TabChoice {
+                            ix,
+                            title,
+                            subtitle,
+                            remote: false,
+                            can_copy: true,
+                            can_move: true,
+                            why_no_copy: None,
+                            why_no_move: None,
+                        }
+                    }
+                } else {
+                    let why = "Can't take files".to_string();
+                    TabChoice {
+                        ix,
+                        title,
+                        subtitle: why.clone(),
+                        remote: false,
+                        can_copy: false,
+                        can_move: false,
+                        why_no_copy: Some(why.clone()),
+                        why_no_move: Some(why),
+                    }
+                }
+            })
+            .collect()
     }
 
     /// What commands would act on now.
@@ -177,9 +298,11 @@ impl Browser {
         let pane = self.pane().read(cx);
         let mut chosen = pane.chosen();
         chosen.sort();
+        let remote = pane.remote_chosen();
         PaletteTarget {
             folder: pane.folder().to_path_buf(),
             chosen,
+            remote,
             sidebar: self
                 .sidebar_focus
                 .is_focused(window)
@@ -235,6 +358,14 @@ impl Browser {
                 self.open_files_with(files.clone(), app.clone(), cx)
             }
             PaletteEvent::OtherApp(files) => self.open_files_with_other(files.clone(), cx),
+            PaletteEvent::SendToTab { ix, moving } => {
+                let opened_on = self.palette_target.take();
+                if opened_on.is_some_and(|target| target != self.target(window, cx)) {
+                    let said = "The selection changed while the palette was open.";
+                    return self.toast(said.into(), true, None, cx);
+                }
+                self.send_to_tab(*ix, *moving, window, cx);
+            }
         }
     }
 

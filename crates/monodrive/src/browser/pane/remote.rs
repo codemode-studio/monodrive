@@ -10,6 +10,7 @@ use crate::browser::pane::rows::{column, format_date, text_width};
 use crate::browser::pane::{Pane, PaneEvent, Stop};
 use crate::browser::{CancelRename, CommitRename};
 use crate::file_icons;
+use crate::pasteboard::{ClipboardFiles, Pasteboard};
 use crate::preferences::Preferences;
 use crate::session::{RemoteAt, Shows};
 use crate::system::reach;
@@ -163,7 +164,7 @@ impl Pane {
     }
 
     /// Goes into a folder on the server on screen.
-    fn go_remote(&mut self, at: RemotePath, cx: &mut Context<Self>) {
+    pub(in crate::browser) fn go_remote(&mut self, at: RemotePath, cx: &mut Context<Self>) {
         self.remote.select_after = None;
         self.push_stop(
             Stop::remote(self.disk_folder().to_path_buf(), RemoteAt::At(at)),
@@ -447,6 +448,48 @@ impl Pane {
                 size: only.size,
                 look,
             }),
+        }
+    }
+
+    /// Copy: the selected server files on the clipboard, to paste into a
+    /// folder on this computer.
+    fn remote_copy(&mut self, cx: &mut Context<Self>) {
+        let chosen = self.remote_chosen();
+        let Some(board) = cx.try_global::<Pasteboard>().filter(|_| !chosen.is_empty()) else {
+            return;
+        };
+        board.write_remote_files(&chosen, cx);
+        let what = match chosen.as_slice() {
+            [one] => format!("\"{}\"", one.name().unwrap_or(one.source())),
+            many => format!("{} items", many.len()),
+        };
+        self.toast(format!("Copied {what} to the clipboard"), false, None, cx);
+    }
+
+    /// Paste: local files on the clipboard upload into this server folder.
+    fn remote_paste(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let Some(into) = self.remote_folder().cloned() else {
+            return;
+        };
+        let Some(board) = cx.try_global::<Pasteboard>() else {
+            return;
+        };
+        match board.clipboard_files(cx) {
+            ClipboardFiles::Local(paths) => self.upload(paths, into, window, cx),
+            ClipboardFiles::Remote(_) => {
+                self.toast(
+                    concat!(
+                        "Copy between a server and ",
+                        monodrive_core::this_computer!(),
+                        "."
+                    )
+                    .into(),
+                    true,
+                    None,
+                    cx,
+                );
+            }
+            ClipboardFiles::Empty => {}
         }
     }
 
@@ -883,6 +926,8 @@ impl Pane {
             .active()
             .then(|| self.remote_folder().cloned())
             .flatten();
+        let has_selection = !self.remote.selected.is_empty() && self.remote.renaming.is_none();
+        let listed = self.remote_folder().is_some() && self.remote.renaming.is_none();
         let pane = cx.entity();
         div()
             .id("remote-list")
@@ -925,6 +970,26 @@ impl Pane {
                     cx.notify();
                 }),
             )
+            .when(self.preview.is_some() || has_selection, |d| {
+                d.on_action(cx.listener(|this, _: &crate::text_field::Copy, _, cx| {
+                    let text = this
+                        .preview
+                        .as_ref()
+                        .and_then(|p| p.read(cx).selected_text());
+                    match text {
+                        Some(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
+                        None if !this.remote.selected.is_empty() => this.remote_copy(cx),
+                        None => {}
+                    }
+                }))
+            })
+            .when(listed, |d| {
+                d.on_action(
+                    cx.listener(|this, _: &crate::text_field::Paste, window, cx| {
+                        this.remote_paste(window, cx)
+                    }),
+                )
+            })
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| this.focus_list(window, cx)),
@@ -1317,7 +1382,7 @@ fn remote_note(text: impl Into<gpui::SharedString>) -> gpui::Div {
 }
 
 /// A server folder as a drop names it: "srv on box".
-fn on_server(at: &RemotePath) -> String {
+pub(in crate::browser) fn on_server(at: &RemotePath) -> String {
     match at.name() {
         Some(name) => format!("{name} on {}", at.source()),
         None => at.source().to_owned(),

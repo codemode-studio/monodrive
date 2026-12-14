@@ -1,4 +1,4 @@
-use gpui::{App, Global};
+use gpui::{App, ClipboardItem};
 use std::ffi::OsString;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::PathBuf;
@@ -13,17 +13,15 @@ use windows_sys::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock,
 use windows_sys::Win32::System::Ole::CF_HDROP;
 use windows_sys::Win32::UI::Shell::{DROPFILES, DragQueryFileW};
 
-/// The clipboard Copy and Paste use: Windows' own, where Explorer puts the
-/// files it copies as `CF_HDROP`. One of its own, as in tests, keeps what's
-/// copied in this process.
-pub struct Pasteboard {
+pub(super) type RemoteToken = String;
+
+pub(super) struct Backend {
     system: bool,
     copied: Mutex<Vec<PathBuf>>,
 }
-impl Global for Pasteboard {}
 
-impl Pasteboard {
-    pub fn general() -> Self {
+impl Backend {
+    pub(super) fn general() -> Self {
         Self {
             system: true,
             copied: Mutex::default(),
@@ -32,7 +30,7 @@ impl Pasteboard {
 
     /// A clipboard of its own, which nothing else reads.
     #[cfg(test)]
-    pub fn unique() -> Self {
+    pub(super) fn unique() -> Self {
         Self {
             system: false,
             copied: Mutex::default(),
@@ -40,7 +38,7 @@ impl Pasteboard {
     }
 
     /// Replaces what's on the clipboard with these files.
-    pub fn write_files(&self, paths: &[PathBuf], _cx: &App) {
+    pub(super) fn write_files(&self, paths: &[PathBuf], _cx: &App) {
         if self.system {
             put(paths);
         } else {
@@ -48,8 +46,24 @@ impl Pasteboard {
         }
     }
 
+    pub(super) fn write_remote_text(&self, text: &str, cx: &App) -> RemoteToken {
+        self.copied
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+        cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
+        text.to_owned()
+    }
+
+    pub(super) fn remote_still_current(&self, token: &RemoteToken, cx: &App) -> bool {
+        cx.read_from_clipboard()
+            .and_then(|item| item.text())
+            .as_deref()
+            == Some(token.as_str())
+    }
+
     /// The files on the clipboard, whichever app put them there.
-    pub fn files(&self, _cx: &App) -> Vec<PathBuf> {
+    pub(super) fn files(&self, _cx: &App) -> Vec<PathBuf> {
         if self.system {
             dropped()
         } else {

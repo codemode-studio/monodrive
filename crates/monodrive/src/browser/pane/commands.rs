@@ -7,7 +7,7 @@ use crate::browser::pane::Pane;
 use crate::downloads::{self, Changed, Downloads, State, Then};
 use crate::format::short_reason;
 use crate::jobs::quoted;
-use crate::pasteboard::Pasteboard;
+use crate::pasteboard::{ClipboardFiles, Pasteboard};
 use crate::preferences::Preferences;
 use crate::{jobs, workspace};
 use gpui::{App, ClipboardItem, Context, Entity, Pixels, Point, Window};
@@ -365,7 +365,8 @@ impl Pane {
         self.toast(format!("Copied {what} to the clipboard"), false, None, cx);
     }
     /// Paste, or with `moving` Move Here: the files on the pasteboard, from
-    /// any app, into this folder as one job, followed until it ends.
+    /// any app or a connected server, into this folder as one job, followed
+    /// until it ends.
     pub(in crate::browser) fn paste(
         &mut self,
         moving: bool,
@@ -375,9 +376,38 @@ impl Pane {
         let Some(board) = cx.try_global::<Pasteboard>() else {
             return;
         };
-        let paths = board.files(cx);
         let into = self.folder().to_path_buf();
-        self.send(paths, into, moving, window, cx);
+        match board.clipboard_files(cx) {
+            ClipboardFiles::Local(paths) => self.send(paths, into, moving, window, cx),
+            ClipboardFiles::Remote(_) if moving => {
+                self.toast(
+                    "Server files can only be copied, not moved.".into(),
+                    true,
+                    None,
+                    cx,
+                );
+            }
+            ClipboardFiles::Remote(paths) => {
+                if paths.is_empty() {
+                    return;
+                }
+                let request = Request::Download {
+                    paths,
+                    into,
+                    conflict: Conflict::Stop,
+                };
+                with_owner(
+                    window,
+                    cx,
+                    move |owner| owner.submit(Origin::Window, request),
+                    |this, outcome, _, cx| match outcome {
+                        Ok(outcome) => cx.emit(PaneEvent::Follow(outcome.op)),
+                        Err(e) => this.toast(e, true, None, cx),
+                    },
+                );
+            }
+            ClipboardFiles::Empty => {}
+        }
     }
     /// Copies or moves `paths` into `into` as one job, followed until it ends.
     pub(in crate::browser) fn send(

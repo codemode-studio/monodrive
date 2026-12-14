@@ -665,6 +665,24 @@ fn resting_on_a_tab_switches_to_it_and_esc_comes_back(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn ctrl_tab_while_dragging_switches_tabs_and_esc_comes_back(cx: &mut TestAppContext) {
+    let (_dir, project) = folder();
+    let (browser, cx) = browse(&project, cx);
+    press(cx, "cmd-t down cmd-down");
+    draw(cx);
+    let inner = row(&browser, 0, cx);
+    carry(inner, inner + point(px(12.), px(0.)), "", cx);
+    assert_eq!(browser.read_with(cx, |b, _| b.active), 1);
+    press(cx, "ctrl-tab");
+    draw(cx);
+    assert_eq!(browser.read_with(cx, |b, _| b.active), 0);
+    press(cx, "escape");
+    draw(cx);
+    assert_eq!(browser.read_with(cx, |b, _| b.active), 1);
+    cx.simulate_mouse_up(inner, MouseButton::Left, with(""));
+}
+
+#[gpui::test]
 fn a_drag_from_another_app_springs_and_leaving_cancels_what_was_pending(cx: &mut TestAppContext) {
     let (_dir, project) = folder();
     let elsewhere = tempfile::tempdir().unwrap();

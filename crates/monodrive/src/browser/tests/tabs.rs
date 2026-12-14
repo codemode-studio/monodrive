@@ -583,3 +583,37 @@ fn get_info_from_another_app_stays_open_however_often_it_is_asked(cx: &mut TestA
         assert!(cx.update(|_, cx| cx.global::<Preferences>().show_inspector));
     }
 }
+
+#[gpui::test]
+fn move_to_tab_and_copy_to_tab_send_selection_across_tabs(cx: &mut TestAppContext) {
+    let (_dir, project) = folder();
+    let mut owned = own(cx);
+    let (browser, cx) = browse(&project, cx);
+    // Tab 0 is `project`, Tab 1 is `project/docs`.
+    press(cx, "cmd-t down cmd-down");
+    assert_eq!(location(&browser, cx), project.join("docs"));
+    // Back on Tab 0, select a.txt.
+    press(cx, "ctrl-tab");
+    press(cx, LAST);
+    assert_eq!(shown(&browser, cx).1, ["a.txt"]);
+
+    // Move to Tab… opens the palette on MoveToTab with Tab 1 (`docs`) selected.
+    cx.dispatch_action(MoveToTab);
+    cx.run_until_parked();
+    press(cx, "enter");
+    finish_job(&mut owned, cx);
+    assert!(!project.join("a.txt").exists());
+    assert!(project.join("docs/a.txt").exists());
+
+    // Copy to Tab… from Tab 1 copies `inner.md` back to Tab 0 (`project`).
+    press(cx, "ctrl-tab");
+    press(cx, LAST);
+    assert_eq!(shown(&browser, cx).1, ["inner.md"]);
+    cx.dispatch_action(CopyToTab);
+    cx.run_until_parked();
+    press(cx, "enter");
+    finish_job(&mut owned, cx);
+    assert!(project.join("docs/inner.md").exists());
+    assert!(project.join("inner.md").exists());
+    release(owned, cx);
+}

@@ -609,3 +609,195 @@ fn dragging_between_a_server_and_a_local_pane_copies_and_never_moves(cx: &mut Te
         "nothing moves onto a server"
     );
 }
+
+#[gpui::test]
+fn copy_and_paste_transfers_between_a_server_and_a_local_folder(cx: &mut TestAppContext) {
+    let (_dir, project) = folder();
+    let project = project.canonicalize().unwrap();
+    let world = world(vec![startup()], cx);
+    let far = far(&world);
+    let start = far.display().to_string();
+    world
+        .store
+        .add_remote("box.example", Some("box"), Some(&start))
+        .unwrap();
+    std::fs::write(far.join("notes.md"), "from the server").unwrap();
+    std::fs::write(project.join("up.txt"), "from local").unwrap();
+    let real = world.dir.path().canonicalize().unwrap();
+    let paths = ops::Paths {
+        state: real.join("state"),
+        settings: real.join("support/settings.json"),
+        trash: real.join("Trash"),
+    };
+    let serve = |cx: &mut VisualTestContext| {
+        let owner = ops::Owner::bind_with(paths.clone(), local_sftp(&[])).unwrap();
+        let serving = std::thread::spawn(move || owner.serve());
+        let client = ops::Client::new(paths.clone(), None);
+        cx.update(|_, cx| cx.set_global(Operations(Arc::new(Mutex::new(client)))));
+        serving
+    };
+    let finish = |serving: std::thread::JoinHandle<std::io::Result<()>>,
+                  cx: &mut VisualTestContext| {
+        cx.update(|_, cx| drop(cx.remove_global::<Operations>()));
+        serving.join().unwrap().unwrap();
+    };
+    let (browser, cx) = open(&world, &project, cx);
+    cx.update(|_, cx| cx.set_global(crate::pasteboard::Pasteboard::unique()));
+    // Open the server in a second tab.
+    press(cx, "cmd-t");
+    let row = server_row(&browser, 0, cx);
+    press_on(cx, &row);
+    assert_eq!(listed(&browser, cx).0, ["docs", "a.txt", "notes.md"]);
+
+    // Copy on the server, then Paste in the local tab downloads it.
+    press(cx, "down down down");
+    assert_eq!(listed(&browser, cx).1, ["notes.md"]);
+    press(cx, "cmd-c");
+    assert_eq!(
+        toast(&browser, cx),
+        Some(("Copied \"notes.md\" to the clipboard".into(), false, false))
+    );
+    // Pasting back into a server folder explains the constraint.
+    press(cx, "cmd-v");
+    assert!(
+        toast(&browser, cx)
+            .unwrap()
+            .0
+            .starts_with("Copy between a server and ")
+    );
+    // Move Here in the local tab refuses to move off a server.
+    press(cx, "ctrl-tab");
+    press(cx, "cmd-alt-v");
+    assert_eq!(
+        toast(&browser, cx),
+        Some((
+            "Server files can only be copied, not moved.".into(),
+            true,
+            false
+        ))
+    );
+    assert!(!project.join("notes.md").exists());
+
+    // Paste in the local tab downloads the copied server file.
+    let serving = serve(cx);
+    press(cx, "cmd-v");
+    finish(serving, cx);
+    assert_eq!(
+        std::fs::read_to_string(project.join("notes.md"))
+            .ok()
+            .as_deref(),
+        Some("from the server")
+    );
+    assert!(far.join("notes.md").exists());
+
+    // Overwriting the clipboard with plain text invalidates copied remote files.
+    cx.update(|_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string("other".into())));
+    on_pane(&browser, cx, |pane, cx| {
+        pane.navigate(project.join("docs"), cx)
+    });
+    cx.run_until_parked();
+    press(cx, "cmd-v");
+    assert!(!project.join("docs/notes.md").exists());
+    press(cx, "cmd-[");
+
+    // Copy in the local tab, then Paste in the server tab uploads it.
+    on_pane(&browser, cx, |pane, cx| pane.reload(cx));
+    cx.run_until_parked();
+    let names = shown(&browser, cx).0;
+    let up = names.iter().position(|n| n == "up.txt").unwrap();
+    on_pane(&browser, cx, |pane, cx| {
+        let entry = pane.entries[up].clone();
+        pane.selection.select(&entry);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    press(cx, "cmd-c");
+    press(cx, "ctrl-tab");
+    let serving = serve(cx);
+    press(cx, "cmd-v");
+    finish(serving, cx);
+    assert_eq!(
+        std::fs::read_to_string(far.join("up.txt")).ok().as_deref(),
+        Some("from local")
+    );
+    cx.update(|_, cx| {
+        cx.remove_global::<crate::pasteboard::Pasteboard>()
+            .release()
+    });
+}
+
+#[gpui::test]
+fn dragging_onto_a_server_tab_uploads_and_resting_springs_into_it(cx: &mut TestAppContext) {
+    use super::drag::{carry, draw, hover, says};
+    use crate::browser::pane::drag::SPRING_DELAY;
+    use gpui::MouseButton;
+    let (_dir, project) = folder();
+    let project = project.canonicalize().unwrap();
+    let world = world(vec![startup()], cx);
+    let far = far(&world);
+    let start = far.display().to_string();
+    world
+        .store
+        .add_remote("box.example", Some("box"), Some(&start))
+        .unwrap();
+    std::fs::write(project.join("up.txt"), "from local").unwrap();
+    let real = world.dir.path().canonicalize().unwrap();
+    let paths = ops::Paths {
+        state: real.join("state"),
+        settings: real.join("support/settings.json"),
+        trash: real.join("Trash"),
+    };
+    let serve = |cx: &mut VisualTestContext| {
+        let owner = ops::Owner::bind_with(paths.clone(), local_sftp(&[])).unwrap();
+        let serving = std::thread::spawn(move || owner.serve());
+        let client = ops::Client::new(paths.clone(), None);
+        cx.update(|_, cx| cx.set_global(Operations(Arc::new(Mutex::new(client)))));
+        serving
+    };
+    let finish = |serving: std::thread::JoinHandle<std::io::Result<()>>,
+                  cx: &mut VisualTestContext| {
+        cx.update(|_, cx| drop(cx.remove_global::<Operations>()));
+        serving.join().unwrap().unwrap();
+    };
+    let (browser, cx) = open(&world, &project, cx);
+    // Tab 0 is local `project`, Tab 1 is server `box:far`.
+    press(cx, "cmd-t");
+    let row = server_row(&browser, 0, cx);
+    press_on(cx, &row);
+    assert_eq!(listed(&browser, cx).0, ["docs", "a.txt"]);
+    // Back on Tab 0.
+    press(cx, "ctrl-tab");
+    draw(cx);
+    let names = shown(&browser, cx).0;
+    let up = names.iter().position(|n| n == "up.txt").unwrap();
+    let tab1 = cx.debug_bounds("tab-1").unwrap().center();
+
+    // Drag up.txt onto the server tab: pill says Copy to far on box, and
+    // resting switches to Tab 1 and then into docs on box.
+    carry(super::row(&browser, up, cx), tab1, "", cx);
+    assert_eq!(
+        says(&browser, cx).as_deref(),
+        Some("Copy up.txt to far on box")
+    );
+    cx.executor().advance_clock(SPRING_DELAY);
+    cx.run_until_parked();
+    draw(cx);
+    assert_eq!(browser.read_with(cx, |b, _| b.active), 1);
+
+    // Rest on server subfolder `docs` to spring inside it, then drop.
+    let docs = center(cx, "remote-row-0");
+    hover(docs, "", cx);
+    assert_eq!(
+        says(&browser, cx).as_deref(),
+        Some("Copy up.txt to docs on box")
+    );
+    let serving = serve(cx);
+    cx.simulate_mouse_up(docs, MouseButton::Left, with(""));
+    finish(serving, cx);
+    assert_eq!(
+        std::fs::read_to_string(far.join("docs/up.txt"))
+            .ok()
+            .as_deref(),
+        Some("from local")
+    );
+}

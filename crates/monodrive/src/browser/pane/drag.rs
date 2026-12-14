@@ -86,6 +86,9 @@ pub(in crate::browser) enum Target {
     LocalSend { spot: Spot, device: Box<Device> },
     /// Held by the LocalSend page, for the device clicked next.
     LocalSendPage(Spot),
+    /// An inactive tab whose current view doesn't take a direct drop, which
+    /// still switches to that tab when rested on.
+    Tab(usize),
 }
 
 /// What a drop would do.
@@ -121,6 +124,8 @@ pub(in crate::browser) enum Decision {
     },
     /// Opens the LocalSend page holding these.
     ChooseDevice(Vec<PathBuf>),
+    /// Resting on this inactive tab switches to it; releasing does nothing.
+    SwitchTab,
     /// Nothing, for this reason.
     Nothing(String),
 }
@@ -158,6 +163,7 @@ pub(in crate::browser) fn decide(
             };
         }
         Target::LocalSendPage(_) => return Decision::ChooseDevice(sources.to_vec()),
+        Target::Tab(_) => return Decision::SwitchTab,
     };
     if let Some(source) = sources.iter().find(|source| into.starts_with(source)) {
         let name = monodrive_core::paths::name(source);
@@ -213,6 +219,7 @@ impl Decision {
                 };
                 format!("Copy {what} to {name}")
             }
+            Self::SwitchTab => String::new(),
             Self::Nothing(why) => why.clone(),
         }
     }
@@ -264,6 +271,7 @@ pub(in crate::browser) fn decide_from_server(sources: &[RemotePath], target: &Ta
             )
             .into(),
         ),
+        Target::Tab(_) => Decision::SwitchTab,
     }
 }
 
@@ -591,18 +599,30 @@ impl Drag {
         .flatten()
     }
 
-    /// What's under the pointer, if it opens when rested on: a folder, a tab, a
-    /// favorite or a drive that would take the files.
-    pub(in crate::browser) fn springable(&self) -> Option<Target> {
+    /// What's under the pointer, if it opens when rested on: a folder, a
+    /// server folder, an inactive tab, a favorite or a drive.
+    pub(in crate::browser) fn springable(&self, active_tab: usize) -> Option<Target> {
         self.decision(|target, decision| {
-            let opens = matches!(decision, Decision::Send { .. } | Decision::Download { .. })
-                && matches!(
-                    target,
-                    Target::Folder {
-                        spot: Spot::Row(..) | Spot::Tab(_) | Spot::Place(_),
-                        ..
-                    }
-                );
+            let opens = match target {
+                Target::Tab(ix) => *ix != active_tab,
+                Target::Folder {
+                    spot: Spot::Tab(ix),
+                    ..
+                }
+                | Target::Server {
+                    spot: Spot::Tab(ix),
+                    ..
+                } => *ix != active_tab,
+                Target::Folder {
+                    spot: Spot::Row(..) | Spot::Place(_),
+                    ..
+                } => matches!(decision, Decision::Send { .. } | Decision::Download { .. }),
+                Target::Server {
+                    spot: Spot::Row(..),
+                    ..
+                } => matches!(decision, Decision::Upload { .. }),
+                _ => false,
+            };
             opens.then(|| target.clone())
         })
         .flatten()
