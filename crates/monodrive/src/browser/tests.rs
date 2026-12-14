@@ -761,10 +761,7 @@ pub(super) fn release(owned: Owned, cx: &mut VisualTestContext) {
     cx.update(|_, cx| {
         drop(cx.remove_global::<Operations>());
         let board = cx.remove_global::<Pasteboard>();
-        // SAFETY: a unique pasteboard this test made and no longer uses.
-        #[cfg(target_os = "macos")]
-        let _: () = unsafe { objc2::msg_send![&*board.0, releaseGlobally] };
-        drop(board);
+        board.release();
     });
     // An owner that no client ever reached waits 30 s for its first one.
     // One that's already gone refuses the connection, which is fine.

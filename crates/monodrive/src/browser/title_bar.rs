@@ -147,16 +147,33 @@ impl Browser {
     /// A tab in the strip. Alone it's the bare folder name, in the same place.
     fn tab_pill(&self, ix: usize, title: String, cx: &mut Context<Self>) -> Stateful<gpui::Div> {
         let active = ix == self.active;
-        let hovered = self.hovered_tab == Some(ix);
+        let hovered = self.hovered_tab == Some(ix) && !self.drag.active();
         let alone = self.tabs.len() == 1;
-        // A drop goes to its folder, and hovering doesn't switch to it.
+        // A drop goes to the tab's folder, server, AirDrop or LocalSend page,
+        // and resting on any inactive tab switches to it.
         let target = self.drag.active().then(|| &self.tabs[ix]).and_then(|tab| {
             let pane = tab.focused().read(cx);
-            pane.takes_files(cx).then(|| Target::Folder {
-                spot: Spot::Tab(ix),
-                path: pane.folder().to_path_buf(),
-                name: title.clone(),
-            })
+            if let Some(at) = pane.remote_folder().cloned() {
+                Some(Target::Server {
+                    spot: Spot::Tab(ix),
+                    name: super::pane::remote::on_server(&at),
+                    at,
+                })
+            } else if pane.takes_files(cx) {
+                Some(Target::Folder {
+                    spot: Spot::Tab(ix),
+                    path: pane.folder().to_path_buf(),
+                    name: title.clone(),
+                })
+            } else if pane.showing_localsend() && cx.global::<Preferences>().localsend {
+                Some(Target::LocalSendPage(Spot::Tab(ix)))
+            } else if pane.showing_airdrop() && crate::sharing::AVAILABLE {
+                Some(Target::AirDrop(Spot::Tab(ix)))
+            } else if !active {
+                Some(Target::Tab(ix))
+            } else {
+                None
+            }
         });
         div()
             .id(("tab", ix))

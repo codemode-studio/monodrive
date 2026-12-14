@@ -145,6 +145,8 @@ actions!(
         ToggleSplit,
         CopyToOtherPane,
         MoveToOtherPane,
+        CopyToTab,
+        MoveToTab,
         ToggleSidebar,
         GetInfo,
         HideInspector,
@@ -556,6 +558,14 @@ pub fn all() -> Vec<Command> {
             command("Move to Other Pane", File, &["alt-f6"], BROWSER, || {
                 Box::new(MoveToOtherPane)
             }),
+        ),
+        on(
+            SELECTION,
+            command("Copy to Tab…", File, &[], BROWSER, || Box::new(CopyToTab)),
+        ),
+        on(
+            SELECTION,
+            command("Move to Tab…", File, &[], BROWSER, || Box::new(MoveToTab)),
         ),
         // Into a ZIP beside the selection, and out of one: what's selected
         // in it, all of it from its empty space, or archives selected in a
@@ -1491,6 +1501,8 @@ mod tests {
                 "Edit in Preview",
                 "| Copy to Other Pane ⌥F5",
                 "Move to Other Pane ⌥F6",
+                "Copy to Tab…",
+                "Move to Tab…",
                 "| Compress",
                 "Extract ⇧⌘E",
                 "| Move to Trash ⌘⌫",

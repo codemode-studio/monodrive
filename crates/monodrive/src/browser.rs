@@ -22,23 +22,24 @@ use crate::commands::{self, OpenPalette, Scope};
 use crate::commands::{
     AddToSidebar, Back, CancelRename, CheckForUpdates, ClearRecentSearches, ClearRecents,
     ClearSearch, CloseTab, CommitRename, Compress, CompressAs7z, CompressAsTarZst, ConnectToServer,
-    CopyPath, CopyToOtherPane, DeselectAll, Download, Duplicate, EditFavorites, EditLocations,
-    EditPath, EditPreview, Eject, EmptyTrash, EnclosingFolder, ExpandFolder, ExtendLeft,
-    ExtendNext, ExtendPrevious, ExtendRight, Extract, FindDuplicates, FocusList, FocusNext,
-    FocusPrevious, FocusSearch, Forward, GetInfo, GoAirDrop, GoApplications, GoComputer, GoDesktop,
-    GoDocuments, GoDownloads, GoFavorite1, GoFavorite2, GoFavorite3, GoFavorite4, GoFavorite5,
-    GoFavorite6, GoFavorite7, GoFavorite8, GoFavorite9, GoFavorite10, GoHome, GoLocalSend,
-    GoOverview, GoRecents, GoToFolder, GoTrash, GoWorktrees, GroupByKind, GroupByModified,
-    GroupByName, GroupBySize, HideFromSidebar, HideInspector, MoveHere, MovePlaceDown, MovePlaceUp,
-    MoveToOtherPane, MoveToTrash, NewFile, NewFolder, NewFolderWithSelection, NewTab, NextTab,
-    OpenInNewTab, OpenInQuickLook, OpenInTerminal, OpenPlace, OpenSelected, OpenSettings,
-    OrganizeFolder, PageDown, PageUp, PlaceNext, PlacePrevious, PreviousTab, PutBack, QuickLook,
-    Redo, RemoveDownload, RemoveFromSidebar, Rename, RenameLocation, ResetZoom, ReverseSort,
-    SaveSearch, ScrollToBottom, ScrollToTop, SearchContents, SearchThisFolder, SelectFirst,
-    SelectLast, SelectNext, SelectPrevious, SendWithLocalSend, Share, ShowContextMenu,
-    ShowCopiesAndMoves, ShowInEnclosingFolder, ShowPackageContents, ShowSearches, SortByKind,
-    SortByModified, SortByName, SortBySize, SuggestNames, ToggleHiddenFiles, TogglePathBar,
-    ToggleSidebar, ToggleSplit, Undo, ViewAsColumns, ViewAsGrid, ViewAsList, ZoomIn, ZoomOut,
+    CopyPath, CopyToOtherPane, CopyToTab, DeselectAll, Download, Duplicate, EditFavorites,
+    EditLocations, EditPath, EditPreview, Eject, EmptyTrash, EnclosingFolder, ExpandFolder,
+    ExtendLeft, ExtendNext, ExtendPrevious, ExtendRight, Extract, FindDuplicates, FocusList,
+    FocusNext, FocusPrevious, FocusSearch, Forward, GetInfo, GoAirDrop, GoApplications, GoComputer,
+    GoDesktop, GoDocuments, GoDownloads, GoFavorite1, GoFavorite2, GoFavorite3, GoFavorite4,
+    GoFavorite5, GoFavorite6, GoFavorite7, GoFavorite8, GoFavorite9, GoFavorite10, GoHome,
+    GoLocalSend, GoOverview, GoRecents, GoToFolder, GoTrash, GoWorktrees, GroupByKind,
+    GroupByModified, GroupByName, GroupBySize, HideFromSidebar, HideInspector, MoveHere,
+    MovePlaceDown, MovePlaceUp, MoveToOtherPane, MoveToTab, MoveToTrash, NewFile, NewFolder,
+    NewFolderWithSelection, NewTab, NextTab, OpenInNewTab, OpenInQuickLook, OpenInTerminal,
+    OpenPlace, OpenSelected, OpenSettings, OrganizeFolder, PageDown, PageUp, PlaceNext,
+    PlacePrevious, PreviousTab, PutBack, QuickLook, Redo, RemoveDownload, RemoveFromSidebar,
+    Rename, RenameLocation, ResetZoom, ReverseSort, SaveSearch, ScrollToBottom, ScrollToTop,
+    SearchContents, SearchThisFolder, SelectFirst, SelectLast, SelectNext, SelectPrevious,
+    SendWithLocalSend, Share, ShowContextMenu, ShowCopiesAndMoves, ShowInEnclosingFolder,
+    ShowPackageContents, ShowSearches, SortByKind, SortByModified, SortByName, SortBySize,
+    SuggestNames, ToggleHiddenFiles, TogglePathBar, ToggleSidebar, ToggleSplit, Undo,
+    ViewAsColumns, ViewAsGrid, ViewAsList, ZoomIn, ZoomOut,
 };
 use crate::feedback::{self, Sound};
 use crate::format::format_bytes;
@@ -1509,7 +1510,7 @@ impl Render for Browser {
         if let Some(next) = self.after_sheet.take() {
             cx.defer_in(window, move |this, window, cx| match next {
                 AfterSheet::Run(action) => this.run_from_palette(action, window, cx),
-                AfterSheet::OpenPalette => this.open_palette(window, cx),
+                AfterSheet::OpenPalette(page) => this.open_palette_page(page, window, cx),
             });
         }
         // The ring went with its last job, and never said the pointer left.
@@ -1547,17 +1548,8 @@ impl Render for Browser {
             )
         });
         let has_query = self.pane().read(cx).searching();
-        let (other_takes, other_on_server) =
-            self.tabs[self.active]
-                .other()
-                .map_or((false, false), |other| {
-                    let other = other.read(cx);
-                    let on_server = other.remote_folder().is_some();
-                    (other.takes_files(cx) || on_server, on_server)
-                });
-        let other_takes = other_takes && selected && !renaming;
-        // Nothing moves to or from a server: there's no Trash to recover from.
-        let moves = other_takes && !other_on_server && !self.pane().read(cx).showing_remote();
+        let (other_takes, moves, tab_copy, tab_move) =
+            self.transfer_availability(selected, renaming, cx);
         let root = div()
             // A sheet or the context menu takes the keys while it's open:
             // the menu's commands act on what it was opened on.
@@ -1664,6 +1656,16 @@ impl Render for Browser {
                     .when(moves, |d| {
                         d.on_action(cx.listener(|this, _: &MoveToOtherPane, window, cx| {
                             this.send_to_other_pane(true, window, cx)
+                        }))
+                    })
+                    .when(tab_copy, |d| {
+                        d.on_action(cx.listener(|this, _: &CopyToTab, window, cx| {
+                            this.open_palette_page(crate::palette::Page::CopyToTab, window, cx)
+                        }))
+                    })
+                    .when(tab_move, |d| {
+                        d.on_action(cx.listener(|this, _: &MoveToTab, window, cx| {
+                            this.open_palette_page(crate::palette::Page::MoveToTab, window, cx)
                         }))
                     })
                     .on_action(

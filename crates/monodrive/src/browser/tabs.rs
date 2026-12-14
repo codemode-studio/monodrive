@@ -144,6 +144,43 @@ impl Browser {
         cx.notify();
     }
 
+    /// Whether Copy/Move to Other Pane and Copy/Move to Tab… can run now.
+    pub(super) fn transfer_availability(
+        &self,
+        selected: bool,
+        renaming: bool,
+        cx: &App,
+    ) -> (bool, bool, bool, bool) {
+        if !selected || renaming {
+            return (false, false, false, false);
+        }
+        let from_server = self.pane().read(cx).showing_remote();
+        let (other_takes, other_on_server) =
+            self.tabs[self.active]
+                .other()
+                .map_or((false, false), |other| {
+                    let other = other.read(cx);
+                    let on_server = other.remote_folder().is_some();
+                    (other.takes_files(cx) || on_server, on_server)
+                });
+        // Nothing moves to or from a server: there's no Trash to recover from.
+        let moves = other_takes && !other_on_server && !from_server;
+        let tab_copy = self.tabs.iter().enumerate().any(|(ix, tab)| {
+            if ix == self.active {
+                return false;
+            }
+            let pane = tab.focused().read(cx);
+            pane.takes_files(cx) || (!from_server && pane.remote_folder().is_some())
+        });
+        let tab_move = !from_server
+            && self
+                .tabs
+                .iter()
+                .enumerate()
+                .any(|(ix, tab)| ix != self.active && tab.focused().read(cx).takes_files(cx));
+        (other_takes, moves, tab_copy, tab_move)
+    }
+
     /// Copy or Move to Other Pane: what's selected, into the other pane's
     /// folder, as a job.
     pub(super) fn send_to_other_pane(
@@ -156,6 +193,36 @@ impl Browser {
         let (focused, Some(other)) = (tab.focused().clone(), tab.other().cloned()) else {
             return;
         };
+        self.send_between_panes(focused, other, moving, window, cx);
+    }
+
+    /// Copy or Move to Tab: what's selected in the active pane, into tab `to`'s
+    /// focused pane, as a job.
+    pub(super) fn send_to_tab(
+        &mut self,
+        to: usize,
+        moving: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if to == self.active {
+            return;
+        }
+        let Some(target) = self.tabs.get(to).map(|tab| tab.focused().clone()) else {
+            return;
+        };
+        let focused = self.pane().clone();
+        self.send_between_panes(focused, target, moving, window, cx);
+    }
+
+    fn send_between_panes(
+        &mut self,
+        focused: Entity<Pane>,
+        other: Entity<Pane>,
+        moving: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
         let from_server = focused.read(cx).showing_remote();
         let to_server = other.read(cx).remote_folder().cloned();
         // Move isn't offered across a server: there's no Trash to recover from.
@@ -176,6 +243,9 @@ impl Browser {
                     cx,
                 );
             }
+            if !other.read(cx).takes_files(cx) {
+                return;
+            }
             let into = other.read(cx).folder().to_path_buf();
             return focused.update(cx, |pane, cx| pane.remote_download(into, window, cx));
         }
@@ -183,13 +253,14 @@ impl Browser {
             let paths = pane.chosen();
             match to_server {
                 Some(into) => pane.upload(paths, into, window, cx),
-                None => pane.send(
+                None if other.read(cx).takes_files(cx) => pane.send(
                     paths,
                     other.read(cx).folder().to_path_buf(),
                     moving,
                     window,
                     cx,
                 ),
+                None => {}
             }
         });
     }
@@ -343,6 +414,9 @@ impl Browser {
         if at != self.active
             && let Some(left) = self.tabs.get(self.active)
         {
+            if self.drag.active() {
+                self.drag.remember_tab(left.pane.entity_id());
+            }
             let left: Vec<_> = left.panes().cloned().collect();
             for pane in left {
                 pane.update(cx, |pane, cx| pane.set_shown(false, cx));

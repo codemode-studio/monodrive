@@ -1,17 +1,15 @@
-use gpui::{App, ClipboardEntry, ClipboardItem, ExternalPaths, Global};
+use gpui::{App, ClipboardEntry, ClipboardItem, ExternalPaths};
 use std::io::Write as _;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::{Mutex, PoisonError};
 
-/// The clipboard Copy and Paste use. `run` sets the desktop's; without it,
-/// as in benchmarks, they do nothing. One of its own, as in tests, keeps
-/// what's copied in this process.
-pub struct Pasteboard {
+pub(super) type RemoteToken = String;
+
+pub(super) struct Backend {
     desktop: Desktop,
     copied: Mutex<Vec<PathBuf>>,
 }
-impl Global for Pasteboard {}
 
 /// Where files on the clipboard go between apps.
 enum Desktop {
@@ -24,8 +22,8 @@ enum Desktop {
     None,
 }
 
-impl Pasteboard {
-    pub fn general() -> Self {
+impl Backend {
+    pub(super) fn general() -> Self {
         let desktop = if std::env::var_os("WAYLAND_DISPLAY").is_some() {
             Desktop::Wayland
         } else if std::env::var_os("DISPLAY").is_some() {
@@ -41,7 +39,7 @@ impl Pasteboard {
 
     /// A clipboard of its own, which nothing else reads.
     #[cfg(test)]
-    pub fn unique() -> Self {
+    pub(super) fn unique() -> Self {
         Self {
             desktop: Desktop::None,
             copied: Mutex::default(),
@@ -49,7 +47,7 @@ impl Pasteboard {
     }
 
     /// Replaces what's on the clipboard with these files.
-    pub fn write_files(&self, paths: &[PathBuf], cx: &App) {
+    pub(super) fn write_files(&self, paths: &[PathBuf], cx: &App) {
         match self.desktop {
             Desktop::Wayland if !wl_copy(paths) => {
                 cx.write_to_clipboard(ClipboardItem::new_string(uri_list(paths)));
@@ -64,9 +62,25 @@ impl Pasteboard {
         }
     }
 
+    pub(super) fn write_remote_text(&self, text: &str, cx: &App) -> RemoteToken {
+        self.copied
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+        cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
+        text.to_owned()
+    }
+
+    pub(super) fn remote_still_current(&self, token: &RemoteToken, cx: &App) -> bool {
+        cx.read_from_clipboard()
+            .and_then(|item| item.text())
+            .as_deref()
+            == Some(token.as_str())
+    }
+
     /// The files on the clipboard, whichever app put them there. Without
     /// wl-clipboard installed, the ones copied here, until anything else is.
-    pub fn files(&self, cx: &App) -> Vec<PathBuf> {
+    pub(super) fn files(&self, cx: &App) -> Vec<PathBuf> {
         match self.desktop {
             Desktop::Wayland => wl_paste().unwrap_or_else(|| {
                 cx.read_from_clipboard()

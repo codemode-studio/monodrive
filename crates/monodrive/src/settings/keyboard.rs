@@ -3,11 +3,78 @@
 use super::*;
 
 impl SettingsView {
+    /// The search bar pinned above the Keyboard page's scrolling list.
+    pub(super) fn keyboard_search_bar(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let focused = self.keyboard_search.focus_handle(cx).is_focused(window);
+        let typed = !self.keyboard_search.read(cx).text().is_empty();
+        div()
+            .flex_shrink_0()
+            .border_b_1()
+            .border_color(content(0.06))
+            .flex()
+            .justify_center()
+            .child(
+                div().w_full().max_w(px(620.)).px_6().py_3().child(
+                    theme::field(if focused { accent() } else { content(0.12) })
+                        .debug_selector(|| "keyboard-search".into())
+                        .h(px(theme::FIELD_HEIGHT))
+                        .pl_2()
+                        .pr_1()
+                        .gap_2()
+                        .child(icon("search", 14.).text_color(content(if focused || typed {
+                            1.
+                        } else {
+                            0.55
+                        })))
+                        .child(div().flex_1().min_w_0().child(self.keyboard_search.clone()))
+                        .when(typed, |d| {
+                            d.child(
+                                theme::tip_below(
+                                    theme::row_icon_button(
+                                        "clear-keyboard-search",
+                                        "Clear Search",
+                                        "cancel-01",
+                                        content(0.55),
+                                    ),
+                                    "Clear Search",
+                                )
+                                .debug_selector(|| "clear-keyboard-search".into())
+                                .on_click(cx.listener(
+                                    |this, _, window, cx| {
+                                        this.clear_keyboard_search(cx);
+                                        let focus = this.keyboard_search.focus_handle(cx);
+                                        window.focus(&focus, cx);
+                                    },
+                                )),
+                            )
+                        })
+                        .when(!focused && !typed, |d| {
+                            d.child(
+                                div()
+                                    .text_size(px(theme::TEXT_CAPTION))
+                                    .text_color(content(0.65))
+                                    .pr_2()
+                                    .child(commands::label("cmd-f")),
+                            )
+                        }),
+                ),
+            )
+    }
+
     /// Every command and its shortcut, grouped as in the menu bar.
     pub(super) fn keyboard(&self, p: &Preferences, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let query = self.keyboard_search.read(cx).text().trim().to_owned();
         let all: Vec<_> = commands::all()
             .into_iter()
             .filter(|command| !commands::hidden(command, p))
+            .filter(|command| {
+                let keys = command.shortcuts(&p.shortcuts);
+                matches_query(command, &keys, &query)
+            })
             .collect();
         let mut page = Vec::new();
         if let Some(error) = &self.recording_error {
@@ -20,8 +87,21 @@ impl SettingsView {
                     .into_any_element(),
             );
         }
+        if all.is_empty() && !query.is_empty() {
+            page.push(
+                div()
+                    .debug_selector(|| "keyboard-search-empty".into())
+                    .py_8()
+                    .text_center()
+                    .text_size(px(theme::TEXT_BODY))
+                    .text_color(content(0.65))
+                    .child(format!("No shortcuts match \"{query}\"."))
+                    .into_any_element(),
+            );
+            return page;
+        }
         for group_of in Group::ALL {
-            let rows = all
+            let rows: Vec<_> = all
                 .iter()
                 .filter(|command| command.group == group_of)
                 .map(|command| {
@@ -84,7 +164,9 @@ impl SettingsView {
                     )
                 })
                 .collect();
-            page.push(group(group_of.label(), None, rows));
+            if !rows.is_empty() {
+                page.push(group(group_of.label(), None, rows));
+            }
         }
         page
     }
@@ -217,5 +299,70 @@ impl SettingsView {
         });
         self.recording_error = None;
         self.stop_recording(cx);
+    }
+}
+
+/// Whether `command` (with its active `keys`) matches `query`: every word in
+/// `query` must appear in the title, group, displayed shortcut, raw binding,
+/// or "none" when unbound.
+pub(super) fn matches_query(command: &commands::Command, keys: &[String], query: &str) -> bool {
+    let words: Vec<String> = query
+        .split_whitespace()
+        .map(|word| word.to_lowercase())
+        .collect();
+    if words.is_empty() {
+        return true;
+    }
+    let mut haystack = format!(
+        "{} {}",
+        command.title.to_lowercase(),
+        command.group.label().to_lowercase()
+    );
+    if keys.is_empty() {
+        haystack.push_str(" none");
+    } else {
+        for raw in keys {
+            let shown = commands::label(raw).to_lowercase();
+            let raw_lower = raw.to_lowercase();
+            haystack.push(' ');
+            haystack.push_str(&shown);
+            haystack.push(' ');
+            haystack.push_str(&shown.replace('+', " "));
+            haystack.push(' ');
+            haystack.push_str(&raw_lower);
+            haystack.push(' ');
+            haystack.push_str(&raw_lower.replace('-', " "));
+        }
+    }
+    words.iter().all(|word| haystack.contains(word.as_str()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keybind_search_matches_title_group_shortcut_and_unbound() {
+        let all = commands::all();
+        let new_tab = all.iter().find(|c| c.title == "New Tab").unwrap();
+        let new_file = all.iter().find(|c| c.title == "New File").unwrap();
+        let tab_keys = new_tab.shortcuts(&Default::default());
+        let file_keys = new_file.shortcuts(&Default::default());
+
+        assert!(matches_query(new_tab, &tab_keys, ""));
+        assert!(matches_query(new_tab, &tab_keys, "tab"));
+        assert!(matches_query(new_tab, &tab_keys, "file tab"));
+        assert!(matches_query(new_tab, &tab_keys, "cmd-t"));
+        assert!(matches_query(
+            new_tab,
+            &tab_keys,
+            &commands::label(&tab_keys[0])
+        ));
+        assert!(!matches_query(new_tab, &tab_keys, "none"));
+        assert!(!matches_query(new_tab, &tab_keys, "trash"));
+
+        assert!(matches_query(new_file, &file_keys, "none"));
+        assert!(matches_query(new_file, &file_keys, "file none"));
+        assert!(!matches_query(new_file, &file_keys, "tab"));
     }
 }

@@ -1,31 +1,36 @@
-use gpui::{App, Global};
+use gpui::App;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2_app_kit::{
     NSBitmapImageFileType, NSBitmapImageRep, NSBitmapImageRepPropertyKey, NSPasteboard,
-    NSPasteboardTypeFileURL, NSPasteboardWriting,
+    NSPasteboardTypeFileURL, NSPasteboardTypeString, NSPasteboardWriting,
 };
 use objc2_foundation::{NSArray, NSData, NSDictionary, NSString, NSURL};
 use std::path::PathBuf;
 
-/// The pasteboard Copy and Paste use. `run` sets the general one; without
-/// it, as in benchmarks, they do nothing.
-pub struct Pasteboard(pub Retained<NSPasteboard>);
-impl Global for Pasteboard {}
+pub(super) type RemoteToken = isize;
 
-impl Pasteboard {
-    pub fn general() -> Self {
+pub(super) struct Backend(Retained<NSPasteboard>);
+
+impl Backend {
+    pub(super) fn general() -> Self {
         Self(NSPasteboard::generalPasteboard())
     }
 
     /// A pasteboard of its own, which nothing else reads.
     #[cfg(test)]
-    pub fn unique() -> Self {
+    pub(super) fn unique() -> Self {
         Self(NSPasteboard::pasteboardWithUniqueName())
     }
 
+    #[cfg(test)]
+    pub(super) fn release(self) {
+        // SAFETY: a unique pasteboard this test made and no longer uses.
+        let _: () = unsafe { objc2::msg_send![&*self.0, releaseGlobally] };
+    }
+
     /// Replaces what's on the pasteboard with these files.
-    pub fn write_files(&self, paths: &[PathBuf], _cx: &App) {
+    pub(super) fn write_files(&self, paths: &[PathBuf], _cx: &App) {
         let urls: Vec<Retained<ProtocolObject<dyn NSPasteboardWriting>>> = paths
             .iter()
             .map(|path| {
@@ -37,8 +42,21 @@ impl Pasteboard {
         self.0.writeObjects(&NSArray::from_retained_slice(&urls));
     }
 
+    pub(super) fn write_remote_text(&self, text: &str, _cx: &App) -> RemoteToken {
+        // SAFETY: AppKit's constant, read once AppKit is loaded.
+        let string_type = unsafe { NSPasteboardTypeString };
+        self.0.clearContents();
+        self.0
+            .setString_forType(&NSString::from_str(text), string_type);
+        self.0.changeCount()
+    }
+
+    pub(super) fn remote_still_current(&self, token: &RemoteToken, _cx: &App) -> bool {
+        self.0.changeCount() == *token
+    }
+
     /// The files on the pasteboard, whichever app put them there.
-    pub fn files(&self, _cx: &App) -> Vec<PathBuf> {
+    pub(super) fn files(&self, _cx: &App) -> Vec<PathBuf> {
         files_on(&self.0)
     }
 }

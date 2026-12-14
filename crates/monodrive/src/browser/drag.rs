@@ -90,7 +90,7 @@ impl Browser {
         let wanted = cx
             .global::<Preferences>()
             .open_folders_while_dragging
-            .then(|| self.drag.springable())
+            .then(|| self.drag.springable(self.active))
             .flatten();
         if !self.drag.spring_moved_to(&wanted) {
             return;
@@ -106,7 +106,7 @@ impl Browser {
         if !cx.global::<Preferences>().open_folders_while_dragging {
             return;
         }
-        let Some(target) = self.drag.springable() else {
+        let Some(target) = self.drag.springable(self.active) else {
             return;
         };
         self.drag.spring_moved_to(&Some(target.clone()));
@@ -128,16 +128,15 @@ impl Browser {
                 let rest = SPRING_DELAY - motion::PULSE;
                 cx.background_executor().timer(rest).await;
             }
-            let Target::Folder { path, .. } = &target else {
-                return;
-            };
-            let path = path.clone();
-            let gated = cx
-                .background_executor()
-                .spawn(async move { drives.is_some_and(|drives| drives.needs_consent(&path)) })
-                .await;
-            if gated {
-                return;
+            if let Target::Folder { path, .. } = &target {
+                let path = path.clone();
+                let gated = cx
+                    .background_executor()
+                    .spawn(async move { drives.is_some_and(|drives| drives.needs_consent(&path)) })
+                    .await;
+                if gated {
+                    return;
+                }
             }
             if waits {
                 drag.set_pulsing(true);
@@ -146,7 +145,7 @@ impl Browser {
                 drag.set_pulsing(false);
             }
             let _ = this.update_in(cx, |this, window, cx| {
-                if this.drag.springable().as_ref() == Some(&target) {
+                if this.drag.springable(this.active).as_ref() == Some(&target) {
                     this.spring(&target, window, cx);
                 }
             });
@@ -158,36 +157,65 @@ impl Browser {
     /// the pill showed there no longer counts once the listing lands, since a
     /// release checks what's under the pointer.
     fn spring(&mut self, target: &Target, window: &mut Window, cx: &mut Context<Self>) {
-        let Target::Folder { spot, path, .. } = target else {
-            return;
-        };
         if !cx.has_active_drag() {
             return;
         }
         self.drag
             .remember_tab(self.tabs[self.active].pane.entity_id());
-        let opens_in = match spot {
-            Spot::Tab(ix) => {
+        match target {
+            Target::Tab(ix)
+            | Target::Folder {
+                spot: Spot::Tab(ix),
+                ..
+            }
+            | Target::Server {
+                spot: Spot::Tab(ix),
+                ..
+            } => {
                 if *ix != self.active && *ix < self.tabs.len() {
                     self.show_tab(*ix, window, cx);
                     feedback::haptic(Haptic::LevelChange, cx);
                 }
-                return;
             }
-            Spot::Row(id, _) => self
-                .shown_panes()
-                .into_iter()
-                .find(|pane| pane.entity_id() == *id),
-            Spot::Place(_) => Some(self.pane().clone()),
-            Spot::Pane(_) | Spot::Crumb(..) | Spot::Device(_) => None,
-        };
-        let Some(pane) = opens_in.filter(|pane| pane.read(cx).folder() != path) else {
-            return;
-        };
-        self.drag
-            .remember_pane(pane.entity_id(), || pane.read(cx).before_spring());
-        pane.update(cx, |pane, cx| pane.navigate(path.clone(), cx));
-        feedback::haptic(Haptic::LevelChange, cx);
+            Target::Server {
+                spot: Spot::Row(id, _),
+                at,
+                ..
+            } => {
+                let Some(pane) = self
+                    .shown_panes()
+                    .into_iter()
+                    .find(|pane| pane.entity_id() == *id)
+                else {
+                    return;
+                };
+                if pane.read(cx).remote_folder() == Some(at) {
+                    return;
+                }
+                self.drag
+                    .remember_pane(pane.entity_id(), || pane.read(cx).before_spring());
+                pane.update(cx, |pane, cx| pane.go_remote(at.clone(), cx));
+                feedback::haptic(Haptic::LevelChange, cx);
+            }
+            Target::Folder { spot, path, .. } => {
+                let opens_in = match spot {
+                    Spot::Row(id, _) => self
+                        .shown_panes()
+                        .into_iter()
+                        .find(|pane| pane.entity_id() == *id),
+                    Spot::Place(_) => Some(self.pane().clone()),
+                    Spot::Tab(_) | Spot::Pane(_) | Spot::Crumb(..) | Spot::Device(_) => None,
+                };
+                let Some(pane) = opens_in.filter(|pane| pane.read(cx).folder() != path) else {
+                    return;
+                };
+                self.drag
+                    .remember_pane(pane.entity_id(), || pane.read(cx).before_spring());
+                pane.update(cx, |pane, cx| pane.navigate(path.clone(), cx));
+                feedback::haptic(Haptic::LevelChange, cx);
+            }
+            _ => {}
+        }
     }
 
     /// Esc: the tab and the panes as they were, Back history and all.
@@ -333,15 +361,16 @@ impl Browser {
                 self.pane()
                     .update(cx, |pane, cx| pane.send_with_localsend(paths, window, cx));
             }
-            Some(Decision::Nothing(_)) | None => {}
+            Some(Decision::SwitchTab | Decision::Nothing(_)) | None => {}
         }
     }
 
     /// The pill by the pointer: what a drop here would do.
     pub(super) fn drag_pill(&self, window: &Window) -> Option<impl IntoElement + use<>> {
-        let (text, acts) = self
-            .drag
-            .decision(|_, decision| (decision.says(), !matches!(decision, Decision::Nothing(_))))?;
+        let (text, acts) = self.drag.decision(|_, decision| match decision {
+            Decision::SwitchTab => None,
+            _ => Some((decision.says(), !matches!(decision, Decision::Nothing(_)))),
+        })??;
         let at = window.mouse_position();
         let room = window.viewport_size();
         // Its text, its side padding and its border.

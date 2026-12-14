@@ -6,8 +6,8 @@
 //! background.
 
 use crate::commands::Eject;
-use crate::commands::OpenWith;
 use crate::commands::{self, Command, Scope};
+use crate::commands::{CopyToTab, MoveToTab, OpenWith};
 use crate::format::format_bytes;
 use crate::menu;
 use crate::native::{Offered, native, offered};
@@ -93,6 +93,24 @@ pub enum PaletteEvent {
     },
     /// Ask for an app, then open these files in it.
     OtherApp(Vec<PathBuf>),
+    /// Copy or move what's selected into another tab.
+    SendToTab {
+        ix: usize,
+        moving: bool,
+    },
+}
+
+/// Another open tab offered as a destination for Copy to Tab… / Move to Tab….
+#[derive(Clone)]
+pub struct TabChoice {
+    pub ix: usize,
+    pub title: String,
+    pub subtitle: String,
+    pub remote: bool,
+    pub can_copy: bool,
+    pub can_move: bool,
+    pub why_no_copy: Option<String>,
+    pub why_no_move: Option<String>,
 }
 
 /// What the browser knew as the palette opened.
@@ -105,6 +123,8 @@ pub struct Now {
     pub servers: Vec<String>,
     /// What's selected, for Open With.
     pub files: Vec<PathBuf>,
+    /// The other tabs in this window, for Copy to Tab… and Move to Tab….
+    pub tabs: Vec<TabChoice>,
     pub index: Arc<OnceLock<Result<Index, String>>>,
 }
 
@@ -116,6 +136,8 @@ pub(crate) enum Page {
     Drives,
     Favorites,
     OpenWith,
+    CopyToTab,
+    MoveToTab,
 }
 
 impl Page {
@@ -135,6 +157,8 @@ impl Page {
             Page::Drives => "Drives",
             Page::Favorites => "Favorites",
             Page::OpenWith => "Open With",
+            Page::CopyToTab => "Copy to Tab",
+            Page::MoveToTab => "Move to Tab",
         }
     }
 
@@ -146,6 +170,8 @@ impl Page {
             Page::Drives => "hard-drive",
             Page::Favorites => "folder-01",
             Page::OpenWith => "app-window",
+            Page::CopyToTab => "copy",
+            Page::MoveToTab => "folder-01",
         }
     }
 
@@ -153,7 +179,12 @@ impl Page {
         match self {
             Page::Root => "Search commands, places, and files…",
             Page::Remote => "Filter, or type a host or ssh alias…",
-            Page::Cloud | Page::Drives | Page::Favorites | Page::OpenWith => "Filter…",
+            Page::Cloud
+            | Page::Drives
+            | Page::Favorites
+            | Page::OpenWith
+            | Page::CopyToTab
+            | Page::MoveToTab => "Filter…",
         }
     }
 }
@@ -171,6 +202,11 @@ pub(crate) enum Target {
     /// Open what's selected in this app.
     App(PathBuf),
     OtherApp,
+    /// Send what's selected into tab `ix`.
+    Tab {
+        ix: usize,
+        moving: bool,
+    },
 }
 
 /// A saved server, which can be forgotten.
@@ -190,6 +226,7 @@ enum RowId {
     Server(String),
     AddRemote,
     OtherApp,
+    Tab(usize, bool),
 }
 
 pub(crate) struct Row {
@@ -250,6 +287,7 @@ impl Row {
             (None, Target::AddRemote) => RowId::AddRemote,
             (None, Target::App(path)) => RowId::Path(path.clone()),
             (None, Target::OtherApp) => RowId::OtherApp,
+            (None, Target::Tab { ix, moving }) => RowId::Tab(*ix, *moving),
         }
     }
 
@@ -270,6 +308,8 @@ pub struct PaletteView {
     query: Entity<TextField>,
     now: Now,
     pub(crate) page: Page,
+    /// Opened straight on a subpage, so Esc closes instead of going back to Root.
+    direct: bool,
     /// What was typed before a page opened, back when it closes.
     root_query: String,
     pub(crate) rows: Vec<Row>,
@@ -304,8 +344,13 @@ impl Focusable for PaletteView {
 }
 
 impl PaletteView {
+    #[cfg(test)]
     pub fn new(now: Now, cx: &mut Context<Self>) -> Self {
-        let query = cx.new(|cx| TextField::new("Command", Page::Root.placeholder(), cx));
+        Self::new_on(now, Page::Root, cx)
+    }
+
+    pub(crate) fn new_on(now: Now, page: Page, cx: &mut Context<Self>) -> Self {
+        let query = cx.new(|cx| TextField::new("Command", page.placeholder(), cx));
         cx.subscribe(&query, |this, _, _: &text_field::Changed, cx| {
             this.filter(cx)
         })
@@ -319,7 +364,8 @@ impl PaletteView {
         let mut view = Self {
             query,
             now,
-            page: Page::Root,
+            page,
+            direct: page != Page::Root,
             root_query: String::new(),
             rows: Vec::new(),
             active: None,
@@ -593,6 +639,35 @@ impl PaletteView {
             Page::Cloud => self.cloud.iter().map(cloud_row).collect(),
             Page::Drives => self.now.volumes.iter().map(drive_row).collect(),
             Page::Favorites => self.now.favorites.iter().map(favorite_row).collect(),
+            Page::CopyToTab | Page::MoveToTab => {
+                let moving = page == Page::MoveToTab;
+                self.now
+                    .tabs
+                    .iter()
+                    .map(|tab| {
+                        let (enabled, why) = if moving {
+                            (tab.can_move, tab.why_no_move.as_ref())
+                        } else {
+                            (tab.can_copy, tab.why_no_copy.as_ref())
+                        };
+                        let subtitle = if enabled {
+                            tab.subtitle.clone()
+                        } else {
+                            why.cloned().unwrap_or_else(|| tab.subtitle.clone())
+                        };
+                        Row {
+                            enabled,
+                            ..Row::new(
+                                "",
+                                if tab.remote { "server" } else { "folder-01" },
+                                tab.title.clone(),
+                                Target::Tab { ix: tab.ix, moving },
+                            )
+                            .about(subtitle)
+                        }
+                    })
+                    .collect()
+            }
             Page::OpenWith => {
                 let Some(offered) = &self.apps else {
                     return Vec::new();
@@ -628,6 +703,10 @@ impl PaletteView {
         let keys = command.shortcuts(&prefs.shortcuts);
         let target = if command.id() == OpenWith.name() {
             Target::Page(Page::OpenWith)
+        } else if command.id() == CopyToTab.name() {
+            Target::Page(Page::CopyToTab)
+        } else if command.id() == MoveToTab.name() {
+            Target::Page(Page::MoveToTab)
         } else {
             Target::Command((command.action)())
         };
@@ -697,6 +776,10 @@ impl PaletteView {
                 app: app.clone(),
             },
             Target::OtherApp => PaletteEvent::OtherApp(self.now.files.clone()),
+            Target::Tab { ix, moving } => PaletteEvent::SendToTab {
+                ix: *ix,
+                moving: *moving,
+            },
         };
         cx.emit(event);
     }
@@ -930,12 +1013,22 @@ impl PaletteView {
                 d.child(
                     theme::button("palette-back", ButtonLook::Secondary)
                         .debug_selector(|| "palette-back".into())
-                        .aria_label("Back to the command palette")
+                        .aria_label(if self.direct {
+                            "Close"
+                        } else {
+                            "Back to the command palette"
+                        })
                         .flex_shrink_0()
                         .gap_1()
-                        .child(icon("chevron-left", 12.))
+                        .when(!self.direct, |d| d.child(icon("chevron-left", 12.)))
                         .child(self.page.title())
-                        .on_click(cx.listener(|this, _, _, cx| this.leave_page(cx))),
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if this.direct {
+                                cx.emit(PaletteEvent::Dismissed);
+                            } else {
+                                this.leave_page(cx);
+                            }
+                        })),
                 )
             })
             .child(div().flex_1().min_w_0().child(self.query.clone()))
@@ -964,7 +1057,7 @@ impl PaletteView {
             .child(key_hint(&["Enter"], "Select"))
             .child(key_hint(
                 &["Esc"],
-                if self.page == Page::Root {
+                if self.page == Page::Root || self.direct {
                     "Close"
                 } else {
                     "Back"
@@ -1061,7 +1154,11 @@ impl Render for PaletteView {
                     this.run(ix, cx);
                 }
             }))
-            .on_action(cx.listener(|this, _: &Leave, _, cx| this.leave_page(cx)))
+            .on_action(cx.listener(|this, _: &Leave, _, cx| {
+                if !this.direct {
+                    this.leave_page(cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &Forget, _, cx| {
                 if let Some(ix) = this.active {
                     this.forget(ix, cx);
@@ -1073,7 +1170,7 @@ impl Render for PaletteView {
                 }
             }))
             .on_action(cx.listener(|this, _: &Dismiss, _, cx| {
-                if this.page == Page::Root {
+                if this.page == Page::Root || this.direct {
                     cx.emit(PaletteEvent::Dismissed);
                 } else {
                     this.leave_page(cx);
@@ -1241,7 +1338,8 @@ fn glyph_for(command: &Command) -> &'static str {
         "Open With" => "app-window",
         "Quick Look" | "Preview" => "eye",
         "Rename" | "Rename Location" | "Suggest Names" | "Organize Folder…" => "pencil",
-        "Duplicate" | "Copy" => "copy",
+        "Duplicate" | "Copy" | "Copy to Tab…" => "copy",
+        "Move to Tab…" => "folder-01",
         "Copy Path" => "link",
         "New Folder"
         | "New Folder with Selection"
@@ -1431,6 +1529,7 @@ mod tests {
             volumes: Vec::new(),
             servers: vec!["smb://nas/media".into(), "smb://nas/photos".into()],
             files: Vec::new(),
+            tabs: Vec::new(),
             index: Arc::default(),
         };
         let (view, cx) = cx.add_window_view(|_, cx| PaletteView::new(now, cx));

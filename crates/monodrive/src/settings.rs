@@ -26,6 +26,7 @@ use crate::preferences::{
     self, GRID_ICON_SIZES, GroupBy, Preferences, RowSize, Theme, UI_SCALE_PERCENTS, View,
     WORKTREE_LIMITS, WindowSize, WorkspaceStyle,
 };
+use crate::text_field::{self, TextField};
 use crate::theme::{
     self, ButtonLook, Elevation, accent, content, focus_ring, icon, icon_button, knob, on_accent,
     text_button,
@@ -47,7 +48,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-actions!(settings, [Close, FocusNext, FocusPrevious]);
+actions!(settings, [Close, FocusNext, FocusPrevious, FocusSearch]);
 
 pub fn bind(cx: &mut App) {
     let context = Some("Settings");
@@ -57,6 +58,7 @@ pub fn bind(cx: &mut App) {
             KeyBinding::new("escape", Close, context),
             KeyBinding::new("tab", FocusNext, context),
             KeyBinding::new("shift-tab", FocusPrevious, context),
+            KeyBinding::new("cmd-f", FocusSearch, context),
         ],
     );
 }
@@ -289,6 +291,9 @@ pub struct SettingsView {
     recording: Option<&'static str>,
     recording_error: Option<String>,
     recorder: Option<Subscription>,
+    /// Filters the Keyboard page by command title, group or shortcut.
+    keyboard_search: Entity<TextField>,
+    _keyboard_search: Subscription,
     preview: Entity<Backdrop>,
     /// Each control's focus, by id, so Tab and focus survive re-renders.
     handles: RefCell<HashMap<SharedString, FocusHandle>>,
@@ -331,6 +336,15 @@ impl SettingsView {
         if finder::AVAILABLE {
             Self::ask_finder(None, cx);
         }
+        let keyboard_search = cx.new(|cx| {
+            TextField::new("Search shortcuts", "Search shortcuts", cx)
+                .with_font_size(theme::TEXT_BODY)
+        });
+        let _keyboard_search =
+            cx.subscribe(&keyboard_search, |this, _, _: &text_field::Changed, cx| {
+                this.page_scroll.set_offset(point(px(0.), px(0.)));
+                cx.notify();
+            });
         Self {
             terminals: vec![Terminal::DEFAULT],
             finder: None,
@@ -351,6 +365,8 @@ impl SettingsView {
             recording: None,
             recording_error: None,
             recorder: None,
+            keyboard_search,
+            _keyboard_search,
             preview: cx.new(|_| Backdrop::default()),
             handles: RefCell::default(),
             probes: Rc::default(),
@@ -358,12 +374,39 @@ impl SettingsView {
         }
     }
 
-    /// Esc closes an open menu first, then the sheet.
+    /// Esc closes an open menu first, then clears Keyboard's search, then the sheet.
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match self.menu.take() {
-            Some(id) => self.close_menu(id, window, cx),
-            None => cx.emit(Dismissed),
+        if let Some(id) = self.menu.take() {
+            return self.close_menu(id, window, cx);
         }
+        if self.page == Page::Keyboard && !self.keyboard_search.read(cx).text().is_empty() {
+            self.clear_keyboard_search(cx);
+            return;
+        }
+        cx.emit(Dismissed);
+    }
+
+    fn focus_keyboard_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.page != Page::Keyboard {
+            return;
+        }
+        let field = self.keyboard_search.clone();
+        let focus = field.focus_handle(cx);
+        field.update(cx, |field, cx| {
+            let text = field.text().to_owned();
+            if !text.is_empty() {
+                field.set_text(&text, 0..text.len(), cx);
+            }
+        });
+        window.focus(&focus, cx);
+        cx.notify();
+    }
+
+    pub(super) fn clear_keyboard_search(&mut self, cx: &mut Context<Self>) {
+        self.keyboard_search
+            .update(cx, |field, cx| field.set_text("", 0..0, cx));
+        self.page_scroll.set_offset(point(px(0.), px(0.)));
+        cx.notify();
     }
 
     /// Opens a pop-up menu on its chosen item and gives it the keys.
@@ -483,12 +526,17 @@ impl SettingsView {
     }
 
     fn show(&mut self, page: Page, cx: &mut Context<Self>) {
+        if self.page == Page::Keyboard && page != Page::Keyboard {
+            self.keyboard_search
+                .update(cx, |field, cx| field.set_text("", 0..0, cx));
+        }
         self.page = page;
         self.menu = None;
         self.copied = None;
         self.recording = None;
         self.recording_error = None;
         self.recorder = None;
+        self.page_scroll.set_offset(point(px(0.), px(0.)));
         if page == Page::Agents {
             self.check_agents(cx);
         }
@@ -994,6 +1042,9 @@ impl Render for SettingsView {
                             .flex()
                             .flex_col()
                             .child(self.header(cx))
+                            .when(self.page == Page::Keyboard, |d| {
+                                d.child(self.keyboard_search_bar(window, cx))
+                            })
                             .child(
                                 div()
                                     .id("settings-page")
@@ -1029,6 +1080,9 @@ impl Render for SettingsView {
             .key_context("Settings")
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &Close, window, cx| this.close(window, cx)))
+            .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
+                this.focus_keyboard_search(window, cx)
+            }))
             .on_action(cx.listener(|this, _: &FocusNext, window, cx| {
                 this.leave_menu(window, cx);
                 window.focus_next(cx);
@@ -1573,5 +1627,60 @@ mod tests {
         assert_eq!(slider_value(range, -40., width), 15);
         assert_eq!(slider_value(range, width + 40., width), 100);
         assert_eq!(slider_value(range, width / 2., width), 58);
+    }
+
+    #[gpui::test]
+    fn keyboard_search_filters_and_escape_clears_before_closing(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(Preferences::default());
+            crate::apply_keymap(cx);
+        });
+        let dismissed = Rc::new(std::cell::Cell::new(false));
+        let flag = dismissed.clone();
+        let (view, cx) = cx.add_window_view(|_, cx| SettingsView::new(cx));
+        cx.update(|window, cx| {
+            cx.subscribe(&view, move |_, _: &Dismissed, _| flag.set(true))
+                .detach();
+            view.update(cx, |this, cx| this.show(Page::Keyboard, cx));
+            window.focus(&view.focus_handle(cx), cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("keyboard-search").is_some());
+        assert!(cx.debug_bounds("keyboard-search-empty").is_none());
+
+        // Focus search with cmd-f (ctrl-f on Linux) and type a non-matching query.
+        cx.dispatch_action(FocusSearch);
+        cx.run_until_parked();
+        assert!(cx.update(|window, cx| {
+            view.read(cx)
+                .keyboard_search
+                .focus_handle(cx)
+                .is_focused(window)
+        }));
+        cx.simulate_input("zzznope");
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("keyboard-search-empty").is_some());
+        assert!(cx.debug_bounds("clear-keyboard-search").is_some());
+
+        // First Escape clears the search without dismissing Settings.
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        assert!(!dismissed.get());
+        assert_eq!(
+            view.read_with(cx, |v, cx| v.keyboard_search.read(cx).text().to_owned()),
+            ""
+        );
+        assert!(cx.debug_bounds("keyboard-search-empty").is_none());
+
+        // Second Escape dismisses Settings.
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(dismissed.get());
     }
 }
