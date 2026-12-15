@@ -501,7 +501,7 @@ impl Pane {
             .map(|(entry, ix)| {
                 let here = on == Some(entry.path.as_path());
                 let folder = entry.kind == Kind::Dir && !workspace::is_package(&entry.path);
-                let (dir, path) = (dir.to_path_buf(), entry.path.clone());
+                let dir = dir.to_path_buf();
                 let ink = content(if here { 1. } else { 0.55 });
                 let badge = self.cloud_badge(&entry, ix, LIST_BADGE, ink, cx);
                 let row = div()
@@ -544,10 +544,10 @@ impl Pane {
                     .w_full()
                     .pb(px(theme::ROW_GAP))
                     .child(row)
-                    .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                        this.click_column(dir.clone(), path.clone(), folder, event, window, cx)
-                    }))
                     .when_some(self.tab_folder(&entry), Self::opens_in_tab)
+                    .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                        this.click_column(dir.clone(), &entry, folder, event, window, cx)
+                    }))
                     .into_any_element()
             })
             .collect()
@@ -558,7 +558,7 @@ impl Pane {
     fn click_column(
         &mut self,
         folder: PathBuf,
-        path: PathBuf,
+        entry: &Entry,
         is_folder: bool,
         event: &ClickEvent,
         window: &mut Window,
@@ -568,12 +568,12 @@ impl Pane {
         // The first click moved the keys here before the listing landed.
         if event.click_count() == 2 {
             return if is_folder {
-                self.navigate(path, cx)
-            } else {
-                self.open_file(&path, cx)
+                self.navigate(entry.path.clone(), cx)
+            } else if !self.extract_on_open(entry, window, cx) {
+                self.open_file(&entry.path, cx)
             };
         }
-        self.select_on_listing(vec![path]);
+        self.select_on_listing(vec![entry.path.clone()]);
         self.navigate(folder, cx);
     }
 }

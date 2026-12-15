@@ -104,6 +104,21 @@ impl SettingsView {
                         ),
                     ),
                     row(
+                        "Extract archives on open",
+                        Some("Opening a ZIP, 7z or tar extracts it beside itself."),
+                        self.focusable(
+                            "extract-archives-on-open",
+                            true,
+                            toggle(
+                                "extract-archives-on-open",
+                                "Extract archives on open",
+                                p.extract_archives_on_open,
+                                |p, on| p.extract_archives_on_open = on,
+                            ),
+                            cx,
+                        ),
+                    ),
+                    row(
                         "Terminal",
                         Some("What Open in Terminal uses."),
                         self.choice(

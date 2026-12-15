@@ -252,18 +252,22 @@ pub(super) fn blank(
 /// A press and release at `at` in one frame, without running the executor,
 /// as a quick tap arrives.
 pub(super) fn click_unanswered(cx: &mut VisualTestContext, at: Point<Pixels>) {
+    click_with_count(cx, at, 1);
+}
+
+fn click_with_count(cx: &mut VisualTestContext, at: Point<Pixels>, click_count: usize) {
     let press = gpui::MouseDownEvent {
         button: MouseButton::Left,
         position: at,
         modifiers: Modifiers::none(),
-        click_count: 1,
+        click_count,
         first_mouse: false,
     };
     let release = gpui::MouseUpEvent {
         button: MouseButton::Left,
         position: at,
         modifiers: Modifiers::none(),
-        click_count: 1,
+        click_count,
     };
     cx.update(|window, cx| {
         window.dispatch_event(gpui::PlatformInput::MouseDown(press), cx);
@@ -1906,6 +1910,46 @@ fn a_compressed_folder_opens_read_only_and_extracts_beside_itself(cx: &mut TestA
         assert_eq!(shown(&browser, cx).0, ["docs"]);
         assert!(in_pane(&browser, cx, |pane, _| pane.showing_archive()));
     }
+    release(owned, cx);
+}
+
+#[gpui::test]
+fn with_extract_on_open_opening_an_archive_extracts_it_beside_itself(cx: &mut TestAppContext) {
+    let (dir, project) = folder();
+    let mut owned = own(cx);
+    let (browser, cx) = browse(&project, cx);
+    press(cx, "down");
+    cx.dispatch_action(Compress);
+    finish_job(&mut owned, cx);
+    assert_eq!(shown(&browser, cx).1, ["docs.zip"]);
+    std::fs::rename(project.join("docs"), dir.path().join("docs")).unwrap();
+    cx.update(|_, cx| preferences::update(cx, |p| p.extract_archives_on_open = true));
+
+    press(cx, "cmd-down");
+    finish_job(&mut owned, cx);
+    assert!(!in_pane(&browser, cx, |pane, _| pane.showing_archive()));
+    assert!(project.join("docs/inner.md").is_file());
+    assert!(project.join("docs.zip").is_file());
+    assert_eq!(
+        toast(&browser, cx),
+        Some(("Extracted \"docs\" to project".into(), false, true))
+    );
+
+    let zeta = project.join("zeta");
+    std::fs::copy(project.join("docs.zip"), zeta.join("docs.zip")).unwrap();
+    press(cx, &format!("cmd-alt-3 {FIRST} down"));
+    cx.executor().advance_clock(super::facts::READ_DELAY);
+    cx.run_until_parked();
+    assert_eq!(
+        column_names(&browser, &zeta, cx),
+        Some(vec!["docs.zip".into()])
+    );
+    let column = cx.debug_bounds("column-1").unwrap();
+    let at = point(column.left() + px(40.), column.top() + px(16.));
+    click_with_count(cx, at, 2);
+    cx.run_until_parked();
+    finish_job(&mut owned, cx);
+    assert!(zeta.join("docs/inner.md").is_file());
     release(owned, cx);
 }
 
