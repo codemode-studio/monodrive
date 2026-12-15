@@ -1,8 +1,8 @@
 //! A ZIP, 7z or tar archive as the file list shows it: browsed like a folder, read
 //! only, under a bar whose one button extracts what's selected, or all of
-//! it, to the place it names. Extract on archives selected in a folder and
-//! Compress are here too. The owner runs both as jobs, which the ring
-//! follows.
+//! it, to the place it names. Extract on archives selected in a folder,
+//! opening one that extracts instead, and Compress are here too. The owner
+//! runs both as jobs, which the ring follows.
 
 use crate::browser::pane::level_name;
 use crate::browser::pane::{Pane, PaneEvent, Stop};
@@ -223,7 +223,7 @@ impl Pane {
     }
 
     /// Asks the owner for each job, and follows those it queued.
-    fn queue(&mut self, requests: Vec<Request>, window: &Window, cx: &mut Context<Self>) {
+    pub(super) fn queue(&self, requests: Vec<Request>, window: &Window, cx: &mut Context<Self>) {
         with_owner(
             window,
             cx,

@@ -61,8 +61,9 @@ impl Pane {
             });
         });
     }
-    /// Opens what's selected: a lone folder goes in, and files and packages
-    /// open in their apps. Several folders at once would need tabs or windows. Past
+    /// Opens what's selected: a lone folder goes in, files and packages
+    /// open in their apps, and archives extract if Settings says so. Several
+    /// folders at once would need tabs or windows. Past
     /// `OPEN_WITHOUT_ASKING` files it asks first, as Finder does, so ⌘A then
     /// ↩ can't launch a whole folder.
     pub(in crate::browser) fn open_selection(
@@ -81,6 +82,9 @@ impl Pane {
         }
         let chosen = self.selection.in_order(&self.entries);
         if let [only] = chosen.as_slice() {
+            if self.extract_on_open(only, window, cx) {
+                return;
+            }
             let ix = self.entries.iter().position(|e| e.path == only.path);
             if let Some(ix) = ix {
                 self.open(ix, cx);
@@ -136,6 +140,42 @@ impl Pane {
         })
         .detach();
     }
+
+    pub(super) fn extract_on_open(
+        &self,
+        entry: &Entry,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !cx.global::<Preferences>().extract_archives_on_open
+            || !archive::opens_here(entry)
+            || self.showing_archive()
+            || self.picking()
+        {
+            return false;
+        }
+        let Some(folder) = entry.path.parent() else {
+            return false;
+        };
+        if cx
+            .try_global::<crate::system::Places>()
+            .is_some_and(|places| places.trash == folder)
+        {
+            return false;
+        }
+        self.queue(
+            vec![Request::Extract {
+                archive: entry.path.clone(),
+                entries: Vec::new(),
+                into: folder.to_path_buf(),
+                conflict: Conflict::Stop,
+            }],
+            window,
+            cx,
+        );
+        true
+    }
+
     /// Opens the file or package `path` in its app, once it's downloaded if
     /// it's a placeholder or holds one. What the listing can't say, such as a
     /// search result's or where a link leads, the disk says off the UI

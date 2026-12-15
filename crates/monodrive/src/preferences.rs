@@ -254,6 +254,8 @@ pub struct Preferences {
     pub sentence_case_names: bool,
     /// A drag resting on a folder opens it.
     pub open_folders_while_dragging: bool,
+    /// Extract archives into their parent folder when opened.
+    pub extract_archives_on_open: bool,
     /// Agents may change files over MCP. The operation owner reads it from
     /// the saved file, by this name.
     pub agents_change_files: bool,
@@ -361,6 +363,7 @@ impl Default for Preferences {
             thumbnails: true,
             sentence_case_names: false,
             open_folders_while_dragging: true,
+            extract_archives_on_open: false,
             agents_change_files: true,
             agents_all_tools: false,
             update_channel: Default::default(),
@@ -407,6 +410,7 @@ impl Preferences {
         self.show_hidden = defaults.show_hidden;
         self.sort = defaults.sort;
         self.group = defaults.group;
+        self.extract_archives_on_open = defaults.extract_archives_on_open;
         self.terminal = defaults.terminal;
         self.update_channel = defaults.update_channel;
         self.localsend = defaults.localsend;
@@ -479,6 +483,7 @@ impl Preferences {
             thumbnails: self.thumbnails,
             sentence_case_names: self.sentence_case_names,
             open_folders_while_dragging: self.open_folders_while_dragging,
+            extract_archives_on_open: self.extract_archives_on_open,
             agents_change_files: self.agents_change_files,
             agents_all_tools: self.agents_all_tools,
             update_channel: self.update_channel,
