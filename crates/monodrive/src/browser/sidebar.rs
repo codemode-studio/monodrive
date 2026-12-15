@@ -1008,8 +1008,8 @@ impl Browser {
 
     pub(super) fn toggle_button(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         theme::tip_below(
-            icon_button("toggle-sidebar", "Show Sidebar", "sidebar-left", true),
-            "Show Sidebar",
+            icon_button("toggle-sidebar", "Toggle Sidebar", "sidebar-left", true),
+            "Toggle Sidebar",
         )
         .debug_selector(|| "toggle-sidebar".into())
         .on_click(cx.listener(|this, _, window, cx| this.toggle_sidebar(window, cx)))

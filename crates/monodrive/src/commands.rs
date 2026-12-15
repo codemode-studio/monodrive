@@ -759,7 +759,7 @@ pub fn all() -> Vec<Command> {
             Box::new(TogglePathBar)
         }),
         // ⌃⌘S, as Finder's.
-        command("Show Sidebar", View, &["ctrl-cmd-s"], BROWSER, || {
+        command("Toggle Sidebar", View, &["ctrl-cmd-s"], BROWSER, || {
             Box::new(ToggleSidebar)
         }),
         command("Hide Inspector", View, &[], BROWSER, || {
