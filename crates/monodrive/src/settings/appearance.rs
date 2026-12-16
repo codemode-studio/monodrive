@@ -85,47 +85,61 @@ impl SettingsView {
                 choose: Rc::new(move |cx| preferences::update(cx, |p| p.ui_scale = percent)),
             })
             .collect();
-        let mut groups = vec![
-            group(
-                "Theme",
-                None,
-                vec![
-                    row(
+        let mut theme_rows = vec![
+            row(
+                "Appearance",
+                Some(if cfg!(target_os = "macos") {
+                    "System follows macOS."
+                } else {
+                    "System follows the desktop."
+                }),
+                self.focusable(
+                    "theme",
+                    true,
+                    segmented(
+                        "theme",
                         "Appearance",
-                        Some(if cfg!(target_os = "macos") {
-                            "System follows macOS."
-                        } else {
-                            "System follows the desktop."
-                        }),
-                        self.focusable(
-                            "theme",
-                            true,
-                            segmented(
-                                "theme",
-                                "Appearance",
-                                p.theme,
-                                &[
-                                    (Theme::System, "System"),
-                                    (Theme::Dark, "Dark"),
-                                    (Theme::Light, "Light"),
-                                ],
-                                |p, theme| p.theme = theme,
-                            ),
-                            cx,
-                        ),
+                        p.theme,
+                        &[
+                            (Theme::System, "System"),
+                            (Theme::Dark, "Dark"),
+                            (Theme::Light, "Light"),
+                        ],
+                        |p, theme| p.theme = theme,
                     ),
-                    row(
-                        "Color preset",
-                        Some("Sets the ink, the accent and the window tint below."),
-                        self.popup("palette", "Color preset", 150., presets, window, cx),
-                    ),
-                    row(
-                        "Accent color",
-                        Some("Selection, switches and sliders."),
-                        self.focusable("accent", true, accent_picker(p, light), cx),
-                    ),
-                ],
+                    cx,
+                ),
             ),
+            row(
+                "Color preset",
+                Some("Sets the ink, the accent and the window tint below."),
+                self.popup("palette", "Color preset", 150., presets, window, cx),
+            ),
+            row(
+                "Accent color",
+                Some("Selection, switches and sliders."),
+                self.focusable("accent", true, accent_picker(p, light), cx),
+            ),
+        ];
+        if palettes::look(&p.palette).is_some() {
+            theme_rows.push(row(
+                "Colored sidebar icons",
+                Some("Tints sidebar icons with the Omarchy theme's colors."),
+                self.focusable(
+                    "colored-sidebar-icons",
+                    true,
+                    toggle(
+                        "colored-sidebar-icons",
+                        "Colored sidebar icons",
+                        p.colored_sidebar_icons,
+                        |p, on| p.colored_sidebar_icons = on,
+                    ),
+                    cx,
+                ),
+            ));
+        }
+        let mut groups = vec![
+            group("Theme", None, theme_rows),
             #[cfg(target_os = "macos")]
             group(
                 "App Icon",

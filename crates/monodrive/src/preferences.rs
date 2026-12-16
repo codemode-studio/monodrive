@@ -197,6 +197,8 @@ pub struct Preferences {
     pub theme: Theme,
     /// A preset from `palettes::PALETTES`, or `palettes::OMARCHY`.
     pub palette: String,
+    /// Sidebar icons take the Omarchy theme's colors on the Omarchy preset.
+    pub colored_sidebar_icons: bool,
     /// `None` uses the palette's accent.
     pub accent: Option<u32>,
     pub hue: u32,
@@ -328,6 +330,7 @@ impl Default for Preferences {
             location_order: Vec::new(),
             theme: Theme::Dark,
             palette: "default".into(),
+            colored_sidebar_icons: true,
             accent: None,
             hue: 240,
             saturation: 0,
@@ -682,6 +685,7 @@ mod tests {
         let older: Preferences = serde_json::from_slice(b"{}").unwrap();
         assert!(older.show_sidebar);
         assert!(!older.show_inspector);
+        assert!(older.colored_sidebar_icons);
         assert_eq!(older.collapsed, Collapsed::default());
         assert_eq!(older.terminal, Terminal::DEFAULT);
         assert_eq!(
@@ -750,6 +754,7 @@ mod tests {
             show_hidden: true,
             hue: 30,
             ui_scale: 150,
+            colored_sidebar_icons: false,
             sidebar_width: 300.,
             shortcuts: [("browser::Back".to_string(), Some("cmd-b".to_string()))].into(),
             ..Default::default()
@@ -765,5 +770,6 @@ mod tests {
             kept
         );
         assert_eq!((prefs.hue, prefs.ui_scale), (240, 100));
+        assert!(prefs.colored_sidebar_icons);
     }
 }

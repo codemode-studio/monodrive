@@ -167,7 +167,7 @@ impl Browser {
                 .flex()
                 .items_center()
                 .gap_2()
-                .child(icon(glyph, 16.).text_color(content(if selected { 1. } else { 0.55 })))
+                .child(icon(glyph, 16.).text_color(glyph_ink(glyph, selected, false)))
                 .child(div().flex_1().truncate().child(name)),
         )
     }
@@ -216,13 +216,7 @@ impl Browser {
             row
         };
         let row = row
-            .child(icon(glyph, 16.).text_color(content(if unavailable {
-                0.3
-            } else if selected {
-                1.
-            } else {
-                0.55
-            })))
+            .child(icon(glyph, 16.).text_color(glyph_ink(glyph, selected, unavailable)))
             .child(
                 div()
                     .flex_1()
@@ -305,7 +299,7 @@ impl Browser {
                     .gap_2()
                     .h(px(24.))
                     .children(self.location_handle(ix, &name))
-                    .child(icon("cloud", 16.).text_color(glyph_ink(selected, hidden)))
+                    .child(icon("cloud", 16.).text_color(glyph_ink("cloud", selected, hidden)))
                     .child(self.location_name(&drive, &name, cx))
                     .children(self.eye_button(Row::Cloud(at), ix, hidden, cx)),
             )
@@ -462,7 +456,7 @@ impl Browser {
                     .gap_2()
                     .h(px(24.))
                     .children(self.location_handle(ix, &name))
-                    .child(icon(glyph, 16.).text_color(glyph_ink(selected, hidden)))
+                    .child(icon(glyph, 16.).text_color(glyph_ink(glyph, selected, hidden)))
                     .child(self.location_name(&drive, &name, cx))
                     .when(volume.read_only, |d| {
                         d.child(
@@ -531,7 +525,7 @@ impl Browser {
             .items_center()
             .gap_2()
             .children(self.location_handle(ix, name))
-            .child(icon(glyph, 16.).text_color(glyph_ink(selected, false)))
+            .child(icon(glyph, 16.).text_color(glyph_ink(glyph, selected, false)))
             .child(div().flex_1().truncate().child(name));
         self.location_slot(ix, selected, cx)
             .aria_label(name)
@@ -570,7 +564,7 @@ impl Browser {
             .items_center()
             .gap_2()
             .children(self.location_handle(ix, &name))
-            .child(icon("server", 16.).text_color(glyph_ink(selected, false)))
+            .child(icon("server", 16.).text_color(glyph_ink("server", selected, false)))
             .child(
                 div()
                     .flex_1()

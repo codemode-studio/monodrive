@@ -128,6 +128,7 @@ struct Tokens {
 struct Omarchy {
     selection: Hsla,
     corners: f32,
+    colored_sidebar_icons: bool,
 }
 
 thread_local! {
@@ -151,6 +152,7 @@ fn derive(p: &Preferences, system_light: bool, blurs: bool) -> Tokens {
     let omarchy = palettes::look(&p.palette).map(|look| Omarchy {
         selection: rgb(look.selection).into(),
         corners: look.corners.unwrap_or(CARD_ROUNDNESS),
+        colored_sidebar_icons: p.colored_sidebar_icons,
     });
     // Light themes paint opaque, as Monocode's do, and so does a window no
     // one blurs the background of, and one that wears Omarchy's look.
@@ -230,6 +232,22 @@ pub fn accent() -> Hsla {
 /// The palette's color for code of this kind.
 pub(crate) fn syntax(kind: Syntax) -> Hsla {
     rgb(tokens().syntax[kind as usize]).into()
+}
+
+/// A sidebar row's icon ink: the theme's color for its kind of place on the
+/// Omarchy preset when enabled, or content ink otherwise. Hidden or
+/// unavailable places stay dimmed.
+pub(crate) fn place_ink(kind: Syntax, selected: bool, dimmed: bool) -> Hsla {
+    if dimmed {
+        content(0.3)
+    } else if tokens()
+        .omarchy
+        .is_some_and(|omarchy| omarchy.colored_sidebar_icons)
+    {
+        syntax(kind).opacity(if selected { 1. } else { 0.8 })
+    } else {
+        content(if selected { 1. } else { 0.55 })
+    }
 }
 
 /// Red ink for what failed or can't be undone, at 4.5:1 on the theme's panes.
@@ -1076,5 +1094,56 @@ mod tests {
                 assert!(ratio >= 4.5, "{}: {ratio}", row.0);
             }
         }
+    }
+
+    #[test]
+    fn place_ink_uses_content_ink_off_omarchy() {
+        configure(&Preferences::default(), false, true);
+        assert_eq!(place_ink(Syntax::Callable, true, false), content(1.));
+        assert_eq!(place_ink(Syntax::Callable, false, false), content(0.55));
+        assert_eq!(place_ink(Syntax::Callable, true, true), content(0.3));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn place_ink_tints_on_omarchy_until_disabled() {
+        let colors: monodrive_core::omarchy::Colors = serde_json::from_str(
+            r##"{
+                "background": "#1a1b26",
+                "foreground": "#c0caf5",
+                "accent": "#7aa2f7",
+                "blue": "#7aa2f7",
+                "green": "#9ece6a",
+                "cyan": "#7dcfff",
+                "magenta": "#bb9af7",
+                "bright_blue": "#89b4fa",
+                "yellow": "#e0af68",
+                "orange": "#ff9e64",
+                "bright_magenta": "#f5c2e7"
+            }"##,
+        )
+        .unwrap();
+        palettes::wear_omarchy(palettes::Desktop::from(&colors));
+        let mut p = Preferences {
+            palette: palettes::OMARCHY.into(),
+            colored_sidebar_icons: true,
+            ..Preferences::default()
+        };
+        configure(&p, false, true);
+        assert_eq!(
+            place_ink(Syntax::Callable, true, false),
+            syntax(Syntax::Callable)
+        );
+        assert_eq!(
+            place_ink(Syntax::String, false, false),
+            syntax(Syntax::String).opacity(0.8)
+        );
+        assert_eq!(place_ink(Syntax::Type, true, true), content(0.3));
+
+        p.colored_sidebar_icons = false;
+        configure(&p, false, true);
+        assert_eq!(place_ink(Syntax::Callable, true, false), content(1.));
+        assert_eq!(place_ink(Syntax::String, false, false), content(0.55));
+        assert_eq!(place_ink(Syntax::Type, true, true), content(0.3));
     }
 }
