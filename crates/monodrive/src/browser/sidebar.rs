@@ -20,6 +20,7 @@ use crate::format::format_bytes;
 use crate::home;
 use crate::lock;
 use crate::motion::Slide;
+use crate::palettes::Syntax;
 use crate::preferences::{self, Collapsed, Drive, Location, LocationName, NamedDrive, Preferences};
 use crate::session::RemoteAt;
 use crate::session::Shows;
@@ -218,15 +219,20 @@ const DRIVE_HEIGHT: f32 = 40.;
 /// How far into a favorite its edge counts as between rows, as in Finder.
 const PIN_EDGE: f32 = 8.;
 
-/// A location's icon ink: dimmed while it's hidden.
-fn glyph_ink(selected: bool, hidden: bool) -> gpui::Hsla {
-    content(if hidden {
-        0.3
-    } else if selected {
-        1.
-    } else {
-        0.55
-    })
+/// A sidebar row's icon ink: the Omarchy theme's color for its kind of place
+/// when enabled, or content ink otherwise; dimmed while hidden or unavailable.
+fn glyph_ink(glyph: &str, selected: bool, dimmed: bool) -> gpui::Hsla {
+    let kind = match glyph {
+        "arrow-down-circle" => Syntax::String,
+        "hard-drive" => Syntax::Type,
+        "server" => Syntax::Keyword,
+        "cloud" | "airdrop" | "localsend" => Syntax::Property,
+        "clock" => Syntax::Meta,
+        "git-branch" => Syntax::Number,
+        "app-window" => Syntax::Heading,
+        _ => Syntax::Callable,
+    };
+    theme::place_ink(kind, selected, dimmed)
 }
 
 /// How full a volume is, from 0 to 1, if it says.
@@ -1352,5 +1358,61 @@ impl Browser {
         root.on_action(cx.listener(move |this, _: &A, window, cx| {
             this.open_favorite(fav, window, cx);
         }))
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sidebar_glyphs_map_to_their_omarchy_syntax_slots() {
+        let colors: monodrive_core::omarchy::Colors = serde_json::from_str(
+            r##"{
+                "background": "#1a1b26",
+                "foreground": "#c0caf5",
+                "accent": "#7aa2f7",
+                "blue": "#7aa2f7",
+                "green": "#9ece6a",
+                "cyan": "#7dcfff",
+                "magenta": "#bb9af7",
+                "bright_blue": "#89b4fa",
+                "yellow": "#e0af68",
+                "orange": "#ff9e64",
+                "bright_magenta": "#f5c2e7"
+            }"##,
+        )
+        .unwrap();
+        crate::palettes::wear_omarchy(crate::palettes::Desktop::from(&colors));
+        let prefs = Preferences {
+            palette: crate::palettes::OMARCHY.into(),
+            colored_sidebar_icons: true,
+            ..Preferences::default()
+        };
+        theme::configure(&prefs, false, true);
+        for (glyph, kind) in [
+            ("folder-01", Syntax::Callable),
+            ("arrow-down-circle", Syntax::String),
+            ("hard-drive", Syntax::Type),
+            ("server", Syntax::Keyword),
+            ("cloud", Syntax::Property),
+            ("airdrop", Syntax::Property),
+            ("localsend", Syntax::Property),
+            ("clock", Syntax::Meta),
+            ("git-branch", Syntax::Number),
+            ("app-window", Syntax::Heading),
+        ] {
+            assert_eq!(
+                glyph_ink(glyph, true, false),
+                theme::syntax(kind),
+                "{glyph}"
+            );
+            assert_eq!(
+                glyph_ink(glyph, false, false),
+                theme::syntax(kind).opacity(0.8),
+                "{glyph} at rest"
+            );
+            assert_eq!(glyph_ink(glyph, true, true), content(0.3), "{glyph} dimmed");
+        }
     }
 }

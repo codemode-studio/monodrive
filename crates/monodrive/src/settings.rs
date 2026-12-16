@@ -1250,6 +1250,7 @@ fn dimmable_toggle(
 ) -> Stateful<Div> {
     theme::switch(on, enabled)
         .id(id)
+        .debug_selector(move || id.into())
         .role(Role::Switch)
         .aria_label(label)
         .aria_toggled(if on { Toggled::True } else { Toggled::False })
@@ -1682,5 +1683,49 @@ mod tests {
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
         assert!(dismissed.get());
+    }
+
+    #[gpui::test]
+    fn colored_sidebar_icons_toggle_shows_only_on_omarchy_and_updates_preference(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            cx.set_global(Preferences::default());
+            crate::apply_keymap(cx);
+        });
+        let (view, cx) = cx.add_window_view(|_, cx| SettingsView::new(cx));
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| this.show(Page::Appearance, cx));
+            window.refresh();
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("colored-sidebar-icons").is_none());
+
+        #[cfg(target_os = "linux")]
+        {
+            let colors: monodrive_core::omarchy::Colors = serde_json::from_str(
+                r##"{"background": "#1a1b26", "foreground": "#c0caf5", "accent": "#7aa2f7"}"##,
+            )
+            .unwrap();
+            palettes::wear_omarchy(palettes::Desktop::from(&colors));
+            cx.update(|window, cx| {
+                preferences::update(cx, |p| p.palette = palettes::OMARCHY.into());
+                window.refresh();
+            });
+            cx.run_until_parked();
+            let bounds = cx
+                .debug_bounds("colored-sidebar-icons")
+                .expect("toggle shows on Omarchy preset");
+            cx.simulate_click(bounds.center(), gpui::Modifiers::none());
+            cx.run_until_parked();
+            assert!(!cx.read_global::<Preferences, _>(|p, _| p.colored_sidebar_icons));
+
+            cx.update(|window, cx| {
+                preferences::update(cx, |p| p.palette = "default".into());
+                window.refresh();
+            });
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("colored-sidebar-icons").is_none());
+        }
     }
 }
