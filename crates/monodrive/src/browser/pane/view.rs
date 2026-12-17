@@ -894,11 +894,7 @@ impl Pane {
                     MouseButton::Navigate(NavigationDirection::Forward),
                     cx.listener(|this, _, _, cx| this.step_history(1, cx)),
                 )
-                .on_action(cx.listener(|this, _: &EnclosingFolder, _, cx| {
-                    if let Some(parent) = this.folder().parent().map(Path::to_path_buf) {
-                        this.navigate(parent, cx);
-                    }
-                }))
+                .on_action(cx.listener(|this, _: &EnclosingFolder, _, cx| this.go_up(cx)))
                 .on_action(cx.listener(|this, _: &SelectPrevious, _, cx| {
                     this.select_vertically(false, false, cx)
                 }))
@@ -1807,6 +1803,35 @@ impl Pane {
 
     pub(in crate::browser) fn can_go_forward(&self) -> bool {
         self.at + 1 < self.history.len()
+    }
+
+    pub(in crate::browser) fn can_go_up(&self) -> bool {
+        if !self.query.is_empty() || self.organizing.is_some() {
+            return false;
+        }
+        match self.stop().shows {
+            Shows::Folder | Shows::Archive => {
+                self.unavailable.is_none() && self.folder().parent().is_some()
+            }
+            Shows::Remote => self.can_go_up_remote(),
+            Shows::Recents
+            | Shows::Overview
+            | Shows::Worktrees
+            | Shows::AirDrop
+            | Shows::LocalSend
+            | Shows::Duplicates => false,
+        }
+    }
+
+    pub(in crate::browser) fn go_up(&mut self, cx: &mut Context<Self>) {
+        if !self.can_go_up() {
+            return;
+        }
+        if self.showing_remote() {
+            self.remote_parent(cx);
+        } else if let Some(parent) = self.folder().parent().map(Path::to_path_buf) {
+            self.navigate(parent, cx);
+        }
     }
 
     /// Lists the folder again after a job, selecting what it made when it

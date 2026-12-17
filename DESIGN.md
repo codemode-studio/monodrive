@@ -50,7 +50,7 @@ A sheet with keys of its own has a 32 pt footer under a hairline, with its text 
 
 ### Top bar and path bar
 
-The top bar has one job: where am I, among which tabs. It holds Back and Forward, the current folder's name in semibold, and, at the right, Finder's Share button and the jobs ring. Share opens macOS's share menu under it on the selection, and is dimmed while nothing on this Mac is selected. Nothing else goes there, except the search field while the sidebar is closed. The sidebar's button sits after the traffic lights, over the sidebar while it's open. The name is the first tab, so it doesn't move when tabs arrive.
+The top bar has one job: where am I, among which tabs. It holds Back, Forward and Enclosing Folder, the current folder's name in semibold, and, at the right, Finder's Share button and the jobs ring. Share opens macOS's share menu under it on the selection, and is dimmed while nothing on this Mac is selected. Nothing else goes there, except the search field while the sidebar is closed. The sidebar's button sits after the traffic lights, over the sidebar while it's open. The name is the first tab, so it doesn't move when tabs arrive.
 
 With two or more tabs, each is a 24 pt pill named for its folder, 180 pt wide: 0.14 fill and semibold ink for the active one, none and 0.65 ink for the rest, with the usual hover. A press selects it, a drag reorders it, and hovering shows a 20 pt ✕ over the name's end, which moves nothing. A + follows the last pill. Too many to fit, they shrink to 96 pt, truncating their names, and then the strip scrolls sideways; the active one scrolls into view. The bar always leaves 24 pt to drag the window by.
 

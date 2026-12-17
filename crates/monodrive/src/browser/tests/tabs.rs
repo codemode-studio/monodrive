@@ -617,3 +617,45 @@ fn move_to_tab_and_copy_to_tab_send_selection_across_tabs(cx: &mut TestAppContex
     assert!(project.join("inner.md").exists());
     release(owned, cx);
 }
+
+#[gpui::test]
+fn up_button_goes_to_enclosing_folder_and_disables_without_a_parent(cx: &mut TestAppContext) {
+    let (_dir, project) = folder();
+    let docs = project.join("docs");
+    let (browser, cx) = browse(&docs, cx);
+    assert!(in_pane(&browser, cx, |pane, _| !pane.can_go_back()
+        && pane.can_go_up()));
+    click(cx, "up");
+    assert_eq!(location(&browser, cx), project);
+    assert_eq!(shown(&browser, cx).1, ["docs"]);
+    assert!(keys_on_the_list(&browser, cx));
+
+    for (key, stays) in [
+        ("cmd-alt-o", Pane::showing_overview as fn(&Pane) -> bool),
+        ("cmd-shift-f", Pane::showing_recents as fn(&Pane) -> bool),
+    ] {
+        press(cx, key);
+        assert!(in_pane(&browser, cx, |p, _| stays(p) && !p.can_go_up()));
+        click(cx, "up");
+        press(cx, "cmd-up");
+        assert!(in_pane(&browser, cx, |p, _| stays(p)));
+    }
+
+    let root = monodrive_core::paths::startup_disk();
+    on_pane(&browser, cx, |pane, cx| pane.navigate(root.clone(), cx));
+    cx.run_until_parked();
+    assert!(in_pane(&browser, cx, |pane, _| !pane.can_go_up()));
+    click(cx, "up");
+    assert_eq!(location(&browser, cx), root);
+
+    on_pane(&browser, cx, |pane, cx| pane.navigate(docs.clone(), cx));
+    cx.run_until_parked();
+    on_pane(&browser, cx, |pane, cx| {
+        pane.unavailable = Some(Unavailable::NeedsConsent);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(in_pane(&browser, cx, |pane, _| !pane.can_go_up()));
+    click(cx, "up");
+    assert_eq!(location(&browser, cx), docs);
+}

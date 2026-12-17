@@ -80,6 +80,14 @@ fn a_saved_server_opens_in_the_pane_and_back_leaves_it(cx: &mut TestAppContext) 
     // Into a folder, up again with the folder selected, and Back through it.
     press(cx, "down cmd-down");
     assert_eq!(listed(&browser, cx).0, ["inner.md"]);
+    assert!(in_pane(&browser, cx, |pane, _| pane.can_go_up()));
+    click(cx, "up");
+    assert_eq!(
+        listed(&browser, cx),
+        (vec!["docs".into(), "a.txt".into()], vec!["docs".into()])
+    );
+    press(cx, "cmd-[");
+    assert_eq!(listed(&browser, cx).0, ["inner.md"]);
     press(cx, "cmd-up");
     assert_eq!(
         listed(&browser, cx),
@@ -246,6 +254,7 @@ fn disconnecting_waits_to_be_asked_and_forgetting_leaves_the_server_alone(cx: &m
     press_on(cx, "server-disconnect-0");
     assert_eq!(link("box", cx), None);
     assert_eq!(listing(&browser, cx), Listing::Disconnected);
+    assert!(in_pane(&browser, cx, |pane, _| !pane.can_go_up()));
     let connected = |cx: &mut VisualTestContext| {
         cx.update(|_, cx| cx.global::<Places>().remote.is_connected("box"))
     };

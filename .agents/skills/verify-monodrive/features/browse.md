@@ -16,7 +16,7 @@ The window lists a folder's files with Finder's sort order, moves a selection wi
 
 - Launching on a folder, or clicking a sidebar place (`Home`, `Desktop`, ...).
 - Arrow keys, `cmd+down` or `cmd+o` to open, `cmd+[` / `cmd+]`, `cmd+up` for the enclosing folder.
-- The toolbar's `Back` and `Forward` buttons, the path bar's links.
+- The toolbar's `Back`, `Forward` and `Enclosing Folder` buttons, the path bar's links.
 - The palette: `Back`, `Forward`, `Enclosing Folder`, `Show Hidden Files`.
 - MCP: `list_dir`.
 

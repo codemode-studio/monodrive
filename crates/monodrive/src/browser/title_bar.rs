@@ -52,7 +52,7 @@ impl Browser {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let pane = self.pane().read(cx);
-        let (back, forward) = (pane.can_go_back(), pane.can_go_forward());
+        let (back, forward, up) = (pane.can_go_back(), pane.can_go_forward(), pane.can_go_up());
         let shareable = pane.shareable();
         // Until the sidebar has slid away, its field is still the one drawn.
         let closed = !cx.global::<Preferences>().show_sidebar && self.sidebar_fraction == 0.;
@@ -96,6 +96,21 @@ impl Browser {
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.pane().update(cx, |pane, cx| pane.step_history(1, cx));
                 })),
+            )
+            .child(
+                theme::tip_below(
+                    icon_button("up", "Enclosing Folder", "arrow-up", up),
+                    "Enclosing Folder",
+                )
+                .debug_selector(|| "up".into())
+                .when(up, |d| {
+                    d.on_click(cx.listener(|this, _, window, cx| {
+                        this.pane().update(cx, |pane, cx| {
+                            pane.go_up(cx);
+                            pane.focus_list(window, cx);
+                        });
+                    }))
+                }),
             )
             .child(
                 div()
