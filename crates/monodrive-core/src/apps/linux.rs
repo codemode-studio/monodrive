@@ -43,6 +43,17 @@ pub fn with_bundle_id(id: &str) -> Option<App> {
     entries().get(id).map(Entry::app)
 }
 
+/// An installed desktop entry whose `StartupWMClass` matches `wm_class`, for
+/// integrations such as AppImage managers that rename the `.desktop` file.
+pub fn with_wm_class(wm_class: &str) -> Option<App> {
+    let mut matches: Vec<Entry> = entries()
+        .into_values()
+        .filter(|entry| !entry.hidden && entry.wm_class.as_deref() == Some(wm_class))
+        .collect();
+    matches.sort_by(|a, b| a.id.cmp(&b.id));
+    matches.first().map(Entry::app)
+}
+
 /// Opens `files` in the app whose desktop entry is at `app`.
 pub fn open_with(files: &[PathBuf], app: &Path) -> Result<(), String> {
     // The app gio starts keeps whatever output gio had, so nothing is piped
@@ -104,6 +115,7 @@ struct Entry {
     name: String,
     path: PathBuf,
     opens: Vec<String>,
+    wm_class: Option<String>,
     /// `NoDisplay`: an app that opens files but isn't listed on its own.
     hidden: bool,
 }
@@ -231,6 +243,7 @@ fn read_entry(path: &Path, id: String) -> Option<Option<Entry>> {
             })
             .unwrap_or_default(),
         hidden: yes("NoDisplay"),
+        wm_class: keys.get("StartupWMClass").map(|class| (*class).to_owned()),
         path: path.to_path_buf(),
         id,
     }))
@@ -633,5 +646,20 @@ mod tests {
         let plain = dir.path().join("notes.txt");
         std::fs::write(&plain, "[Desktop Entry]\nIcon=kdenlive\n").unwrap();
         assert_eq!(desktop_icon(&plain), None);
+    }
+
+    #[test]
+    fn desktop_entry_keeps_startup_wm_class() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("appimagekit_abc-monodrive.desktop");
+        std::fs::write(
+            &file,
+            "[Desktop Entry]\nType=Application\nName=Monodrive\nStartupWMClass=monodrive\nMimeType=inode/directory;\n",
+        )
+        .unwrap();
+        let entry = read_entry(&file, "appimagekit_abc-monodrive.desktop".into())
+            .unwrap()
+            .unwrap();
+        assert_eq!(entry.wm_class.as_deref(), Some("monodrive"));
     }
 }

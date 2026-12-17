@@ -24,10 +24,10 @@ Focused fixes are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) before openin
 | Ubuntu & Debian | Ubuntu 24.04+, Debian 13+      | x86_64, ARM64  | `.deb`                                       |
 | Fedora          | 40 or later                    | x86_64, ARM64  | `.rpm`                                       |
 | Arch            | Rolling                        | x86_64         | [`monodrive-bin`](packaging/aur/PKGBUILD) on the AUR |
-| Other distros   | —                              | x86_64, ARM64  | `.tar.gz`                                    |
+| Other distros   | —                              | x86_64, ARM64  | `.AppImage`, `.tar.gz`                       |
 | Windows (alpha) | 10, 11                         | x86_64         | `.exe`                                       |
 
-Every package is on the [download page](https://monodrive.app/download) and the [releases](https://github.com/donnes/monodrive/releases). Linux builds run under Wayland or X11. The app updates itself on macOS, on Windows, and on Linux when installed in `~/.local`; the `.deb`, `.rpm` and AUR packages update through the package manager.
+Every package is on the [download page](https://monodrive.app/download) and the [releases](https://github.com/donnes/monodrive/releases). Linux builds run under Wayland or X11. The app updates itself on macOS, on Windows, and on Linux when installed in `~/.local`; the `.deb`, `.rpm`, AUR and `.AppImage` builds update through their package manager or AppImage tool.
 
 <table>
   <tr>
@@ -74,7 +74,7 @@ curl -fsSL https://monodrive.app/install.sh | sh
 
 Add `-s -- --nightly` after `sh` for the newest nightly, `-s -- --version <version>` for one release, or `-s -- --uninstall` to remove it. It checks the release's checksum before installing. On Fedora it uses sudo for the `.rpm`, unless a copy is already in `~/.local`.
 
-To use a package instead, install the `.deb` on Ubuntu and Debian, the `.rpm` on Fedora, or `monodrive-bin` from the AUR on Arch. On any other distro, extract the `.tar.gz` and run the `install` inside it.
+To use a package instead, install the `.deb` on Ubuntu and Debian, the `.rpm` on Fedora, or `monodrive-bin` from the AUR on Arch. On any other distro, make the `.AppImage` executable and run it, or extract the `.tar.gz` and run the `install` inside it.
 
 On GNOME, which leaves window buttons to apps, Monodrive draws its own. On Omarchy, the Omarchy color preset in Settings › Appearance wears the desktop theme and follows it when you switch. Settings › General › Make default file browser has Monodrive open folders and answer other apps' Show in Folder.
 

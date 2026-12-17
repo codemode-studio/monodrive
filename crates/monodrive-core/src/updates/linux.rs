@@ -17,9 +17,10 @@ pub(super) fn asset(version: &Version) -> String {
 }
 
 /// The binary this process runs from, if it's a release that can update
-/// itself: a dev build isn't, and neither is one it can't replace.
+/// itself: a dev build isn't, an AppImage isn't, and neither is one it can't
+/// replace.
 pub fn installed_app() -> Option<PathBuf> {
-    if crate::DEV {
+    if crate::DEV || crate::appimage().is_some() {
         return None;
     }
     let exe = std::env::current_exe().ok()?;

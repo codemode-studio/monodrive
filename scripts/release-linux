@@ -8,10 +8,14 @@
 #     where dpkg-deb is installed to build it
 #     target/release/dist/Monodrive-<version>-<arch>.rpm and its .sha256,
 #     where rpmbuild is installed to build it
+#     target/release/dist/Monodrive-<version>-<arch>.AppImage and its .sha256
+#     (and .zsync for stable releases), where appimagetool is installed to
+#     build it; set APPIMAGE_RUNTIME to pass a pinned type2-runtime binary
 #
 # The tarball holds one folder with the binary, its desktop entry, its icon
 # and packaging/linux/install, which puts them in ~/.local. The .deb puts the
-# same files in /usr for Debian and Ubuntu, and the .rpm for Fedora.
+# same files in /usr for Debian and Ubuntu, the .rpm for Fedora, and the
+# .AppImage packs them into one runnable file.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -93,5 +97,35 @@ if command -v rpmbuild >/dev/null; then
   echo "$dist/$name"
 else
   echo "no rpmbuild here, so no .rpm" >&2
+fi
+if command -v appimagetool >/dev/null; then
+  appdir=$(pwd)/$dist/AppDir
+  rm -rf "$appdir"
+  install -Dm755 "$binary" "$appdir/usr/bin/monodrive"
+  ln -s usr/bin/monodrive "$appdir/AppRun"
+  install -Dm644 packaging/linux/monodrive.desktop "$appdir/monodrive.desktop"
+  install -Dm644 packaging/linux/monodrive.desktop "$appdir/usr/share/applications/monodrive.desktop"
+  install -Dm644 assets/prod/monodrive-universal-1024.png "$appdir/monodrive.png"
+  install -Dm644 assets/prod/monodrive-universal-1024.png "$appdir/usr/share/icons/hicolor/512x512/apps/monodrive.png"
+  install -Dm644 assets/prod/monodrive-universal-1024.png "$appdir/usr/share/icons/hicolor/512x512@2/apps/monodrive.png"
+  ln -s monodrive.png "$appdir/.DirIcon"
+  arch=$(uname -m)
+  name=Monodrive-$version-$arch.AppImage
+  args=(--no-appstream)
+  if [[ -n "${APPIMAGE_RUNTIME:-}" ]]; then
+    args+=(--runtime-file "$(realpath "$APPIMAGE_RUNTIME")")
+  fi
+  # Only stable releases move GitHub's "latest" pointer, so only they embed
+  # zsync update info pointing at it.
+  if [[ "$version" != *-nightly.* ]]; then
+    args+=(-u "gh-releases-zsync|donnes|monodrive|latest|Monodrive-*-$arch.AppImage.zsync")
+  fi
+  # appimagetool writes the .zsync file to the working directory.
+  (cd "$dist" && ARCH=$arch appimagetool "${args[@]}" "$appdir" "$name" >/dev/null)
+  rm -rf "${appdir:?}"
+  (cd "$dist" && sha256sum "$name" > "$name.sha256")
+  echo "$dist/$name"
+else
+  echo "no appimagetool here, so no .AppImage" >&2
 fi
 rm -rf "${root:?}"

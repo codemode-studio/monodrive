@@ -28,8 +28,18 @@ export const githubStars = () =>
 export const formatStars = (n: number) =>
   n < 1000 ? String(n) : `${(n / 1000).toFixed(n < 10_000 ? 1 : 0).replace(/\.0$/, "")}k`;
 
-/** What a release offers: the Mac disk image, Linux tarballs, Debian and Fedora packages, and the Windows program. */
-export type Platform = "macos" | "linux" | "linuxArm64" | "deb" | "debArm64" | "rpm" | "rpmArm64" | "windows";
+/** What a release offers: the Mac disk image, Linux packages and AppImages, and the Windows program. */
+export type Platform =
+  | "macos"
+  | "linux"
+  | "linuxArm64"
+  | "deb"
+  | "debArm64"
+  | "rpm"
+  | "rpmArm64"
+  | "appimage"
+  | "appimageArm64"
+  | "windows";
 
 export interface Download {
   url: string;
@@ -57,6 +67,8 @@ const FILES: Record<Platform, RegExp> = {
   debArm64: /^Monodrive-.+-arm64\.deb$/,
   rpm: /^Monodrive-.+-x86_64\.rpm$/,
   rpmArm64: /^Monodrive-.+-aarch64\.rpm$/,
+  appimage: /^Monodrive-.+-x86_64\.AppImage$/,
+  appimageArm64: /^Monodrive-.+-aarch64\.AppImage$/,
   windows: /^Monodrive-.+-windows-x86_64\.exe$/,
 };
 

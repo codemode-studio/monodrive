@@ -403,7 +403,7 @@ pub fn home() -> Option<PathBuf> {
 
 /// This binary, which serves MCP when run with `mcp`.
 pub fn exe() -> String {
-    std::env::current_exe()
+    monodrive_core::current_exe()
         .map(|exe| exe.display().to_string())
         .unwrap_or_else(|_| NAME.into())
 }

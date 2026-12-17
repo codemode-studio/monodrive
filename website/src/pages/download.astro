@@ -70,10 +70,12 @@ const platforms: PlatformFiles[] = [
       { platform: "debArm64", name: "Debian & Ubuntu (ARM64)", kind: ".deb" },
       { platform: "rpm", name: "Fedora (x86_64)", kind: ".rpm" },
       { platform: "rpmArm64", name: "Fedora (ARM64)", kind: ".rpm" },
+      { platform: "appimage", name: "AppImage (x86_64)", kind: ".AppImage" },
+      { platform: "appimageArm64", name: "AppImage (ARM64)", kind: ".AppImage" },
       { platform: "linux", name: "Other distros (x86_64)", kind: ".tar.gz" },
       { platform: "linuxArm64", name: "Other distros (ARM64)", kind: ".tar.gz" },
     ],
-    note: "Ubuntu 24.04+ or Debian 13+ for .deb, Fedora 40+ for .rpm. On other distros, extract the .tar.gz and run ./install.",
+    note: "Ubuntu 24.04+ or Debian 13+ for .deb, Fedora 40+ for .rpm. On other distros, make the .AppImage executable and run it, or extract the .tar.gz and run ./install.",
   },
   {
     id: "windows",
