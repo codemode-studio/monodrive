@@ -618,6 +618,13 @@ pub fn set_folder_view(prefs: &mut Preferences, folder: &Path, view: View) {
     }
 }
 
+/// Forgets every saved per-folder view so all folders use the default view.
+pub fn clear_folder_views(prefs: &mut Preferences) {
+    if !prefs.folder_views.is_empty() {
+        prefs.folder_views = Default::default();
+    }
+}
+
 fn path() -> Option<PathBuf> {
     Some(monodrive_core::support_dir()?.join("settings.json"))
 }

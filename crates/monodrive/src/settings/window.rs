@@ -10,14 +10,35 @@ impl SettingsView {
                 "View",
                 None,
                 vec![
-                    row_with(
+                    row_with_action(
                         "Default view",
-                        Some(format!(
-                            "For folders without a view of their own. {} to {} switch the folder on screen.",
-                            crate::commands::label("alt-cmd-1"),
-                            crate::commands::label("alt-cmd-3")
-                        )
-                        .into()),
+                        (!p.folder_views.is_empty()).then(|| {
+                            self.focusable(
+                                "reset-folder-views",
+                                true,
+                                theme::tip(
+                                    theme::row_icon_button(
+                                        "reset-folder-views",
+                                        "Reset all folders to default",
+                                        "tool-undo",
+                                        content(0.65),
+                                    )
+                                    .bg(content(0.06))
+                                    .debug_selector(|| "reset-folder-views".into())
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        if this.handle("reset-folder-views", cx).is_focused(window)
+                                        {
+                                            window.focus(&this.handle("view", cx), cx);
+                                        }
+                                        preferences::update(cx, preferences::clear_folder_views);
+                                    })),
+                                    "Reset all folders to default",
+                                ),
+                                cx,
+                            )
+                            .into_any_element()
+                        }),
+                        Some("For folders without a view of their own.".into()),
                         self.focusable(
                             "view",
                             true,

@@ -816,6 +816,32 @@ fn each_folder_remembers_its_chosen_view_across_navigation_tabs_and_restart(
     cx.run_until_parked();
     assert_eq!(view(&front_docs, cx), View::Grid);
     assert_eq!(cx.update(|_, cx| commands::active_view(cx)), View::Grid);
+
+    // Resetting folder views from Settings › Window clears every saved folder
+    // view and switches the open customized folder back to the default view.
+    cx.update(|window, cx| {
+        let focus = front_docs.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+    });
+    press(cx, "cmd-,");
+    let nav_window = cx
+        .debug_bounds("nav-Window")
+        .expect("Window page nav item shows in Settings");
+    cx.simulate_click(nav_window.center(), Modifiers::none());
+    cx.run_until_parked();
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let reset = cx
+        .debug_bounds("reset-folder-views")
+        .expect("reset button shows when folder views exist");
+    cx.simulate_click(reset.center(), Modifiers::none());
+    cx.run_until_parked();
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    assert!(cx.update(|_, cx| cx.global::<Preferences>().folder_views.is_empty()));
+    assert!(cx.debug_bounds("reset-folder-views").is_none());
+    assert_eq!(view(&front_docs, cx), View::List);
+    assert_eq!(cx.update(|_, cx| commands::active_view(cx)), View::List);
 }
 
 #[gpui::test]

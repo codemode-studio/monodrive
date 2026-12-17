@@ -242,6 +242,15 @@ fn shoot(out: &Path, folder: &Path, made_up: &Path, theme: Theme) -> gpui::Resul
         let path = out.join(format!("{name}.png"));
         cx.capture_screenshot(window.into())?.save(&path)?;
         println!("{}", path.display());
+        if name == "menu-folder" {
+            // Open the Sort by submenu beside the folder context menu.
+            let up = named(&mut cx, "context_menu::Up")?;
+            let enter = named(&mut cx, "context_menu::EnterSubmenu")?;
+            dispatch(&mut cx, window, &*up)?;
+            dispatch(&mut cx, window, &*up)?;
+            dispatch(&mut cx, window, &*enter)?;
+            save(&mut cx, window, out, "menu-folder-sort")?;
+        }
     }
     // The keys on Move to Trash: a letter jumps to the row starting with it.
     let window = open(&mut cx, folder)?;
@@ -552,6 +561,11 @@ fn shoot(out: &Path, folder: &Path, made_up: &Path, theme: Theme) -> gpui::Resul
 
     let window = open(&mut cx, folder)?;
     cx.run_until_parked();
+    cx.update(|cx| {
+        monodrive::preferences::update(cx, |p| {
+            monodrive::preferences::set_folder_view(p, folder, View::Grid);
+        })
+    });
     dispatch(&mut cx, window, &OpenSettings)?;
     save(&mut cx, window, out, "settings-general")?;
     // Tab onto the page list, whose arrows change pages.
@@ -567,6 +581,7 @@ fn shoot(out: &Path, folder: &Path, made_up: &Path, theme: Theme) -> gpui::Resul
         press(&mut cx, window, "down")?;
         save(&mut cx, window, out, &format!("settings-{page}"))?;
     }
+    cx.update(|cx| cx.set_global(base.clone()));
 
     let window = open(&mut cx, folder)?;
     cx.run_until_parked();

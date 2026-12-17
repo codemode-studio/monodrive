@@ -1339,14 +1339,8 @@ fn a_right_click_selects_first_and_the_menu_offers_what_applies(cx: &mut TestApp
         "as Grid",
         "as Columns",
         "Show Hidden Files",
-        "Sort by Name",
-        "Sort by Date Modified",
-        "Sort by Size",
-        "Sort by Kind",
-        "Group by Name",
-        "Group by Date Modified",
-        "Group by Size",
-        "Group by Kind",
+        "Sort by",
+        "Group by",
     ];
     assert_eq!(menu(&browser, cx), Some((folder_menu, None)));
     press(cx, "escape");

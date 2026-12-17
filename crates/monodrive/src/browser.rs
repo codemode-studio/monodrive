@@ -483,9 +483,12 @@ impl Browser {
         cx.observe_self(|this, cx| this.follow_selection(cx))
             .detach();
         let mut default_view = cx.global::<Preferences>().view;
+        let mut had_folder_views = !cx.global::<Preferences>().folder_views.is_empty();
         cx.observe_global::<Preferences>(move |this, cx| {
             let prefs = cx.global::<Preferences>();
-            let view_changed = prefs.view != default_view;
+            let reset_views = had_folder_views && prefs.folder_views.is_empty();
+            had_folder_views = !prefs.folder_views.is_empty();
+            let view_changed = prefs.view != default_view || reset_views;
             default_view = prefs.view;
             this.sidebar.worktrees = prefs.show_worktrees;
             this.sidebar.localsend = prefs.localsend;
@@ -787,7 +790,10 @@ impl Browser {
         if rows.is_empty() {
             return;
         }
-        let files = if rows.iter().any(|row| row.submenu) {
+        let files = if rows
+            .iter()
+            .any(|row| matches!(row.submenu, Some(commands::MenuSubmenu::OpenWith)))
+        {
             self.pane().read(cx).chosen()
         } else {
             Vec::new()

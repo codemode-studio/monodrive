@@ -1204,6 +1204,16 @@ fn row_with(
     description: Option<SharedString>,
     control: impl IntoElement,
 ) -> AnyElement {
+    row_with_action(label, None, description, control)
+}
+
+/// A row with an optional small inline button beside its label.
+fn row_with_action(
+    label: impl Into<SharedString>,
+    beside_label: Option<AnyElement>,
+    description: Option<SharedString>,
+    control: impl IntoElement,
+) -> AnyElement {
     div()
         .min_h(px(44.))
         .py(px(10.))
@@ -1219,7 +1229,14 @@ fn row_with(
                 .flex()
                 .flex_col()
                 .gap(px(2.))
-                .child(div().text_size(px(theme::TEXT_BODY)).child(label.into()))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .child(div().text_size(px(theme::TEXT_BODY)).child(label.into()))
+                        .children(beside_label),
+                )
                 .children(description.map(|text| {
                     div()
                         .text_size(px(theme::TEXT_CAPTION))

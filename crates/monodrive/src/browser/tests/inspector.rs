@@ -748,7 +748,6 @@ fn menu_of(browser: &Entity<Browser>, cx: &mut VisualTestContext) -> Option<Enti
     })
 }
 
-#[cfg(target_os = "macos")]
 fn sub_titles(browser: &Entity<Browser>, cx: &mut VisualTestContext) -> Vec<String> {
     let menu = menu_of(browser, cx).unwrap();
     menu.read_with(cx, |menu, _| {
@@ -767,7 +766,7 @@ fn on_open_with(browser: &Entity<Browser>, cx: &mut VisualTestContext) {
     let menu = menu_of(browser, cx).unwrap();
     menu.read_with(cx, |menu, _| {
         let row = &menu.rows[menu.active.unwrap()];
-        assert!(row.submenu, "{}", row.title);
+        assert!(row.submenu.is_some(), "{}", row.title);
     });
 }
 
@@ -844,6 +843,110 @@ fn the_pointer_opens_the_submenu_and_keeps_it_on_the_way_across(cx: &mut TestApp
     cx.simulate_click(submenu_row, Modifiers::none());
     cx.run_until_parked();
     assert_eq!(fake.opened.lock().unwrap().len(), 1);
+}
+
+#[gpui::test]
+fn sort_by_and_group_by_run_from_their_context_submenus(cx: &mut TestAppContext) {
+    let (_dir, project) = folder();
+    let (browser, cx) = browse(&project, cx);
+    // Open the folder context menu (no selection) and jump to Sort by.
+    press(cx, "shift-f10");
+    let menu = menu_of(&browser, cx).unwrap();
+    let titles: Vec<&str> = menu.read_with(cx, |menu, _| {
+        menu.rows.iter().map(|row| row.title).collect()
+    });
+    assert!(titles.contains(&"Sort by"));
+    assert!(titles.contains(&"Group by"));
+    assert!(!titles.contains(&"Sort by Name"));
+    assert!(!titles.contains(&"Group by Name"));
+
+    // Enter Sort by -> choose Size -> pane sorts by Size.
+    press(cx, "up up right");
+    assert_eq!(
+        sub_titles(&browser, cx),
+        ["Name", "Date Modified", "Size", "Kind"]
+    );
+    press(cx, "down down enter");
+    assert!(menu_of(&browser, cx).is_none());
+    assert_eq!(
+        in_pane(&browser, cx, |pane, _| pane.sort.by),
+        monodrive_core::entries::SortBy::Size
+    );
+
+    // Open again, enter Group by -> choose Kind -> pane groups by Kind.
+    press(cx, "shift-f10 up right");
+    assert_eq!(
+        sub_titles(&browser, cx),
+        ["Name", "Date Modified", "Size", "Kind"]
+    );
+    press(cx, "up enter");
+    assert!(menu_of(&browser, cx).is_none());
+    assert_eq!(
+        in_pane(&browser, cx, |pane, _| pane.group),
+        Some(crate::preferences::GroupBy::Kind)
+    );
+
+    // Crossing Group by diagonally on the way into Sort by's submenu keeps
+    // Sort by open; resting on Group by switches after the grace period.
+    press(cx, "shift-f10");
+    let menu = menu_of(&browser, cx).unwrap();
+    let (sort_ix, group_ix) = menu.read_with(cx, |menu, _| {
+        (
+            menu.rows.iter().position(|r| r.title == "Sort by").unwrap(),
+            menu.rows
+                .iter()
+                .position(|r| r.title == "Group by")
+                .unwrap(),
+        )
+    });
+    let menu_rows = [
+        "menu-row-0",
+        "menu-row-1",
+        "menu-row-2",
+        "menu-row-3",
+        "menu-row-4",
+        "menu-row-5",
+        "menu-row-6",
+        "menu-row-7",
+        "menu-row-8",
+        "menu-row-9",
+        "menu-row-10",
+        "menu-row-11",
+        "menu-row-12",
+        "menu-row-13",
+        "menu-row-14",
+        "menu-row-15",
+    ];
+    let sort_row = cx.debug_bounds(menu_rows[sort_ix]).unwrap().center();
+    let group_row = cx.debug_bounds(menu_rows[group_ix]).unwrap().center();
+    cx.simulate_mouse_move(sort_row, None, Modifiers::none());
+    let size_row = cx.debug_bounds("submenu-row-2").unwrap().center();
+    cx.simulate_mouse_move(group_row, None, Modifiers::none());
+    cx.simulate_mouse_move(size_row, None, Modifiers::none());
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    menu.read_with(cx, |menu, _| {
+        assert_eq!(menu.active, Some(sort_ix));
+        assert_eq!(menu.submenu.as_ref().map(|s| s.parent), Some(sort_ix));
+    });
+    // Stepping inside the submenu during the grace period also cancels the
+    // switch and restores Sort by as the active parent.
+    cx.simulate_mouse_move(group_row, None, Modifiers::none());
+    press(cx, "down");
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    menu.read_with(cx, |menu, _| {
+        assert_eq!(menu.active, Some(sort_ix));
+        assert_eq!(menu.submenu.as_ref().map(|s| s.parent), Some(sort_ix));
+        assert_eq!(menu.submenu.as_ref().and_then(|s| s.active), Some(3));
+    });
+    // Now move onto Group by and wait: it switches to Group by.
+    cx.simulate_mouse_move(group_row, None, Modifiers::none());
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    menu.read_with(cx, |menu, _| {
+        assert_eq!(menu.submenu.as_ref().map(|s| s.parent), Some(group_ix));
+    });
 }
 
 #[cfg(target_os = "macos")]

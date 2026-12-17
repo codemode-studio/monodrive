@@ -1122,6 +1122,14 @@ fn linux_label(keys: &str) -> String {
         .join(" ")
 }
 
+/// What a context menu row's submenu holds.
+pub enum MenuSubmenu {
+    /// Loaded on demand from the OS for the selected files.
+    OpenWith,
+    /// Static command rows, such as Sort by or Group by.
+    Commands(Vec<MenuRow>),
+}
+
 /// One row of a context menu.
 pub struct MenuRow {
     pub title: &'static str,
@@ -1132,8 +1140,19 @@ pub struct MenuRow {
     pub separated: bool,
     pub destructive: bool,
     /// Opens a submenu instead of running.
-    pub submenu: bool,
+    pub submenu: Option<MenuSubmenu>,
     pub action: Box<dyn Action>,
+}
+
+/// Which context submenu collects `command`, and its shorter title inside it.
+fn submenu_group(command: &Command) -> Option<(&'static str, &'static str)> {
+    if let Some(short) = command.title.strip_prefix("Sort by ") {
+        return Some(("Sort by", short));
+    }
+    if let Some(short) = command.title.strip_prefix("Group by ") {
+        return Some(("Group by", short));
+    }
+    None
 }
 
 /// The context menu on `scopes`: the commands offered there that `runs` says
@@ -1146,7 +1165,7 @@ pub fn context_menu(
     runs: impl Fn(&dyn Action) -> bool,
 ) -> Vec<MenuRow> {
     let ticked = checked(prefs, view);
-    let mut rows = Vec::new();
+    let mut rows: Vec<MenuRow> = Vec::new();
     let (mut section, mut group, mut last) = (0, None, None);
     for command in all() {
         if command.separated || group != Some(command.group) {
@@ -1158,16 +1177,48 @@ pub fn context_menu(
         if !offered || hidden(&command, prefs) || !runs(&*action) {
             continue;
         }
+        let keys = command
+            .shortcuts(&prefs.shortcuts)
+            .first()
+            .map(|k| label(k));
+        let is_checked = ticked.contains(&command.id());
+        if let Some((parent, short)) = submenu_group(&command) {
+            let child = MenuRow {
+                title: short,
+                keys,
+                checked: is_checked,
+                separated: false,
+                destructive: command.destructive,
+                submenu: None,
+                action,
+            };
+            if let Some(existing) = rows.iter_mut().find(|row| row.title == parent)
+                && let Some(MenuSubmenu::Commands(children)) = &mut existing.submenu
+            {
+                children.push(child);
+            } else {
+                let beside_sort =
+                    parent == "Group by" && rows.last().is_some_and(|row| row.title == "Sort by");
+                rows.push(MenuRow {
+                    title: parent,
+                    keys: None,
+                    checked: false,
+                    separated: !beside_sort && last.is_some_and(|last| last != section),
+                    destructive: false,
+                    submenu: Some(MenuSubmenu::Commands(vec![child])),
+                    action: Box::new(gpui::NoAction),
+                });
+                last = Some(section);
+            }
+            continue;
+        }
         rows.push(MenuRow {
             title: command.title,
-            keys: command
-                .shortcuts(&prefs.shortcuts)
-                .first()
-                .map(|k| label(k)),
-            checked: ticked.contains(&command.id()),
+            keys,
+            checked: is_checked,
             separated: last.is_some_and(|last| last != section),
             destructive: command.destructive,
-            submenu: command.id() == OpenWith.name(),
+            submenu: (command.id() == OpenWith.name()).then_some(MenuSubmenu::OpenWith),
             action,
         });
         last = Some(section);
@@ -1536,6 +1587,7 @@ mod tests {
                 "| Copy Path ⌥⌘C",
             ]
         );
+        let folder_rows = context_menu(&[Scope::Folder], &prefs, prefs.view, all);
         assert_eq!(
             shown(&[Scope::Folder], &prefs, &all),
             [
@@ -1550,15 +1602,39 @@ mod tests {
                 "as Grid ⌥⌘2",
                 "as Columns ⌥⌘3",
                 "| Show Hidden Files ⌘>",
-                "| ✓ Sort by Name ⌃⌥⌘1",
-                "Sort by Date Modified ⌃⌥⌘2",
-                "Sort by Size ⌃⌥⌘3",
-                "Sort by Kind ⌃⌥⌘4",
-                "| Group by Name",
-                "Group by Date Modified",
-                "Group by Size",
-                "Group by Kind",
+                "| Sort by",
+                "Group by",
             ]
+        );
+        let sub_titles = |title: &str| {
+            let row = folder_rows.iter().find(|r| r.title == title).unwrap();
+            let Some(MenuSubmenu::Commands(children)) = &row.submenu else {
+                panic!("expected command submenu for {title}");
+            };
+            children
+                .iter()
+                .map(|row| {
+                    let check = if row.checked { "✓ " } else { "" };
+                    let keys = row
+                        .keys
+                        .as_deref()
+                        .map_or(String::new(), |k| format!(" {k}"));
+                    format!("{check}{}{keys}", row.title)
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            sub_titles("Sort by"),
+            [
+                "✓ Name ⌃⌥⌘1",
+                "Date Modified ⌃⌥⌘2",
+                "Size ⌃⌥⌘3",
+                "Kind ⌃⌥⌘4",
+            ]
+        );
+        assert_eq!(
+            sub_titles("Group by"),
+            ["Name", "Date Modified", "Size", "Kind"]
         );
         assert_eq!(
             shown(&[Scope::Sidebar], &prefs, &all),

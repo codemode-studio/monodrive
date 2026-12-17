@@ -5,7 +5,7 @@
 //! Esc or a press outside closes it. A row can open a submenu, by hovering, →
 //! or ↩; ← comes back from it, and the two stay inside the window.
 
-use crate::commands::MenuRow;
+use crate::commands::{MenuRow, MenuSubmenu};
 use crate::file_icons;
 use crate::native::{Offered, native, offered};
 use crate::theme::{self, Elevation, content, icon};
@@ -49,7 +49,7 @@ pub enum MenuEvent {
     AlwaysOpenWith(PathBuf),
 }
 
-/// What a row of the Open With submenu does. A row without one is dimmed.
+/// What a row of a submenu does. A row without one is dimmed.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Choice {
     Open(PathBuf),
@@ -57,12 +57,16 @@ pub(crate) enum Choice {
     /// Offers the apps again, to choose one to always open with.
     Always,
     AlwaysWith(PathBuf),
+    /// Runs the `usize`-th command in a static submenu.
+    Run(usize),
 }
 
 pub(crate) struct SubRow {
     pub(crate) title: SharedString,
     /// Whose icon it shows.
     app: Option<Entry>,
+    keys: Option<String>,
+    checked: bool,
     pub(crate) choice: Option<Choice>,
     separated: bool,
 }
@@ -70,7 +74,7 @@ pub(crate) struct SubRow {
 /// The open submenu.
 pub(crate) struct Submenu {
     /// The row that opened it.
-    parent: usize,
+    pub(crate) parent: usize,
     pub(crate) active: Option<usize>,
     /// The keys move in it, not in the rows behind it.
     pub(crate) has_keys: bool,
@@ -142,17 +146,21 @@ impl ContextMenu {
 
     /// Opens the first row's submenu that there is, with the keys in it.
     pub(crate) fn enter_first_submenu(&mut self, cx: &mut Context<Self>) {
-        if let Some(ix) = self.rows.iter().position(|row| row.submenu) {
+        if let Some(ix) = self.rows.iter().position(|row| row.submenu.is_some()) {
             self.active = Some(ix);
             self.open_submenu(ix, true, cx);
         }
     }
 
     /// Opens row `parent`'s submenu, loading the apps off the UI thread the
-    /// first time.
+    /// first time for Open With.
     fn open_submenu(&mut self, parent: usize, keys: bool, cx: &mut Context<Self>) {
         self.closing = None;
-        if self.loading.is_none() {
+        let loads_apps = matches!(
+            self.rows.get(parent).and_then(|row| row.submenu.as_ref()),
+            Some(MenuSubmenu::OpenWith)
+        );
+        if loads_apps && self.loading.is_none() {
             let (native, files) = (native(cx), self.files.clone());
             let load = cx
                 .background_executor()
@@ -191,11 +199,33 @@ impl ContextMenu {
         }
     }
 
-    /// The submenu's rows as things stand: a loading row until the apps land.
+    /// The submenu's rows as things stand: static command rows for command
+    /// submenus, or a loading row until Open With's apps land.
     pub(crate) fn sub_rows(&self) -> Vec<SubRow> {
+        if let Some(submenu) = &self.submenu
+            && let Some(MenuSubmenu::Commands(children)) = self
+                .rows
+                .get(submenu.parent)
+                .and_then(|r| r.submenu.as_ref())
+        {
+            return children
+                .iter()
+                .enumerate()
+                .map(|(ix, child)| SubRow {
+                    title: child.title.into(),
+                    app: None,
+                    keys: child.keys.clone(),
+                    checked: child.checked,
+                    choice: Some(Choice::Run(ix)),
+                    separated: child.separated,
+                })
+                .collect();
+        }
         let row = |title: SharedString, app, choice, separated| SubRow {
             title,
             app,
+            keys: None,
+            checked: false,
             choice,
             separated,
         };
@@ -289,6 +319,15 @@ impl ContextMenu {
             Choice::Open(app) => cx.emit(MenuEvent::OpenWith(app)),
             Choice::Other => cx.emit(MenuEvent::OtherApp),
             Choice::AlwaysWith(app) => cx.emit(MenuEvent::AlwaysOpenWith(app)),
+            Choice::Run(child_ix) => {
+                if let Some(parent) = self.submenu.as_ref().map(|s| s.parent)
+                    && let Some(MenuSubmenu::Commands(children)) =
+                        self.rows.get(parent).and_then(|r| r.submenu.as_ref())
+                    && let Some(child) = children.get(child_ix)
+                {
+                    cx.emit(MenuEvent::Run(child.action.boxed_clone()));
+                }
+            }
             Choice::Always => {
                 if let Some(submenu) = &mut self.submenu {
                     submenu.always = true;
@@ -304,6 +343,7 @@ impl ContextMenu {
     /// ←: from the apps to always open with back to the rest, or out of the
     /// submenu.
     fn leave_submenu(&mut self, cx: &mut Context<Self>) {
+        self.closing = None;
         let Some(submenu) = &mut self.submenu else {
             return;
         };
@@ -318,13 +358,15 @@ impl ContextMenu {
     }
 
     /// The pointer is on row `ix` of the menu: a submenu of its own opens at
-    /// once, and another closes after a moment.
+    /// once when none is open, and moving off an open submenu (even onto an
+    /// adjacent submenu parent) waits a moment so diagonal paths stay put.
     fn hover_row(&mut self, ix: usize, cx: &mut Context<Self>) {
         if self.active != Some(ix) {
             self.active = Some(ix);
             cx.notify();
         }
-        if self.rows.get(ix).is_some_and(|row| row.submenu) {
+        let has_submenu = self.rows.get(ix).is_some_and(|row| row.submenu.is_some());
+        if has_submenu && self.submenu.as_ref().is_none_or(|s| s.parent == ix) {
             return self.open_submenu(ix, false, cx);
         }
         if self.submenu.is_some() && self.closing.is_none() {
@@ -332,9 +374,18 @@ impl ContextMenu {
             self.closing = Some(cx.spawn(async move |this, cx| {
                 wait.await;
                 let _ = this.update(cx, |this, cx| {
-                    this.submenu = None;
                     this.closing = None;
-                    cx.notify();
+                    if let Some(active) = this.active
+                        && this
+                            .rows
+                            .get(active)
+                            .is_some_and(|row| row.submenu.is_some())
+                    {
+                        this.open_submenu(active, false, cx);
+                    } else {
+                        this.submenu = None;
+                        cx.notify();
+                    }
                 });
             }));
         }
@@ -344,8 +395,11 @@ impl ContextMenu {
     fn hover_submenu(&mut self, ix: usize, cx: &mut Context<Self>) {
         self.closing = None;
         if let Some(submenu) = &mut self.submenu
-            && (submenu.active != Some(ix) || !submenu.has_keys)
+            && (submenu.active != Some(ix)
+                || !submenu.has_keys
+                || self.active != Some(submenu.parent))
         {
+            self.active = Some(submenu.parent);
             submenu.active = Some(ix);
             submenu.has_keys = true;
             cx.notify();
@@ -358,7 +412,17 @@ impl ContextMenu {
 
     /// One row up or down, round from the ends as Monocode's menus go.
     fn step(&mut self, down: bool, cx: &mut Context<Self>) {
-        if self.keys_in_submenu() {
+        self.closing = None;
+        if let Some(parent) = self
+            .submenu
+            .as_ref()
+            .filter(|s| s.has_keys)
+            .map(|s| s.parent)
+        {
+            if self.active != Some(parent) {
+                self.active = Some(parent);
+                cx.notify();
+            }
             return self.step_submenu(down, cx);
         }
         self.submenu = None;
@@ -377,7 +441,7 @@ impl ContextMenu {
 
     fn run(&mut self, ix: usize, cx: &mut Context<Self>) {
         if let Some(row) = self.rows.get(ix) {
-            if row.submenu {
+            if row.submenu.is_some() {
                 return self.open_submenu(ix, true, cx);
             }
             cx.emit(MenuEvent::Run(row.action.boxed_clone()));
@@ -399,7 +463,17 @@ impl ContextMenu {
         else {
             return;
         };
-        if self.keys_in_submenu() {
+        if let Some(parent) = self
+            .submenu
+            .as_ref()
+            .filter(|s| s.has_keys)
+            .map(|s| s.parent)
+        {
+            self.closing = None;
+            if self.active != Some(parent) {
+                self.active = Some(parent);
+                cx.notify();
+            }
             let rows = self.sub_rows();
             let titles: Vec<&str> = rows
                 .iter()
@@ -417,6 +491,8 @@ impl ContextMenu {
         } else {
             let titles: Vec<&str> = self.rows.iter().map(|row| row.title).collect();
             if let Some(ix) = next_starting(&titles, self.active, letter) {
+                self.closing = None;
+                self.submenu = None;
                 self.active = Some(ix);
                 cx.notify();
             }
@@ -464,6 +540,8 @@ impl ContextMenu {
             viewport,
         );
         let active = submenu.active;
+        let has_icons = rows.iter().any(|row| row.app.is_some());
+        let has_checks = rows.iter().any(|row| row.checked);
         let items: Vec<_> = rows
             .iter()
             .enumerate()
@@ -481,6 +559,7 @@ impl ContextMenu {
                             .role(Role::MenuItem)
                             .aria_label(row.title.clone())
                             .aria_selected(on)
+                            .when_some(row.keys.clone(), |d, keys| d.aria_keyshortcuts(keys))
                             .when(!enabled, |d| d.cursor_default())
                             .when(enabled, |d| {
                                 d.on_mouse_move(
@@ -493,21 +572,29 @@ impl ContextMenu {
                             .child(
                                 theme::row(on)
                                     .when(!enabled, |d| d.text_color(content(0.65)))
-                                    // Every row keeps the icon's column, so
-                                    // Other… lines up with the apps' names.
-                                    .child(
-                                        div().size(px(16.)).flex_shrink_0().children(
-                                            row.app
-                                                .as_ref()
-                                                .map(|app| file_icons::icon(app, 16., window, cx)),
-                                        ),
-                                    )
+                                    .when(has_checks, |d| d.child(check(row.checked, on)))
+                                    // Every row keeps the icon's column when apps are listed,
+                                    // so Other… lines up with the apps' names.
+                                    .when(has_icons, |d| {
+                                        d.child(
+                                            div().size(px(16.)).flex_shrink_0().children(
+                                                row.app.as_ref().map(|app| {
+                                                    file_icons::icon(app, 16., window, cx)
+                                                }),
+                                            ),
+                                        )
+                                    })
                                     .child(
                                         div()
                                             .flex_1()
                                             .min_w_0()
                                             .truncate()
                                             .child(row.title.clone()),
+                                    )
+                                    .children(
+                                        row.keys
+                                            .clone()
+                                            .map(|keys| shortcut(keys, theme::row_muted(on))),
                                     ),
                             ),
                     )
@@ -624,7 +711,7 @@ impl Render for ContextMenu {
                             }
                             .when(checks, |d| d.child(check(row.checked, active)))
                             .child(div().flex_1().min_w_0().truncate().child(row.title))
-                            .when(row.submenu, |d| {
+                            .when(row.submenu.is_some(), |d| {
                                 d.child(
                                     icon("chevron-right", 12.)
                                         .flex_shrink_0()
@@ -675,7 +762,7 @@ impl Render for ContextMenu {
                     .on_action(cx.listener(|this, _: &EnterSubmenu, _, cx| {
                         let ix = this.active.filter(|ix| {
                             !this.keys_in_submenu()
-                                && this.rows.get(*ix).is_some_and(|row| row.submenu)
+                                && this.rows.get(*ix).is_some_and(|row| row.submenu.is_some())
                         });
                         if let Some(ix) = ix {
                             this.open_submenu(ix, true, cx);
