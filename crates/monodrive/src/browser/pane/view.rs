@@ -236,10 +236,36 @@ impl Pane {
             self.reveal(ix, ScrollStrategy::Center);
         }
     }
-    /// ⌥⌘1 and ⌥⌘2: this pane's view, and where the next tab starts.
+    /// The folder's key for saved per-folder views: its canonical path once
+    /// listed, else the path tidied in memory so the UI thread never reads
+    /// the disk.
+    pub(in crate::browser) fn folder_key(&self) -> PathBuf {
+        self.watch
+            .folders
+            .get(self.folder())
+            .cloned()
+            .unwrap_or_else(|| monodrive_core::paths::tidy(self.folder()))
+    }
+    /// Restores the view saved for the current folder, or the default view if
+    /// none was explicitly chosen.
+    pub(in crate::browser) fn apply_folder_view(&mut self, cx: &App) {
+        if self.stop().shows != Shows::Folder {
+            self.view_pending = false;
+            return;
+        }
+        let prefs = cx.global::<Preferences>();
+        let saved = preferences::saved_folder_view(prefs, self.folder());
+        self.view_pending = saved.is_none();
+        self.set_view(saved.unwrap_or(prefs.view));
+    }
+    /// ⌥⌘1, ⌥⌘2 and ⌥⌘3: this pane's view, remembered for this folder.
     pub(in crate::browser) fn choose_view(&mut self, view: View, cx: &mut Context<Self>) {
+        self.view_pending = false;
         self.set_view(view);
-        preferences::update(cx, |p| p.view = view);
+        if self.shows_a_real_folder() {
+            let folder = self.folder_key();
+            preferences::update(cx, |p| preferences::set_folder_view(p, &folder, view));
+        }
         cx.emit(PaneEvent::Moved);
         cx.notify();
     }
@@ -302,9 +328,16 @@ impl Pane {
         let scopes = self.scopes();
         cx.emit(PaneEvent::Menu { scopes, at });
     }
-    /// Preferences changed: lists again if the hidden files did. With `adopt`,
-    /// Settings chose them for this pane, so it takes their view and sort.
-    pub(in crate::browser) fn preferences_changed(&mut self, adopt: bool, cx: &mut Context<Self>) {
+    /// Preferences changed: lists again if the hidden files did. With
+    /// `adopt_sort`, Settings chose sort/groups for this pane; with
+    /// `default_view_changed`, folders without a saved view adopt the new
+    /// default view.
+    pub(in crate::browser) fn preferences_changed(
+        &mut self,
+        adopt_sort: bool,
+        default_view_changed: bool,
+        cx: &mut Context<Self>,
+    ) {
         if self.showing_localsend() {
             match cx.global::<Preferences>().localsend {
                 true => self.enter_localsend(cx),
@@ -315,17 +348,35 @@ impl Pane {
         let (view, sort, group, show_hidden) =
             (prefs.view, prefs.sort, prefs.group, prefs.show_hidden);
         self.grid_icon = prefs.grid_icon;
-        let sorted = adopt && (sort != self.sort || group != self.group);
-        if adopt {
+        let mut moved = false;
+        let sorted = adopt_sort && (sort != self.sort || group != self.group);
+        if adopt_sort {
             self.sort = sort;
             self.group = group;
-            self.set_view(view);
+            moved = true;
+        }
+        if default_view_changed && self.adopt_default_view(view, cx) {
+            moved = true;
+        }
+        if moved {
             cx.emit(PaneEvent::Moved);
         }
         if (sorted || show_hidden != self.show_hidden) && self.query.is_empty() {
             self.reload(cx);
         }
         cx.notify();
+    }
+    /// Switches this pane to the new default `view` if it shows a folder with
+    /// no saved choice.
+    pub(in crate::browser) fn adopt_default_view(&mut self, view: View, cx: &App) -> bool {
+        if self.showing_folder()
+            && preferences::saved_folder_view(cx.global::<Preferences>(), &self.folder_key())
+                .is_none()
+        {
+            self.set_view(view);
+            return true;
+        }
+        false
     }
     pub(in crate::browser) fn set_view(&mut self, view: View) {
         if view != self.view {

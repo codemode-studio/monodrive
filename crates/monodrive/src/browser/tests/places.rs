@@ -596,9 +596,12 @@ fn hide_from_sidebar_leaves_a_drive_out_wherever_it_mounts_until_settings_shows_
         });
         cx.run_until_parked();
         let offered = cx.update(|window, cx| {
-            commands::context_menu(&[Scope::Sidebar], cx.global::<Preferences>(), |action| {
-                window.is_action_available_in(action, &focus)
-            })
+            commands::context_menu(
+                &[Scope::Sidebar],
+                cx.global::<Preferences>(),
+                commands::active_view(cx),
+                |action| window.is_action_available_in(action, &focus),
+            )
             .iter()
             .any(|row| row.title == "Hide from Sidebar")
         });

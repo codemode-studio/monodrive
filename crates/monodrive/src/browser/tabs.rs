@@ -96,14 +96,29 @@ impl Browser {
         pane
     }
 
-    /// Opens a tab on `stop` right after this one, with this pane's view,
-    /// sort and groups, and shows it.
-    pub(super) fn new_tab(&mut self, stop: Stop, window: &mut Window, cx: &mut Context<Self>) {
-        let (view, sort, group) = {
+    /// Builds the `Opening` for a new pane on `stop`, resolving a folder's
+    /// saved or default view while keeping the focused pane's sort and groups.
+    fn opening_for(&self, stop: Stop, cx: &App) -> Opening {
+        let (pane_view, sort, group) = {
             let pane = self.pane().read(cx);
             (pane.view, pane.sort, pane.group)
         };
-        let pane = self.add_pane(Opening::at(stop, view, sort, group), cx);
+        let view = if stop.shows == crate::session::Shows::Folder {
+            crate::preferences::view_for_folder(
+                cx.global::<crate::preferences::Preferences>(),
+                &stop.folder,
+            )
+        } else {
+            pane_view
+        };
+        Opening::at(stop, view, sort, group)
+    }
+
+    /// Opens a tab on `stop` right after this one, with `stop`'s saved or
+    /// default view and this pane's sort and groups, and shows it.
+    pub(super) fn new_tab(&mut self, stop: Stop, window: &mut Window, cx: &mut Context<Self>) {
+        let opening = self.opening_for(stop, cx);
+        let pane = self.add_pane(opening, cx);
         let at = self.active + 1;
         self.tabs.insert(at, Tab::new(pane));
         self.show_tab(at, window, cx);
@@ -112,10 +127,6 @@ impl Browser {
     /// ⌥⌘S: opens a second pane on this folder and moves there, or closes the
     /// pane commands act on, and the keys go to the one left.
     pub(super) fn toggle_split(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (stop, view, sort, group) = {
-            let pane = self.pane().read(cx);
-            (pane.stop().clone(), pane.view, pane.sort, pane.group)
-        };
         if self.tabs[self.active].second.is_some() {
             self.pane()
                 .clone()
@@ -128,7 +139,9 @@ impl Browser {
             }
             tab.second_focused = false;
         } else {
-            let second = self.add_pane(Opening::at(stop, view, sort, group), cx);
+            let stop = self.pane().read(cx).stop().clone();
+            let opening = self.opening_for(stop, cx);
+            let second = self.add_pane(opening, cx);
             second.update(cx, |pane, cx| {
                 pane.set_shown(true, cx);
                 pane.reload(cx);
@@ -433,7 +446,10 @@ impl Browser {
         self.tab_scroll.scroll_to_item(at);
         self.pane()
             .update(cx, |pane, cx| pane.take_keys(window, cx));
-        self.mirror_pane(cx);
+        self.window_id = Some(window.window_handle().window_id());
+        if self.is_front_window(cx) {
+            self.mirror_pane(cx);
+        }
         self.save_session(cx);
         cx.notify();
     }
@@ -493,6 +509,90 @@ impl Browser {
     pub(super) fn open_tab_here(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let stop = self.pane().read(cx).stop().clone();
         self.new_tab(stop, window, cx);
+    }
+
+    /// Whether this browser is the active window, or the only window when none
+    /// is active (another app in front, or unfocused tests). Compares window
+    /// IDs without reading any window off `App`, so it is safe while a window
+    /// is on the stack.
+    pub(super) fn is_front_window(&self, cx: &App) -> bool {
+        match (cx.active_window(), self.window_id) {
+            (Some(active), Some(mine)) => active.window_id() == mine,
+            (Some(_), None) => false,
+            (None, _) => cx.windows().len() <= 1,
+        }
+    }
+
+    /// Keeps the menu bar's checkmarks on the pane commands act on, and
+    /// preferences on its sort and groups. `Preferences::view` stays the
+    /// default view for folders with no saved choice.
+    pub(super) fn mirror_pane(&self, cx: &mut Context<Self>) {
+        let (view, sort, group) = {
+            let pane = self.pane().read(cx);
+            (pane.view, pane.sort, pane.group)
+        };
+        crate::commands::set_active_view(view, cx);
+        crate::preferences::update(cx, |p| {
+            p.sort = sort;
+            p.group = group;
+        });
+    }
+
+    /// Restores one pane from a saved session, applying the saved view for its
+    /// current folder or the default view when none was saved.
+    pub(super) fn restore_pane(
+        &mut self,
+        mut state: crate::session::PaneState,
+        shown: bool,
+        cx: &mut Context<Self>,
+    ) -> Entity<Pane> {
+        if let Some(stop) = state.history.get(state.at)
+            && stop.shows == crate::session::Shows::Folder
+        {
+            state.view = crate::preferences::view_for_folder(
+                cx.global::<crate::preferences::Preferences>(),
+                &stop.place.path,
+            );
+        }
+        let pane = self.add_pane(Opening::restored(state), cx);
+        if shown {
+            pane.update(cx, |pane, cx| {
+                pane.set_shown(true, cx);
+                pane.reload(cx);
+            });
+        }
+        pane
+    }
+
+    /// Sends changed preferences to the panes on screen, and updates hidden
+    /// tabs' uncustomized folders when the default view changed.
+    pub(super) fn sync_preferences(
+        &self,
+        adopt: bool,
+        default_view_changed: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let focused = self.pane().clone();
+        for pane in self.shown_panes() {
+            let adopt_sort = adopt && pane == focused;
+            pane.update(cx, |pane, cx| {
+                pane.preferences_changed(adopt_sort, default_view_changed, cx)
+            });
+        }
+        if default_view_changed {
+            let view = cx.global::<crate::preferences::Preferences>().view;
+            for (ix, tab) in self.tabs.iter().enumerate() {
+                if ix == self.active {
+                    continue;
+                }
+                for pane in tab.panes().cloned().collect::<Vec<_>>() {
+                    pane.update(cx, |pane, cx| pane.adopt_default_view(view, cx));
+                }
+            }
+            if self.is_front_window(cx) {
+                crate::commands::set_active_view(self.pane().read(cx).view, cx);
+            }
+        }
     }
 }
 

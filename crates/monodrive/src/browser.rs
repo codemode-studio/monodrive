@@ -311,6 +311,9 @@ pub struct Browser {
     sidebar: sidebar::Sidebar,
     /// The window's frame, as last settled.
     frame: Option<preferences::Frame>,
+    /// This window's id once drawn, to tell if it's in front without reading
+    /// windows off `App`.
+    pub(super) window_id: Option<gpui::WindowId>,
     /// This window's state in the saved session, if it's saved.
     session_key: Option<u64>,
     /// Working out what to save. A newer save replaces it.
@@ -324,8 +327,8 @@ impl Browser {
     pub fn new(folder: PathBuf, cx: &mut Context<Self>) -> Self {
         let mut browser = Self::empty(cx);
         let (view, sort, group) = {
-            let prefs = cx.global::<Preferences>();
-            (prefs.view, prefs.sort, prefs.group)
+            let p = cx.global::<Preferences>();
+            (preferences::view_for_folder(p, &folder), p.sort, p.group)
         };
         let pane = browser.add_pane(Opening::at(Stop::folder(folder), view, sort, group), cx);
         pane.update(cx, |pane, cx| {
@@ -333,6 +336,9 @@ impl Browser {
             pane.reload(cx);
         });
         browser.tabs.push(Tab::new(pane));
+        if cx.active_window().is_none() {
+            commands::set_active_view(view, cx);
+        }
         browser.load_volumes(cx);
         browser
     }
@@ -345,16 +351,10 @@ impl Browser {
         browser.active = state.active;
         for (ix, tab) in state.tabs.into_iter().enumerate() {
             let shown = ix == state.active;
-            let mut panes = tab.panes.into_iter().map(|pane| {
-                let pane = browser.add_pane(Opening::restored(pane), cx);
-                if shown {
-                    pane.update(cx, |pane, cx| {
-                        pane.set_shown(true, cx);
-                        pane.reload(cx);
-                    });
-                }
-                pane
-            });
+            let mut panes = tab
+                .panes
+                .into_iter()
+                .map(|pane| browser.restore_pane(pane, shown, cx));
             let Some(first) = panes.next() else { continue };
             let second = panes.next();
             drop(panes);
@@ -366,7 +366,9 @@ impl Browser {
                 ratio: tab.ratio,
             });
         }
-        browser.mirror_pane(cx);
+        if browser.is_front_window(cx) {
+            browser.mirror_pane(cx);
+        }
         browser.load_volumes(cx);
         browser
     }
@@ -480,21 +482,22 @@ impl Browser {
         // Whatever moves the selection repaints, so Quick Look follows it here.
         cx.observe_self(|this, cx| this.follow_selection(cx))
             .detach();
-        // Preferences reach what's on screen; a hidden tab reads them when
-        // it's shown. Settings' own changes to the view and the sort go to
-        // the pane the commands act on, and nothing else changes those.
-        cx.observe_global::<Preferences>(|this, cx| {
-            this.sidebar.worktrees = cx.global::<Preferences>().show_worktrees;
-            this.sidebar.localsend = cx.global::<Preferences>().localsend;
+        let mut default_view = cx.global::<Preferences>().view;
+        let mut had_folder_views = !cx.global::<Preferences>().folder_views.is_empty();
+        cx.observe_global::<Preferences>(move |this, cx| {
+            let prefs = cx.global::<Preferences>();
+            let reset_views = had_folder_views && prefs.folder_views.is_empty();
+            had_folder_views = !prefs.folder_views.is_empty();
+            let view_changed = prefs.view != default_view || reset_views;
+            default_view = prefs.view;
+            this.sidebar.worktrees = prefs.show_worktrees;
+            this.sidebar.localsend = prefs.localsend;
+            let collapsed = prefs.collapsed;
             this.arrange_locations(cx);
-            this.fold_sections(cx.global::<Preferences>().collapsed, cx);
+            this.fold_sections(collapsed, cx);
             cx.notify();
             let adopt = matches!(this.sheet, Some(Sheet::Settings(_)));
-            let focused = this.pane().clone();
-            for pane in this.shown_panes() {
-                let adopt = adopt && pane == focused;
-                pane.update(cx, |pane, cx| pane.preferences_changed(adopt, cx));
-            }
+            this.sync_preferences(adopt, view_changed, cx);
         })
         .detach();
         cx.on_release(|this, cx| this.inspector.release(None, cx))
@@ -557,6 +560,7 @@ impl Browser {
                 )
             },
             frame: None,
+            window_id: None,
             session_key: None,
             session_save: Task::ready(()),
             #[cfg(target_os = "linux")]
@@ -613,21 +617,6 @@ impl Browser {
     /// The panes on screen.
     fn shown_panes(&self) -> Vec<Entity<Pane>> {
         self.tabs[self.active].panes().cloned().collect()
-    }
-
-    /// Preferences keep the view, sort and groups of the pane commands act
-    /// on: the menu bar's checkmarks read them, and a new window starts from
-    /// them.
-    fn mirror_pane(&self, cx: &mut Context<Self>) {
-        let (view, sort, group) = {
-            let pane = self.pane().read(cx);
-            (pane.view, pane.sort, pane.group)
-        };
-        preferences::update(cx, |p| {
-            p.view = view;
-            p.sort = sort;
-            p.group = group;
-        });
     }
 
     /// Tab, or a click, may have moved the keys to the other pane: the commands
@@ -712,7 +701,12 @@ impl Browser {
             }
             PaneEvent::Eject(mount) => self.eject(mount.clone(), cx),
             PaneEvent::Fetch { at, size, look } => self.fetch(at.clone(), *size, *look, cx),
-            PaneEvent::Moved => self.save_session(cx),
+            PaneEvent::Moved => {
+                if pane == *self.pane() && self.is_front_window(cx) {
+                    commands::set_active_view(pane.read(cx).view, cx);
+                }
+                self.save_session(cx);
+            }
             #[cfg(target_os = "linux")]
             PaneEvent::Pick(paths) => self.picked(paths.clone(), cx),
         }
@@ -789,13 +783,17 @@ impl Browser {
             origin,
             open_with,
         } = request;
-        let rows = commands::context_menu(&scopes, cx.global::<Preferences>(), |action| {
+        let view = self.pane().read(cx).view;
+        let rows = commands::context_menu(&scopes, cx.global::<Preferences>(), view, |action| {
             window.is_action_available_in(action, &origin)
         });
         if rows.is_empty() {
             return;
         }
-        let files = if rows.iter().any(|row| row.submenu) {
+        let files = if rows
+            .iter()
+            .any(|row| matches!(row.submenu, Some(commands::MenuSubmenu::OpenWith)))
+        {
             self.pane().read(cx).chosen()
         } else {
             Vec::new()
@@ -1018,6 +1016,7 @@ impl Browser {
     /// display, and keeps its frame for Last Used once a move or resize
     /// settles, rather than on every step of a drag.
     pub fn track_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.window_id = Some(window.window_handle().window_id());
         self.display = window.display(cx).map(|display| display.id());
         // Choosing a Default size shows it on this window at once.
         let mut size = cx.global::<Preferences>().window_size;
@@ -1461,6 +1460,7 @@ impl Focusable for Browser {
 
 impl Render for Browser {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.window_id = Some(window.window_handle().window_id());
         self.settle_drag(window, cx);
         #[cfg(target_os = "linux")]
         self.follow_dialog(window, cx);

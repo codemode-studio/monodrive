@@ -102,9 +102,12 @@ fn a_selections_actions_are_what_its_context_menu_offers(cx: &mut TestAppContext
     press(cx, "down down down");
     let list = in_pane(&browser, cx, |b, _| b.list_focus.clone());
     let mut offered: Vec<&str> = cx.update(|window, cx| {
-        commands::context_menu(&[Scope::Selection], cx.global::<Preferences>(), |action| {
-            window.is_action_available_in(action, &list)
-        })
+        commands::context_menu(
+            &[Scope::Selection],
+            cx.global::<Preferences>(),
+            commands::active_view(cx),
+            |action| window.is_action_available_in(action, &list),
+        )
         .iter()
         .map(|row| row.title)
         .collect()

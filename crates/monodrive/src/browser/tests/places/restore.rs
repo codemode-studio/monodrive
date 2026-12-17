@@ -48,8 +48,17 @@ fn open_state<'a>(
     state: WindowState,
     cx: &'a mut TestAppContext,
 ) -> (Entity<Browser>, &'a mut VisualTestContext) {
+    open_state_with(world, state, Preferences::default(), cx)
+}
+
+fn open_state_with<'a>(
+    world: &World,
+    state: WindowState,
+    prefs: Preferences,
+    cx: &'a mut TestAppContext,
+) -> (Entity<Browser>, &'a mut VisualTestContext) {
     cx.update(|cx| {
-        cx.set_global(Preferences::default());
+        cx.set_global(prefs);
         crate::apply_keymap(cx);
     });
     let (browser, cx) = cx.add_window_view(|_, cx| Browser::restored(state, cx));
@@ -80,20 +89,29 @@ fn tabs_and_panes_come_back_as_they_were(cx: &mut TestAppContext) {
     // split, with its right pane up a level and the keys there.
     press(cx, "down cmd-down cmd-t cmd-up cmd-alt-2 cmd-alt-s cmd-up");
     let state = saved_state(&browser, cx);
+    let saved_prefs = cx.update(|_, cx| serde_json::to_vec(cx.global::<Preferences>()).unwrap());
+    let prefs: Preferences = serde_json::from_slice(&saved_prefs).unwrap();
     let bytes = serde_json::to_vec(&Session::of(vec![state])).unwrap();
-    let state = session::decode(&bytes).unwrap().windows.remove(0);
+    let mut state = session::decode(&bytes).unwrap().windows.remove(0);
     assert_eq!((state.tabs.len(), state.active), (2, 1));
+    // Even if a saved pane carried a conflicting view (e.g. Columns from
+    // stepping before quitting, or stale List on a saved Grid folder),
+    // session restore applies the folder's saved choice or the default view.
+    state.tabs[1].panes[0].view = View::List;
+    state.tabs[1].panes[1].view = View::Columns;
 
     let cx: &mut TestAppContext = cx;
-    let (browser, cx) = open_state(&world, state, cx);
+    let (browser, cx) = open_state_with(&world, state, prefs, cx);
     let parent = project.parent().unwrap().to_path_buf();
     assert_eq!(here(&browser, cx), parent);
-    assert_eq!(in_pane(&browser, cx, |pane, _| pane.view), View::Grid);
+    // Moving up to parent returned to the default view; the left pane on
+    // project kept the Grid view chosen for it.
+    assert_eq!(in_pane(&browser, cx, |pane, _| pane.view), View::List);
     assert_eq!(in_pane(&browser, cx, |pane, _| pane.history.len()), 2);
     let left = browser.read_with(cx, |b, _| b.tabs[1].pane.clone());
     assert_eq!(
-        left.read_with(cx, |pane, _| pane.folder().to_path_buf()),
-        project
+        left.read_with(cx, |pane, _| (pane.folder().to_path_buf(), pane.view)),
+        (project.clone(), View::Grid)
     );
     assert!(left.read_with(cx, |pane, _| !pane.entries.is_empty()));
     // The hidden tab knows where it was and has read nothing yet.
