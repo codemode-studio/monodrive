@@ -5,7 +5,8 @@
 //!
 //! Files share one icon per extension. Folders and links are drawn one by
 //! one, since special folders, apps, packages and custom icons depend on the
-//! path, and so are Windows' programs, shortcuts and icon files.
+//! path, and so are Linux's `.desktop` entries and Windows' programs,
+//! shortcuts and icon files.
 
 use crate::palettes::Syntax;
 use crate::theme;
@@ -229,9 +230,9 @@ fn is_app(entry: &Entry) -> bool {
 /// drawn: most folders look like any folder, and an app like any app.
 fn generic_art(entry: &Entry) -> Option<Art> {
     match entry.kind {
+        _ if own_icon(&entry.path) => Some(by_extension(&entry.path)),
         Kind::Dir if !crate::workspace::is_package(&entry.path) => Some(Art::Folder),
         Kind::Dir => Some(by_extension(&entry.path)),
-        _ if own_icon(&entry.path) => Some(by_extension(&entry.path)),
         _ => None,
     }
 }
@@ -244,17 +245,22 @@ fn entry_art(entry: &Entry) -> Art {
     }
 }
 
-/// Explorer draws each program, shortcut and icon file with its own picture.
+/// Files whose icon depends on the file itself rather than only its
+/// extension: `.desktop` entries on Linux, and programs, shortcuts and icon
+/// files on Windows.
 fn own_icon(path: &Path) -> bool {
-    cfg!(windows)
-        && path
-            .extension()
-            .and_then(|extension| extension.to_str())
-            .is_some_and(|extension| {
-                ["exe", "lnk", "ico", "url"]
-                    .iter()
-                    .any(|own| extension.eq_ignore_ascii_case(own))
-            })
+    let Some(extension) = path.extension().and_then(|extension| extension.to_str()) else {
+        return false;
+    };
+    if cfg!(target_os = "linux") {
+        extension == "desktop"
+    } else if cfg!(windows) {
+        ["exe", "lnk", "ico", "url"]
+            .iter()
+            .any(|own| extension.eq_ignore_ascii_case(own))
+    } else {
+        false
+    }
 }
 
 /// The icon for what an item is, without looking on the disk: for an
@@ -460,6 +466,24 @@ mod tests {
         });
         cx.update(|window, cx| window.draw(cx).clear(cx));
         assert_eq!(probe.read_with(cx, |probe, _| probe.showed), Some(true));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn desktop_entries_draw_from_their_own_path_not_as_generic_files_or_folders() {
+        let path = PathBuf::from("/usr/share/applications/example.desktop");
+        for kind in [Kind::File, Kind::Dir] {
+            let entry = Entry {
+                path: path.clone(),
+                name: "example.desktop".into(),
+                kind,
+                size: 0,
+                modified: 0,
+                availability: Default::default(),
+            };
+            assert_eq!(entry_art(&entry), Art::Path(path.clone()));
+            assert_eq!(generic_art(&entry), Some(Art::Type("desktop".into())));
+        }
     }
 
     #[cfg(target_os = "macos")]
