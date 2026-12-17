@@ -214,3 +214,92 @@ pub fn expand_home(path: &str) -> std::path::PathBuf {
         _ => path.into(),
     }
 }
+
+/// The `.AppImage` file this process was launched from, when running inside a
+/// mounted or extracted AppImage. Checking `APPDIR` against the running binary
+/// keeps an `APPIMAGE` variable inherited from another app (such as a terminal)
+/// from fooling Monodrive.
+#[cfg(target_os = "linux")]
+pub fn appimage() -> Option<std::path::PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    appimage_for(
+        &exe,
+        std::env::var_os("APPDIR").as_deref(),
+        std::env::var_os("APPIMAGE").as_deref(),
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn appimage_for(
+    exe: &std::path::Path,
+    appdir: Option<&std::ffi::OsStr>,
+    appimage: Option<&std::ffi::OsStr>,
+) -> Option<std::path::PathBuf> {
+    let appdir = std::path::Path::new(appdir?);
+    let appimage = std::path::PathBuf::from(appimage?);
+    if !appdir.is_absolute() || !appimage.is_absolute() || appdir.parent().is_none() {
+        return None;
+    }
+    let inside = exe.starts_with(appdir)
+        || std::fs::canonicalize(appdir)
+            .is_ok_and(|dir| dir.parent().is_some() && exe.starts_with(dir));
+    inside.then_some(appimage)
+}
+
+/// The program path to re-invoke this copy of Monodrive: the `.AppImage` file
+/// when running from one, otherwise `std::env::current_exe()`.
+pub fn current_exe() -> std::io::Result<std::path::PathBuf> {
+    #[cfg(target_os = "linux")]
+    if let Some(appimage) = appimage() {
+        return Ok(appimage);
+    }
+    std::env::current_exe()
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use std::ffi::OsStr;
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn appimage_only_matches_when_running_inside_its_appdir() {
+        let mounted = Path::new("/tmp/.mount_MonodrAbCdEf/usr/bin/monodrive");
+        let appdir = Some(OsStr::new("/tmp/.mount_MonodrAbCdEf"));
+        let image = Some(OsStr::new("/home/user/Applications/Monodrive.AppImage"));
+        assert_eq!(
+            appimage_for(mounted, appdir, image),
+            Some(PathBuf::from("/home/user/Applications/Monodrive.AppImage"))
+        );
+        // An APPIMAGE inherited from another AppImage (e.g. a terminal) is ignored.
+        assert_eq!(
+            appimage_for(Path::new("/usr/bin/monodrive"), appdir, image),
+            None
+        );
+        // Relative or root APPDIR/APPIMAGE values are rejected.
+        assert_eq!(appimage_for(mounted, Some(OsStr::new("/")), image), None);
+        assert_eq!(
+            appimage_for(mounted, appdir, Some(OsStr::new("Monodrive.AppImage"))),
+            None
+        );
+        assert_eq!(appimage_for(mounted, None, image), None);
+    }
+
+    #[test]
+    fn appimage_matches_through_a_symlinked_appdir() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real");
+        let bin = real.join("usr/bin/monodrive");
+        std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let exe = std::fs::canonicalize(&real)
+            .unwrap()
+            .join("usr/bin/monodrive");
+        let image = PathBuf::from("/home/user/Monodrive.AppImage");
+        assert_eq!(
+            appimage_for(&exe, Some(link.as_os_str()), Some(image.as_os_str())),
+            Some(image)
+        );
+    }
+}

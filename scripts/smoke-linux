@@ -51,7 +51,27 @@ case $ID in
     exit 1
     ;;
 esac
-monodrive --version
+reported=$(monodrive --version)
+echo "$reported"
+
+appimages=("$dist"/Monodrive-*-"$arch".AppImage)
+if [[ ${#appimages[@]} -ne 1 || ! -f "${appimages[0]}" ]]; then
+  echo "smoke-linux: expected one AppImage in $dist" >&2
+  exit 1
+fi
+appimage=${appimages[0]}
+chmod +x "$appimage"
+appimage_version=$(APPIMAGE_EXTRACT_AND_RUN=1 "$appimage" --version)
+if [[ "$appimage_version" != "$reported" ]]; then
+  echo "smoke-linux: AppImage reports \"$appimage_version\", expected \"$reported\"" >&2
+  exit 1
+fi
+mcp_reply=$(printf '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"smoke","version":"0"}}}\n' |
+  APPIMAGE_EXTRACT_AND_RUN=1 "$appimage" mcp)
+if [[ "$mcp_reply" != *'"serverInfo"'* ]]; then
+  echo "smoke-linux: AppImage mcp didn't answer initialize: $mcp_reply" >&2
+  exit 1
+fi
 
 folder=$(mktemp -d)
 mkdir "$folder/Projects"

@@ -58,7 +58,7 @@ pub fn owner_exe() -> Option<std::path::PathBuf> {
         .then(|| std::env::var_os("MONODRIVE_OWNER_EXE"))
         .flatten()
         .map(Into::into)
-        .or_else(|| std::env::current_exe().ok())
+        .or_else(|| monodrive_core::current_exe().ok())
 }
 
 /// `bounds` moved past the bottom right of the `screens`, with a sliver left on

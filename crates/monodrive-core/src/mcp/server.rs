@@ -30,7 +30,7 @@ pub fn serve_stdio(profile: Option<Profile>) -> std::io::Result<()> {
     });
     let settings = paths.settings.clone();
     let mut server = Server::new(
-        ops::Client::new(paths, std::env::current_exe().ok()),
+        ops::Client::new(paths, crate::current_exe().ok()),
         places,
         profile,
     )

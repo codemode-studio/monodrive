@@ -26,7 +26,7 @@ mod platform;
 pub(crate) use platform::mime_by_name;
 pub use platform::{can_open, default_for, make_default, open_with, with_bundle_id};
 #[cfg(target_os = "linux")]
-pub use platform::{desktop_icon, globs_for, icon_names, name_matches};
+pub use platform::{desktop_icon, globs_for, icon_names, name_matches, with_wm_class};
 
 #[cfg(test)]
 mod tests {

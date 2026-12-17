@@ -45,13 +45,31 @@ pub fn status() -> Status {
     }
 }
 
+/// The installed desktop entry for Monodrive. AppImage managers such as
+/// AppMan, AppImageLauncher and Gear Lever install it under a renamed ID,
+/// keeping `StartupWMClass=monodrive`.
+fn desktop_entry() -> Option<apps::App> {
+    apps::with_bundle_id(DESKTOP_ID)
+        .or_else(|| monodrive_core::appimage().and_then(|_| apps::with_wm_class(crate::APP_ID)))
+}
+
+fn is_ours(app: &apps::App) -> bool {
+    if monodrive_core::DEV {
+        return false;
+    }
+    let Some(id) = app.bundle_id.as_deref() else {
+        return false;
+    };
+    id == DESKTOP_ID
+        || (monodrive_core::appimage().is_some()
+            && desktop_entry().and_then(|ours| ours.bundle_id).as_deref() == Some(id))
+}
+
 fn viewer() -> Viewer {
     match apps::default_for(&crate::home()) {
         // A dev build shares the release's desktop entry, but the folders it
         // names open in the release.
-        Some(app) if app.bundle_id.as_deref() == Some(DESKTOP_ID) && !monodrive_core::DEV => {
-            Viewer::Monodrive
-        }
+        Some(app) if is_ours(&app) => Viewer::Monodrive,
         Some(app) => Viewer::Other(app.name),
         None => Viewer::Finder,
     }
@@ -88,9 +106,7 @@ fn blocker() -> Option<Blocked> {
     if monodrive_core::DEV {
         return Some(Blocked::DevBuild);
     }
-    apps::with_bundle_id(DESKTOP_ID)
-        .is_none()
-        .then_some(Blocked::NoDesktopEntry)
+    desktop_entry().is_none().then_some(Blocked::NoDesktopEntry)
 }
 
 /// Makes Monodrive what opens folders, or hands that back to the app that
@@ -103,10 +119,12 @@ pub fn set(on: bool) -> Status {
         (true, Viewer::Monodrive) | (false, Viewer::Other(_) | Viewer::Finder) => {}
         (true, _) if now.blocked.is_some() => {}
         (true, _) => {
-            if let Some(before) = apps::default_for(&home).and_then(|app| app.bundle_id) {
-                remember(&before);
+            if let Some(before) = apps::default_for(&home).filter(|app| !is_ours(app))
+                && let Some(id) = before.bundle_id
+            {
+                remember(&id);
             }
-            let result = apps::with_bundle_id(DESKTOP_ID)
+            let result = desktop_entry()
                 .ok_or_else(|| "Monodrive's desktop entry isn't installed.".to_string())
                 .and_then(|app| room_to_set_aside().map(|()| app))
                 .and_then(|app| apps::make_default(&app.path, &home))
@@ -120,11 +138,7 @@ pub fn set(on: bool) -> Status {
         (false, Viewer::Monodrive) => {
             let back = remembered()
                 .and_then(|id| apps::with_bundle_id(&id))
-                .or_else(|| {
-                    apps::can_open(&home)
-                        .into_iter()
-                        .find(|app| app.bundle_id.as_deref() != Some(DESKTOP_ID))
-                });
+                .or_else(|| apps::can_open(&home).into_iter().find(|app| !is_ours(app)));
             if let Some(app) = back {
                 failed = apps::make_default(&app.path, &home)
                     .and_then(|()| answer_show_in_folder(false))
@@ -258,7 +272,7 @@ pub fn claim(requests: &async_channel::Sender<Request>, folder: Option<&Path>, c
     // Monodrive may have become the default without the switch, as the only
     // file browser installed, or stopped being it. Off the main thread: it
     // asks the portal.
-    if let Ok(exe) = std::env::current_exe() {
+    if let Ok(exe) = monodrive_core::current_exe() {
         std::thread::spawn(move || chooser::reconcile(default, &exe));
     }
     let _ = BUS.set(bus);
@@ -313,7 +327,7 @@ fn activation_file() -> Option<PathBuf> {
 /// bus reads the activation file again on ReloadConfig.
 fn answer_show_in_folder(on: bool) -> Result<(), String> {
     let file = activation_file().ok_or("HOME isn't set.")?;
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let exe = monodrive_core::current_exe().map_err(|e| e.to_string())?;
     if on {
         let service = service_for(&exe);
         if let Some(dir) = file.parent() {
@@ -364,7 +378,7 @@ fn release_names(bus: &Connection) {
 /// Makes the portal hand apps' dialogs here, or back, and restarts it to
 /// read that.
 fn answer_dialogs(on: bool) -> Result<(), String> {
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let exe = monodrive_core::current_exe().map_err(|e| e.to_string())?;
     if chooser::answer_dialogs(on, &exe)? {
         chooser::restart_portal();
     }
@@ -397,7 +411,7 @@ fn present(path: &Path) -> bool {
 /// Refuses to set aside another activation file while one already waits
 /// there, which would be lost.
 fn room_to_set_aside() -> Result<(), String> {
-    let (Some(file), Ok(exe)) = (activation_file(), std::env::current_exe()) else {
+    let (Some(file), Ok(exe)) = (activation_file(), monodrive_core::current_exe()) else {
         return Ok(());
     };
     if present(&file) && !ours(&file, &exe) && present(&set_aside(&file)) {
