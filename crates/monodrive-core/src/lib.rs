@@ -112,6 +112,12 @@ pub fn support_dir() -> Option<std::path::PathBuf> {
     Some(data_home()?.join(NAME))
 }
 
+/// The installed app's folder in `data_home`, for dev builds to read shared
+/// state from without writing there.
+pub(crate) fn installed_support_dir() -> Option<std::path::PathBuf> {
+    Some(data_home()?.join(INSTALLED))
+}
+
 /// Gives a new dev support folder the installed app's settings and a clone of
 /// its saved index, so the first run skips onboarding and the disk crawl. Only
 /// reads the installed app's files, and fsearch saves `index.bin` by renaming,

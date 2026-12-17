@@ -739,8 +739,9 @@ fn empty(scanning: bool) -> impl IntoElement {
         )
 }
 
-/// A circle with this Mac's initials.
+/// A circle with this computer's initials.
 fn avatar(name: &str) -> impl IntoElement + use<> {
+    let name = name.strip_suffix(" · Monodrive").unwrap_or(name);
     let initials: String = name
         .split_whitespace()
         .filter_map(|word| word.chars().next())
