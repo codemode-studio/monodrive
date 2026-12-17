@@ -26,6 +26,7 @@ icons!(
     "airdrop",
     "app-window",
     "arrow-down-circle",
+    "arrow-up",
     "bell",
     "bot",
     "cancel-01",

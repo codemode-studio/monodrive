@@ -172,8 +172,22 @@ impl Pane {
         );
     }
 
+    /// Whether the server folder on screen has a parent to go up to.
+    pub(super) fn can_go_up_remote(&self) -> bool {
+        self.remote.listing != Listing::Disconnected
+            && self
+                .remote
+                .at
+                .as_ref()
+                .and_then(RemotePath::parent)
+                .is_some()
+    }
+
     /// ⌘↑: the folder this one is in, selecting this one.
-    fn remote_parent(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn remote_parent(&mut self, cx: &mut Context<Self>) {
+        if !self.can_go_up_remote() {
+            return;
+        }
         let Some(at) = self.remote.at.clone() else {
             return;
         };
