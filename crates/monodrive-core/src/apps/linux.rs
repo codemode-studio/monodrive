@@ -172,14 +172,15 @@ fn entries() -> HashMap<String, Entry> {
         .collect()
 }
 
-/// A desktop entry's application, or `None` for one that's hidden or not
-/// an application, which still shadows entries with its ID further down.
-fn read_entry(path: &Path, id: String) -> Option<Option<Entry>> {
-    let text = std::fs::read_to_string(path).ok()?;
+/// Key/value pairs from the `[Desktop Entry]` group of a `.desktop` file.
+fn desktop_entry_keys(text: &str) -> HashMap<&str, &str> {
     let mut in_entry = false;
-    let mut keys: HashMap<&str, &str> = HashMap::new();
+    let mut keys = HashMap::new();
     for line in text.lines() {
         let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
         if line.starts_with('[') {
             in_entry = line == "[Desktop Entry]";
             continue;
@@ -191,6 +192,28 @@ fn read_entry(path: &Path, id: String) -> Option<Option<Entry>> {
             keys.entry(key.trim()).or_insert(value.trim());
         }
     }
+    keys
+}
+
+/// The `Icon` a `.desktop` entry names in `[Desktop Entry]`: an icon theme
+/// name or an absolute path to an image file.
+pub fn desktop_icon(path: &Path) -> Option<String> {
+    if path.extension().is_none_or(|ext| ext != "desktop") {
+        return None;
+    }
+    let text = std::fs::read_to_string(path).ok()?;
+    let keys = desktop_entry_keys(&text);
+    keys.get("Icon")
+        .copied()
+        .filter(|icon| !icon.is_empty())
+        .map(str::to_owned)
+}
+
+/// A desktop entry's application, or `None` for one that's hidden or not
+/// an application, which still shadows entries with its ID further down.
+fn read_entry(path: &Path, id: String) -> Option<Option<Entry>> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let keys = desktop_entry_keys(&text);
     let yes = |key| keys.get(key).is_some_and(|value| *value == "true");
     if keys.get("Type") != Some(&"Application") || yes("Hidden") {
         return Some(None);
@@ -579,5 +602,36 @@ mod tests {
             defaults_in(list).get("text/plain").map(Vec::as_slice),
             Some(&["a.desktop".to_owned(), "c.desktop".to_owned()][..])
         );
+    }
+
+    #[test]
+    fn desktop_icon_reads_only_the_desktop_entry_group() {
+        let dir = tempfile::tempdir().unwrap();
+        let themed = dir.path().join("app.desktop");
+        std::fs::write(
+            &themed,
+            "# Icon=commented\n[Desktop Entry]\nName=App\nIcon=kdenlive\n\n[Desktop Action new]\nIcon=other\n",
+        )
+        .unwrap();
+        assert_eq!(desktop_icon(&themed).as_deref(), Some("kdenlive"));
+
+        let absolute = dir.path().join("custom.desktop");
+        std::fs::write(
+            &absolute,
+            "[Desktop Entry]\nName=Custom\nIcon=/opt/custom/icon.png\n",
+        )
+        .unwrap();
+        assert_eq!(
+            desktop_icon(&absolute).as_deref(),
+            Some("/opt/custom/icon.png")
+        );
+
+        let empty = dir.path().join("empty.desktop");
+        std::fs::write(&empty, "[Desktop Entry]\nName=Empty\nIcon=\n").unwrap();
+        assert_eq!(desktop_icon(&empty), None);
+
+        let plain = dir.path().join("notes.txt");
+        std::fs::write(&plain, "[Desktop Entry]\nIcon=kdenlive\n").unwrap();
+        assert_eq!(desktop_icon(&plain), None);
     }
 }
