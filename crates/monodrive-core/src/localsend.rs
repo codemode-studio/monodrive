@@ -31,14 +31,28 @@ use std::time::Duration;
 /// The port LocalSend listens and announces on.
 pub const PORT: u16 = localsend::multicast::DEFAULT_PORT;
 
-/// What other devices show under this Mac's name.
-const MODEL: &str = "Monodrive";
+/// What other devices show under this computer's name, matching LocalSend's
+/// own app.
+const MODEL: &str = if cfg!(target_os = "macos") {
+    "macOS"
+} else if cfg!(target_os = "linux") {
+    "Linux"
+} else if cfg!(windows) {
+    "Windows"
+} else {
+    "Desktop"
+};
 
-/// This Mac as LocalSend knows it: a self-signed certificate whose SHA-256
-/// fingerprint identifies it. The window and every MCP server share one, so
-/// peers see one device.
+/// How this computer introduces itself to LocalSend peers.
+fn device_alias(computer: &str) -> String {
+    format!("{computer} · Monodrive")
+}
+
+/// This computer as LocalSend knows it: a self-signed certificate whose SHA-256
+/// fingerprint identifies it. The window, dev builds and every MCP server share
+/// one, so peers see one device.
 pub struct Identity {
-    /// The Mac's computer name.
+    /// How other devices see this computer.
     pub alias: String,
     pub fingerprint: String,
     cert_pem: String,
@@ -53,47 +67,76 @@ struct Saved {
 }
 
 impl Identity {
-    /// The identity in the support folder, made there on first use.
+    /// The identity in the support folder, made there on first use. A dev build
+    /// reads the installed app's certificate when one exists, so running dev
+    /// never leaves a second entry for this computer on nearby devices.
     pub fn user() -> Result<Identity, String> {
         let dir = crate::support_dir()
             .ok_or("No home folder.")?
             .join("localsend");
-        Self::load(&dir, computer_name())
+        let shared = crate::DEV
+            .then(crate::installed_support_dir)
+            .flatten()
+            .map(|dir| dir.join("localsend"));
+        Self::load_with_shared(&dir, shared.as_deref(), device_alias(&computer_name()))
+    }
+
+    fn load_with_shared(
+        dir: &Path,
+        shared: Option<&Path>,
+        alias: String,
+    ) -> Result<Identity, String> {
+        if let Some(shared) = shared
+            && let Some(identity) = Self::read(shared, &alias)?
+        {
+            return Ok(identity);
+        }
+        Self::load(dir, alias)
+    }
+
+    fn read(dir: &Path, alias: &str) -> Result<Option<Identity>, String> {
+        let path = dir.join("identity.json");
+        let bytes = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(format!("Couldn't read {}: {e}", path.display())),
+        };
+        let saved = serde_json::from_slice::<Saved>(&bytes)
+            .map_err(|e| format!("{} doesn't read: {e}", path.display()))?;
+        Ok(Some(Identity {
+            alias: alias.to_owned(),
+            fingerprint: saved.fingerprint,
+            cert_pem: saved.cert_pem,
+            key_pem: saved.key_pem,
+        }))
     }
 
     /// `identity.json` in `dir`, made with a new key when there's none.
     pub fn load(dir: &Path, alias: String) -> Result<Identity, String> {
+        if let Some(identity) = Self::read(dir, &alias)? {
+            return Ok(identity);
+        }
         let path = dir.join("identity.json");
-        let saved = match std::fs::read(&path) {
-            Ok(bytes) => serde_json::from_slice::<Saved>(&bytes)
-                .map_err(|e| format!("{} doesn't read: {e}", path.display()))?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                let made = localsend::crypto::cert::generate_self_signed()
-                    .map_err(|e| format!("Couldn't make LocalSend's certificate: {e:#}"))?;
-                let saved = Saved {
-                    cert_pem: made.certificate_pem,
-                    key_pem: made.private_key_pem,
-                    fingerprint: made.fingerprint,
-                };
-                let bytes = serde_json::to_vec(&saved).map_err(|e| e.to_string())?;
-                match publish(&path, &bytes) {
-                    Ok(()) => saved,
-                    // The window and an agent made one at once; the first to
-                    // land is this Mac's.
-                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                        return Self::load(dir, alias);
-                    }
-                    Err(e) => return Err(format!("Couldn't save {}: {e}", path.display())),
-                }
-            }
-            Err(e) => return Err(format!("Couldn't read {}: {e}", path.display())),
+        let made = localsend::crypto::cert::generate_self_signed()
+            .map_err(|e| format!("Couldn't make LocalSend's certificate: {e:#}"))?;
+        let saved = Saved {
+            cert_pem: made.certificate_pem,
+            key_pem: made.private_key_pem,
+            fingerprint: made.fingerprint,
         };
-        Ok(Identity {
-            alias,
-            fingerprint: saved.fingerprint,
-            cert_pem: saved.cert_pem,
-            key_pem: saved.key_pem,
-        })
+        let bytes = serde_json::to_vec(&saved).map_err(|e| e.to_string())?;
+        match publish(&path, &bytes) {
+            Ok(()) => Ok(Identity {
+                alias,
+                fingerprint: saved.fingerprint,
+                cert_pem: saved.cert_pem,
+                key_pem: saved.key_pem,
+            }),
+            // The window and an agent made one at once; the first to land is
+            // this computer's.
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Self::load(dir, alias),
+            Err(e) => Err(format!("Couldn't save {}: {e}", path.display())),
+        }
     }
 
     /// A client that only talks to the certificate `pinned`, or to anyone

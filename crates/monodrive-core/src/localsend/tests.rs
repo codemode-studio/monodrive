@@ -23,8 +23,9 @@ const HANG: std::time::Duration = std::time::Duration::from_secs(10);
 #[test]
 fn an_identity_is_made_once_and_kept_from_others() {
     let dir = tempfile::tempdir().unwrap();
-    let made = Identity::load(dir.path(), "Mac".into()).unwrap();
-    let again = Identity::load(dir.path(), "Mac".into()).unwrap();
+    let made = Identity::load(dir.path(), device_alias("Mac")).unwrap();
+    let again = Identity::load(dir.path(), device_alias("Mac")).unwrap();
+    assert_eq!(made.alias, "Mac · Monodrive");
     assert_eq!(made.fingerprint, again.fingerprint);
     assert_eq!(made.fingerprint.len(), 64);
     #[cfg(unix)]
@@ -36,6 +37,22 @@ fn an_identity_is_made_once_and_kept_from_others() {
             .mode();
         assert_eq!(mode & 0o777, 0o600);
     }
+
+    // A dev build reads an installed identity when one exists, even if the dev
+    // folder already has one of its own, and never creates one in the installed
+    // folder when none is there.
+    let dev = tempfile::tempdir().unwrap();
+    let own = Identity::load(dev.path(), device_alias("Mac")).unwrap();
+    assert_ne!(own.fingerprint, made.fingerprint);
+    let shared =
+        Identity::load_with_shared(dev.path(), Some(dir.path()), device_alias("Mac")).unwrap();
+    assert_eq!(shared.fingerprint, made.fingerprint);
+
+    let absent = tempfile::tempdir().unwrap();
+    let fallback =
+        Identity::load_with_shared(dev.path(), Some(absent.path()), device_alias("Mac")).unwrap();
+    assert_eq!(fallback.fingerprint, own.fingerprint);
+    assert!(!absent.path().join("identity.json").exists());
 }
 
 /// Linux only: macOS's firewall asks about a test binary that listens on
