@@ -11,9 +11,9 @@ impl SettingsView {
                 None,
                 vec![
                     row_with(
-                        "View as",
+                        "Default view",
                         Some(format!(
-                            "{} to {} switch it too.",
+                            "For folders without a view of their own. {} to {} switch the folder on screen.",
                             crate::commands::label("alt-cmd-1"),
                             crate::commands::label("alt-cmd-3")
                         )
@@ -23,7 +23,7 @@ impl SettingsView {
                             true,
                             segmented(
                                 "view",
-                                "View as",
+                                "Default view",
                                 p.view,
                                 &[
                                     (View::List, "List"),

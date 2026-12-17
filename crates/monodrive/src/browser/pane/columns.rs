@@ -122,7 +122,7 @@ impl Pane {
         }
         if let Some(dir) = self.next_folder() {
             self.columns.enter_first = true;
-            self.navigate(dir, cx);
+            self.navigate_column(dir, cx);
         }
     }
 
@@ -133,7 +133,7 @@ impl Pane {
             return;
         }
         if let Some(parent) = self.folder().parent().map(Path::to_path_buf) {
-            self.navigate(parent, cx);
+            self.navigate_column(parent, cx);
         }
     }
 
@@ -568,12 +568,12 @@ impl Pane {
         // The first click moved the keys here before the listing landed.
         if event.click_count() == 2 {
             return if is_folder {
-                self.navigate(entry.path.clone(), cx)
+                self.navigate_column(entry.path.clone(), cx)
             } else if !self.extract_on_open(entry, window, cx) {
                 self.open_file(&entry.path, cx)
             };
         }
         self.select_on_listing(vec![entry.path.clone()]);
-        self.navigate(folder, cx);
+        self.navigate_column(folder, cx);
     }
 }

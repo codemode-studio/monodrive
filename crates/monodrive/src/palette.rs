@@ -508,7 +508,8 @@ impl PaletteView {
     fn home_rows(&self, cx: &App) -> Vec<Row> {
         let all = commands::all();
         let prefs = cx.global::<Preferences>();
-        let ticked = commands::checked(prefs);
+        let active = commands::active_view(cx);
+        let ticked = commands::checked(prefs, active);
         let row = |section, command: &Command| self.command_row(section, command, prefs, &ticked);
         let named = |section: &'static str, titles: &[&str]| -> Vec<Row> {
             titles
@@ -521,7 +522,7 @@ impl PaletteView {
         // first and Move to Trash last.
         let mut chosen: Vec<&Command> = Vec::new();
         if self.now.scopes.contains(&Scope::Selection) {
-            let offered = commands::context_menu(&self.now.scopes, prefs, |action| {
+            let offered = commands::context_menu(&self.now.scopes, prefs, active, |action| {
                 self.now.available.contains(action.name())
             });
             chosen = SELECTION_ORDER
@@ -573,7 +574,7 @@ impl PaletteView {
     fn results(&self, query: &str, cx: &App) -> Vec<Row> {
         let all = commands::all();
         let prefs = cx.global::<Preferences>();
-        let ticked = commands::checked(prefs);
+        let ticked = commands::checked(prefs, commands::active_view(cx));
         let palette = commands::OpenPalette.name();
         let mut pool: Vec<Row> = all
             .iter()

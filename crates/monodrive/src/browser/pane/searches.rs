@@ -388,7 +388,12 @@ impl Pane {
     pub(in crate::browser) fn sync_query(&mut self, cx: &mut Context<Self>) {
         let query = self.composed(cx);
         if query != self.query {
+            let left_search = !self.query.is_empty() && query.is_empty();
             self.query = query;
+            if left_search {
+                self.apply_folder_view(cx);
+                cx.emit(crate::browser::pane::PaneEvent::Moved);
+            }
             self.reload(cx);
         }
         self.update_prompt(cx);

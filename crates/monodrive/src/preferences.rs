@@ -10,6 +10,7 @@ use monodrive_core::volumes::{Volume, VolumeId};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 /// User overrides by command id: a shortcut, or `None` to turn it off.
@@ -120,6 +121,30 @@ pub struct LocationName {
     pub location: Location,
 }
 
+fn no_folder_views(views: &Arc<BTreeMap<String, View>>) -> bool {
+    views.is_empty()
+}
+
+mod folder_views_serde {
+    use super::View;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+
+    pub fn serialize<S: Serializer>(
+        views: &Arc<BTreeMap<String, View>>,
+        to: S,
+    ) -> Result<S::Ok, S::Error> {
+        views.as_ref().serialize(to)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        from: D,
+    ) -> Result<Arc<BTreeMap<String, View>>, D::Error> {
+        let raw = BTreeMap::<String, View>::deserialize(from)?;
+        Ok(Arc::new(raw))
+    }
+}
 /// `location_names` as it's saved, or as `cloud_names` was: cloud folders'
 /// names by path, before other locations could have one.
 fn location_names<'de, D: serde::Deserializer<'de>>(
@@ -245,7 +270,16 @@ pub struct Preferences {
     /// The last window frame, kept while `window_size` is `LastUsed`.
     pub window_frame: Option<Frame>,
     pub row_size: RowSize,
+    /// The default view for folders with no saved choice.
     pub view: View,
+    /// The view last explicitly chosen for each folder, by UTF-8 path. Kept
+    /// behind an `Arc` so per-frame `Preferences::clone` stays O(1).
+    #[serde(
+        default,
+        skip_serializing_if = "no_folder_views",
+        with = "folder_views_serde"
+    )]
+    pub folder_views: Arc<BTreeMap<String, View>>,
     /// Within `GRID_ICON_SIZES`.
     pub grid_icon: u32,
     /// The grid's names, sized as list rows are.
@@ -361,6 +395,7 @@ impl Default for Preferences {
             window_frame: None,
             row_size: RowSize::Medium,
             view: View::List,
+            folder_views: Arc::new(BTreeMap::new()),
             grid_icon: 72,
             grid_label: RowSize::Medium,
             thumbnails: true,
@@ -481,6 +516,7 @@ impl Preferences {
             hidden_drives: std::mem::take(&mut self.hidden_drives),
             location_order: std::mem::take(&mut self.location_order),
             view: self.view,
+            folder_views: std::mem::take(&mut self.folder_views),
             grid_icon: self.grid_icon,
             grid_label: self.grid_label,
             thumbnails: self.thumbnails,
@@ -561,6 +597,24 @@ impl Preferences {
         self.saturation = (surface.s * 100.).round() as u32;
         self.dark_lightness = ((surface.l * 100.).round() as u32).min(30);
         self.palette = id.into();
+    }
+}
+
+/// The view explicitly chosen for `folder`, if any.
+pub fn saved_folder_view(prefs: &Preferences, folder: &Path) -> Option<View> {
+    let key = monodrive_core::paths::tidy(folder);
+    prefs.folder_views.get(key.to_str()?).copied()
+}
+
+/// The view `folder` opens in: its saved choice, or the default view.
+pub fn view_for_folder(prefs: &Preferences, folder: &Path) -> View {
+    saved_folder_view(prefs, folder).unwrap_or(prefs.view)
+}
+
+/// Remembers `view` as the view explicitly chosen for `folder`.
+pub fn set_folder_view(prefs: &mut Preferences, folder: &Path, view: View) {
+    if let Some(key) = monodrive_core::paths::tidy(folder).to_str() {
+        Arc::make_mut(&mut prefs.folder_views).insert(key.to_owned(), view);
     }
 }
 
@@ -757,19 +811,64 @@ mod tests {
             colored_sidebar_icons: false,
             sidebar_width: 300.,
             shortcuts: [("browser::Back".to_string(), Some("cmd-b".to_string()))].into(),
+            folder_views: Arc::new([("/photos".to_string(), View::Grid)].into()),
             ..Default::default()
         };
         let kept = (
             prefs.show_hidden,
             prefs.sidebar_width,
             prefs.shortcuts.clone(),
+            prefs.folder_views.clone(),
         );
         prefs.restore_appearance();
         assert_eq!(
-            (prefs.show_hidden, prefs.sidebar_width, prefs.shortcuts),
+            (
+                prefs.show_hidden,
+                prefs.sidebar_width,
+                prefs.shortcuts,
+                prefs.folder_views
+            ),
             kept
         );
         assert_eq!((prefs.hue, prefs.ui_scale), (240, 100));
         assert!(prefs.colored_sidebar_icons);
+    }
+
+    #[test]
+    fn folder_views_persist_tidy_paths_and_fall_back_to_the_default_view() {
+        let mut prefs = Preferences::default();
+        assert_eq!(saved_folder_view(&prefs, Path::new("/photos")), None);
+        assert_eq!(view_for_folder(&prefs, Path::new("/photos")), View::List);
+
+        set_folder_view(&mut prefs, Path::new("/photos/./vacation/../"), View::Grid);
+        set_folder_view(&mut prefs, Path::new("/docs"), View::List);
+        assert_eq!(
+            saved_folder_view(&prefs, Path::new("/photos")),
+            Some(View::Grid)
+        );
+        assert_eq!(view_for_folder(&prefs, Path::new("/photos/")), View::Grid);
+
+        let saved = serde_json::to_vec(&prefs).unwrap();
+        let mut read: Preferences = serde_json::from_slice(&saved).unwrap();
+        assert_eq!(read.folder_views, prefs.folder_views);
+
+        // Changing the default affects folders with no saved choice, not
+        // folders where List was explicitly chosen.
+        read.view = View::Columns;
+        assert_eq!(view_for_folder(&read, Path::new("/docs")), View::List);
+        assert_eq!(view_for_folder(&read, Path::new("/photos")), View::Grid);
+        assert_eq!(view_for_folder(&read, Path::new("/other")), View::Columns);
+
+        let older: Preferences = serde_json::from_slice(b"{}").unwrap();
+        assert!(older.folder_views.is_empty());
+
+        #[cfg(unix)]
+        {
+            use std::ffi::OsStr;
+            use std::os::unix::ffi::OsStrExt;
+            let raw = Path::new(OsStr::from_bytes(b"/non-utf8/\xff"));
+            set_folder_view(&mut read, raw, View::Grid);
+            assert!(serde_json::to_vec(&read).is_ok());
+        }
     }
 }

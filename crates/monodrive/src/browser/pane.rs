@@ -154,6 +154,7 @@ pub(super) enum Offer {
 pub(super) struct SpringReturn {
     history: Vec<Stop>,
     at: usize,
+    view: View,
     expanded: HashSet<PathBuf>,
     selection: Selection,
     query: String,
@@ -273,9 +274,11 @@ pub struct Pane {
     listed: Option<(Shows, PathBuf)>,
     /// What on disk the listing follows.
     pub(super) watch: Watch,
-    /// List, grid or columns, and the grid's icon size, as the preferences
-    /// last said.
+    /// List, grid or columns, and the grid's icon size.
     pub(super) view: View,
+    /// The folder had no saved view under its uncanonicalized path; once the
+    /// listing resolves its canonical path, restore any view saved there.
+    pub(super) view_pending: bool,
     /// Column view's chain and its last column.
     pub(super) columns: Columns,
     /// The folder on screen is the Trash, which shows as a list.
@@ -462,6 +465,10 @@ impl Pane {
             sort,
             group,
         } = opening;
+        let view_pending = history.get(at).is_some_and(|stop| {
+            stop.shows == Shows::Folder
+                && preferences::saved_folder_view(prefs, &stop.folder).is_none()
+        });
         Self {
             shown: false,
             list_focus: cx.focus_handle().tab_stop(true),
@@ -482,6 +489,7 @@ impl Pane {
             listed: None,
             watch: Watch::default(),
             view,
+            view_pending,
             columns: Columns::default(),
             trash_here: false,
             grid_icon,
@@ -559,7 +567,15 @@ impl Pane {
     /// Whether its tab is on screen.
     pub(super) fn set_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
         self.shown = shown;
-        if !shown {
+        if shown {
+            if self.showing_folder()
+                && let Some(saved) =
+                    preferences::saved_folder_view(cx.global::<Preferences>(), &self.folder_key())
+            {
+                self.set_view(saved);
+                self.view_pending = false;
+            }
+        } else {
             self.opening = Task::ready(());
             self.refresh = None;
             self.held.clear();
@@ -730,9 +746,19 @@ impl Pane {
         self.push_stop(stop, cx);
     }
 
+    /// Goes to `folder` while stepping within Column view, keeping Column view
+    /// instead of switching to the destination folder's saved or default view.
+    pub(super) fn navigate_column(&mut self, folder: PathBuf, cx: &mut Context<Self>) {
+        self.push_stop_view(Stop::folder(folder), false, cx);
+    }
+
     /// Makes `stop` what's on screen, after what was, dropping what was
     /// ahead of it.
     pub(super) fn push_stop(&mut self, stop: Stop, cx: &mut Context<Self>) {
+        self.push_stop_view(stop, true, cx);
+    }
+
+    fn push_stop_view(&mut self, stop: Stop, restore_view: bool, cx: &mut Context<Self>) {
         // A server's rows aren't this Mac's, so neither side has the other's
         // folder to select.
         let local = !self.showing_remote() && stop.shows != Shows::Remote;
@@ -741,6 +767,11 @@ impl Pane {
         self.history.truncate(self.at + 1);
         self.history.push(stop);
         self.at = self.history.len() - 1;
+        if restore_view {
+            self.apply_folder_view(cx);
+        } else {
+            self.view_pending = false;
+        }
         self.show_folder(cx);
     }
 
@@ -749,6 +780,7 @@ impl Pane {
         SpringReturn {
             history: self.history.clone(),
             at: self.at,
+            view: self.view,
             expanded: self.expanded.clone(),
             selection: self.selection.clone(),
             query: self.query.clone(),
@@ -764,6 +796,8 @@ impl Pane {
         self.select_after.clear();
         self.history = to.history;
         self.at = to.at;
+        self.view_pending = false;
+        self.set_view(to.view);
         self.expanded = to.expanded;
         self.selection = to.selection;
         self.keep_selection = true;
@@ -793,11 +827,15 @@ impl Pane {
         self.reselect = Some(self.folder().to_path_buf());
         self.collapse_all();
         self.at = at;
+        self.apply_folder_view(cx);
         self.show_folder(cx);
     }
 
     /// Leaves search, if any, and lists the current folder.
     pub(super) fn show_folder(&mut self, cx: &mut Context<Self>) {
+        if !self.query.is_empty() {
+            self.apply_folder_view(cx);
+        }
         cx.emit(PaneEvent::Moved);
         self.close_address(cx);
         self.query.clear();
@@ -1397,6 +1435,7 @@ impl Pane {
             stop.shows = shows;
             self.history.push(stop);
             self.at = self.history.len() - 1;
+            self.view_pending = false;
         }
         self.show_folder(cx);
         self.focus_list(window, cx);
@@ -1804,6 +1843,17 @@ impl Pane {
                             let stop = &mut this.history[this.at];
                             stop.folder = there;
                             stop.unverified = false;
+                        }
+                        if std::mem::take(&mut this.view_pending)
+                            && this.showing_folder()
+                            && let Some(real) = this.watch.folders.get(this.folder())
+                            && let Some(saved) =
+                                preferences::saved_folder_view(cx.global::<Preferences>(), real)
+                            && saved != this.view
+                        {
+                            this.view = saved;
+                            this.columns.root = None;
+                            cx.emit(PaneEvent::Moved);
                         }
                         this.listed = this
                             .query

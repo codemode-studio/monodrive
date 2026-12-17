@@ -94,7 +94,7 @@ fn matching_lines_are_rows_under_each_file_and_the_keys_go_by_files(cx: &mut Tes
     std::fs::create_dir(&folder).unwrap();
     std::fs::write(folder.join("plain.txt"), "").unwrap();
     let (browser, cx) = browse(&folder, cx);
-    on_pane(&browser, cx, |pane, _| pane.view = View::Grid);
+    press(cx, "cmd-alt-2");
 
     run(&browser, contents("todo"), cx);
     land(cx);
@@ -528,4 +528,66 @@ fn the_keys_scroll_the_menu_to_the_row_they_land_on(cx: &mut TestAppContext) {
     assert_eq!(left.len(), 39);
     assert!(left.iter().all(|saved| saved.name != "Saved 39"));
     press(cx, "escape");
+}
+
+#[gpui::test]
+fn leaving_a_search_restores_the_folders_saved_or_default_view(cx: &mut TestAppContext) {
+    let world = world(Vec::new(), cx);
+    answer(&world.fake, "a", vec![hit("a.txt", &[])]);
+    let (_dir, project) = folder();
+    let docs = project.join("docs");
+    let (browser, cx) = browse(&project, cx);
+    let view = |cx: &mut VisualTestContext| in_pane(&browser, cx, |pane, _| pane.view);
+
+    // Uncustomized folder (default List): switch view during search, then
+    // splitting opens the new pane on the folder's default view (List), and
+    // leaving via Escape restores List instead of leaking Grid.
+    on_pane(&browser, cx, |pane, cx| {
+        pane.search
+            .update(cx, |field, cx| field.set_text("a", 1..1, cx));
+    });
+    cx.run_until_parked();
+    press(cx, "cmd-alt-2");
+    assert_eq!(view(cx), View::Grid);
+    press(cx, "cmd-alt-s");
+    assert_eq!(view(cx), View::List);
+    press(cx, "cmd-alt-s");
+    assert_eq!(view(cx), View::Grid);
+    press(cx, "escape");
+    assert_eq!(view(cx), View::List);
+
+    // Same when clearing the search by deleting the last character (sync_query).
+    on_pane(&browser, cx, |pane, cx| {
+        pane.search
+            .update(cx, |field, cx| field.set_text("a", 1..1, cx));
+    });
+    cx.run_until_parked();
+    press(cx, "cmd-alt-2");
+    assert_eq!(view(cx), View::Grid);
+    on_pane(&browser, cx, |pane, cx| {
+        pane.search
+            .update(cx, |field, cx| field.set_text("", 0..0, cx));
+    });
+    cx.run_until_parked();
+    assert_eq!(view(cx), View::List);
+
+    // Customized folder (saved Grid): switch to List during search, then delete
+    // the last character -> restores saved Grid.
+    press(cx, "down cmd-down cmd-alt-2");
+    assert_eq!(location(&browser, cx), docs);
+    assert_eq!(view(cx), View::Grid);
+    on_pane(&browser, cx, |pane, cx| {
+        pane.search
+            .update(cx, |field, cx| field.set_text("a", 1..1, cx));
+    });
+    cx.run_until_parked();
+    press(cx, "cmd-alt-1");
+    assert_eq!(view(cx), View::List);
+    on_pane(&browser, cx, |pane, cx| {
+        pane.search
+            .update(cx, |field, cx| field.set_text("", 0..0, cx));
+    });
+    cx.run_until_parked();
+    assert_eq!(view(cx), View::Grid);
+    assert_eq!(cx.update(|_, cx| commands::active_view(cx)), View::Grid);
 }

@@ -1142,9 +1142,10 @@ pub struct MenuRow {
 pub fn context_menu(
     scopes: &[Scope],
     prefs: &Preferences,
+    view: crate::preferences::View,
     runs: impl Fn(&dyn Action) -> bool,
 ) -> Vec<MenuRow> {
-    let ticked = checked(prefs);
+    let ticked = checked(prefs, view);
     let mut rows = Vec::new();
     let (mut section, mut group, mut last) = (0, None, None);
     for command in all() {
@@ -1234,16 +1235,37 @@ pub fn menus_ready(cx: &mut App) {
     install_menus(cx);
 }
 
+/// The view of the pane commands act on, for the menu bar's, palette's and
+/// context menu's checkmarks. Kept apart from `Preferences::view`, which is
+/// the default view for folders with no saved choice.
+struct ActiveView(crate::preferences::View);
+impl Global for ActiveView {}
+
+/// The view currently shown in the pane commands act on.
+pub(crate) fn active_view(cx: &App) -> crate::preferences::View {
+    cx.try_global::<ActiveView>()
+        .map_or_else(|| cx.global::<Preferences>().view, |active| active.0)
+}
+
+/// Updates the active pane's view for menu checkmarks, refreshing the menu bar
+/// when it changes.
+pub(crate) fn set_active_view(view: crate::preferences::View, cx: &mut App) {
+    if cx.try_global::<ActiveView>().map(|active| active.0) != Some(view) {
+        cx.set_global(ActiveView(view));
+        refresh_menus(cx);
+    }
+}
+
 /// The commands that show a checkmark: Show Hidden Files when on, and the
-/// sort and groups in use.
-pub(crate) fn checked(prefs: &Preferences) -> Vec<&'static str> {
+/// view, sort and groups in use.
+pub(crate) fn checked(prefs: &Preferences, active: crate::preferences::View) -> Vec<&'static str> {
     let sort = match prefs.sort.by {
         SortBy::Name => SortByName.name(),
         SortBy::Modified => SortByModified.name(),
         SortBy::Size => SortBySize.name(),
         SortBy::Kind => SortByKind.name(),
     };
-    let view = match prefs.view {
+    let view = match active {
         crate::preferences::View::List => ViewAsList.name(),
         crate::preferences::View::Grid => ViewAsGrid.name(),
         crate::preferences::View::Columns => ViewAsColumns.name(),
@@ -1269,8 +1291,9 @@ pub(crate) fn checked(prefs: &Preferences) -> Vec<&'static str> {
 
 /// Rebuilds the menu bar when a checkmark is out of date.
 pub fn refresh_menus(cx: &mut App) {
+    let active = active_view(cx);
     let prefs = cx.global::<Preferences>();
-    let checked = (checked(prefs), prefs.localsend);
+    let checked = (checked(prefs, active), prefs.localsend);
     if cx
         .try_global::<MenusReady>()
         .is_some_and(|ready| ready.checked.as_ref() != Some(&checked))
@@ -1283,8 +1306,9 @@ fn install_menus(cx: &mut App) {
     if !cx.has_global::<MenusReady>() {
         return;
     }
+    let active = active_view(cx);
     let prefs = cx.global::<Preferences>();
-    let ticked = checked(prefs);
+    let ticked = checked(prefs, active);
     let commands: Vec<Command> = all()
         .into_iter()
         .filter(|command| !hidden(command, prefs))
@@ -1336,7 +1360,8 @@ mod tests {
             .collect();
         assert_eq!(marked, ["Empty Trash…", "Move to Trash"]);
         // The context menu's rows carry it.
-        let rows = context_menu(&[Scope::Selection], &Preferences::default(), |_| true);
+        let prefs = Preferences::default();
+        let rows = context_menu(&[Scope::Selection], &prefs, prefs.view, |_| true);
         let marked: Vec<_> = rows
             .iter()
             .filter(|row| row.destructive)
@@ -1463,7 +1488,7 @@ mod tests {
     #[test]
     fn a_context_menu_offers_what_applies_and_runs_in_the_menu_bars_sections() {
         let shown = |scopes: &[Scope], prefs: &Preferences, runs: &dyn Fn(&dyn Action) -> bool| {
-            context_menu(scopes, prefs, runs)
+            context_menu(scopes, prefs, prefs.view, runs)
                 .iter()
                 .map(|row| {
                     let check = if row.checked { "✓ " } else { "" };

@@ -54,7 +54,7 @@ pub fn destination(input: &str, base: &Path) -> Result<Destination, String> {
 
 /// `path` without `.` and `..` steps, worked out from the names alone, so
 /// links keep the names people know (/tmp stays /tmp).
-fn tidy(path: &Path) -> PathBuf {
+pub fn tidy(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for part in path.components() {
         match part {

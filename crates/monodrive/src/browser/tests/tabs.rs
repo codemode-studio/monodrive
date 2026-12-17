@@ -62,20 +62,33 @@ fn each_tab_has_its_own_folder_history_selection_view_and_sort(cx: &mut TestAppC
     assert_eq!(location(&browser, cx), project.join("docs"));
     assert_eq!(in_tab(cx), (View::List, SortBy::Name));
     assert!(shown(&browser, cx).1.is_empty());
-    // Preferences follow what's on screen, for the menu bar's checkmarks.
-    let prefs = |cx: &mut VisualTestContext| {
+    // Menu checkmarks follow what's on screen, while Preferences::view stays
+    // the default view for folders with no saved choice.
+    let active = |cx: &mut VisualTestContext| {
         cx.update(|_, cx| {
-            let prefs = cx.global::<Preferences>();
-            (prefs.view, prefs.sort.by)
+            (
+                commands::active_view(cx),
+                cx.global::<Preferences>().sort.by,
+            )
         })
     };
-    assert_eq!(prefs(cx), (View::List, SortBy::Name));
+    assert_eq!(active(cx), (View::List, SortBy::Name));
+    assert_eq!(
+        cx.update(|_, cx| cx.global::<Preferences>().view),
+        View::List
+    );
     press(cx, "cmd-[");
     assert_eq!(location(&browser, cx), project);
+    assert_eq!(in_tab(cx), (View::Grid, SortBy::Name));
+    assert_eq!(active(cx), (View::Grid, SortBy::Name));
     press(cx, "ctrl-shift-tab");
     assert_eq!(tabs(&browser, cx), (2, 1));
     assert_eq!(in_tab(cx), (View::Grid, SortBy::Size));
-    assert_eq!(prefs(cx), (View::Grid, SortBy::Size));
+    assert_eq!(active(cx), (View::Grid, SortBy::Size));
+    assert_eq!(
+        cx.update(|_, cx| cx.global::<Preferences>().view),
+        View::List
+    );
 }
 
 #[gpui::test]
@@ -658,4 +671,198 @@ fn up_button_goes_to_enclosing_folder_and_disables_without_a_parent(cx: &mut Tes
     assert!(in_pane(&browser, cx, |pane, _| !pane.can_go_up()));
     click(cx, "up");
     assert_eq!(location(&browser, cx), docs);
+}
+
+#[gpui::test]
+fn each_folder_remembers_its_chosen_view_across_navigation_tabs_and_restart(
+    cx: &mut TestAppContext,
+) {
+    let (_dir, project) = folder();
+    let docs = project.join("docs");
+    let zeta = project.join("zeta");
+    let (browser, cx) = browse(&project, cx);
+    let view = |browser: &Entity<Browser>, cx: &mut VisualTestContext| {
+        in_pane(browser, cx, |pane, _| pane.view)
+    };
+
+    // Uncustomized folders use the default view (List).
+    assert_eq!(view(&browser, cx), View::List);
+    press(cx, "down cmd-down");
+    assert_eq!(location(&browser, cx), docs);
+    assert_eq!(view(&browser, cx), View::List);
+
+    // Explicitly choosing Grid in docs saves it without changing the default.
+    press(cx, "cmd-alt-2");
+    assert_eq!(view(&browser, cx), View::Grid);
+    assert_eq!(cx.update(|_, cx| commands::active_view(cx)), View::Grid);
+    assert_eq!(
+        cx.update(|_, cx| cx.global::<Preferences>().view),
+        View::List
+    );
+
+    // Leaving for an uncustomized folder returns to the default view;
+    // returning via Back/Forward or re-entering restores Grid.
+    press(cx, "cmd-up");
+    assert_eq!(location(&browser, cx), project);
+    assert_eq!(view(&browser, cx), View::List);
+    assert_eq!(cx.update(|_, cx| commands::active_view(cx)), View::List);
+    press(cx, "cmd-[");
+    assert_eq!(location(&browser, cx), docs);
+    assert_eq!(view(&browser, cx), View::Grid);
+    assert_eq!(cx.update(|_, cx| commands::active_view(cx)), View::Grid);
+    press(cx, "cmd-]");
+    assert_eq!(location(&browser, cx), project);
+    assert_eq!(view(&browser, cx), View::List);
+
+    // Explicitly choosing List in zeta keeps List even if the default changes.
+    // Leaving docs selected docs, so one step down lands on zeta.
+    press(cx, "down cmd-down");
+    assert_eq!(location(&browser, cx), zeta);
+    press(cx, "cmd-alt-1");
+    assert_eq!(view(&browser, cx), View::List);
+    press(cx, "cmd-up");
+    assert_eq!(location(&browser, cx), project);
+
+    // Opening a saved folder in a new tab restores its view; opening an
+    // uncustomized folder in a new tab from a Grid tab uses the default view.
+    browser.update_in(cx, |b, window, cx| {
+        b.open_in_new_tab(docs.clone(), window, cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(location(&browser, cx), docs);
+    assert_eq!(view(&browser, cx), View::Grid);
+    browser.update_in(cx, |b, window, cx| {
+        b.open_in_new_tab(project.clone(), window, cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(location(&browser, cx), project);
+    assert_eq!(view(&browser, cx), View::List);
+
+    // Changing a folder's view in one tab reaches a hidden tab on that folder.
+    press(cx, "ctrl-shift-tab");
+    assert_eq!(location(&browser, cx), docs);
+    assert_eq!(view(&browser, cx), View::Grid);
+    press(cx, "cmd-t cmd-alt-1");
+    assert_eq!(view(&browser, cx), View::List);
+    press(cx, "ctrl-shift-tab");
+    assert_eq!(location(&browser, cx), docs);
+    assert_eq!(view(&browser, cx), View::List);
+    press(cx, "cmd-alt-2");
+    assert_eq!(view(&browser, cx), View::Grid);
+
+    // Touching another setting while Settings is open leaves a folder's saved
+    // view intact.
+    press(cx, "cmd-,");
+    cx.update(|_, cx| preferences::update(cx, |p| p.show_path_bar = !p.show_path_bar));
+    cx.run_until_parked();
+    assert_eq!(view(&browser, cx), View::Grid);
+    // Changing the default view in Settings updates uncustomized folders,
+    // while explicitly chosen folders (docs=Grid, zeta=List) keep theirs.
+    cx.update(|_, cx| preferences::update(cx, |p| p.view = View::Columns));
+    cx.run_until_parked();
+    assert_eq!(view(&browser, cx), View::Grid);
+    press(cx, "escape");
+    press(cx, "cmd-up");
+    assert_eq!(location(&browser, cx), project);
+    assert_eq!(view(&browser, cx), View::Columns);
+    press(cx, "down cmd-down");
+    assert_eq!(location(&browser, cx), zeta);
+    assert_eq!(view(&browser, cx), View::List);
+
+    // After a restart (settings.json round-tripped into a fresh window), saved
+    // choices restore and uncustomized folders use the saved default view.
+    let saved_json = cx.update(|_, cx| serde_json::to_vec(cx.global::<Preferences>()).unwrap());
+    let reloaded: Preferences = serde_json::from_slice(&saved_json).unwrap();
+    let cx: &mut TestAppContext = cx;
+    cx.update(|cx| cx.set_global(reloaded));
+    let (reopened_docs, cx) = cx.add_window_view(|_, cx| Browser::new(docs.clone(), cx));
+    cx.run_until_parked();
+    assert_eq!(view(&reopened_docs, cx), View::Grid);
+    let cx: &mut TestAppContext = cx;
+    let (reopened_zeta, cx) = cx.add_window_view(|_, cx| Browser::new(zeta.clone(), cx));
+    cx.run_until_parked();
+    assert_eq!(view(&reopened_zeta, cx), View::List);
+    let cx: &mut TestAppContext = cx;
+    let (reopened_project, cx) = cx.add_window_view(|_, cx| Browser::new(project.clone(), cx));
+    cx.run_until_parked();
+    assert_eq!(view(&reopened_project, cx), View::Columns);
+
+    // Changing the default view while multiple windows are open updates the
+    // menu checkmark from the front window alone, not background windows.
+    cx.update(|window, cx| {
+        window.activate_window();
+        reopened_project.update(cx, |b, cx| b.window_activated(cx));
+    });
+    assert_eq!(cx.update(|_, cx| commands::active_view(cx)), View::Columns);
+    // reopened_docs (Grid, saved) and reopened_zeta (List, saved) are behind
+    // reopened_project (uncustomized); changing default to Grid updates
+    // reopened_project and keeps active_view on the front window (Grid).
+    cx.update(|_, cx| preferences::update(cx, |p| p.view = View::Grid));
+    cx.run_until_parked();
+    assert_eq!(view(&reopened_project, cx), View::Grid);
+    assert_eq!(cx.update(|_, cx| commands::active_view(cx)), View::Grid);
+    // Now switch default to List while reopened_docs (Grid, saved) is front:
+    // background windows switching to List must not clobber active_view.
+    let cx: &mut TestAppContext = cx;
+    let (front_docs, cx) = cx.add_window_view(|_, cx| Browser::new(docs.clone(), cx));
+    cx.update(|window, cx| {
+        window.activate_window();
+        front_docs.update(cx, |b, cx| b.window_activated(cx));
+    });
+    cx.run_until_parked();
+    assert_eq!(view(&front_docs, cx), View::Grid);
+    assert_eq!(cx.update(|_, cx| commands::active_view(cx)), View::Grid);
+    cx.update(|_, cx| preferences::update(cx, |p| p.view = View::List));
+    cx.run_until_parked();
+    assert_eq!(view(&front_docs, cx), View::Grid);
+    assert_eq!(cx.update(|_, cx| commands::active_view(cx)), View::Grid);
+}
+
+#[gpui::test]
+fn column_stepping_stays_in_columns_and_non_folder_pages_do_not_overwrite_folder_views(
+    cx: &mut TestAppContext,
+) {
+    let (_dir, project) = folder();
+    let docs = project.join("docs");
+    let (browser, cx) = browse(&project, cx);
+    let view = |cx: &mut VisualTestContext| in_pane(&browser, cx, |pane, _| pane.view);
+
+    // Switching to Columns in project and stepping into uncustomized docs stays
+    // in Columns without saving Columns onto docs.
+    press(cx, "cmd-alt-3 down right");
+    assert_eq!(location(&browser, cx), docs);
+    assert_eq!(view(cx), View::Columns);
+    assert_eq!(
+        cx.update(|_, cx| preferences::saved_folder_view(cx.global::<Preferences>(), &docs)),
+        None
+    );
+
+    // Switching view while on Recents does not overwrite the folder behind it.
+    press(cx, "left");
+    assert_eq!(location(&browser, cx), project);
+    assert_eq!(view(cx), View::Columns);
+    cx.dispatch_action(GoRecents);
+    cx.run_until_parked();
+    press(cx, "cmd-alt-2");
+    assert_eq!(view(cx), View::Grid);
+    press(cx, "cmd-[");
+    assert_eq!(location(&browser, cx), project);
+    assert_eq!(view(cx), View::Columns);
+
+    // A folder reached through a symlink restores the view saved for its real path.
+    #[cfg(unix)]
+    {
+        let link = project.join("docs-link");
+        std::os::unix::fs::symlink(&docs, &link).unwrap();
+        on_pane(&browser, cx, |pane, cx| pane.navigate(docs.clone(), cx));
+        cx.run_until_parked();
+        press(cx, "cmd-alt-2");
+        assert_eq!(view(cx), View::Grid);
+        on_pane(&browser, cx, |pane, cx| pane.navigate(project.clone(), cx));
+        cx.run_until_parked();
+        assert_eq!(view(cx), View::Columns);
+        on_pane(&browser, cx, |pane, cx| pane.navigate(link, cx));
+        cx.run_until_parked();
+        assert_eq!(view(cx), View::Grid);
+    }
 }
