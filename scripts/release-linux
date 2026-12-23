@@ -35,12 +35,16 @@ if [[ "$reported" != "Monodrive $version" ]]; then
   exit 1
 fi
 
+icon=assets/prod/monodrive-universal-1024.png
+if [[ "$version" == *-blood* ]]; then
+  icon=assets/blood/monodrive-universal-1024.png
+fi
 dist=target/release/dist
 name=Monodrive-$version-$(uname -m)-linux
 rm -rf "$dist/$name"
 mkdir -p "$dist/$name"
 cp "$binary" packaging/linux/monodrive.desktop packaging/linux/install "$dist/$name/"
-cp assets/prod/monodrive-universal-1024.png "$dist/$name/monodrive.png"
+cp "$icon" "$dist/$name/monodrive.png"
 tar -C "$dist" -czf "$dist/$name.tar.gz" "$name"
 rm -rf "${dist:?}/$name"
 (cd "$dist" && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")
@@ -52,8 +56,8 @@ rm -rf "$root"
 install -Dm755 "$binary" "$root/usr/bin/monodrive"
 install -Dm644 packaging/linux/monodrive.desktop "$root/usr/share/applications/monodrive.desktop"
 # Both scales: a scale-1 desktop never looks in the @2 folder.
-install -Dm644 assets/prod/monodrive-universal-1024.png "$root/usr/share/icons/hicolor/512x512/apps/monodrive.png"
-install -Dm644 assets/prod/monodrive-universal-1024.png "$root/usr/share/icons/hicolor/512x512@2/apps/monodrive.png"
+install -Dm644 "$icon" "$root/usr/share/icons/hicolor/512x512/apps/monodrive.png"
+install -Dm644 "$icon" "$root/usr/share/icons/hicolor/512x512@2/apps/monodrive.png"
 # Other apps' Open and Save dialogs, for every portal: before 1.20.1 one
 # reads its backends from /usr alone. Neither does anything until the
 # default file browser switch names Monodrive in portals.conf.
@@ -105,9 +109,9 @@ if command -v appimagetool >/dev/null; then
   ln -s usr/bin/monodrive "$appdir/AppRun"
   install -Dm644 packaging/linux/monodrive.desktop "$appdir/monodrive.desktop"
   install -Dm644 packaging/linux/monodrive.desktop "$appdir/usr/share/applications/monodrive.desktop"
-  install -Dm644 assets/prod/monodrive-universal-1024.png "$appdir/monodrive.png"
-  install -Dm644 assets/prod/monodrive-universal-1024.png "$appdir/usr/share/icons/hicolor/512x512/apps/monodrive.png"
-  install -Dm644 assets/prod/monodrive-universal-1024.png "$appdir/usr/share/icons/hicolor/512x512@2/apps/monodrive.png"
+  install -Dm644 "$icon" "$appdir/monodrive.png"
+  install -Dm644 "$icon" "$appdir/usr/share/icons/hicolor/512x512/apps/monodrive.png"
+  install -Dm644 "$icon" "$appdir/usr/share/icons/hicolor/512x512@2/apps/monodrive.png"
   ln -s monodrive.png "$appdir/.DirIcon"
   arch=$(uname -m)
   name=Monodrive-$version-$arch.AppImage

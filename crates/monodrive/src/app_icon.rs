@@ -19,6 +19,7 @@ const SIDEBAR_ART_HEIGHT: f32 = 150.;
 #[serde(rename_all = "lowercase")]
 pub enum AppIcon {
     Classic,
+    Blood,
     Nightly,
     Daylight,
     Aurora,
@@ -26,8 +27,9 @@ pub enum AppIcon {
 }
 
 impl AppIcon {
-    pub const ALL: [AppIcon; 5] = [
+    pub const ALL: [AppIcon; 6] = [
         AppIcon::Classic,
+        AppIcon::Blood,
         AppIcon::Nightly,
         AppIcon::Daylight,
         AppIcon::Aurora,
@@ -37,6 +39,7 @@ impl AppIcon {
     pub fn label(self) -> &'static str {
         match self {
             AppIcon::Classic => "Classic",
+            AppIcon::Blood => "Blood",
             AppIcon::Nightly => "Nightly",
             AppIcon::Daylight => "Daylight",
             AppIcon::Aurora => "Aurora",
@@ -47,7 +50,9 @@ impl AppIcon {
     /// The icon this build was bundled with, or none for a dev build's
     /// blueprint.
     pub fn bundled() -> Option<Self> {
-        if monodrive_core::DEV {
+        if monodrive_core::VERSION.contains("-blood") {
+            Some(AppIcon::Blood)
+        } else if monodrive_core::DEV {
             None
         } else if Channel::default() == Channel::Nightly {
             Some(AppIcon::Nightly)
@@ -86,6 +91,8 @@ impl AppIcon {
     fn sidebar_art_path(self, light: bool) -> Option<&'static str> {
         Some(match (self, light) {
             (AppIcon::Classic, _) => return None,
+            (AppIcon::Blood, false) => "sidebars/blood-dark.svg",
+            (AppIcon::Blood, true) => "sidebars/blood-light.svg",
             (AppIcon::Nightly, false) => "sidebars/nightly-dark.svg",
             (AppIcon::Nightly, true) => "sidebars/nightly-light.svg",
             (AppIcon::Daylight, false) => "sidebars/daylight-dark.svg",

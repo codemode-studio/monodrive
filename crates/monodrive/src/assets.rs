@@ -108,6 +108,8 @@ macro_rules! sidebar_arts {
 }
 
 sidebar_arts!(
+    "blood-dark",
+    "blood-light",
     "nightly-dark",
     "nightly-light",
     "daylight-dark",
@@ -121,9 +123,12 @@ sidebar_arts!(
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
         if path == LOGO {
-            return Ok(Some(Cow::Borrowed(include_bytes!(
-                "../../../assets/prod/logo.svg"
-            ))));
+            let bytes: &'static [u8] = if monodrive_core::VERSION.contains("-blood") {
+                include_bytes!("../../../assets/blood/logo.svg")
+            } else {
+                include_bytes!("../../../assets/prod/logo.svg")
+            };
+            return Ok(Some(Cow::Borrowed(bytes)));
         }
         Ok(ICONS
             .iter()

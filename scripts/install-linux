@@ -28,6 +28,10 @@ rm -rf "$stage"
 mkdir -p "$stage"
 cp target/release/monodrive "$stage/"
 cp packaging/linux/monodrive.desktop packaging/linux/install "$stage/"
-cp assets/prod/monodrive-universal-1024.png "$stage/monodrive.png"
+icon=assets/prod/monodrive-universal-1024.png
+if [[ "$version" == *-blood* ]]; then
+  icon=assets/blood/monodrive-universal-1024.png
+fi
+cp "$icon" "$stage/monodrive.png"
 "$stage/install"
 rm -rf "$stage"

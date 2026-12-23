@@ -15,6 +15,7 @@ impl AppIcon {
     fn png(self) -> &'static [u8] {
         match self {
             AppIcon::Classic => include_bytes!("../../../../assets/app-icons/classic.png"),
+            AppIcon::Blood => include_bytes!("../../../../assets/app-icons/blood.png"),
             AppIcon::Nightly => include_bytes!("../../../../assets/app-icons/nightly.png"),
             AppIcon::Daylight => include_bytes!("../../../../assets/app-icons/daylight.png"),
             AppIcon::Aurora => include_bytes!("../../../../assets/app-icons/aurora.png"),

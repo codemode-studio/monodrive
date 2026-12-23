@@ -1,0 +1,22 @@
+<svg width="1024" height="1024" viewBox="0 0 1024 1024" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="base" x1="120" y1="80" x2="904" y2="960" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#E70020"/>
+      <stop offset="0.45" stop-color="#B8001A"/>
+      <stop offset="0.78" stop-color="#760011"/>
+      <stop offset="1" stop-color="#56000C"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(210 180) rotate(38) scale(720 620)">
+      <stop stop-color="#FF1E38" stop-opacity="0.42"/>
+      <stop offset="0.55" stop-color="#D6001F" stop-opacity="0.14"/>
+      <stop offset="1" stop-color="#5A000D" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="depth" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(880 860) rotate(135) scale(640 560)">
+      <stop stop-color="#360007" stop-opacity="0.48"/>
+      <stop offset="1" stop-color="#360007" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="1024" height="1024" fill="url(#base)"/>
+  <rect width="1024" height="1024" fill="url(#glow)"/>
+  <rect width="1024" height="1024" fill="url(#depth)"/>
+</svg>

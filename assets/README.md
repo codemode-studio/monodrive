@@ -6,6 +6,10 @@ Run `scripts/icons` after changing the project to export `prod/monodrive-univers
 
 Don't edit the PNGs by hand.
 
+## Blood
+
+`blood/app-icon.icon` is the crimson folder icon used as the default for Monodrive Blood builds (`MONODRIVE_VERSION` containing `-blood`, and Blood dev bundles from `scripts/bundle`). `blood/logo.svg` is its standalone SVG mark and `blood/monodrive-universal-1024.png` is its full-bleed square export.
+
 ## Nightly
 
 `nightly/app-icon.icon` is the same folder on a night sky, in the same project format. `scripts/bundle` uses it and the name "Monodrive (Nightly)" for a version containing `-nightly`.
@@ -16,7 +20,7 @@ Don't edit the PNGs by hand.
 
 ## Choices
 
-Settings › Appearance offers other icons: Classic and Nightly are the two above, and `app-icons/` holds the rest as Icon Composer projects, the same folder over different art. `scripts/icons` exports each to `app-icons/<name>.png`, 512 px framed as the Dock frames an app icon by `scripts/app-icon-frame.swift`, and the app embeds those PNGs. To add one, add its project, list it in `scripts/icons` and in `AppIcon`, and run `scripts/icons`.
+Settings › Appearance offers other icons: Classic, Blood and Nightly are above, and `app-icons/` holds the rest as Icon Composer projects, the same folder over different art. `scripts/icons` exports each to `app-icons/<name>.png`, 512 px framed as the Dock frames an app icon by `scripts/app-icon-frame.swift`, and the app embeds those PNGs. To add one, add its project, list it in `scripts/icons` and in `AppIcon`, and run `scripts/icons`.
 
 `sidebars/` holds each icon's art for the top of the sidebar, but Classic's, which has none: a dark and a light SVG, 400 by 150, whose right and bottom edges fade out. A new icon gets a pair there, listed in `AppIcon::sidebar_art` and `crates/monodrive/src/assets.rs`.
 

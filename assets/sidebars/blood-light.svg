@@ -1,0 +1,14 @@
+<svg width="400" height="150" viewBox="0 0 400 150" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="base" x1="0" y1="0" x2="400" y2="90" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#F6F1F1"/><stop offset="0.55" stop-color="#F7EBEB"/><stop offset="1" stop-color="#F9E0E3"/></linearGradient>
+    <radialGradient id="crimson" cx="355" cy="-12" r="300" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#E70020" stop-opacity="0.34"/><stop offset="0.35" stop-color="#D94B5E" stop-opacity="0.18"/><stop offset="0.7" stop-color="#EBA3AE" stop-opacity="0.08"/><stop offset="1" stop-color="#EBA3AE" stop-opacity="0"/></radialGradient>
+    <filter id="edge" filterUnits="userSpaceOnUse" x="-200" y="-200" width="800" height="550"><feGaussianBlur stdDeviation="20"/></filter>
+    <mask id="out" maskUnits="userSpaceOnUse" x="0" y="0" width="400" height="150"><rect x="-200" y="-200" width="566" height="306" rx="78" fill="white" filter="url(#edge)"/></mask>
+    <filter id="soft" x="-30%" y="-40%" width="160%" height="180%"><feGaussianBlur stdDeviation="14"/></filter>
+  </defs>
+  <g mask="url(#out)">
+    <rect width="400" height="150" fill="url(#base)"/>
+    <rect width="400" height="150" fill="url(#crimson)"/>
+    <ellipse cx="350" cy="-6" rx="68" ry="30" fill="#FF8C9B" fill-opacity="0.32" filter="url(#soft)"/>
+  </g>
+</svg>
