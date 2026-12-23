@@ -940,7 +940,7 @@ mod tests {
     fn batch_rename_wire_shapes_support_case_extension_format_and_names() {
         let (_dir, root) = temp_canonical();
         let a = root.join("Draft.TXT");
-        let b = root.join("draft.txt");
+        let b = root.join("notes.txt");
         std::fs::write(&a, "one").unwrap();
         std::fs::write(&b, "two").unwrap();
 
