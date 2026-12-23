@@ -1,7 +1,7 @@
 ---
 import Base from "../layouts/Base.astro";
 import AppIcon from "../components/AppIcon.astro";
-import { RELEASES_URL, trackReleases, type Platform, type Release, type Track } from "../lib/github";
+import { REPO_URL, RELEASES_URL, trackReleases, type Platform, type Release, type Track } from "../lib/github";
 import { markSvg } from "../lib/icons";
 import { APPLE, LINUX, WINDOWS } from "../lib/logos";
 import starsArt from "../../../assets/nightly/app-icon.icon/Assets/stars.svg?raw";
@@ -16,8 +16,11 @@ const starSets = [0, 1, 2].map((set) => {
 });
 const nebula = `--nebula-left: url(${nebulaLeft.src}); --nebula-right: url(${nebulaRight.src})`;
 
+const BLOOD_BRANCH_URL = `${REPO_URL}/tree/blood`;
+const WINDOWS_RFC_URL = `${REPO_URL}/issues/149`;
+
 const releases = await trackReleases();
-const tracks: { id: Track; name: string; release: Release | null; install: string }[] = [
+const releaseTracks: { id: Track; name: string; release: Release | null; install: string }[] = [
   { id: "stable", name: "Stable", release: releases.stable, install: "curl -fsSL https://monodrive.app/install.sh | sh" },
   {
     id: "nightly",
@@ -25,6 +28,10 @@ const tracks: { id: Track; name: string; release: Release | null; install: strin
     release: releases.nightly,
     install: "curl -fsSL https://monodrive.app/install.sh | sh -s -- --nightly",
   },
+];
+const allTracks = [
+  ...releaseTracks.map((t) => ({ id: t.id as string, name: t.name })),
+  { id: "blood", name: "Blood Alpha" },
 ];
 const initial: Track = releases.stable ? "stable" : "nightly";
 
@@ -42,6 +49,12 @@ const matched = (release: Release | null, specs: { platform: Platform; name: str
   return files.length > 0 ? files : [{ name: "View releases", kind: "GitHub", url: release?.url ?? RELEASES_URL }];
 };
 
+interface BloodPlatformInfo {
+  command?: string;
+  files: FileTile[];
+  note: string;
+}
+
 interface PlatformFiles {
   id: string;
   name: string;
@@ -49,6 +62,7 @@ interface PlatformFiles {
   install: boolean;
   files: { platform: Platform; name: string; kind: string }[];
   note?: string;
+  blood: BloodPlatformInfo;
 }
 
 const platforms: PlatformFiles[] = [
@@ -59,6 +73,11 @@ const platforms: PlatformFiles[] = [
     install: false,
     files: [{ platform: "macos", name: "Apple silicon", kind: ".dmg" }],
     note: "macOS 14 or later.",
+    blood: {
+      command: `git clone -b blood ${REPO_URL} && cd monodrive && scripts/bundle`,
+      files: [{ name: "Blood Alpha source & bundle script", kind: "blood branch · macOS 14+", url: BLOOD_BRANCH_URL }],
+      note: "Builds Monodrive (Dev).app with the Blood icon and runs side by side with stable Monodrive using separate settings and index.",
+    },
   },
   {
     id: "linux",
@@ -76,6 +95,11 @@ const platforms: PlatformFiles[] = [
       { platform: "linuxArm64", name: "Other distros (ARM64)", kind: ".tar.gz" },
     ],
     note: "Ubuntu 24.04+ or Debian 13+ for .deb, Fedora 40+ for .rpm. On other distros, make the .AppImage executable and run it, or extract the .tar.gz and run ./install.",
+    blood: {
+      command: `git clone -b blood ${REPO_URL} && cd monodrive && scripts/blood run`,
+      files: [{ name: "Blood Alpha source & runner", kind: "blood branch · Wayland or X11", url: BLOOD_BRANCH_URL }],
+      note: "Runs side by side with stable Monodrive in ~/.local/share/monodrive-dev, with MCP available via scripts/blood run mcp.",
+    },
   },
   {
     id: "windows",
@@ -83,6 +107,10 @@ const platforms: PlatformFiles[] = [
     logo: WINDOWS,
     install: false,
     files: [{ platform: "windows", name: "Windows 10, 11", kind: ".exe" }],
+    blood: {
+      files: [{ name: "Windows support (RFC #149)", kind: "Planned · GitHub issue", url: WINDOWS_RFC_URL }],
+      note: "Windows support is tracked in RFC #149. Blood Alpha currently targets macOS and Linux.",
+    },
   },
 ];
 ---
@@ -101,7 +129,7 @@ const platforms: PlatformFiles[] = [
       <div class="tracks">
         <div class="track-picker" role="radiogroup" aria-label="Release track">
           {
-            tracks.map((t) => (
+            allTracks.map((t) => (
               <label>
                 <input type="radio" name="track" value={t.id} checked={t.id === initial} />
                 <span>{t.name}</span>
@@ -110,12 +138,15 @@ const platforms: PlatformFiles[] = [
           }
         </div>
         {
-          tracks.map((t) => (
+          releaseTracks.map((t) => (
             <a class="version" href={t.release?.url ?? RELEASES_URL} data-track={t.id}>
               {t.release ? `v${t.release.version}` : "All releases"} ↗
             </a>
           ))
         }
+        <a class="version" href={BLOOD_BRANCH_URL} data-track="blood">
+          blood branch · Alpha ↗
+        </a>
       </div>
     </header>
 
@@ -129,7 +160,7 @@ const platforms: PlatformFiles[] = [
               </svg>
               {p.name}
             </h2>
-            {tracks.map((t) => (
+            {releaseTracks.map((t) => (
               <div data-track={t.id}>
                 {p.install && (
                   <div class="install">
@@ -158,9 +189,39 @@ const platforms: PlatformFiles[] = [
                     </a>
                   ))}
                 </div>
+                {p.note && <p class="note">{p.note}</p>}
               </div>
             ))}
-            {p.note && <p class="note">{p.note}</p>}
+            <div data-track="blood">
+              {p.blood.command && (
+                <div class="install">
+                  <div class="command">
+                    <code>{p.blood.command}</code>
+                    <button type="button" class="copy" data-copy={p.blood.command} aria-label="Copy to Clipboard">
+                      <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+                        <g class="copy-icon" fill="none" stroke="currentColor" stroke-width="1.3">
+                          <rect x="5.5" y="5.5" width="8" height="8" rx="1.8" />
+                          <path d="M10.5 3.2A1.8 1.8 0 0 0 8.8 2H4a2 2 0 0 0-2 2v4.8a1.8 1.8 0 0 0 1.2 1.7" />
+                        </g>
+                        <path class="done-icon" d="m3.5 8.5 3 3 6-7" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+                      </svg>
+                    </button>
+                  </div>
+                </div>
+              )}
+              <div class="files">
+                {p.blood.files.map((f) => (
+                  <a class="file" href={f.url}>
+                    <span class="mark" set:html={markSvg(14)} />
+                    <span>
+                      <span class="name">{f.name}</span>
+                      <span class="kind">{f.kind}</span>
+                    </span>
+                  </a>
+                ))}
+              </div>
+              <p class="note">{p.blood.note}</p>
+            </div>
           </section>
         ))
       }
@@ -169,14 +230,27 @@ const platforms: PlatformFiles[] = [
 </Base>
 
 <script>
-  const picks = document.querySelectorAll<HTMLInputElement>('input[name="track"]');
+  import { currentArch, setArch } from "../lib/blood";
+
+  const picks = [...document.querySelectorAll<HTMLInputElement>('input[name="track"]')];
   const asked = new URLSearchParams(location.search).get("channel");
+  const initialPick =
+    asked && picks.some((p) => p.value === asked)
+      ? asked
+      : currentArch() === "blood"
+        ? "blood"
+        : null;
+
   for (const pick of picks) {
-    if (pick.value === asked) pick.checked = true;
+    if (initialPick && pick.value === initialPick) pick.checked = true;
     pick.addEventListener("change", () => {
       const url = new URL(location.href);
       url.searchParams.set("channel", pick.value);
       history.replaceState(null, "", url);
+      const targetArch = pick.value === "blood" ? "blood" : "gpui";
+      if (targetArch !== currentArch()) {
+        setArch(targetArch, { animate: true, syncUrl: false });
+      }
     });
   }
 
@@ -406,12 +480,33 @@ const platforms: PlatformFiles[] = [
   .track-picker input[value="nightly"]:checked + span::before {
     opacity: 1;
   }
+  .track-picker input[value="blood"] + span::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    border-radius: inherit;
+    background: linear-gradient(140deg, #e70020, #68000f);
+    box-shadow:
+      inset 0 0 0 1px rgb(255 120 138 / 0.3),
+      0 0 18px rgb(231 0 32 / 0.38);
+    opacity: 0;
+    transition: opacity 160ms ease;
+  }
+  .track-picker input[value="blood"]:checked + span {
+    background: none;
+    color: #fff;
+  }
+  .track-picker input[value="blood"]:checked + span::before {
+    opacity: 1;
+  }
   .track-picker input:focus-visible + span {
     outline: 2px solid var(--accent);
     outline-offset: 1px;
   }
   .download:not(:has(input[value="stable"]:checked)) [data-track="stable"],
-  .download:not(:has(input[value="nightly"]:checked)) [data-track="nightly"] {
+  .download:not(:has(input[value="nightly"]:checked)) [data-track="nightly"],
+  .download:not(:has(input[value="blood"]:checked)) [data-track="blood"] {
     display: none;
   }
   .version {
@@ -530,6 +625,24 @@ const platforms: PlatformFiles[] = [
     background: var(--night);
     box-shadow: inset 0 0 0 1px rgb(143 166 255 / 0.24);
   }
+  [data-track="blood"] .file {
+    background: rgb(231 0 32 / 0.05);
+    box-shadow: inset 0 0 0 1px rgb(255 82 104 / 0.2);
+  }
+  [data-track="blood"] .command {
+    box-shadow: inset 0 0 0 1px rgb(255 82 104 / 0.22);
+  }
+  [data-track="blood"] .command code {
+    font-size: 13px;
+    scrollbar-width: none;
+  }
+  [data-track="blood"] .command code::-webkit-scrollbar {
+    display: none;
+  }
+  [data-track="blood"] .mark {
+    background: linear-gradient(145deg, #e70020, #56000c);
+    box-shadow: inset 0 0 0 1px rgb(255 180 190 / 0.28);
+  }
   .name,
   .kind {
     display: block;
@@ -555,6 +668,9 @@ const platforms: PlatformFiles[] = [
     }
     [data-track="nightly"] .file:hover {
       background: rgb(91 123 255 / 0.08);
+    }
+    [data-track="blood"] .file:hover {
+      background: rgb(231 0 32 / 0.11);
     }
     .version:hover,
     .track-picker label:hover span,

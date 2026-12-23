@@ -1004,4 +1004,39 @@ const glyph = (name: string) => `<svg width="16" height="16" viewBox="0 0 16 16"
     margin-left: 6px;
   }
 
+  /* Blood Alpha window treatment: crimson sidebar wash + dark ruby glass. */
+  :root[data-arch="blood"] .win {
+    background: #170a0d;
+    box-shadow:
+      inset 0 0 0 1px rgb(255 92 114 / 0.16),
+      0 0 0 1px rgb(0 0 0 / 0.82),
+      0 40px 100px rgb(54 0 10 / 0.65),
+      0 12px 30px rgb(0 0 0 / 0.42);
+  }
+  :root[data-arch="blood"] .win:focus-visible {
+    box-shadow:
+      inset 0 0 0 1px rgb(255 92 114 / 0.18),
+      0 0 0 3px rgb(231 0 32 / 0.6),
+      0 40px 100px rgb(54 0 10 / 0.65);
+  }
+  :root[data-arch="blood"] .side {
+    background:
+      radial-gradient(125% 42% at 24% 0%, rgb(231 0 32 / 0.22), transparent 72%),
+      transparent;
+  }
+  :root[data-arch="blood"] .pane {
+    background: #1c1013;
+    box-shadow: inset 0 0 0 1px rgb(255 110 130 / 0.08);
+  }
+  :root[data-arch="blood"] .app-tile.mono {
+    background: linear-gradient(145deg, #e70020, #56000c);
+    box-shadow: inset 0 0 0 1px rgb(255 180 190 / 0.28);
+  }
+  :root[data-arch="blood"] .toast,
+  :root[data-arch="blood"] .palette {
+    background: rgb(42 18 22);
+    box-shadow:
+      inset 0 0 0 1px rgb(255 100 120 / 0.18),
+      0 24px 64px rgb(20 0 4 / 0.65);
+  }
 </style>
