@@ -38,6 +38,7 @@ if [[ ! -x "$tools/blood" ]]; then
   fetch anomalyco/blood "v$version" "blood-$version-$host.tar.gz" "$stage/compiler.tar.gz" "$compiler_sha"
   tar -xzf "$stage/compiler.tar.gz" -C "$stage"
   rm "$stage/compiler.tar.gz"
+  rm -rf "$tools"
   mv "$stage" "$tools"
 fi
 
@@ -53,6 +54,7 @@ if [[ $host == linux-* ]]; then
     # panic runtime. Keep WGPU's unwinder references local to its runtime.
     objcopy --redefine-sym rust_eh_personality=wgpu_eh_personality "$stage/lib/libwgpu_native.a"
     rm "$stage/wgpu.zip"
+    rm -rf "$sdk"
     mv "$stage" "$sdk"
   fi
   export MONODRIVE_WGPU=$sdk
