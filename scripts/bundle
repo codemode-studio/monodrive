@@ -20,7 +20,13 @@ case "${1:-}" in
   *) echo "usage: scripts/bundle [--release]" >&2; exit 2 ;;
 esac
 
-cargo build -p monodrive ${build[@]+"${build[@]}"}
+if [[ -n ${MONODRIVE_VERSION:-} && "$MONODRIVE_VERSION" != *-blood* ]]; then
+  cargo build -p monodrive ${build[@]+"${build[@]}"}
+  binary="target/$profile/monodrive"
+else
+  MONODRIVE_PROFILE=$profile scripts/blood build
+  binary=target/blood/monodrive
+fi
 
 version=${MONODRIVE_VERSION:-$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -1)}
 # A nightly looks and reads differently in the Dock. It keeps the bundle ID, so
@@ -29,23 +35,28 @@ art=assets/prod
 name=Monodrive
 id=dev.donnes.monodrive
 bundle=Monodrive
-if [[ "$version" == *-nightly* ]]; then
+if [[ "$version" == *-blood* ]]; then
+  art=assets/blood
+  name="Monodrive Blood"
+  id=dev.donnes.monodrive.blood
+  bundle=$name
+elif [[ "$version" == *-nightly* ]]; then
   art=assets/nightly
   name="Monodrive (Nightly)"
 fi
 # Only scripts/release sets the version. Anything else is a dev build, with its
 # own name and bundle ID, so macOS keeps its permissions apart from the app's.
 if [[ -z ${MONODRIVE_VERSION:-} ]]; then
-  art=assets/dev
-  name="Monodrive (Dev)"
-  id=dev.donnes.monodrive.dev
+  art=assets/blood
+  name="Monodrive Blood (Dev)"
+  id=dev.donnes.monodrive.blood.dev
   bundle=$name
 fi
 # The Dock titles an app by its bundle's file name, not its Info.plist.
 app="target/$profile/$bundle.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 # Replace the binary's inode, so macOS doesn't reuse an older signature cache.
-cp "target/$profile/monodrive" "$app/Contents/MacOS/monodrive.next"
+cp "$binary" "$app/Contents/MacOS/monodrive.next"
 mv -f "$app/Contents/MacOS/monodrive.next" "$app/Contents/MacOS/monodrive"
 
 # macOS 26 draws the Liquid Glass icon from Assets.car; the .icns covers

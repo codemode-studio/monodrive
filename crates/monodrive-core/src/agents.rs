@@ -8,7 +8,7 @@ use std::process::{Command, Output, Stdio};
 /// The name agents know the server by.
 /// A dev build registers under its own name, so adding or removing it leaves
 /// the installed app's entry alone.
-const NAME: &str = if monodrive_core::DEV {
+const NAME: &str = if crate::DEV {
     "monodrive-dev"
 } else {
     "monodrive"
@@ -70,6 +70,10 @@ impl Harness {
         Harness::Grok,
         Harness::Antigravity,
     ];
+
+    pub fn by_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|harness| harness.name() == name)
+    }
 
     pub fn name(self) -> &'static str {
         match self {
@@ -166,7 +170,7 @@ impl Harness {
 
     /// Whether the harness looks installed under `home`: its config, or the
     /// folder for it, is there. Reads the disk.
-    fn present_in(self, home: &Path) -> bool {
+    pub fn present_in(self, home: &Path) -> bool {
         let (Registry::Json { file, .. } | Registry::Toml { file, .. }) = self.registry();
         let config = home.join(file);
         config.exists()
@@ -257,17 +261,21 @@ impl Harness {
 
     /// Whether the harness's user config under `home` has the server. Reads
     /// the disk; a missing or unreadable config counts as not added.
-    fn added_in(self, home: &Path) -> bool {
+    pub fn added_in(self, home: &Path) -> bool {
         match self.registry() {
             Registry::Json { file, key, .. } => std::fs::read_to_string(home.join(file))
                 .ok()
                 .and_then(|text| serde_json::from_str::<Value>(&text).ok())
                 .is_some_and(|config| config.get(key).and_then(|s| s.get(NAME)).is_some()),
-            Registry::Toml { file, .. } => {
-                let table = format!("[mcp_servers.{NAME}]");
-                std::fs::read_to_string(home.join(file))
-                    .is_ok_and(|text| text.lines().any(|line| line.trim() == table))
-            }
+            Registry::Toml { file, .. } => std::fs::read_to_string(home.join(file))
+                .ok()
+                .and_then(|text| toml::from_str::<toml::Table>(&text).ok())
+                .is_some_and(|config| {
+                    config
+                        .get("mcp_servers")
+                        .and_then(|s| s.get(NAME))
+                        .is_some()
+                }),
         }
     }
 }
@@ -362,7 +370,9 @@ fn edit_json(path: &Path, key: &str, entry: Option<Value>) -> Result<(), String>
             servers.insert(NAME.into(), entry);
         }
         None => {
-            servers.shift_remove(NAME);
+            if servers.shift_remove(NAME).is_none() {
+                return Ok(());
+            }
         }
     }
     let mut out = serde_json::to_string_pretty(&config).map_err(|e| e.to_string())?;
@@ -403,7 +413,7 @@ pub fn home() -> Option<PathBuf> {
 
 /// This binary, which serves MCP when run with `mcp`.
 pub fn exe() -> String {
-    monodrive_core::current_exe()
+    crate::current_exe()
         .map(|exe| exe.display().to_string())
         .unwrap_or_else(|_| NAME.into())
 }
@@ -439,6 +449,11 @@ mod tests {
         write(home, ".cursor/mcp.json", r#"{"mcpServers": {"other": {}}}"#);
         write(
             home,
+            ".config/opencode/opencode.json",
+            &format!(r#"{{"mcp": {{"{NAME}": {{"type": "local"}}}}}}"#),
+        );
+        write(
+            home,
             ".config/amp/settings.json",
             &format!(r#"{{"amp.mcpServers": {{"{NAME}": {{}}}}}}"#),
         );
@@ -447,12 +462,32 @@ mod tests {
             ".codex/config.toml",
             &format!("[mcp_servers.{NAME}_old]\n\n  [mcp_servers.{NAME}]\ncommand = \"m\"\n"),
         );
+        write(
+            home,
+            ".grok/config.toml",
+            &format!("# [mcp_servers.{NAME}]\n[mcp_servers.\"{NAME}\"] # added\n"),
+        );
+        write(
+            home,
+            ".gemini/config/mcp_config.json",
+            &format!(r#"{{"mcpServers": {{"{NAME}": {{}}}}}}"#),
+        );
         write(home, ".gemini/settings.json", "{ not json");
         let added: Vec<_> = Harness::ALL
             .into_iter()
             .filter(|harness| harness.added_in(home))
             .collect();
-        assert_eq!(added, [Harness::ClaudeCode, Harness::Codex, Harness::Amp]);
+        assert_eq!(
+            added,
+            [
+                Harness::ClaudeCode,
+                Harness::Codex,
+                Harness::OpenCode,
+                Harness::Amp,
+                Harness::Grok,
+                Harness::Antigravity,
+            ]
+        );
     }
 
     #[test]
@@ -491,15 +526,27 @@ mod tests {
         let expected = "{\n  \"theme\": \"dark\",\n  \"mcpServers\": {\n    \"monodrive\": {\n      \"command\": \"z\"\n    }\n  },\n  \"alpha\": 1\n}\n";
         assert_eq!(after, expected);
 
-        // A config that isn't there yet is created.
         Harness::Pi
             .apply(Action::Add, "/bin/monodrive", home)
             .unwrap();
         assert!(Harness::Pi.added_in(home));
+
+        Harness::OpenCode
+            .apply(Action::Add, "/bin/monodrive", home)
+            .unwrap();
+        assert!(Harness::OpenCode.added_in(home));
+        let opencode =
+            std::fs::read_to_string(home.join(".config/opencode/opencode.json")).unwrap();
+        assert_eq!(
+            opencode,
+            format!(
+                "{{\n  \"mcp\": {{\n    \"{NAME}\": {{\n      \"type\": \"local\",\n      \"command\": [\n        \"/bin/monodrive\",\n        \"mcp\"\n      ]\n    }}\n  }}\n}}\n"
+            )
+        );
     }
 
     #[test]
-    fn leaves_a_json_config_with_comments_alone() {
+    fn leaves_a_json_config_with_comments_or_bad_shape_alone() {
         let home = tempfile::tempdir().unwrap();
         let home = home.path();
         let text = "{\n  // mine\n  \"mcpServers\": {}\n}\n";
@@ -510,5 +557,101 @@ mod tests {
         assert!(error.contains("isn't plain JSON"), "{error}");
         let after = std::fs::read_to_string(home.join(".gemini/settings.json")).unwrap();
         assert_eq!(after, text);
+
+        let bad_table = "{\"mcpServers\": []}\n";
+        write(home, ".cursor/mcp.json", bad_table);
+        assert!(
+            Harness::Cursor
+                .apply(Action::Add, "/bin/monodrive", home)
+                .is_err()
+        );
+        assert!(
+            Harness::Cursor
+                .apply(Action::Remove, "/bin/monodrive", home)
+                .is_err()
+        );
+        assert_eq!(
+            std::fs::read_to_string(home.join(".cursor/mcp.json")).unwrap(),
+            bad_table
+        );
+    }
+
+    #[test]
+    fn remove_leaves_missing_and_unrelated_json_configs_alone() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+
+        Harness::Cursor
+            .apply(Action::Remove, "/bin/monodrive", home)
+            .unwrap();
+        assert!(!home.join(".cursor/mcp.json").exists());
+        assert!(!Harness::Cursor.present_in(home));
+
+        let untouched = "{\"theme\":\"dark\"}\n";
+        write(home, ".pi/agent/mcp.json", untouched);
+        Harness::Pi
+            .apply(Action::Remove, "/bin/monodrive", home)
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(home.join(".pi/agent/mcp.json")).unwrap(),
+            untouched
+        );
+
+        let other = "{\"mcpServers\":{\"other\":{\"command\":\"x\"}}}\n";
+        write(home, ".gemini/settings.json", other);
+        Harness::Gemini
+            .apply(Action::Remove, "/bin/monodrive", home)
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(home.join(".gemini/settings.json")).unwrap(),
+            other
+        );
+    }
+
+    #[test]
+    fn setup_preserves_entry_key_order_and_quotes_paths() {
+        let Setup::Config { file, json } = Harness::Cursor.setup("/bin/monodrive") else {
+            panic!("expected config setup for Cursor");
+        };
+        assert_eq!(file, "~/.cursor/mcp.json");
+        assert_eq!(
+            json,
+            format!(
+                "{{\n  \"mcpServers\": {{\n    \"{NAME}\": {{\"command\":\"/bin/monodrive\",\"args\":[\"mcp\"]}}\n  }}\n}}"
+            )
+        );
+
+        let Setup::Command(cmd) = Harness::ClaudeCode.setup("/Applications/Monodrive Dev/bin")
+        else {
+            panic!("expected command setup for Claude Code");
+        };
+        assert_eq!(
+            cmd,
+            format!("claude mcp add --scope user {NAME} -- '/Applications/Monodrive Dev/bin' mcp")
+        );
+        assert_eq!(shell_quote(""), "''");
+        assert_eq!(shell_quote("it's here"), r"'it'\''s here'");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn edit_json_keeps_symlinks_intact() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("dotfiles-mcp.json");
+        std::fs::write(&target, "{\"z\": true, \"a\": 2}\n").unwrap();
+        let link = dir.path().join(".cursor/mcp.json");
+        std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+
+        Harness::Cursor
+            .apply(Action::Add, "/bin/monodrive", dir.path())
+            .unwrap();
+        assert!(
+            std::fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert!(Harness::Cursor.added_in(dir.path()));
     }
 }

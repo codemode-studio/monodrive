@@ -1,0 +1,87 @@
+namespace monodrive
+
+@derive(Copy)
+struct Band {
+    first: u64
+    end: u64
+    heading: Option<u64> = .None
+}
+
+struct Bands {
+    at: ui.ListAt
+    rows: Vec<Band>
+}
+
+fn line_count(n: u64, across: u64) -> u64 {
+    (n + across - 1) / across
+}
+
+fn Listing.group_end(listing: Listing, i: u64) -> u64 {
+    if i + 1 == listing.heads.len() { listing.len() } else { listing.heads[i + 1].at }
+}
+
+fn Listing.offset(listing: Listing, index: u64, row: f32, across: u64) -> f32 {
+    if listing.heads.is_empty() {
+        let lines = if index == listing.len() { line_count(index, across) } else { index / across }
+        return lines.to_f32() * row
+    }
+    let y = 0.0f32
+    for i in 0..listing.heads.len() {
+        let start = listing.heads[i].at
+        let end = listing.group_end(i)
+        y += 28.0
+        if index < end { return y + ((index - start) / across).to_f32() * row }
+        y += line_count(end - start, across).to_f32() * row
+    }
+    y
+}
+
+fn Listing.bands(listing: Listing, viewport: Layout, scroll: f32) -> Bands {
+    let offset = scroll.clamp(0.0, viewport.max_scroll)
+    let across = viewport.across
+    let n = listing.len()
+    let row = viewport.row
+    let lines: Vec<Band> = []
+    if listing.heads.is_empty() {
+        let at = visible(line_count(n, across), offset, viewport.height, row)
+        for i in at.first..at.end {
+            lines.push(Band { first: i * across, end: n })
+        }
+        return Bands { at, rows: move lines }
+    }
+    let y = -offset
+    let first = 0u64
+    let top = 0.0f32
+    let count = 0u64
+    for i in 0..listing.heads.len() {
+        let begin = listing.heads[i].at
+        let end = listing.group_end(i)
+        let height = line_count(end - begin, across).to_f32() * row
+        let length = 1 + line_count(end - begin, across)
+        if y + 28.0 + height > 0.0 && y < viewport.height {
+            if y + 28.0 > 0.0 {
+                if lines.is_empty() { first = count; top = y }
+                lines.push(Band { first: begin, end, heading: .Some(i) })
+            }
+            let start = (-(y + 28.0) / row).max(0.0).to_u64()
+            for j in start..(length - 1) {
+                let pos = y + 28.0 + j.to_f32() * row
+                if pos >= viewport.height + row { break }
+                if lines.is_empty() { first = count + 1 + j; top = pos }
+                lines.push(Band { first: begin + j * across, end })
+            }
+        }
+        count += length
+        y += 28.0 + height
+    }
+    let at = ui.ListAt { first, end: first + lines.len(), anchor: first, top, sticky: .None, count }
+    Bands { at, rows: move lines }
+}
+
+fn file_heading(mut v: ui.View<Intent>, t: Theme, head: Heading, count: u64) {
+    v.row("head-${head.at}", ui.Box { h: .Fixed(28.0), align: .Center, gap: 8.0, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+        label(mut v, "label", head.title, t.ink, 12.0, ui.FACE_SEMIBOLD)
+        label(mut v, "count", "$count", t.muted, 12.0)
+        line(mut v, t)
+    }
+}

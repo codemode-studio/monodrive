@@ -1,0 +1,150 @@
+namespace monodrive
+
+struct Theme {
+    drop_target: ui.Id = ui.Id.none()
+    bg: ui.Color
+    ink: ui.Color
+    muted: ui.Color
+    glyph: ui.Color
+    disabled: ui.Color
+    stripe: ui.Color
+    line: ui.Color
+    hover: ui.Color
+    selected: ui.Color
+    accent: ui.Color
+    danger: ui.Color
+    sheet: ui.Color
+}
+
+fn theme(light: bool) -> Theme {
+    let bg = ui.Color.from_rgb(if light { 0xf5f5f5u32 } else { 0x131313u32 }, 1.0)
+    let ink = ui.Color.from_rgb(if light { 0x2e2e2eu32 } else { 0xebebebu32 }, 1.0)
+    Theme {
+        bg, ink
+        muted: ui.Color.over_srgb(bg, ink, 0.65)
+        glyph: ui.Color.over_srgb(bg, ink, 0.55)
+        disabled: ui.Color.over_srgb(bg, ink, 0.30)
+        stripe: ui.Color.over_srgb(bg, ink, 0.03)
+        line: ui.Color.over_srgb(bg, ink, 0.065)
+        hover: ui.Color.over_srgb(bg, ink, 0.08)
+        selected: ui.Color.over_srgb(bg, ink, 0.14)
+        accent: ui.Color.from_rgb(if light { 0x1477ccu32 } else { 0x4da3f5u32 }, 1.0)
+        danger: ui.Color.from_rgb(if light { 0xc93428u32 } else { 0xff706bu32 }, 1.0)
+        sheet: ui.Color.from_rgb(if light { 0xffffffu32 } else { 0x222222u32 }, 1.0)
+    }
+}
+
+fn field_spec(mut v: ui.View<Intent>, t: Theme, value: str, in_search: bool = false) -> ui.FieldSpec {
+    let height = if in_search { 26.0f32 } else { 28.0f32 }
+    let style = v.style(ui.Style {
+        font: ui.Font.sized(13.0, ui.FACE_REGULAR)
+        color: .Some(if value == "" { t.muted } else { t.ink }), caret_ink: .Some(t.accent)
+        pad: ui.Insets.xy(if in_search { 0.0 } else { 11.0 }, (height - 18.0) / 2.0)
+        bg: .Some(t.bg), radius: if in_search { 0.0 } else { height / 2.0 }
+        border_w: if in_search { 0.0 } else { 1.0 }, border: .Some(t.selected), pressed_border: .Some(t.accent)
+    })
+    ui.FieldSpec { h: .Fixed(height), style }
+}
+
+fn text_style(mut v: ui.View<Intent>, ink: ui.Color, size: f32 = 13.0, face: u8 = ui.FACE_REGULAR, align: ui.TextAlign = .Left) -> ui.StyleId {
+    v.style(ui.Style {
+        font: ui.Font.sized(size, face), color: .Some(ink)
+        text_align: .Some(align), clip_children: true
+    })
+}
+
+fn label(mut v: ui.View<Intent>, key: str, text: str, ink: ui.Color, size: f32 = 13.0, face: u8 = ui.FACE_REGULAR) {
+    let style = text_style(mut v, ink, size, face)
+    v.text(key, text, style)
+}
+
+fn fitted(mut v: ui.View<Intent>, key: str, text: str, ink: ui.Color, width: ui.Sizing = .Fill, size: f32 = 13.0, align: ui.TextAlign = .Left) {
+    let style = text_style(mut v, ink, size, ui.FACE_REGULAR, align)
+    v.text_box(key, text, width, .Fixed(size + 5.0), style)
+}
+
+fn line(mut v: ui.View<Intent>, t: Theme, key: str = "rule") {
+    let style = v.style(ui.Style { bg: .Some(t.line) })
+    v.rect(key, ui.Box { h: .Fixed(1.0), style })
+}
+
+@derive(Copy, Eq)
+enum ToolState { Normal, Selected, Disabled }
+
+fn tool(mut v: ui.View<Intent>, t: Theme, key: str, name: Icon, title: str, move intent: Intent, state: ToolState = .Normal) {
+    let active = state != .Disabled
+    let chosen = state == .Selected
+    let color = if !active { t.disabled } else if chosen { t.ink } else { t.glyph }
+    let style = v.style(ui.Style {
+        radius: 12.0
+        bg: if chosen { .Some(t.selected) } else { .None }
+        hover_bg: if active { .Some(t.hover) } else { .None }
+        pressed_bg: .Some(t.selected)
+    })
+    v.row(key, ui.Box { w: .Fixed(24.0), h: .Fixed(24.0), align: .Center, justify: .Center, style }) { mut v =>
+        if active { v.on_click(intent.clone()) }
+        v.describe(if chosen { ui.SELECTABLE | ui.SELECTED } else if active { 0u8 } else { ui.DISABLED }, title)
+        icon(mut v, "glyph", name, 14.0, color)
+    }
+}
+
+@derive(Eq, Copy)
+enum Button { Plain, Primary, Danger, Disabled }
+
+fn button(mut v: ui.View<Intent>, t: Theme, key: str, title: str, move intent: Intent, kind: Button = .Plain) {
+    let fill = match kind { .Danger => t.danger, .Primary => t.accent, _ => t.hover }
+    let ink = match kind { .Danger | .Primary => t.bg, .Disabled => t.disabled, .Plain => t.ink }
+    let style = v.style(ui.Style {
+        font: ui.Font.sized(13.0, ui.FACE_MEDIUM), radius: 14.0
+        pad: ui.Insets.xy(12.0, 0.0), bg: .Some(fill)
+        hover_bg: if kind == .Disabled { .None } else { .Some(ui.Color.over_srgb(fill, t.ink, 0.08)) }
+        pressed_bg: if kind == .Disabled { .None } else { .Some(t.selected) }, color: .Some(ink)
+    })
+    v.button_box(key, title, .Hug, .Fixed(28.0), style, if kind == .Disabled { .None } else { move intent })
+    if kind == .Disabled { v.describe(ui.DISABLED, "") }
+}
+
+fn file_glyph(entry: Entry) -> Icon {
+    if entry.kind == "dir" { return .Folder }
+    let ext = std.path.extension(entry.name) ?? ""
+    match std.text.lower(ext) {
+        "png" | "jpg" | "jpeg" | "gif" | "svg" | "webp" | "heic" | "tiff" => .Image
+        "mp4" | "mov" | "mkv" | "avi" | "webm" => .Video
+        "mp3" | "flac" | "wav" | "m4a" | "ogg" => .Music
+        "pdf" => .Pdf
+        "rs" | "blood" | "py" | "toml" | "json" | "c" | "go" | "ts" | "js" | "html" | "tsx" | "css" => .Code
+        "gz" | "tar" | "zip" | "7z" | "rar" | "xz" | "bz2" => .Archive
+        "txt" | "rtf" | "md" | "doc" | "docx" | "xls" | "xlsx" => .Document
+        _ => .File
+    }
+}
+
+fn place_glyph(name: str) -> Icon {
+    match name {
+        "Home" => .Home
+        "Desktop" => .Desktop
+        "Downloads" => .Download
+        "Pictures" => .Pictures
+        "Movies" | "Videos" => .Movies
+        "Music" => .Music
+        "iCloud Drive" | "Google Drive" | "Dropbox" => .Cloud
+        _ => .Folder
+    }
+}
+
+fn size_text(bytes: u64) -> str {
+    if bytes < 1000 { return if bytes == 1 { "1 byte" } else { "$bytes bytes" } }
+    let units: [str; 6] = ["KB", "MB", "GB", "TB", "PB", "EB"]
+    let i = 0u64
+    let div = 1000u64
+    while i < 5 && bytes / div >= 1000 {
+        div *= 1000
+        i += 1
+    }
+    let unit = units[i]
+    let rounded = (bytes + div / 200) / (div / 100)
+    let whole = rounded / 100
+    let tens = rounded / 10 % 10
+    let ones = rounded % 10
+    if i == 0 { "$whole $unit" } else { "$whole.$tens$ones $unit" }
+}

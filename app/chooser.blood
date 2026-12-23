@@ -1,0 +1,82 @@
+namespace monodrive
+
+@derive(std.Json)
+struct Picker {
+    id: u64
+    title: str
+    folder: Option<str>
+    accept: str
+    save: bool
+    multiple: bool
+    directory: bool
+    name: str
+    filters: Vec<str>
+    filter: u64
+}
+
+fn picker_action(action: Action) -> bool {
+    match action {
+        .Favorite(_) | .Home | .Computer | .Applications | .Desktop | .Downloads | .Documents | .Up | .Back | .Forward | .Open | .NewFolder
+        | .Goto | .EditPath | .CloseTab | .List | .Grid | .Columns | .ToggleSidebar | .ToggleHidden
+        | .Refresh | .SelectAll | .ReverseSort | .SortKind | .SortName | .SortSize | .SortModified | .QuickLook
+        | .Palette | .Quit => true
+        _ => false
+    }
+}
+
+fn Browser.cancel_picker(mut b: Browser) {
+    if b.picker is .Some(dialog) {
+        let _ = b.send(.CancelPicker { picker: dialog.id })
+    }
+}
+
+fn Browser.pick(mut b: Browser, move replace: Option<str> = .None) {
+    let d = b.picker.clone().get() ?? { return }
+    let (t, k) = b.focused()
+    if b.answering != 0 || !b.tabs[t].panes[k].writable() { return }
+    let current = b.tabs[t].panes[k].history.here.path
+    let paths = b.tabs[t].panes[k].paths()
+    let name: Option<str> = .None
+    if d.save && !d.directory {
+        if d.name == "" { b.error = "Enter a file name."; return }
+        if replace is .Some(path) {
+            if std.path.join(current, d.name) != path { return }
+        }
+        paths = [current.clone()]
+        name = .Some(d.name.clone())
+    } else if paths.is_empty() && d.directory && b.tabs[t].panes[k].selection.indices.is_empty() {
+        paths = [current.clone()]
+    } else if !d.directory && paths.len() == 1 && b.tabs[t].panes[k].selection.cursor is .Some(i) {
+        let entry = b.tabs[t].panes[k].listing.row(i)
+        if entry.kind == "dir" { b.visit(Location { path: entry.path.clone() }); return }
+    }
+    if paths.is_empty() { return }
+    let id = b.send(.Pick { picker: d.id, filter: d.filter, paths: move paths, name: move name, replace: move replace })
+    b.answering = id
+}
+
+fn chooser_bar(mut v: ui.View<Intent>, b: Browser, p: Pane, d: Picker, t: Theme) {
+    line(mut v, t, "chooser-line")
+    v.col("chooser", ui.Box { gap: 6.0, pad: ui.Insets.xy(8.0, 8.0) }) { mut v =>
+        if d.save && !d.directory {
+            let spec = field_spec(mut v, t, d.name)
+            v.field("name", "File name", d.name, spec) { move text => .PickerName(move text) }
+            v.on_input { move event =>
+                match event.kind {
+                    .Focus => .Send(.PickerFocus(true))
+                    .Blur => .Send(.PickerFocus(false))
+                    _ => .Pass
+                }
+            }
+        }
+        v.row("actions", ui.Box { h: .Fixed(30.0), gap: 8.0, align: .Center }) { mut v =>
+            if d.filters.len() > 0 && d.filter < d.filters.len() {
+                button(mut v, t, "filter", d.filters[d.filter], .NextFilter)
+            }
+            v.space()
+            button(mut v, t, "cancel", "Cancel", .CancelPicker)
+            let active = p.writable() && b.answering == 0 && p.selection.valid && (d.directory || (d.save && d.name != "") || !p.selection.indices.is_empty())
+            button(mut v, t, "accept", d.accept, .Pick, if active { .Primary } else { .Disabled })
+        }
+    }
+}

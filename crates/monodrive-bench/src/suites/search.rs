@@ -4,19 +4,19 @@
 //! fixture. The names come from `corpus`, the Spotlight comparison's model of
 //! real folders.
 //!
-//! Two levels. `Index::load` and a `Searcher` time the matching alone. An
-//! `Engine` on a copy of the same file adds what the app goes through, with
-//! `HOME` pointed at an empty folder so its content index has nothing to read.
-//! It still follows FSEvents for the whole disk and lists the folders that
-//! change into its overlay, so its rows depend on what else is writing to the
-//! disk, and each one's check says how much it applied.
+//! Two levels on macOS. `Index::load` and a `Searcher` time the matching alone
+//! on macOS and Linux. On macOS, an `Engine` on a copy of the same file adds
+//! what the app goes through, with `HOME` pointed at an empty folder so its
+//! content index has nothing to read. It still follows FSEvents for the whole
+//! disk and lists the folders that change into its overlay, so its rows depend
+//! on what else is writing to the disk, and each one's check says how much it
+//! applied.
 //! fsearch's internals stay in this file; an fsearch bump can break it, and
 //! the entry-count checks are what catch that.
 
-use crate::corpus;
+use crate::corpus::{self, CASES};
 use crate::format::Measured;
 use crate::measure::{self, Sample};
-use crate::spotlight::CASES;
 use fsearch::index::Index;
 use fsearch::live::Live;
 use fsearch::query::Searcher;
@@ -158,9 +158,18 @@ pub fn prepare(fixture: &Path, seed: u64) -> Result<(), String> {
 
 /// Builds the index, with the real folder `real` in it too when given.
 pub fn prepare_with(fixture: &Path, seed: u64, real: Option<&Path>) -> Result<(), String> {
+    prepare_entries(fixture, seed, ENTRIES, real)
+}
+
+fn prepare_entries(
+    fixture: &Path,
+    seed: u64,
+    entries: usize,
+    real: Option<&Path>,
+) -> Result<(), String> {
     let dir = index_dir(fixture);
     std::fs::create_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let items = corpus::plan(seed, ENTRIES);
+    let items = corpus::plan(seed, entries);
     let mut listed = listings(&items);
     if let Some(real) = real {
         listed = with_real(listed, real)?;
@@ -211,9 +220,7 @@ fn searcher(fixture: &Path, out: &mut Vec<Measured>) -> Result<(), String> {
     let live = Live::new(index);
     // As `Engine`'s search pool.
     let pool = rayon::ThreadPoolBuilder::new()
-        .start_handler(|_| unsafe {
-            libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_USER_INTERACTIVE, 0);
-        })
+        .start_handler(|_| fsearch::sys::set_qos(fsearch::sys::Qos::UserInteractive))
         .build()
         .map_err(|e| e.to_string())?;
     for case in CASES {
@@ -233,6 +240,7 @@ fn searcher(fixture: &Path, out: &mut Vec<Measured>) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
 fn engine(fixture: &Path, out: &mut Vec<Measured>) -> Result<(), String> {
     let scratch = fixture.join(format!("engine-{}", std::process::id()));
     let (dir, home) = (scratch.join("index"), scratch.join("home"));
@@ -305,6 +313,7 @@ fn engine(fixture: &Path, out: &mut Vec<Measured>) -> Result<(), String> {
 /// `scripts/bench search-real`: the queries on a copy of the real index, through
 /// `Index::load` and a `Searcher` only, so no `Engine`, watcher or lock. It
 /// keeps times and hit counts, never paths, and runs only when asked.
+#[cfg(target_os = "macos")]
 pub fn real(index: &Path, rounds: usize) -> Result<crate::format::SuiteRun, String> {
     let home = std::env::var("HOME").map_err(|_| "HOME is not set".to_string())?;
     let mut run = crate::format::SuiteRun {
@@ -354,6 +363,7 @@ pub fn real(index: &Path, rounds: usize) -> Result<crate::format::SuiteRun, Stri
 pub fn round(fixture: &Path) -> Result<Vec<Measured>, String> {
     let mut out = Vec::new();
     searcher(fixture, &mut out)?;
+    #[cfg(target_os = "macos")]
     engine(fixture, &mut out)?;
     Ok(out)
 }
@@ -377,16 +387,38 @@ mod tests {
         query.limit = items.len();
         let hits = Searcher { live: &live }.search(&query);
         let mut path = Vec::new();
-        let found: Vec<String> = hits
+        let found: std::collections::HashSet<String> = hits
             .iter()
             .map(|hit| {
                 live.base.path(hit.idx as usize, &mut path);
-                String::from_utf8_lossy(&path).into_owned()
+                corpus::normalize(&String::from_utf8_lossy(&path))
             })
             .collect();
-        let expected = crate::spotlight::expected_paths(ROOT, &items, &["report"]);
+        let expected = corpus::expected_paths(ROOT, &items, &["report"]);
         assert!(!expected.is_empty());
-        assert_eq!(crate::spotlight::score(&found, &expected, None).missed, 0);
+        assert_eq!(expected.difference(&found).count(), 0);
+    }
+
+    #[test]
+    fn searcher_loads_a_saved_generated_index_and_runs_all_cases() {
+        let dir = tempfile::tempdir().unwrap();
+        prepare_entries(dir.path(), 5, 5_000, None).unwrap();
+        #[cfg(target_os = "macos")]
+        let measured = {
+            let mut out = Vec::new();
+            searcher(dir.path(), &mut out).unwrap();
+            out
+        };
+        #[cfg(not(target_os = "macos"))]
+        let measured = round(dir.path()).unwrap();
+        assert_eq!(measured.len(), 1 + CASES.len());
+        assert_eq!(measured[0].bench, "index/load");
+        for (row, case) in measured[1..].iter().zip(CASES) {
+            assert_eq!(
+                row.bench,
+                format!("searcher/{}", case.label.replace(' ', "-"))
+            );
+        }
     }
 
     fn found(live: &Live, text: &str) -> Vec<String> {

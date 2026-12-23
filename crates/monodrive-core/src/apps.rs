@@ -2,7 +2,8 @@
 //! opening files with a chosen app, and changing the default for a file's
 //! type. Only the window offers these; an agent opens files itself.
 
-use std::path::PathBuf;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct App {
@@ -24,9 +25,64 @@ pub struct App {
 mod platform;
 #[cfg(target_os = "linux")]
 pub(crate) use platform::mime_by_name;
+#[cfg(target_os = "macos")]
+pub use platform::reveal_in_finder;
 pub use platform::{can_open, default_for, make_default, open_with, with_bundle_id};
 #[cfg(target_os = "linux")]
 pub use platform::{desktop_icon, globs_for, icon_names, name_matches, with_wm_class};
+
+/// The apps Open With offers.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Offered {
+    /// A to Z, the default first.
+    pub apps: Vec<App>,
+    /// Whether the first app is the default for every file.
+    pub has_default: bool,
+}
+
+/// The apps that can open all of `files`. LaunchServices answers by type and a
+/// selection can be thousands of files, so regular files with an extension ask
+/// once per extension. A link, a folder or a file with no extension may be any
+/// type, so each of those asks for itself. Reads the disk.
+pub fn offered(
+    files: &[PathBuf],
+    can_open: impl Fn(&Path) -> Vec<App>,
+    default_for: impl Fn(&Path) -> Option<App>,
+) -> Offered {
+    let mut seen = HashSet::new();
+    let of_each: Vec<&PathBuf> = files
+        .iter()
+        .filter(|file| {
+            let regular = std::fs::symlink_metadata(file).is_ok_and(|meta| meta.is_file());
+            match file.extension().filter(|_| regular) {
+                Some(extension) => seen.insert(extension.to_string_lossy().to_lowercase()),
+                None => true,
+            }
+        })
+        .collect();
+    let Some((first, rest)) = of_each.split_first() else {
+        return Offered::default();
+    };
+    let mut apps = can_open(first);
+    let mut default = default_for(first);
+    for file in rest {
+        let also = can_open(file);
+        apps.retain(|app| also.iter().any(|other| other.path == app.path));
+        if default_for(file).map(|app| app.path) != default.as_ref().map(|d| d.path.clone()) {
+            default = None;
+        }
+    }
+    apps.sort_by_key(|app| app.name.to_lowercase());
+    apps.dedup_by(|a, b| a.path == b.path);
+    let default_at = default.and_then(|d| apps.iter().position(|app| app.path == d.path));
+    if let Some(at) = default_at {
+        apps[..=at].rotate_right(1);
+    }
+    Offered {
+        apps,
+        has_default: default_at.is_some(),
+    }
+}
 
 #[cfg(test)]
 mod tests {

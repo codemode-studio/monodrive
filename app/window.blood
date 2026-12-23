@@ -1,0 +1,166 @@
+namespace monodrive
+
+fn bindings(mut v: ui.View<Intent>, b: Browser, p: Pane, k: u64) {
+    let mods = ui.Mods {}
+    v.key(.Escape, mods, .Dismiss)
+    if b.dialog.sheet != .Closed {
+        if b.dialog.sheet.enter_confirms() { v.key(.Enter, mods, .Accept) }
+        v.key(.Up, mods, .NavigateDialog(-1))
+        v.key(.Down, mods, .NavigateDialog(1))
+        return
+    }
+    if b.picker.is_some() {
+        v.key(.Enter, mods, .Pick)
+        if b.editing_name { return }
+    }
+    for command in b.commands {
+        if command.context == "Sidebar" || !enabled(command.action, b, p) { continue }
+        if b.searching && command.action != .Search && command.action != .SearchContents && command.action != .SearchMenu && command.action != .Palette { continue }
+        for key in command.shortcuts {
+            if shortcut(key) is .Some(pair) {
+                let (input, mods) = pair
+                v.key(input, mods, .Run(command.action))
+            }
+        }
+    }
+    if b.searching {
+        if b.dialog.sheet.enter_confirms() { v.key(.Enter, mods, .Accept) }
+        v.key(.Down, mods, .Step { distance: 1, extend: false })
+        return
+    }
+    let layout = b.layout(k)
+    if p.preview {
+        preview_keys(mut v, p, k, layout)
+        return
+    }
+    let across = layout.across.to_i64()
+    let page = (layout.height / layout.row).to_i64() * across
+    for extend in [false, true] {
+        let m = ui.Mods { shift: extend }
+        v.key(.Down, m, .Step { distance: across, extend })
+        v.key(.Up, m, .Step { distance: -across, extend })
+        v.key(.PageDown, m, .Step { distance: page, extend })
+        v.key(.PageUp, m, .Step { distance: -page, extend })
+        v.key(.Home, m, .Edge { end: false, extend })
+        v.key(.End, m, .Edge { end: true, extend })
+        if p.grid() {
+            v.key(.Right, m, .Step { distance: 1, extend })
+            v.key(.Left, m, .Step { distance: -1, extend })
+        }
+    }
+    if !p.grid() {
+        v.key(.Right, mods, .Run(.Open))
+        v.key(.Left, mods, .Run(.Up))
+    }
+    if b.tabs[b.active].panes.len() == 2 { v.key(.Tab, mods, .Run(.SwitchPane)) }
+    v.key(.F { n: 5 }, mods, .Run(.Refresh))
+}
+
+fn empty(mut v: ui.View<Intent>, t: Theme, p: Pane, k: u64) {
+    v.col("empty", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 12.0, pad: ui.Insets.all(20.0) }) { mut v =>
+        if p.error != "" {
+            icon(mut v, "warning", .Warning, 26.0, t.glyph)
+            fitted(mut v, "error", p.error, t.muted, .Fill, 13.0, .Center)
+            button(mut v, t, "retry", "Try Again", .Run(.Refresh))
+        } else if p.access {
+            icon(mut v, "folder", .Folder, 26.0, t.glyph)
+            button(mut v, t, "grant", "Open Folder", .Consent(k), .Primary)
+        } else {
+            let text = if p.indexing != "" { p.indexing.clone() }
+                else if p.request != 0 { "Loading…" }
+                else if p.query.text != "" { "No results" }
+                else if p.history.here.page == .Trash { "Trash is empty" }
+                else if p.history.here.page == .Recents { "No recent files" }
+                else { "This folder is empty" }
+            label(mut v, "message", text, t.muted)
+        }
+    }
+    v.on_input { move event =>
+        match event.kind {
+            .Text { text } => .Send(.TypeSearch(text.clone()))
+            .Down { button: .Right, .. } => .Send(.Menu { pane: k, index: .None, x: event.rect.x + event.x, y: event.rect.y + event.y })
+            .Down { button: .Left, .. } => .Send(.Pane(k))
+            _ => .Pass
+        }
+    }
+}
+
+fn pane_view(mut v: ui.View<Intent>, b: Browser, p: Pane, k: u64, t: Theme) {
+    let layout = b.layout(k)
+    let split = b.tabs[b.active].panes.len() > 1
+    let focused = b.tabs[b.active].active == k
+    let base = v.scope_id().index(k)
+    let target = t.drop_target == base.child("body") || t.drop_target == base.child("empty")
+    let style = v.style(ui.Style {
+        border: .Some(if target || (split && focused) { t.accent } else { t.line })
+        border_w: if target { 2.0 } else { 1.0 }, radius: 14.0, clip_children: true, bg: .Some(t.bg)
+    })
+    v.col_ix(k, ui.Box { h: .Fill, pad: ui.Insets.all(1.0), style }) { mut v =>
+        if p.preview && p.selection.cursor.is_some() {
+            preview_page(mut v, t, p, k, layout, b.textures)
+            return
+        }
+        if p.query.text == "" && p.error == "" {
+            if p.history.here.page == .Overview && p.storage is .Some(disk) {
+                overview_page(mut v, t, p, k, disk, layout.width, b.measuring != 0)
+                return
+            }
+            if p.history.here.page == .Worktrees && (p.request == 0 || !p.trees.is_empty()) {
+                worktrees_page(mut v, t, p, k, layout.width)
+                return
+            }
+        }
+        if p.trash() { trash_bar(mut v, t, p, k, layout.width) }
+        if !p.grid() && !p.columns() { header(mut v, t, p, layout.width, k) }
+        if p.listing.is_empty() { empty(mut v, t, p, k) }
+        else if p.columns() { columns_view(mut v, t, p, k, layout) }
+        else { files(mut v, t, p, k, layout, b.textures) }
+        footer(mut v, t, p, layout.width, b.prefs.show_path_bar, k)
+    }
+}
+
+fn draw(b: Browser, mut v: ui.View<Intent>) {
+    let t = theme(b.light())
+    if b.drag is .Some(d) && d.target is .Some(target) { t.drop_target = target.spot }
+    let (at, k) = b.focused()
+    let base = v.style(ui.Style { bg: .Some(t.bg), clip_children: true })
+    v.stack("window", ui.Box { h: .Fill, style: base }) { mut v =>
+        bindings(mut v, b, b.tabs[at].panes[k], k)
+        v.row("workspace", ui.Box.fill()) { mut v =>
+            if b.prefs.show_sidebar { sidebar(mut v, b, b.tabs[at].panes[k], t) }
+            v.col("main", ui.Box { h: .Fill, pad: ui.Insets { right: 8.0, bottom: 8.0 } }) { mut v =>
+                title_bar(mut v, b, b.tabs[at].panes[k], t)
+                v.row("panes", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
+                    for i in 0..b.tabs[at].panes.len() {
+                        pane_view(mut v, b, b.tabs[at].panes[i], i, t)
+                    }
+                    if b.inspector_open() { inspector(mut v, t, b.tabs[at].panes[k], b.textures) }
+                }
+                if b.picker is .Some(picker) { chooser_bar(mut v, b, b.tabs[at].panes[k], picker, t) }
+                if b.error != "" || b.message != "" || b.job_alert != "" {
+                    v.row("notice", ui.Box { h: .Fixed(32.0), pad: ui.Insets.xy(12.0, 0.0), align: .Center }) { mut v =>
+                        let error = b.error != ""
+                        if !error && b.job_alert != "" {
+                            fitted(mut v, "text", b.job_alert, t.ink)
+                            button(mut v, t, "review", "View Activity", .Run(.Activity))
+                        } else {
+                            fitted(mut v, "text", if error { b.error.clone() } else { b.message.clone() }, if error { t.danger } else { t.muted })
+                            if b.undo is .Some(op) { button(mut v, t, "undo", "Undo", .Job(.UndoOf { op })) }
+                        }
+                        tool(mut v, t, "clear", .Close, "Dismiss", .ClearMessage)
+                    }
+                }
+            }
+        }
+        dialog(mut v, b, b.tabs[at].panes[k], t)
+        if b.drag.is_some() { drag_label(mut v, b, t) }
+    }
+    if b.dialog.sheet == .Closed && b.picker is .None {
+        v.on_input { move event =>
+            match event.kind {
+                .Text { text } => .Send(.TypeSearch(text.clone()))
+                _ => .Pass
+            }
+        }
+    }
+}

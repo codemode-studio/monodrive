@@ -1,0 +1,113 @@
+namespace monodrive
+
+const FIRST_RESULTS: u64 = 200
+
+fn Query.scans(q: Query) -> bool {
+    q.text != "" && (q.contents || q.text.contains("contains:"))
+}
+
+fn Query.by_contents(q: Query, contents: bool) -> Query {
+    Query { text: q.text.clone(), contents, folder: q.folder.clone() }
+}
+
+fn Browser.cancel_search(mut b: Browser, t: u64, k: u64) {
+    let p = b.tabs[t].panes[k]
+    if p.query.text == "" || p.request == 0 || !b.reads.contains(p.request) { return }
+    let _ = b.send(.Dismiss { token: p.request })
+}
+
+fn Browser.search(mut b: Browser, move query: Query, typed: bool = false) {
+    let (t, k) = b.focused()
+    if query.text.trim() == "" {
+        query.text = ""
+        if b.tabs[t].panes[k].query.text == "" {
+            b.tabs[t].panes[k].query = move query
+            return
+        }
+    }
+    if b.tabs[t].panes[k].query == query { return }
+    b.cancel_search(t, k)
+    let wait = typed && query.scans()
+    b.tabs[t].panes[k].query = move query
+    b.tabs[t].panes[k].reset()
+    if wait {
+        let id = b.reserve()
+        b.tabs[t].panes[k].request = id
+    } else { b.load(t, k) }
+}
+
+fn Browser.focus_search(mut b: Browser, action: Action) {
+    let (t, k) = b.focused()
+    b.searching = true
+    if action == .Search { return }
+    let query = b.tabs[t].panes[k].query.clone()
+    if action == .SearchHere {
+        query.folder = if query.folder.is_some() { .None } else { .Some(b.tabs[t].panes[k].history.here.path.clone()) }
+    } else {
+        query.contents = !query.contents
+    }
+    b.search(move query)
+}
+
+@derive(std.Json)
+enum SearchEdit {
+    Remember { query: Query }
+    Rename { name: str, to: str }
+    ClearRecent
+}
+
+struct SearchOption {
+    title: str
+    detail: str = ""
+    kind: Choice = .Plain
+    target: Intent
+}
+
+fn Browser.search_options(b: Browser, p: Pane) -> Vec<SearchOption> {
+    let q = p.query
+    let options: Vec<SearchOption> = []
+    for contents in [false, true] {
+        options.push(SearchOption {
+            title: if contents { "File Contents" } else { "File Names" }
+            kind: if q.contents == contents { .Checked } else { .Plain }
+            target: .Search(q.by_contents(contents))
+        })
+    }
+    if p.history.here.page == .Folder || q.folder.is_some() {
+        let folder = q.folder.clone() ?? p.history.here.path.clone()
+        let name = std.path.file_name(folder) ?? "/"
+        let query = q.clone()
+        query.folder = if q.folder.is_some() { .None } else { .Some(move folder) }
+        options.push(SearchOption {
+            title: "Only in “$name”", kind: if q.folder.is_some() { .Checked } else { .Plain }
+            target: .Search(move query)
+        })
+    }
+    if q.text != "" { options.push(SearchOption { title: "Save Search…", target: .Run(.SaveSearch) }) }
+    for s in b.side.searches {
+        options.push(SearchOption { title: s.name.clone(), detail: "Saved", target: .Search(s.query.clone()) })
+    }
+    if !b.side.recent.is_empty() {
+        for recent in b.side.recent {
+            let scope = if recent.folder is .Some(path) {
+                let folder = std.path.file_name(path) ?? "/"
+                " · $folder"
+            } else { "" }
+            let mode = if recent.contents { "Contents" } else { "Recent" }
+            options.push(SearchOption { title: recent.text.clone(), detail: "$mode$scope", target: .Search(recent.clone()) })
+        }
+        options.push(SearchOption { title: "Clear Recent Searches", target: .ClearRecentSearches })
+    }
+    move options
+}
+
+fn searches(mut v: ui.View<Intent>, t: Theme, b: Browser, p: Pane) {
+    let options = b.search_options(p)
+    let (start, list_height) = b.dialog.choice_range(options.len(), b.height - 140.0, 14.0)
+    v.scroll("searches-$start", ui.Box { h: .Fixed(list_height), gap: 1.0 }) { mut v =>
+        for i in start..options.len() {
+            let item = options[i]
+            choice(mut v, t, "option-$i", item.title, item.detail, b.dialog.selected == i, item.target.clone(), item.kind)
+        }
+    }
+}

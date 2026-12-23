@@ -5,14 +5,14 @@
 <h1 align="center">Monodrive</h1>
 
 <p align="center">
-  <strong>A Rust + GPUI file manager for you and your agents.</strong>
+  <strong>A native file manager for you and your agents.</strong>
 </p>
 
 <p align="center">
   <img width="1680" alt="Monodrive's Overview on macOS, measuring the disk and suggesting what can be freed" src="public/monodrive-macos-overview.webp" />
 </p>
 
-A fast file manager for macOS and Linux heavily inspired by [Monocode](https://github.com/hardbeat920/monocode), built with [GPUI](https://www.gpui.rs) and searching the whole disk through [fsearch](https://github.com/noahdunnagan/fsearch). It also runs as an MCP server, so coding agents search your files through the same index instead of Spotlight or `find`. On Windows it's an alpha, Monodrive Alpha.
+A fast file manager for macOS and Linux heavily inspired by [Monocode](https://github.com/hardbeat920/monocode), with whole-disk search powered by [fsearch](https://github.com/noahdunnagan/fsearch). It also runs as an MCP server, so coding agents search your files through the same index instead of Spotlight or `find`. On Windows it's an alpha, Monodrive Alpha.
 
 Focused fixes are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a PR, and report vulnerabilities through [SECURITY.md](SECURITY.md).
 
@@ -99,11 +99,16 @@ The server starts the index on its first search. See [docs/mcp.md](docs/mcp.md) 
 
 ## Develop
 
+The development desktop uses [Blood](https://github.com/anomalyco/blood) for its native window and commands. It links the same Rust services that handle search, file operations, undo and MCP in the [GPUI](https://www.gpui.rs) release app. Release packaging and the Windows alpha still use GPUI.
+
 ```sh
-cargo run -p monodrive              # the window, on your home folder
-cargo run -p monodrive -- ~/Work    # another folder
-cargo run -p monodrive -- mcp       # the MCP server on stdio
+scripts/blood run ~/Work
+scripts/blood run mcp
+scripts/blood snapshot "$PWD" target/blood/screens
+scripts/blood test
 ```
+
+The build script fetches Blood 0.0.19 into the checkout on Apple silicon and on x86-64 or arm64 Linux. On Linux it also fetches the wgpu-native SDK. See [CONTRIBUTING.md](CONTRIBUTING.md) for build dependencies. Run `cargo run -p monodrive -- ~/Work` for the GPUI comparison build.
 
 A build from a checkout is a dev build: it runs beside the installed app and keeps its own settings and index. On Linux, `scripts/install-linux` builds a release and installs it in `~/.local` with its desktop entry and icon, and `scripts/install-linux --uninstall` removes it.
 

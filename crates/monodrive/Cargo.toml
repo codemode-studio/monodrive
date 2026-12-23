@@ -17,7 +17,7 @@ url = "2"
 raw-window-handle = "0.6"
 serde.workspace = true
 # preserve_order: adding an agent rewrites its config without reordering it.
-serde_json = { workspace = true, features = ["preserve_order"] }
+serde_json.workspace = true
 # Decodes and bakes background effects; GPUI's features decide the formats.
 image = { version = "0.25", default-features = false }
 # The preview's Markdown and colored text. Syntect's pure-Rust regex engine
@@ -60,6 +60,7 @@ libloading = "0.8"
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.15", default-features = false, features = ["wayland", "x11"] }
 # Serves FileManager1 and hands a second launch to the first; GPUI already
 # builds it.
+monodrive-desktop = { path = "../monodrive-desktop" }
 zbus = { version = "5.19", default-features = false, features = ["async-io", "blocking-api"] }
 
 [target.'cfg(windows)'.dependencies]

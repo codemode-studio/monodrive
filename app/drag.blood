@@ -1,0 +1,219 @@
+namespace monodrive
+
+@derive(Eq)
+struct DropFolder {
+    spot: ui.Id
+    path: str
+    source: str = ""
+}
+
+struct Drag {
+    pane: u64
+    index: u64
+    item: str
+    x: f32
+    y: f32
+    mods: ui.Mods
+    held_selection: bool
+    source: str = ""
+    paths: Vec<str> = []
+    from_request: u64 = 0
+    from_device: Option<u64> = .None
+    to_request: u64 = 0
+    to_device: Option<u64> = .None
+    over: ui.Id = ui.Id.none()
+    target: Option<DropFolder> = .None
+}
+
+fn Drag.moving(d: Drag, to: DropFolder) -> bool {
+    if d.source != "" || to.source != "" || d.mods.opt { return false }
+    d.mods.cmd || (d.from_device.is_some() && d.from_device == d.to_device)
+}
+
+fn Browser.press_row(mut b: Browser, pane: u64, index: u64, x: f32, y: f32, mods: ui.Mods, clicks: u32) {
+    b.drag = .None
+    let t = b.active
+    if pane >= b.tabs[t].panes.len() || index >= b.tabs[t].panes[pane].listing.len() { return }
+    let selected = b.tabs[t].panes[pane].selection.indices
+    let keep = clicks == 1 && !mods.cmd && !mods.shift && selected.len() > 1 && selected.contains(index)
+    if keep { b.tabs[t].active = pane } else { b.choose(pane, index, mods) }
+    if clicks == 2 && !mods.shift && !mods.cmd { b.action(.Open); return }
+    let p = b.tabs[t].panes[pane]
+    if b.picker.is_some() || p.trash() || !p.selection.valid || !p.selection.indices.contains(index) { return }
+    b.drag = .Some(Drag {
+        pane, index, item: p.listing.row(index).path, x, y, mods, held_selection: keep
+        source: if p.remote() { p.history.here.source.clone() } else { "" }
+    })
+}
+
+priv fn outer_paths(move paths: Vec<str>) -> Vec<str> {
+    if paths.len() <= 1 { return move paths }
+    let all = Set.new<str>()
+    for path in paths { let _ = all.insert(path.clone()) }
+    let out: Vec<str> = []
+    for path in paths {
+        let parent = std.path.parent(path) ?? ""
+        let nested = false
+        while parent != "" {
+            if all.contains(parent) { nested = true; break }
+            parent = std.path.parent(parent) ?? ""
+        }
+        if !nested { out.push(path.clone()) }
+    }
+    move out
+}
+
+priv fn folder_for(spot: ui.Id, directory: str, entry: Entry, source: str) -> Option<DropFolder> {
+    if entry.path == "" { return .None }
+    if entry.kind == "dir" && !entry.bundle {
+        return .Some(DropFolder { spot, path: entry.path.clone(), source: source.clone() })
+    }
+    if directory == "" { return .None }
+    .Some(DropFolder { spot, path: directory.clone(), source: source.clone() })
+}
+
+fn Browser.drop_folder(b: Browser, over: ui.Id) -> Option<DropFolder> {
+    if over.is_none() || b.dialog.sheet != .Closed { return .None }
+    let area = ui.key("browser").child("window").child("workspace")
+    let places = area.child("sidebar").child("places")
+    for i in 0..b.side.favorites.len() {
+        if b.side.favorites[i].available && over == places.child("fav-$i") {
+            return .Some(DropFolder { spot: over, path: b.side.favorites[i].path.clone() })
+        }
+    }
+    for i in 0..b.side.locations.len() {
+        if b.side.locations[i].available && over == places.child("vol-$i") {
+            return .Some(DropFolder { spot: over, path: b.side.locations[i].path.clone() })
+        }
+    }
+    let panes = area.child("main").child("panes")
+    for k in 0..b.tabs[b.active].panes.len() {
+        let p = b.tabs[b.active].panes[k]
+        if p.trash() || p.preview || p.request != 0 || p.error != "" || p.access { continue }
+        let root = panes.index(k)
+        let here = if p.folder() || p.remote() { p.history.here.path.clone() } else { "" }
+        let source = if p.remote() { p.history.here.source.clone() } else { "" }
+        let body = root.child("body")
+        if here != "" && (over == body || over == root.child("empty")) {
+            return .Some(DropFolder { spot: over, path: move here, source: move source })
+        }
+        let layout = b.layout(k)
+        if p.columns() {
+            let cols = root.child("columns")
+            for child in [false, true] {
+                let base = cols.child(if child { "child" } else { "current" })
+                if child && p.child.path != "" && p.child.error == "" && p.child.request == 0 && base.child("blank") == over {
+                    return .Some(DropFolder { spot: over, path: p.child.path.clone() })
+                }
+                let at = if child { visible(p.child.listing.len(), p.child.scroll, layout.height, 28.0) }
+                    else { visible(p.listing.len(), p.scroll.clamp(0.0, layout.max_scroll), layout.height, 28.0) }
+                for i in at.first..at.end {
+                    if base.child("entries").index(i) != over { continue }
+                    if child { return folder_for(over, p.child.path, p.child.listing.row(i), "") }
+                    return folder_for(over, here, p.listing.row(i), "")
+                }
+            }
+            continue
+        }
+        let items = body.child("files")
+        let bands = p.listing.bands(layout, p.scroll)
+        for band in bands.rows {
+            if band.heading.is_some() { continue }
+            let id = items.index(band.first)
+            for col in 0..layout.across {
+                let i = band.first + col
+                if i >= band.end { break }
+                let row = if p.grid() { id.index(i) } else { id }
+                if over == row { return folder_for(over, here, p.listing.row(i), source) }
+            }
+        }
+    }
+    .None
+}
+
+fn Drag.allows(d: Drag, to: DropFolder) -> bool {
+    if to.path == "" { return false }
+    if d.source != "" || to.source != "" { return d.source == "" || to.source == "" }
+    let any = false
+    for path in d.paths {
+        if path == to.path || to.path.starts_with("$path/") { return false }
+        if (std.path.parent(path) ?? "") != to.path { any = true }
+    }
+    any
+}
+
+fn Browser.drag_row(mut b: Browser, x: f32, y: f32, over: ui.Id, mods: ui.Mods, release: bool) {
+    let .Some(d) = b.drag.take() else { return }
+    if d.paths.is_empty() {
+        let dx = x - d.x
+        let dy = y - d.y
+        let p = b.tabs[b.active].panes[d.pane]
+        if d.index >= p.listing.len() || p.listing.row(d.index).path != d.item { return }
+        if release {
+            if d.held_selection && dx * dx + dy * dy < 16.0 { b.choose(d.pane, d.index, ui.Mods {}) }
+            return
+        }
+        if dx * dx + dy * dy < 16.0 { b.drag = .Some(move d); return }
+        d.paths = outer_paths(p.paths())
+        if d.paths.is_empty() { return }
+        if d.source == "" { d.from_request = b.send(.Device { paths: d.paths.clone() }) }
+    }
+    d.x = x
+    d.y = y
+    d.mods = mods
+    if !release && d.over == over { b.drag = .Some(move d); return }
+    d.over = over
+    let next = b.drop_folder(over)
+    if next is .Some(target) && !d.allows(target) { next = .None }
+    if release {
+        let .Some(to) = move next else { return }
+        if d.target is .Some(shown) && shown == to {
+            let cut = d.moving(to)
+            let paths: Vec<str> = []
+            for path in d.paths {
+                if d.source != "" || to.source != "" || (std.path.parent(path) ?? "") != to.path { paths.push(path.clone()) }
+            }
+            let _ = b.send_transfer(Clipboard { source: d.source, paths: move paths, cut }, to.source, to.path)
+        }
+        return
+    }
+    if next != d.target {
+        d.to_device = .None
+        d.to_request = 0
+        if next is .Some(to) && d.source == "" && to.source == "" {
+            d.to_request = b.send(.Device { paths: [to.path.clone()] })
+        }
+        d.target = move next
+    }
+    b.drag = .Some(move d)
+}
+
+fn drag_label(mut v: ui.View<Intent>, b: Browser, t: Theme) {
+    let .Some(d) = b.drag else { return }
+    if d.paths.is_empty() { return }
+    let count = d.paths.len()
+    let name = if count == 1 { std.path.file_name(d.paths[0]) ?? d.paths[0].clone() } else { "$count items" }
+    let text = match d.target {
+        .Some(to) => {
+            let verb = if d.source != "" { "Download" } else if to.source != "" { "Upload" }
+                else if d.moving(to) { "Move" } else { "Copy" }
+            let dest = std.path.file_name(to.path) ?? to.path.clone()
+            "$verb $name to $dest"
+        }
+        .None => name.clone()
+    }
+    let w = (b.width - 16.0).min(380.0)
+    let x = (d.x + 14.0).clamp(6.0, (b.width - w - 6.0).max(6.0))
+    let y = (d.y + 17.0).clamp(6.0, (b.height - 42.0).max(6.0))
+    let overlay = v.style(ui.Style { overlay: true, blocks_input: false })
+    let style = v.style(ui.Style {
+        radius: 14.0, bg: .Some(t.sheet), border: .Some(t.selected), border_w: 1.0
+        shadow_blur: 14.0, shadow_dy: 4.0, shadow_alpha: 0.28
+    })
+    v.col("drag", ui.Box { style: overlay, pad: ui.Insets { left: x, top: y } }) { mut v =>
+        v.decorative()
+        v.row("label", ui.Box { h: .Fixed(30.0), w: .Hug, max_w: w, align: .Center, style, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+            fitted(mut v, "text", text, t.ink, .Hug)
+        }
+    }
+}

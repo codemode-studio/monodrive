@@ -1,0 +1,399 @@
+namespace monodrive
+
+@derive(std.Json, Eq)
+struct Order {
+    by: str = "name"
+    descending: bool = false
+    folders_first: bool = true
+}
+
+@derive(std.Json, Eq, Copy)
+enum Page { Folder, Trash, Recents, Overview, Worktrees, Remote }
+
+@derive(std.Json)
+struct Browse {
+    page: Page = .Folder
+    path: str
+    hidden: bool = false
+    sort: Order = Order {}
+    consent: bool = false
+    group: Option<str> = .None
+}
+
+@derive(std.Json, Eq)
+struct Query {
+    text: str = ""
+    contents: bool = false
+    folder: Option<str> = .None
+}
+
+@derive(std.Json)
+struct Settings {
+    show_hidden: bool = false
+    extract_archives_on_open: bool = false
+    show_path_bar: bool = true
+    show_sidebar: bool = true
+    show_worktrees: bool = false
+    show_inspector: bool = false
+    sidebar_width: f32 = 240.0
+    theme: str = "system"
+    view: str = "list"
+    folder_views: Map<str, str> = Map.new<str, str>()
+    group: Option<str> = .None
+    grid_icon: u64 = 72
+    thumbnails: bool = true
+    sort: Order = Order {}
+}
+
+@derive(std.Json)
+struct Entry {
+    name: str
+    path: str
+    kind: str
+    label: str = ""
+    bytes: u64 = 0
+    modified: u64 = 0
+    date: str = ""
+    cloud: bool = false
+    archive: bool = false
+    bundle: bool = false
+    detail: str = ""
+}
+
+@derive(std.Json)
+struct Listing {
+    rows: Vec<Entry> = []
+    heads: Vec<Heading> = []
+    folder: str = ""
+    base: u64 = 0
+    count: u64 = 0
+    block: Vec<u8> = []
+    free: Option<u64> = .None
+    complete: bool = true
+}
+
+@derive(std.Json)
+struct Place {
+    ejectable: bool = false
+    cloud: bool = false
+    name: str
+    path: str
+    available: bool = true
+}
+
+@derive(std.Json)
+struct NamedSearch {
+    name: str
+    query: Query
+}
+
+@derive(std.Json)
+struct Sidebar {
+    folders: Map<str, str> = Map.new<str, str>()
+    favorites: Vec<Place> = []
+    locations: Vec<Place> = []
+    searches: Vec<NamedSearch> = []
+    recent: Vec<Query> = []
+    remotes: Vec<str> = []
+    shares: Vec<str> = []
+}
+
+@derive(std.Json, Eq, Copy)
+enum DetailMode { Info, Preview, Reveal, Format }
+
+@derive(std.Json, Eq, Copy)
+enum DetailControl { Hidden, Revealed, Source, Formatted }
+
+@derive(std.Json)
+struct Details {
+    control: Option<DetailControl> = .None
+    kind: str
+    owner: str
+    mode: str
+    volume: str
+    lines: Vec<str>
+    picture: bool
+    cut: bool
+}
+
+@derive(std.Json)
+struct Changed {
+    undo: Option<u64> = .None
+    title: str
+    paths: Vec<str>
+    error: str
+    job: bool
+}
+
+@derive(std.Json)
+struct Job {
+    upload: Option<str> = .None
+    undo: Option<u64> = .None
+    waiting: Option<str> = .None
+    id: u64
+    title: str
+    state: str
+    bytes: u64
+    total: u64
+    error: str
+}
+
+@derive(std.Json, Copy)
+enum Resolution { KeepBoth, Replace, Skip, Retry }
+
+@derive(std.Json)
+enum Change {
+    New { folder: str, name: str, file: bool, items: Vec<str> }
+    Rename { path: str, name: str }
+    Trash { paths: Vec<str> }
+    PutBack { paths: Vec<str> }
+    Duplicate { paths: Vec<str> }
+    Transfer { paths: Vec<str>, into: str, cut: bool }
+    Download { source: str, paths: Vec<str>, into: str }
+    Upload { source: str, paths: Vec<str>, into: str }
+    Compress { paths: Vec<str>, make: str }
+    Extract { archive: str, into: str, entries: Vec<str> = [], stamp: Option<str> = .None }
+    Cancel { job: u64 }
+    Continue { job: u64, resolution: Resolution }
+    UndoOf { op: u64 }
+    Undo
+    Redo
+}
+
+@derive(std.Json)
+enum Task {
+    Overview { measure: bool }
+    Cleanup { path: str }
+    Worktrees
+    Register { path: str }
+    ForgetRepo { path: str }
+    Open { path: str }
+    Handlers { paths: Vec<str> }
+    OpenWith { paths: Vec<str>, app: str }
+    MakeDefault { path: str, app: str }
+    Resolve { path: str, tab: bool }
+    ReadArchive { path: str, folder: str }
+    Cloud { path: str, download: bool }
+    Agents
+    ConfigureAgent { name: str, add: bool }
+    Reveal { path: str }
+    Terminal { path: str }
+    FindDuplicates { folder: str }
+    ReviewCopies { token: u64, trash: Vec<str> }
+    Plan { plan: Plan }
+    Confirm { token: u64, folders: Vec<str> }
+    Dismiss { token: u64 }
+    Start { folder: str, chooser: bool }
+    PickList { browse: Browse, picker: u64, filter: u64 }
+    Pick { picker: u64, filter: u64, paths: Vec<str>, name: Option<str>, replace: Option<str> }
+    CancelPicker { picker: u64 }
+    Observe { folders: Vec<str> }
+    Sidebar
+    List { browse: Browse }
+    Search { query: Query, limit: u64 }
+    Go { input: str, base: str }
+    Complete { input: str, hidden: bool }
+    Picture { path: str, edge: u64 }
+    Details { path: str, mode: DetailMode }
+    Suggest { path: str }
+    Eject { mount: str }
+    Pin { path: str, add: bool }
+    SaveSearch { name: str, query: Query }
+    SearchHistory { edit: SearchEdit }
+    ForgetSearch { name: str }
+    ClearRecents
+    Settings { settings: Settings }
+    Remember { session: str }
+    Change { change: Change }
+    Device { paths: Vec<str> }
+    Restorable { paths: Vec<str> }
+    Jobs
+    Connect { host: str }
+    Remote { source: str, path: str, hidden: bool, sort: Order }
+    Disconnect { source: str }
+    ForgetServer { target: str }
+    OpenRemote { source: str, path: str, purpose: Purpose }
+    NewRemoteFolder { source: str, folder: str, name: str }
+    RenameRemote { source: str, path: str, name: str }
+}
+
+@derive(std.Json)
+enum Event {
+    Appearance { light: bool }
+    Handlers { handlers: Handlers }
+    Notice { message: str }
+    Agents { agents: Vec<Agent> }
+    Archive { archive: Archive }
+    Resolved { path: str, kind: OpenKind, tab: bool }
+    Overview { storage: Storage }
+    Worktrees { trees: Vec<Tree> }
+    Duplicates { groups: Vec<DuplicateGroup> }
+    Review { review: Review }
+    OpenWindow { target: OpenTarget }
+    HandedOff
+    Picker { dialog: Picker }
+    PickerClosed { picker: u64 }
+    Overwrite { path: str }
+    Started { folder: str, home: str, settings: Settings, session: Option<str>, warning: Option<str> = .None }
+    Sidebar { sidebar: Sidebar }
+    Listed { listing: Listing }
+    Access
+    Destination { path: str, select: Option<str> }
+    Completions { paths: Vec<str> }
+    Picture { width: u64, height: u64 }
+    Details { details: Details }
+    Suggested { name: str }
+    Changed { changed: Changed }
+    Device { device: Option<u64> }
+    Restorable { paths: Vec<str> }
+    Jobs { jobs: Vec<Job> }
+    Connected { server: Connected }
+    OpenedRemote { opened: Opened }
+    Disconnected { source: str }
+    RemoteChanged { source: str, path: str }
+    Remote { path: str, listing: Listing }
+    FolderChanged { path: str }
+    Indexing { progress: str }
+    PlacesChanged
+    JournalChanged
+    Done
+    Failed { error: str }
+}
+
+@derive(std.Json)
+struct Request {
+    id: u64
+    task: Task
+}
+
+@derive(std.Json)
+struct Reply {
+    id: u64
+    event: Event
+}
+
+linear struct Desktop {
+    attached: bool
+    buffer: Vec<u8>
+}
+
+fn Desktop.open() -> Desktop needs { Native } {
+    Desktop { attached: Native.attach() == 1u8, buffer: Vec.filled(65536, 0u8) }
+}
+
+fn Desktop.close(move desktop: Desktop) needs { Native } {
+    let Desktop { attached, buffer: _ } = move desktop
+    if attached { Native.detach() }
+}
+
+fn submit(request: Request) -> bool needs { Native } {
+    let packet = std.bytes.of_str(std.json.encode(request))
+    Native.send(packet.view_of()) == 1u8
+}
+
+fn receive(mut desktop: Desktop, wait: bool, window: u64 = 0) -> Option<Reply> needs { Native } {
+    let size = receive_frame(mut desktop, wait, window).get() ?? { return .None }
+    decode_reply(mut desktop, size)
+}
+
+fn receive_frame(mut desktop: Desktop, wait: bool, window: u64 = 0) -> Option<u64> needs { Native } {
+    if desktop.buffer.is_empty() { desktop.buffer = Vec.filled(65536, 0u8) }
+    let size = Native.receive(mut desktop.buffer.view_of_mut(), if wait { 1u8 } else { 0u8 }, window)
+    if size == 0 { return .None }
+    if size > desktop.buffer.len() {
+        desktop.buffer = Vec.filled(size, 0u8)
+        if Native.receive(mut desktop.buffer.view_of_mut(), 0u8, window) != size { return .None }
+    }
+    .Some(size)
+}
+
+fn decode_reply(mut desktop: Desktop, size: u64) -> Option<Reply> {
+    if size >= 9 && desktop.buffer[0] == 1u8 {
+        let r = std.bytes.Reader.new(desktop.buffer.view_range(1, size))
+        let base = r.u64_le().unwrap_or(0)
+        if base < 9 || base > size { return .None }
+        let h = std.json.decode_bytes<FolderHeader>(desktop.buffer.view_range(9, base)) ?? { return .None }
+        if h.count > (size - base) / 8 { return .None }
+        let listing = Listing {
+            count: h.count, base, folder: h.folder, free: h.free, heads: h.heads
+            block: std.mem.take(mut desktop.buffer)
+        }
+        return .Some(Reply { id: h.id, event: .Listed { listing: move listing } })
+    }
+    if size >= 17 && desktop.buffer[0] == 0u8 {
+        let r = std.bytes.Reader.new(desktop.buffer.view_range(1, size))
+        let id = r.u64_le().unwrap_or(0)
+        let width = r.u32_le().unwrap_or(0).to_u64()
+        let height = r.u32_le().unwrap_or(0).to_u64()
+        if width > 2048 || height > 2048 || width * height * 4 != r.remaining() {
+            return .Some(Reply { id, event: .Failed { error: "Invalid image dimensions." } })
+        }
+        return .Some(Reply { id, event: .Picture { width, height } })
+    }
+    let reply = std.json.decode_bytes<Reply>(desktop.buffer.view_range(0, size)) ?? {
+        return .Some(Reply { id: 0, event: .Failed { error: "Couldn’t read the desktop service reply." } })
+    }
+    .Some(move reply)
+}
+
+@derive(std.Json, Copy, Eq)
+enum SpotAction { Open, Cleanup, EmptyTrash, Worktrees, None }
+
+@derive(std.Json)
+struct Spot {
+    action: SpotAction
+    name: str
+    path: str
+    detail: str
+    bytes: Option<u64>
+}
+
+@derive(std.Json)
+struct Section {
+    title: str
+    rows: Vec<Spot>
+}
+
+@derive(std.Json)
+struct Storage {
+    capacity: u64
+    free: u64
+    trash: u64
+    sections: Vec<Section>
+}
+
+@derive(std.Json)
+struct Tree {
+    common_dir: str
+    repo: str
+    path: str
+    name: str
+    branch: str
+    detail: str
+    removable: bool
+}
+
+@derive(std.Json)
+enum Plan {
+    EmptyTrash
+    Organize { folder: str }
+    BatchRename { paths: Vec<str>, rule: RenameRule, skip_problems: bool }
+    SuggestNames { paths: Vec<str> }
+    RemoveWorktree { repo: str, path: str }
+}
+
+@derive(std.Json)
+struct Destination {
+    folder: str
+    heading: u64
+}
+
+@derive(std.Json)
+struct Review {
+    folders: Vec<Destination> = []
+    renames: Vec<RenameRow> = []
+    title: str
+    detail: str
+    confirm: str
+    items: Vec<str>
+}

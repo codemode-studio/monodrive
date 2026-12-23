@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")"
+root=$(cd ../.. && pwd)
+"$1" pkg fetch >&2
+
+# Blood 0.0.19 needs local fixes for native events, file clipboard formats
+# and accessible control names. Keep the verified package cache pristine.
+stamp=$(cat package.lock *.patch prepare | cksum)
+pkg="$root/app/pkg"
+if [[ -f "$pkg/.monodrive" && $(cat "$pkg/.monodrive") == "$stamp" ]]; then
+  exit 0
+fi
+stage=$(mktemp -d "$root/app/.blood-stage.XXXXXX")
+trap 'rm -rf "$stage"' EXIT
+while read -r hash path; do
+  src=".blood/pkgs/$hash"
+  dest="$stage/$path"
+  mkdir -p "$dest"
+  cp -R "$src/." "$dest/"
+  chmod u+w "$dest" "$dest/package.blood"
+  # Workspace test discovery would otherwise include the upstream test suites.
+  sed '/^    test_deps:/d; /^    batches: \[/,/^    \]/d' "$src/package.blood" > "$dest/package.blood"
+done < <(awk -F'"' '/hash: /{hash=substr($2,8)} /path: "pkg\//{print hash, $2}' package.lock)
+chmod -R u+w "$stage/pkg"
+find "$stage/pkg" -name '*_tests.blood' -delete
+patch -s -d "$stage/pkg/ui" -p0 < accessibility.patch
+patch -s -d "$stage/pkg/ui" -p0 < pointer.patch
+patch -s -d "$stage/pkg/ui/app" -p0 < quit.patch
+patch -s -d "$stage/pkg/ui/linux" -p0 < linux.patch
+patch -s -d "$stage/pkg/ui/mac" -p0 < macos.patch
+echo "$stamp" > "$stage/pkg/.monodrive"
+if [[ -e "$pkg" ]]; then
+  [[ -f "$pkg/.monodrive" && ! -L "$pkg" ]] || { echo "Unrecognized directory at $pkg" >&2; exit 1; }
+  mv "$pkg" "$stage/old"
+fi
+mv "$stage/pkg" "$pkg"

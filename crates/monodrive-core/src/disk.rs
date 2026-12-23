@@ -33,10 +33,18 @@ pub(crate) use platform::percent_encode;
 pub(crate) use platform::swap;
 #[cfg(windows)]
 pub(crate) use platform::trashed_name;
+#[cfg(target_os = "linux")]
+pub use platform::user_dirs;
 pub use platform::{Watch, copy, free, home_trash, ignores_case};
 pub(crate) use platform::{barrier, clones, set_xattr, unshared, xattr};
 #[cfg(all(test, target_os = "macos"))]
 pub(crate) use platform::{clone_whole, copy_each};
+
+/// Watches the immediate contents of an open folder until the guard is dropped.
+#[cfg(unix)]
+pub fn watch_folder(folder: &Path, changed: impl Fn() + Send + 'static) -> io::Result<Watch> {
+    Watch::start(folder, OsStr::new(""), changed)
+}
 
 /// Which item a path holds. Renames, including into the Trash, keep it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]

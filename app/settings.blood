@@ -1,0 +1,137 @@
+namespace monodrive
+
+@derive(Copy, Eq)
+enum Preference { Hidden, Path, Sidebar, Worktrees, Inspector, FoldersFirst, Thumbnails, Extract }
+
+fn Browser.light(b: Browser) -> bool {
+    b.prefs.theme == "light" || (b.prefs.theme == "system" && b.system_light)
+}
+
+fn Browser.toggle(mut b: Browser, pref: Preference) {
+    match pref {
+        .Hidden => {
+            b.prefs.show_hidden = !b.prefs.show_hidden
+            b.reload(true)
+        }
+        .Path => b.prefs.show_path_bar = !b.prefs.show_path_bar
+        .Sidebar => b.prefs.show_sidebar = !b.prefs.show_sidebar
+        .Worktrees => b.prefs.show_worktrees = !b.prefs.show_worktrees
+        .Inspector => { b.prefs.show_inspector = !b.prefs.show_inspector; b.inspect() }
+        .Extract => b.prefs.extract_archives_on_open = !b.prefs.extract_archives_on_open
+        .Thumbnails => b.prefs.thumbnails = !b.prefs.thumbnails
+        .FoldersFirst => {
+            b.prefs.sort.folders_first = !b.prefs.sort.folders_first
+            for t in 0..b.tabs.len() {
+                for k in 0..b.tabs[t].panes.len() {
+                    b.tabs[t].panes[k].history.sort.folders_first = b.prefs.sort.folders_first
+                }
+            }
+            b.save_window = true
+            b.reload()
+        }
+    }
+    b.save_prefs = true
+}
+
+fn setting(mut v: ui.View<Intent>, t: Theme, title: str, on: bool, pref: Preference) {
+    switch_row(mut v, t, title, on, .Toggle(pref))
+}
+
+fn switch_row(mut v: ui.View<Intent>, t: Theme, title: str, on: bool, move intent: Intent) {
+    v.row(title, ui.Box { h: .Fixed(32.0), align: .Center, gap: 10.0 }) { mut v =>
+        v.on_click(intent.clone())
+        v.describe_switch(on)
+        v.describe(0, title)
+        fitted(mut v, "name", title, t.ink)
+        let rail = v.style(ui.Style { bg: .Some(if on { t.accent } else { t.selected }), corners: .Capsule })
+        let thumb = v.style(ui.Style { bg: .Some(ui.Color.srgb(255, 255, 255, 1.0)), corners: .Capsule })
+        v.row("switch", ui.Box {
+            w: .Fixed(32.0), h: .Fixed(19.0), style: rail, pad: ui.Insets.all(2.0)
+            align: .Center, justify: if on { .End } else { .Start }
+        }) { mut v =>
+            v.decorative()
+            v.rect("thumb", ui.Box { w: .Fixed(15.0), h: .Fixed(15.0), style: thumb })
+        }
+    }
+}
+
+fn settings_view(mut v: ui.View<Intent>, b: Browser, t: Theme) {
+    v.row("heading", ui.Box { align: .Center }) { mut v =>
+        label(mut v, "name", "Settings", t.ink, 16.0, ui.FACE_SEMIBOLD)
+        v.space()
+        button(mut v, t, "agents", "Agents", .Agents)
+        tool(mut v, t, "close", .Close, "Close Settings", .Dismiss)
+    }
+    line(mut v, t)
+    let h = (b.height - 200.0).clamp(120.0, 420.0)
+    v.scroll("preferences", ui.Box { h: .Fixed(h), gap: 4.0 }) { mut v =>
+        label(mut v, "appearance", "Appearance", t.muted, 12.0, ui.FACE_MEDIUM)
+        v.row("theme", ui.Box { h: .Fixed(34.0), gap: 6.0, align: .Center }) { mut v =>
+            fitted(mut v, "name", "Theme", t.ink)
+            for name in ["System", "Dark", "Light"] {
+                let value = std.text.lower(name)
+                let selected = value == b.prefs.theme
+                button(mut v, t, name, name, .Theme(value.clone()), if selected { .Primary } else { .Plain })
+            }
+        }
+        setting(mut v, t, "Show sidebar", b.prefs.show_sidebar, .Sidebar)
+        setting(mut v, t, "Show Worktrees", b.prefs.show_worktrees, .Worktrees)
+        setting(mut v, t, "Show path bar", b.prefs.show_path_bar, .Path)
+        setting(mut v, t, "Show inspector", b.prefs.show_inspector, .Inspector)
+        line(mut v, t, "rule-files")
+        label(mut v, "files", "Files and folders", t.muted, 12.0, ui.FACE_MEDIUM)
+        v.row("default-view", ui.Box { h: .Fixed(34.0), gap: 6.0, align: .Center }) { mut v =>
+            fitted(mut v, "name", "Default view", t.ink)
+            for name in ["List", "Grid", "Columns"] {
+                let value = std.text.lower(name)
+                button(mut v, t, name, name, .DefaultView(value.clone()), if value == b.prefs.view { .Primary } else { .Plain })
+            }
+        }
+        if !b.prefs.folder_views.is_empty() {
+            button(mut v, t, "reset-views", "Reset Folder Views", .ResetViews)
+        }
+        setting(mut v, t, "Show hidden files", b.prefs.show_hidden, .Hidden)
+        setting(mut v, t, "Keep folders on top", b.prefs.sort.folders_first, .FoldersFirst)
+        setting(mut v, t, "Show thumbnails", b.prefs.thumbnails, .Thumbnails)
+        setting(mut v, t, "Extract archives when opening", b.prefs.extract_archives_on_open, .Extract)
+        v.row("grid-size", ui.Box { h: .Fixed(34.0), gap: 6.0, align: .Center }) { mut v =>
+            fitted(mut v, "name", "Icon size", t.ink)
+            for size in [48u64, 72u64, 96u64, 128u64, 160u64] {
+                button(mut v, t, "size-$size", "$size", .GridSize(size), if size == b.prefs.grid_icon { .Primary } else { .Plain })
+            }
+        }
+    }
+}
+
+@derive(std.Json)
+struct Agent {
+    name: str
+    detected: bool
+    added: bool
+    manual: str
+}
+
+fn agents_view(mut v: ui.View<Intent>, b: Browser, t: Theme) {
+    v.row("heading", ui.Box { h: .Fixed(30.0), align: .Center, gap: 8.0 }) { mut v =>
+        tool(mut v, t, "back", .Back, "Settings", .Run(.Settings))
+        fitted(mut v, "name", "Agents", t.ink, .Fill, 16.0)
+        tool(mut v, t, "close", .Close, "Close Settings", .Dismiss)
+    }
+    line(mut v, t)
+    if b.dialog.agents.is_empty() { label(mut v, "wait", "Checking agents…", t.muted); return }
+    let h = (b.height - 200.0).clamp(120.0, 396.0)
+    v.scroll("agents", ui.Box { h: .Fixed(h), gap: 4.0 }) { mut v =>
+        for i in 0..b.dialog.agents.len() {
+            let agent = b.dialog.agents[i]
+            v.row_ix(i, ui.Box { h: .Fixed(40.0), gap: 8.0, align: .Center }) { mut v =>
+                if agent.added { icon(mut v, "check", .Check, 14.0, t.accent) }
+                fitted(mut v, "name", agent.name, t.ink)
+                button(mut v, t, "setup", "Copy Setup", .CopySetup(i))
+                if (agent.detected || agent.added) && b.dialog.request == 0 {
+                    let title = if agent.added { "Remove Server" } else { "Add MCP Server" }
+                    button(mut v, t, "apply", title, .ConfigureAgent { name: agent.name.clone(), add: !agent.added })
+                }
+            }
+        }
+    }
+}

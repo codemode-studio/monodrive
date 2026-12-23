@@ -1,13 +1,13 @@
 //! The Monodrive app. `main.rs` decodes the command line; benchmarks build
 //! views from here.
 
-pub mod agents;
+pub use monodrive_core::agents;
 pub mod app_icon;
 pub mod assets;
 mod background;
 pub mod browser;
 #[cfg(target_os = "linux")]
-mod chooser;
+pub(crate) use monodrive_desktop::chooser;
 pub mod commands;
 pub mod connect;
 pub mod downloads;

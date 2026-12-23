@@ -1,0 +1,528 @@
+namespace monodrive
+
+/// Every command a person can invoke through Monodrive's key bindings or command palette.
+@derive(Copy, Eq, Show)
+pub enum Action {
+    Back
+    Forward
+    Up
+    Home
+    Applications
+    Computer
+    Downloads
+    Desktop
+    Documents
+    Recents
+    Overview
+    Worktrees
+    Trash
+    Goto
+    EditPath
+    Search
+    SearchContents
+    SearchHere
+    SearchMenu
+    SaveSearch
+    ClearRecents
+    Favorite(u64)
+    ToggleSidebar
+    ToggleHidden
+    TogglePathBar
+    ToggleInspector
+    ToggleSplit
+    SwitchPane
+    List
+    Grid
+    Columns
+    SortName
+    SortSize
+    SortModified
+    SortKind
+    ReverseSort
+    GroupName
+    GroupSize
+    GroupModified
+    GroupKind
+    SelectAll
+    NewWindow
+    NewTab
+    NextTab
+    PreviousTab
+    CloseTab
+    Open
+    OpenWith
+    OpenTab
+    Reveal
+    Download
+    RemoveDownload
+    ShowPackage
+    Terminal
+    Enclosing
+    QuickLook
+    NewFolder
+    NewFile
+    NewFolderWithSelection
+    Rename
+    Duplicate
+    AddFavorite
+    RemoveFavorite
+    Eject
+    Copy
+    Cut
+    Paste
+    CopyPath
+    CopyToOther
+    MoveToOther
+    CopyToTab
+    MoveToTab
+    MoveToTrash
+    PutBack
+    EmptyTrash
+    Undo
+    Redo
+    Compress
+    Compress7z
+    CompressTarZst
+    Extract
+    Organize
+    FindDuplicates
+    SuggestNames
+    Settings
+    Activity
+    Connect
+    Disconnect
+    Palette
+    Quit
+    Refresh
+}
+
+/// One entry in Monodrive's command registry.
+pub struct Command {
+    pub action: Action
+    pub title: str
+    pub shortcuts: Vec<str> = []
+    pub group: str = ""
+    pub context: str = ""
+    pub destructive: bool = false
+}
+
+/// The command registry for the current target platform.
+pub fn commands() -> Vec<Command> {
+    commands_for(std.os.target())
+}
+
+/// The command registry for `os`: macOS-only commands are omitted elsewhere,
+/// platform titles (Quick Look / Preview) and Windows key sets follow `commands.rs`.
+pub fn commands_for(os: std.os.Os) -> Vec<Command> {
+    let is_mac = os is .MacOs
+    let is_win = os is .Windows
+    let quick_look_title = if is_mac { "Quick Look" } else { "Preview" }
+    let back_keys: Vec<str> = if is_win { ["alt-left", "cmd-["] } else { ["cmd-["] }
+    let forward_keys: Vec<str> = if is_win { ["alt-right", "cmd-]"] } else { ["cmd-]"] }
+    let up_keys: Vec<str> = if is_win { ["alt-up", "cmd-up"] } else { ["cmd-up"] }
+    let rename_keys: Vec<str> = if is_win { ["f2"] } else { ["enter"] }
+    let trash_keys: Vec<str> = if is_win { ["delete", "cmd-backspace"] } else { ["cmd-backspace"] }
+
+    let out: Vec<Command> = Vec.with_capacity<Command>(77u64)
+
+    out.push(Command { action: .Settings, title: "Settings…", shortcuts: ["cmd-,"], group: "Monodrive" })
+    out.push(Command { action: .EmptyTrash, title: "Empty Trash…", shortcuts: ["cmd-shift-backspace"], group: "Monodrive", context: "Browser", destructive: true })
+    out.push(Command { action: .Quit, title: "Quit Monodrive", shortcuts: ["cmd-q"], group: "Monodrive" })
+
+    out.push(Command { action: .NewWindow, title: "New Window", shortcuts: ["cmd-n"], group: "File" })
+    out.push(Command { action: .NewTab, title: "New Tab", shortcuts: ["cmd-t"], group: "File", context: "Browser" })
+    out.push(Command { action: .CloseTab, title: "Close Tab", shortcuts: ["cmd-w"], group: "File", context: "Browser" })
+    out.push(Command { action: .NewFolder, title: "New Folder", shortcuts: ["cmd-shift-n"], group: "File", context: "Browser" })
+    out.push(Command { action: .NewFile, title: "New File", group: "File", context: "Browser" })
+    out.push(Command { action: .Open, title: "Open", shortcuts: ["cmd-down", "cmd-o"], group: "File", context: "Browser" })
+    out.push(Command { action: .OpenWith, title: "Open With…", group: "File", context: "Browser" })
+    out.push(Command { action: .OpenTab, title: "Open in New Tab", shortcuts: ["ctrl-cmd-o"], group: "File", context: "Browser" })
+    out.push(Command { action: .Enclosing, title: "Show in Enclosing Folder", shortcuts: ["cmd-r"], group: "File", context: "Browser" })
+    if is_mac {
+        out.push(Command { action: .Reveal, title: "Reveal in Finder", group: "File", context: "Browser" })
+        out.push(Command { action: .ShowPackage, title: "Show Package Contents", group: "File", context: "Browser" })
+        out.push(Command { action: .Download, title: "Download", group: "File", context: "Browser" })
+        out.push(Command { action: .RemoveDownload, title: "Remove Download", group: "File", context: "Browser" })
+    }
+    out.push(Command { action: .Eject, title: "Eject", shortcuts: ["cmd-e"], group: "File", context: "Browser" })
+    out.push(Command { action: .Terminal, title: "Open in Terminal", group: "File", context: "Browser" })
+    out.push(Command { action: .AddFavorite, title: "Add to Sidebar", shortcuts: ["ctrl-cmd-t"], group: "File", context: "Browser" })
+    out.push(Command { action: .Organize, title: "Organize Folder…", group: "File", context: "FileList" })
+    out.push(Command { action: .FindDuplicates, title: "Find Duplicates", shortcuts: ["cmd-alt-u"], group: "File", context: "Browser" })
+    out.push(Command { action: .ToggleInspector, title: "Get Info", shortcuts: ["cmd-i"], group: "File", context: "Browser" })
+    out.push(Command { action: .RemoveFavorite, title: "Remove from Sidebar", shortcuts: ["cmd-backspace"], group: "File", context: "Sidebar" })
+    out.push(Command { action: .ClearRecents, title: "Clear Recents", group: "File", context: "Browser" })
+    out.push(Command { action: .NewFolderWithSelection, title: "New Folder with Selection", shortcuts: ["ctrl-cmd-n"], group: "File", context: "FileList" })
+    out.push(Command { action: .Rename, title: "Rename", shortcuts: move rename_keys, group: "File", context: "FileList" })
+    out.push(Command { action: .SuggestNames, title: "Suggest Names", group: "File", context: "FileList" })
+    out.push(Command { action: .Duplicate, title: "Duplicate", shortcuts: ["cmd-d"], group: "File", context: "FileList" })
+    out.push(Command { action: .QuickLook, title: quick_look_title, shortcuts: ["cmd-y", "space"], group: "File", context: "FileList" })
+    out.push(Command { action: .CopyToTab, title: "Copy to Tab…", group: "File", context: "Browser" })
+    out.push(Command { action: .MoveToTab, title: "Move to Tab…", group: "File", context: "Browser" })
+    out.push(Command { action: .CopyToOther, title: "Copy to Other Pane", shortcuts: ["alt-f5"], group: "File", context: "Browser" })
+    out.push(Command { action: .MoveToOther, title: "Move to Other Pane", shortcuts: ["alt-f6"], group: "File", context: "Browser" })
+    out.push(Command { action: .Compress, title: "Compress", group: "File", context: "Browser" })
+    out.push(Command { action: .Compress7z, title: "Compress as 7z", group: "File", context: "Browser" })
+    out.push(Command { action: .CompressTarZst, title: "Compress as tar.zst", group: "File", context: "Browser" })
+    out.push(Command { action: .Extract, title: "Extract", shortcuts: ["cmd-shift-e"], group: "File", context: "Browser" })
+    out.push(Command { action: .MoveToTrash, title: "Move to Trash", shortcuts: move trash_keys, group: "File", context: "FileList", destructive: true })
+    out.push(Command { action: .PutBack, title: "Put Back", group: "File", context: "Browser" })
+
+    out.push(Command { action: .Undo, title: "Undo", shortcuts: ["cmd-z"], group: "Edit", context: "FileList" })
+    out.push(Command { action: .Redo, title: "Redo", shortcuts: ["cmd-shift-z"], group: "Edit", context: "FileList" })
+    out.push(Command { action: .Cut, title: "Cut", shortcuts: ["cmd-x"], group: "Edit" })
+    out.push(Command { action: .Copy, title: "Copy", shortcuts: ["cmd-c"], group: "Edit" })
+    out.push(Command { action: .Paste, title: "Paste", shortcuts: ["cmd-v"], group: "Edit" })
+    out.push(Command { action: .SelectAll, title: "Select All", shortcuts: ["cmd-a"], group: "Edit" })
+    out.push(Command { action: .CopyPath, title: "Copy Path", shortcuts: ["cmd-alt-c"], group: "Edit", context: "Browser" })
+
+    out.push(Command { action: .Back, title: "Back", shortcuts: move back_keys, group: "Go", context: "Browser" })
+    out.push(Command { action: .Forward, title: "Forward", shortcuts: move forward_keys, group: "Go", context: "Browser" })
+    out.push(Command { action: .Up, title: "Enclosing Folder", shortcuts: move up_keys, group: "Go", context: "Browser" })
+    out.push(Command { action: .Overview, title: "Overview", shortcuts: ["cmd-alt-o"], group: "Go", context: "Browser" })
+    out.push(Command { action: .Recents, title: "Recents", shortcuts: ["cmd-shift-f"], group: "Go", context: "Browser" })
+    out.push(Command { action: .Worktrees, title: "Worktrees", shortcuts: ["cmd-alt-g"], group: "Go", context: "Browser" })
+    for i in 0..10u64 {
+        let n = i + 1
+        let key = n % 10
+        out.push(Command { action: .Favorite(i), title: "Favorite $n", shortcuts: ["cmd-$key"], group: "Go", context: "Browser" })
+    }
+    out.push(Command { action: .Home, title: "Home", shortcuts: ["cmd-shift-h"], group: "Go", context: "Browser" })
+    out.push(Command { action: .Desktop, title: "Desktop", shortcuts: ["cmd-shift-d"], group: "Go", context: "Browser" })
+    out.push(Command { action: .Documents, title: "Documents", shortcuts: ["cmd-shift-o"], group: "Go", context: "Browser" })
+    out.push(Command { action: .Downloads, title: "Downloads", shortcuts: ["cmd-alt-l"], group: "Go", context: "Browser" })
+    if is_mac {
+        out.push(Command { action: .Applications, title: "Applications", shortcuts: ["cmd-shift-a"], group: "Go", context: "Browser" })
+    }
+    let startup = if is_mac { "Macintosh HD" } else if is_win { "Startup Disk" } else { "File System" }
+    out.push(Command { action: .Computer, title: move startup, shortcuts: ["cmd-shift-c"], group: "Go", context: "Browser" })
+    out.push(Command { action: .Trash, title: "Trash", group: "Go", context: "Browser" })
+    out.push(Command { action: .Goto, title: "Go to Folder…", shortcuts: ["cmd-shift-g"], group: "Go", context: "Browser" })
+    out.push(Command { action: .EditPath, title: "Edit Path", shortcuts: ["cmd-l"], group: "Go", context: "Browser" })
+    out.push(Command { action: .Disconnect, title: "Disconnect from Server", group: "Go", context: "Browser" })
+    out.push(Command { action: .Connect, title: "Connect to Server…", shortcuts: ["cmd-shift-k"], group: "Go", context: "Browser" })
+    out.push(Command { action: .Search, title: "Search", shortcuts: ["cmd-f"], group: "Go", context: "Browser" })
+    out.push(Command { action: .SearchContents, title: "Search File Contents", shortcuts: ["cmd-alt-f"], group: "Go", context: "Browser" })
+    out.push(Command { action: .SearchHere, title: "Search This Folder", group: "Go", context: "Browser" })
+    out.push(Command { action: .SearchMenu, title: "Searches…", shortcuts: ["cmd-shift-s"], group: "Go", context: "Browser" })
+    out.push(Command { action: .SaveSearch, title: "Save Search…", group: "Go", context: "Browser" })
+
+    out.push(Command { action: .List, title: "as List", shortcuts: ["cmd-alt-1"], group: "View" })
+    out.push(Command { action: .Grid, title: "as Grid", shortcuts: ["cmd-alt-2"], group: "View" })
+    out.push(Command { action: .Columns, title: "as Columns", shortcuts: ["cmd-alt-3"], group: "View" })
+    out.push(Command { action: .ToggleSplit, title: "Split View", shortcuts: ["cmd-alt-s"], group: "View", context: "Browser" })
+    out.push(Command { action: .SwitchPane, title: "Switch Pane", group: "View", context: "Browser" })
+    out.push(Command { action: .Palette, title: "Command Palette…", shortcuts: ["cmd-k", "cmd-shift-p"], group: "View" })
+    out.push(Command { action: .ToggleHidden, title: "Show Hidden Files", shortcuts: ["cmd-shift-."], group: "View" })
+    out.push(Command { action: .TogglePathBar, title: "Show Path Bar", shortcuts: ["alt-cmd-p"], group: "View" })
+    out.push(Command { action: .ToggleSidebar, title: "Toggle Sidebar", shortcuts: ["ctrl-cmd-s"], group: "View", context: "Browser" })
+    out.push(Command { action: .SortName, title: "Sort by Name", shortcuts: ["ctrl-alt-cmd-1"], group: "View" })
+    out.push(Command { action: .SortModified, title: "Sort by Date Modified", shortcuts: ["ctrl-alt-cmd-2"], group: "View" })
+    out.push(Command { action: .SortSize, title: "Sort by Size", shortcuts: ["ctrl-alt-cmd-3"], group: "View" })
+    out.push(Command { action: .SortKind, title: "Sort by Kind", shortcuts: ["ctrl-alt-cmd-4"], group: "View" })
+    out.push(Command { action: .ReverseSort, title: "Reverse Sort Order", shortcuts: ["ctrl-alt-cmd-0"], group: "View" })
+    out.push(Command { action: .GroupName, title: "Group by Name", group: "View" })
+    out.push(Command { action: .GroupModified, title: "Group by Date Modified", group: "View" })
+    out.push(Command { action: .GroupSize, title: "Group by Size", group: "View" })
+    out.push(Command { action: .GroupKind, title: "Group by Kind", group: "View" })
+    out.push(Command { action: .Refresh, title: "Refresh", group: "View", context: "Browser" })
+
+    out.push(Command { action: .NextTab, title: "Show Next Tab", shortcuts: ["ctrl-tab"], group: "Window", context: "Browser" })
+    out.push(Command { action: .PreviousTab, title: "Show Previous Tab", shortcuts: ["ctrl-shift-tab"], group: "Window", context: "Browser" })
+    out.push(Command { action: .Activity, title: "Activity", shortcuts: ["cmd-alt-j"], group: "Window" })
+
+    out
+}
+
+/// Parses a mac-style shortcut string (such as `"cmd-shift-n"`) into the `(ui.KeyIn, ui.Mods)`
+/// delivered on the current platform, or `.None` if malformed or omitted on this platform.
+pub fn shortcut(keys: str) -> Option<(ui.KeyIn, ui.Mods)> {
+    shortcut_for(keys, std.os.target())
+}
+
+/// Like `shortcut`, parameterized over the target platform `os`.
+pub fn shortcut_for(keys: str, os: std.os.Os) -> Option<(ui.KeyIn, ui.Mods)> {
+    let trimmed = keys.trim()
+    let .Some(parsed) = parse_stroke(trimmed) else { return .None }
+    let .Some(phys) = platform_modifiers(parsed, os) else { return .None }
+    .Some((parsed.key, phys_to_ui_mods(phys, os)))
+}
+
+/// Formats a mac-style shortcut string as the current platform displays it:
+/// `"cmd-shift-p"` is `"⇧⌘P"` on macOS and `"Ctrl+Shift+P"` on Linux.
+pub fn shortcut_label(keys: str) -> str {
+    shortcut_label_for(keys, std.os.target())
+}
+
+/// Like `shortcut_label`, parameterized over the target platform `os`.
+pub fn shortcut_label_for(keys: str, os: std.os.Os) -> str {
+    let parts = std.text.split_whitespace(keys)
+    let out: str = ""
+    for part in parts {
+        let .Some(parsed) = parse_stroke(part) else { continue }
+        let .Some(phys) = platform_modifiers(parsed, os) else { continue }
+        if !out.is_empty() {
+            out.push(" ")
+        }
+        if os is .MacOs {
+            push_mac_label(mut out, parsed.key, phys)
+        } else {
+            push_non_mac_label(mut out, parsed.key, phys, os is .Windows)
+        }
+    }
+    out
+}
+
+@derive(Copy, Eq)
+priv struct ParsedStroke {
+    key: ui.KeyIn
+    cmd: bool
+    ctrl: bool
+    opt: bool
+    shift: bool
+}
+
+@derive(Copy, Eq)
+priv struct PhysMods {
+    control: bool
+    alt: bool
+    shift: bool
+    platform: bool
+}
+
+priv fn is_ascii_letter(key: ui.KeyIn) -> bool {
+    match key {
+        .Char { ch } => (ch >= 97u32 && ch <= 122u32) || (ch >= 65u32 && ch <= 90u32)
+        _ => false
+    }
+}
+
+/// Translates macOS modifiers to physical platform modifiers per `crates/monodrive/src/keys.rs`:
+/// on Linux/Windows, Cmd becomes Ctrl, Ctrl beside Cmd becomes Alt+Shift, and bare Ctrl+letter
+/// is dropped so it never collides with a mapped Cmd shortcut.
+priv fn platform_modifiers(parsed: ParsedStroke, os: std.os.Os) -> Option<PhysMods> {
+    if os is .MacOs {
+        return .Some(PhysMods {
+            control: parsed.ctrl,
+            alt: parsed.opt,
+            shift: parsed.shift,
+            platform: parsed.cmd,
+        })
+    }
+    if parsed.cmd {
+        return .Some(PhysMods {
+            control: true,
+            alt: parsed.opt || parsed.ctrl,
+            shift: parsed.shift || parsed.ctrl,
+            platform: false,
+        })
+    }
+    if parsed.ctrl && is_ascii_letter(parsed.key) {
+        return .None
+    }
+    .Some(PhysMods {
+        control: parsed.ctrl,
+        alt: parsed.opt,
+        shift: parsed.shift,
+        platform: false,
+    })
+}
+
+/// Maps physical modifiers to `ui.Mods` as `pkg/ui` delivers them: macOS maps Cmd to `cmd` and
+/// Control to `ctrl`, while Linux/Windows map Ctrl to `cmd` (`MOD_PRIMARY`) and Super/Win to `ctrl`.
+priv fn phys_to_ui_mods(m: PhysMods, os: std.os.Os) -> ui.Mods {
+    if os is .MacOs {
+        ui.Mods { cmd: m.platform, shift: m.shift, opt: m.alt, ctrl: m.control }
+    } else {
+        ui.Mods { cmd: m.control, shift: m.shift, opt: m.alt, ctrl: m.platform }
+    }
+}
+
+priv fn find_dash_from(s: str, start: u64) -> Option<u64> {
+    for i in start..s.len() {
+        if s.byte(i) == '-' {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn eq_ascii_ci(s: str, start: u64, end: u64, lower_lit: str) -> bool {
+    if end - start != lower_lit.len() {
+        return false
+    }
+    for i in 0..lower_lit.len() {
+        if std.text.ascii_lower(s.byte(start + i)) != lower_lit.byte(i) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn parse_named_key(raw: str, start: u64, end: u64) -> Option<ui.KeyIn> {
+    if eq_ascii_ci(raw, start, end, "tab") { return .Some(ui.KeyIn.Tab) }
+    if eq_ascii_ci(raw, start, end, "enter") { return .Some(ui.KeyIn.Enter) }
+    if eq_ascii_ci(raw, start, end, "escape") { return .Some(ui.KeyIn.Escape) }
+    if eq_ascii_ci(raw, start, end, "backspace") { return .Some(ui.KeyIn.Backspace) }
+    if eq_ascii_ci(raw, start, end, "space") { return .Some(ui.KeyIn.Space) }
+    if eq_ascii_ci(raw, start, end, "delete") { return .Some(ui.KeyIn.Delete) }
+    if eq_ascii_ci(raw, start, end, "home") { return .Some(ui.KeyIn.Home) }
+    if eq_ascii_ci(raw, start, end, "end") { return .Some(ui.KeyIn.End) }
+    if eq_ascii_ci(raw, start, end, "pageup") { return .Some(ui.KeyIn.PageUp) }
+    if eq_ascii_ci(raw, start, end, "pagedown") { return .Some(ui.KeyIn.PageDown) }
+    if eq_ascii_ci(raw, start, end, "left") { return .Some(ui.KeyIn.Left) }
+    if eq_ascii_ci(raw, start, end, "right") { return .Some(ui.KeyIn.Right) }
+    if eq_ascii_ci(raw, start, end, "up") { return .Some(ui.KeyIn.Up) }
+    if eq_ascii_ci(raw, start, end, "down") { return .Some(ui.KeyIn.Down) }
+    if eq_ascii_ci(raw, start, end, "f1") { return .Some(ui.KeyIn.F { n: 1u8 }) }
+    if eq_ascii_ci(raw, start, end, "f2") { return .Some(ui.KeyIn.F { n: 2u8 }) }
+    if eq_ascii_ci(raw, start, end, "f3") { return .Some(ui.KeyIn.F { n: 3u8 }) }
+    if eq_ascii_ci(raw, start, end, "f4") { return .Some(ui.KeyIn.F { n: 4u8 }) }
+    if eq_ascii_ci(raw, start, end, "f5") { return .Some(ui.KeyIn.F { n: 5u8 }) }
+    if eq_ascii_ci(raw, start, end, "f6") { return .Some(ui.KeyIn.F { n: 6u8 }) }
+    if eq_ascii_ci(raw, start, end, "f7") { return .Some(ui.KeyIn.F { n: 7u8 }) }
+    if eq_ascii_ci(raw, start, end, "f8") { return .Some(ui.KeyIn.F { n: 8u8 }) }
+    if eq_ascii_ci(raw, start, end, "f9") { return .Some(ui.KeyIn.F { n: 9u8 }) }
+    if eq_ascii_ci(raw, start, end, "f10") { return .Some(ui.KeyIn.F { n: 10u8 }) }
+    if eq_ascii_ci(raw, start, end, "f11") { return .Some(ui.KeyIn.F { n: 11u8 }) }
+    if eq_ascii_ci(raw, start, end, "f12") { return .Some(ui.KeyIn.F { n: 12u8 }) }
+    .None
+}
+
+priv fn parse_stroke(raw: str) -> Option<ParsedStroke> {
+    if raw.is_empty() {
+        return .None
+    }
+    let cmd = false
+    let ctrl = false
+    let opt = false
+    let shift = false
+    let pos: u64 = 0u64
+
+    while pos < raw.len() {
+        let .Some(dash) = find_dash_from(raw, pos) else { break }
+        if dash == pos {
+            break
+        }
+        if eq_ascii_ci(raw, pos, dash, "cmd")
+            || eq_ascii_ci(raw, pos, dash, "super")
+            || eq_ascii_ci(raw, pos, dash, "win")
+        {
+            cmd = true
+            pos = dash + 1u64
+        } else if eq_ascii_ci(raw, pos, dash, "ctrl") {
+            ctrl = true
+            pos = dash + 1u64
+        } else if eq_ascii_ci(raw, pos, dash, "alt") || eq_ascii_ci(raw, pos, dash, "opt") {
+            opt = true
+            pos = dash + 1u64
+        } else if eq_ascii_ci(raw, pos, dash, "shift") {
+            shift = true
+            pos = dash + 1u64
+        } else {
+            return .None
+        }
+    }
+
+    if pos >= raw.len() {
+        return .None
+    }
+
+    let rem_len = raw.len() - pos
+    if rem_len == 1u64 {
+        let b = raw.byte(pos)
+        if b < 32u8 || b == 127u8 || b == ' ' {
+            return .None
+        }
+        let ch: u32 = if b >= 'A' && b <= 'Z' {
+            shift = true
+            (b + 32u8).to_u32()
+        } else {
+            b.to_u32()
+        }
+        return .Some(ParsedStroke { key: ui.KeyIn.Char { ch }, cmd, ctrl, opt, shift })
+    }
+
+    if parse_named_key(raw, pos, raw.len()) is .Some(k) {
+        return .Some(ParsedStroke { key: k, cmd, ctrl, opt, shift })
+    }
+
+    if raw.is_char_boundary(pos) {
+        let decoded = std.text.decode_char(raw, pos)
+        if decoded.len == rem_len {
+            let ch: u32 = decoded.c
+            if ch >= 32u32 && ch != 127u32 {
+                return .Some(ParsedStroke { key: ui.KeyIn.Char { ch }, cmd, ctrl, opt, shift })
+            }
+        }
+    }
+    .None
+}
+
+priv fn push_key_char_upper(mut out: str, ch: u32) {
+    if ch >= 97u32 && ch <= 122u32 {
+        std.text.push_scalar(mut out, ch - 32u32)
+    } else {
+        std.text.push_scalar(mut out, ch)
+    }
+}
+
+priv fn push_mac_label(mut out: str, key: ui.KeyIn, m: PhysMods) {
+    if m.control { out.push("⌃") }
+    if m.alt { out.push("⌥") }
+    if m.shift { out.push("⇧") }
+    if m.platform { out.push("⌘") }
+    match key {
+        .Up => out.push("↑")
+        .Down => out.push("↓")
+        .Left => out.push("←")
+        .Right => out.push("→")
+        .Enter => out.push("↩")
+        .Escape => out.push("⎋")
+        .Tab => out.push("⇥")
+        .Backspace => out.push("⌫")
+        .Delete => out.push("⌦")
+        .Space => out.push("Space")
+        .PageUp => out.push("⇞")
+        .PageDown => out.push("⇟")
+        .Home => out.push("↖")
+        .End => out.push("↘")
+        .F { n } => {
+            out.push("F")
+            std.text.push_u64(mut out, n.to_u64())
+        }
+        .Char { ch } => push_key_char_upper(mut out, ch)
+        .Hotkey { .. } => ()
+    }
+}
+
+priv fn push_non_mac_label(mut out: str, key: ui.KeyIn, m: PhysMods, is_win: bool) {
+    if m.control { out.push("Ctrl+") }
+    if m.alt { out.push("Alt+") }
+    if m.shift { out.push("Shift+") }
+    if m.platform {
+        if is_win { out.push("Win+") } else { out.push("Super+") }
+    }
+    match key {
+        .Up => out.push("↑")
+        .Down => out.push("↓")
+        .Left => out.push("←")
+        .Right => out.push("→")
+        .Enter => out.push("Enter")
+        .Escape => out.push("Esc")
+        .Tab => out.push("Tab")
+        .Backspace => out.push("Backspace")
+        .Delete => out.push("Delete")
+        .Space => out.push("Space")
+        .PageUp => out.push("Page Up")
+        .PageDown => out.push("Page Down")
+        .Home => out.push("Home")
+        .End => out.push("End")
+        .F { n } => {
+            out.push("F")
+            std.text.push_u64(mut out, n.to_u64())
+        }
+        .Char { ch } => push_key_char_upper(mut out, ch)
+        .Hotkey { .. } => ()
+    }
+}

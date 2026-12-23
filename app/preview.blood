@@ -1,0 +1,147 @@
+namespace monodrive
+
+fn Pane.inspected(p: Pane) -> Option<Entry> {
+    if p.selection.indices.is_empty() && p.folder() && !p.preview {
+        return .Some(Entry { name: p.history.here.title(), path: p.history.here.path.clone(), kind: "dir" })
+    }
+    if !p.preview && p.selection.indices.len() != 1 { return .None }
+    if p.selection.cursor is .Some(i) && i < p.listing.len() { return .Some(p.inspect_entry(i)) }
+    .None
+}
+
+fn Browser.read_details(mut b: Browser, k: u64, mode: DetailMode) {
+    let t = b.active
+    b.tabs[t].panes[k].details = .None
+    b.tabs[t].panes[k].detail_request = 0
+    b.tabs[t].panes[k].detail_scroll = 0.0
+    if mode == .Info && (!b.prefs.show_inspector || b.picker.is_some() || b.tabs[t].panes[k].remote()) { return }
+    let entry = b.tabs[t].panes[k].inspected() ?? { return }
+    if entry.path == "" { return }
+    let id = b.send(.Details { path: move entry.path, mode })
+    b.tabs[t].panes[k].detail_request = id
+}
+
+fn property(mut v: ui.View<Intent>, t: Theme, name: str, value: str) {
+    if value == "" { return }
+    v.row(name, ui.Box { h: .Fixed(24.0), gap: 8.0, align: .Center }) { mut v =>
+        label(mut v, "name", name, t.muted, 12.0)
+        fitted(mut v, "value", value, t.ink, .Fill, 12.0, .Right)
+    }
+}
+
+fn Browser.inspector_open(b: Browser) -> bool {
+    let (t, k) = b.focused()
+    let p = b.tabs[t].panes[k]
+    b.prefs.show_inspector && b.picker is .None && !p.preview && !p.remote() &&
+        b.width - b.sidebar_width() >= 236.0 + b.tabs[t].panes.len().to_f32() * 240.0
+}
+
+fn inspector(mut v: ui.View<Intent>, t: Theme, p: Pane, textures: Vec<Texture>) {
+    let style = v.style(ui.Style { border: .Some(t.line), border_w: 1.0, radius: 14.0, clip_children: true })
+    v.col("inspector", ui.Box { w: .Fixed(228.0), h: .Fill, style, pad: ui.Insets.xy(13.0, 7.0) }) { mut v =>
+        v.row("toolbar", ui.Box { align: .Center, justify: .End, h: .Fixed(24.0) }) { mut v =>
+            tool(mut v, t, "close", .Close, "Close Inspector", .Run(.ToggleInspector))
+        }
+        let entry = p.inspected() ?? {
+            let count = p.selection.indices.len()
+            v.col("number", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                label(mut v, "title", if count == 0 { "No selection" } else { "$count items selected" }, t.muted)
+            }
+            return
+        }
+        v.scroll("details", ui.Box { h: .Fill, gap: 5.0 }) { mut v =>
+            v.col("identity", ui.Box { gap: 7.0, align: .Center, pad: ui.Insets { bottom: 18.0 } }) { mut v =>
+                artwork(mut v, entry, textures, 384, 190.0, 100.0)
+                fitted(mut v, "name", entry.name, t.ink, .Fill, 14.0, .Center)
+                fitted(mut v, "kind", entry.label, t.muted, .Fill, 12.0, .Center)
+            }
+            v.row("header", ui.Box { h: .Fixed(26.0), align: .Center, gap: 6.0 }) { mut v =>
+                icon(mut v, "info", .Info, 13.0, t.glyph)
+                label(mut v, "title", "Details", t.muted, 12.0, ui.FACE_MEDIUM)
+            }
+            if entry.kind != "dir" { property(mut v, t, "Size", size_text(entry.bytes)) }
+            property(mut v, t, "Modified", entry.date)
+            property(mut v, t, "Where", std.path.parent(entry.path) ?? "/")
+            if p.details is .Some(d) {
+                property(mut v, t, "Kind", d.kind)
+                property(mut v, t, "Volume", d.volume)
+                property(mut v, t, "Permissions", d.mode)
+                property(mut v, t, "Owner", d.owner)
+            }
+        }
+    }
+}
+
+fn preview_height(layout: Layout, d: Details) -> f32 {
+    (layout.height - 16.0 - if d.cut { 20.0f32 } else { 0.0f32 }).max(21.0)
+}
+
+fn Details.max_scroll(d: Details, layout: Layout) -> f32 {
+    (d.lines.len().to_f32() * 21.0 - preview_height(layout, d)).max(0.0)
+}
+
+fn preview_keys(mut v: ui.View<Intent>, p: Pane, k: u64, layout: Layout) {
+    if p.details is .Some(d) && !d.lines.is_empty() {
+        let page = (preview_height(layout, d) - 21.0).max(21.0)
+        let last = d.max_scroll(layout)
+        let mods = ui.Mods {}
+        v.key(.Down, mods, .ScrollPreview { pane: k, delta: 21.0 })
+        v.key(.Up, mods, .ScrollPreview { pane: k, delta: -21.0 })
+        v.key(.PageDown, mods, .ScrollPreview { pane: k, delta: page })
+        v.key(.PageUp, mods, .ScrollPreview { pane: k, delta: -page })
+        v.key(.End, mods, .ScrollPreview { pane: k, delta: last })
+        v.key(.Home, mods, .ScrollPreview { pane: k, delta: -last })
+    }
+    v.key(.Left, ui.Mods {}, .Step { distance: -1, extend: false })
+    v.key(.Right, ui.Mods {}, .Step { distance: 1, extend: false })
+}
+
+fn preview_page(mut v: ui.View<Intent>, t: Theme, p: Pane, k: u64, layout: Layout, textures: Vec<Texture>) {
+    let i = p.selection.cursor.get() ?? { return }
+    let entry = p.inspect_entry(i)
+    v.row("toolbar", ui.Box { h: .Fixed(40.0), align: .Center, gap: 8.0, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+        file_icon(mut v, "file", file_glyph(entry), 16.0)
+        fitted(mut v, "name", entry.name, t.ink)
+        if layout.width > 430.0 { label(mut v, "size", size_text(entry.bytes), t.muted, 12.0) }
+        if p.details is .Some(d) && d.control is .Some(control) {
+            let (title, mode) = match control {
+                .Hidden => ("Show Values", DetailMode.Reveal)
+                .Revealed => ("Hide Values", DetailMode.Preview)
+                .Source => ("Format", DetailMode.Format)
+                .Formatted => ("Show Source", DetailMode.Preview)
+            }
+            button(mut v, t, "display", title, .ShowPreview { pane: k, mode })
+        }
+        tool(mut v, t, "close", .Close, "Close Preview", .RunIn { pane: k, action: .QuickLook })
+    }
+    line(mut v, t)
+    let height = layout.height.max(28.0)
+    if p.details is .Some(d) && !d.lines.is_empty() {
+        let row = 21.0f32
+        let at = visible(d.lines.len(), p.detail_scroll.min(d.max_scroll(layout)), preview_height(layout, d), row)
+        let style = text_style(mut v, t.ink, 13.0, ui.FACE_MONO)
+        v.col("body", ui.Box { h: .Fill, pad: ui.Insets.xy(14.0, 8.0) }) { mut v =>
+            v.list("lines", ui.Box.fill(), at) { mut v =>
+                for i in at.first..at.end {
+                    v.row_ix(i, ui.Box { h: .Fixed(row), align: .Center, gap: 12.0 }) { mut v =>
+                        let number = i + 1
+                        fitted(mut v, "number", "$number", t.disabled, .Fixed(32.0), 12.0, .Right)
+                        v.text_box("text", d.lines[i], .Fill, .Fixed(row), style)
+                    }
+                }
+            }
+        }
+        v.on_input { move e =>
+            match e.kind {
+                .Wheel { dy, .. } => .Send(.ScrollPreview { pane: k, delta: dy })
+                _ => .Pass
+            }
+        }
+        if d.cut { label(mut v, "cut", "Preview truncated", t.muted, 12.0) }
+    } else {
+        v.col("hero", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 12.0 }) { mut v =>
+            artwork(mut v, entry, textures, 1536, layout.width - 32.0, (height - 42.0).max(32.0))
+            fitted(mut v, "type", if p.detail_request != 0 { "Loading…" } else { entry.label.clone() }, t.muted, .Fill, 13.0, .Center)
+        }
+    }
+}

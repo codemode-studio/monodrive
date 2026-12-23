@@ -1,22 +1,20 @@
 mod guard;
 
 use super::{Asker, Blocked, Request, Status, Viewer};
-use crate::{pasteboard, workspace};
+use crate::pasteboard;
 use monodrive_core::apps;
 use objc2::rc::Retained;
-use objc2::runtime::{AnyObject, NSObjectProtocol, ProtocolObject};
+use objc2::runtime::NSObjectProtocol;
 use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send};
-use objc2_app_kit::{NSPasteboard, NSRegisterServicesProvider, NSWorkspace};
+use objc2_app_kit::{NSPasteboard, NSRegisterServicesProvider};
 use objc2_core_foundation::{
     CFPreferencesCopyValue, CFPreferencesSetValue, CFPreferencesSynchronize, CFString, CFType,
     kCFPreferencesAnyApplication, kCFPreferencesAnyHost, kCFPreferencesCurrentUser,
 };
-use objc2_foundation::{
-    NSArgumentDomain, NSBundle, NSMutableCopying, NSObject, NSString, NSUserDefaults,
-};
+use objc2_foundation::{NSBundle, NSObject, NSString};
 use std::cell::RefCell;
 use std::path::PathBuf;
-use std::sync::{Once, OnceLock};
+use std::sync::OnceLock;
 
 /// The global preference naming the app that gets other apps' Show in
 /// Finder. Undocumented, and what Path Finder and ForkLift set too.
@@ -194,37 +192,7 @@ fn write_viewer_key(id: Option<&str>) {
 
 /// Shows `paths` selected in Finder.
 pub fn reveal(paths: &[PathBuf]) {
-    keep_reveals_in_finder();
-    NSWorkspace::sharedWorkspace().activateFileViewerSelectingURLs(&workspace::urls(paths));
-}
-
-/// Makes this process's own Reveal in Finder reach Finder while a Monodrive
-/// has the key, as it would otherwise come straight back. Naming Finder
-/// doesn't work: Finder then opens the file. An empty value in this
-/// process's argument domain does a real reveal, after AppKit logs "Finder
-/// replacement not found". Never undone, which is right: once another app
-/// has the key, Reveal in Finder going to Finder is what it says.
-fn keep_reveals_in_finder() {
-    static ONCE: Once = Once::new();
-    if !viewer_key().is_some_and(|id| id.starts_with(MONODRIVE_IDS)) {
-        return;
-    }
-    ONCE.call_once(|| {
-        let defaults = NSUserDefaults::standardUserDefaults();
-        // SAFETY: Foundation's constant, read once it's loaded.
-        let domain = unsafe { NSArgumentDomain };
-        // Setting a volatile domain replaces it: keep what the command line set.
-        let merged = defaults.volatileDomainForName(domain).mutableCopy();
-        let empty = NSString::from_str("");
-        let empty: &AnyObject = &empty;
-        let key = NSString::from_str(VIEWER_KEY);
-        // SAFETY: a defaults domain maps strings to property list values, and
-        // a string is one.
-        unsafe {
-            merged.setObject_forKey(empty, ProtocolObject::from_ref(&*key));
-            defaults.setVolatileDomain_forName(&merged, domain);
-        }
-    });
+    apps::reveal_in_finder(paths);
 }
 
 static SERVICE_REQUESTS: OnceLock<async_channel::Sender<Request>> = OnceLock::new();

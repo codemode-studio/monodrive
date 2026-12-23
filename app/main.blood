@@ -1,0 +1,59 @@
+namespace monodrive
+
+pub extern service Native {
+    fn files_owned(host: u64) -> u64 = "monodrive_files_owned"
+    fn files_write(host: u64, uris: [u8]) -> u64 = "monodrive_files_write"
+    fn files_read(host: u64, mut bytes: [u8]) -> u64 = "monodrive_files_read"
+    fn attach() -> u8 = "monodrive_attach"
+    fn detach() = "monodrive_detach"
+    fn send(bytes: [u8]) -> u8 = "monodrive_send"
+    fn receive(mut bytes: [u8], wait: u8, window: u64) -> u64 = "monodrive_receive"
+    fn mcp(profile: u8) -> i32 = "monodrive_mcp"
+    fn owner() -> i32 = "monodrive_owner"
+    fn version() = "monodrive_version"
+}
+
+@derive(Eq, Show)
+enum Launch {
+    Window(str)
+    Chooser
+    Mcp(u8)
+    Owner
+    Version
+    Usage
+}
+
+fn launch(args: Vec<str>) -> Launch {
+    if args.is_empty() { return .Window("") }
+    match args[0] {
+        "--version" | "-V" => .Version
+        "ops" => .Owner
+        "--file-chooser" => if std.os.target() is .Linux { .Chooser } else { .Usage }
+        "mcp" => {
+            if args.len() == 1 { return .Mcp(0) }
+            if args.len() != 3 || args[1] != "--profile" { return .Usage }
+            match args[2] {
+                "core" => .Mcp(1)
+                "all" => .Mcp(2)
+                _ => .Usage
+            }
+        }
+        folder => if folder.starts_with("-") { .Usage } else { .Window(folder.clone()) }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, Native, ui.WindowHost } {
+        match launch(std.os.args()) {
+            .Mcp(profile) => Native.mcp(profile).to_u8()
+            .Owner => Native.owner().to_u8()
+            .Version => { Native.version(); 0 }
+            .Usage => {
+                std.sys.Stdio.eprintln("usage: monodrive [folder] | monodrive mcp [--profile core|all] | monodrive --version")
+                2
+            }
+            .Window(folder) => run_window(move folder, false)
+            .Chooser => run_window("", true)
+        }
+    }
+}

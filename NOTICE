@@ -1,11 +1,14 @@
 Monodrive builds on these projects.
 
 Monocode (theme tokens, window chrome, traffic light pinning, the text field,
-icons, and the patched GPUI in vendor/), MIT License:
+icons, and the patched GPUI in vendor/), Blood (the development desktop
+and its UI library) and wgpu-native (Linux rendering), MIT License:
 
 MIT License
 
-Copyright (c) 2026 Nick
+Monocode, Copyright (c) 2026 Nick
+Blood, Copyright (c) 2026 Anomaly
+wgpu-native, Copyright (c) 2021 The gfx-rs developers
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

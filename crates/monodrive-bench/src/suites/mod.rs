@@ -16,7 +16,7 @@ pub mod launch;
 pub mod mcp;
 pub mod owner;
 pub mod platform;
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 pub mod search;
 #[cfg(target_os = "macos")]
 pub mod storage;
@@ -29,7 +29,7 @@ use std::path::Path;
 pub enum Suite {
     Platform,
     Core,
-    #[cfg(target_os = "macos")]
+    #[cfg(unix)]
     Search,
     #[cfg(target_os = "macos")]
     Storage,
@@ -82,7 +82,7 @@ impl Suite {
         match self {
             Suite::Platform => "platform",
             Suite::Core => "core",
-            #[cfg(target_os = "macos")]
+            #[cfg(unix)]
             Suite::Search => "search",
             #[cfg(target_os = "macos")]
             Suite::Storage => "storage",
@@ -104,7 +104,7 @@ impl Suite {
         match name {
             "platform" => Ok(Suite::Platform),
             "core" => Ok(Suite::Core),
-            #[cfg(target_os = "macos")]
+            #[cfg(unix)]
             "search" => Ok(Suite::Search),
             #[cfg(target_os = "macos")]
             "storage" => Ok(Suite::Storage),
@@ -140,7 +140,7 @@ impl Suite {
             #[cfg(not(target_os = "macos"))]
             Suite::Platform => Ok(()),
             Suite::Core => core::prepare(fixture, seed, made.tree),
-            #[cfg(target_os = "macos")]
+            #[cfg(unix)]
             Suite::Search => search::prepare(fixture, seed),
             #[cfg(target_os = "macos")]
             Suite::Storage => storage::prepare(fixture, seed),
@@ -163,7 +163,7 @@ impl Suite {
         match self {
             Suite::Platform => platform::round(fixture),
             Suite::Core => core::round(fixture),
-            #[cfg(target_os = "macos")]
+            #[cfg(unix)]
             Suite::Search => search::round(fixture),
             #[cfg(target_os = "macos")]
             Suite::Storage => storage::round(fixture),
@@ -291,4 +291,16 @@ pub fn delete_fixture(path: &Path) -> Result<(), String> {
         reason = "the benchmark's own generated fixture, never the user's files"
     )]
     std::fs::remove_dir_all(path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn search_parses_explicitly_and_stays_opt_in_on_linux() {
+        assert_eq!(Suite::parse("search"), Ok(Suite::Search));
+        #[cfg(not(target_os = "macos"))]
+        assert!(!Suite::defaults().contains(&Suite::Search));
+    }
 }

@@ -3,12 +3,10 @@
 //! selection and the keys still step over entries alone.
 
 use crate::preferences::GroupBy;
-use chrono::{DateTime, Datelike, Local, NaiveDate};
+use chrono::NaiveDate;
 use gpui::SharedString;
-use monodrive_core::entries::{Entry, Kind};
-use std::borrow::Cow;
+use monodrive_core::entries::Entry;
 use std::ops::Range;
-use std::path::Path;
 
 /// A heading's height in the grid: the list's band and the room above it.
 pub(in crate::browser) const GRID_HEAD: f32 = 36.;
@@ -25,69 +23,14 @@ pub(in crate::browser) struct Grouped {
 /// newest, largest and A first, folders before files. Each group keeps the
 /// sort it came in.
 pub(in crate::browser) fn group(entries: &[Entry], by: GroupBy, today: NaiveDate) -> Grouped {
-    let keys: Vec<(u32, Cow<'static, str>)> =
-        entries.iter().map(|entry| key(entry, by, today)).collect();
-    let mut order: Vec<usize> = (0..entries.len()).collect();
-    order.sort_by(|&a, &b| keys[a].cmp(&keys[b]));
-    let heads = order
-        .iter()
-        .enumerate()
-        .filter(|&(at, &ix)| at == 0 || keys[order[at - 1]] != keys[ix])
-        .map(|(at, &ix)| (at, SharedString::from(keys[ix].1.to_string())))
-        .collect();
-    Grouped { order, heads }
-}
-
-/// Where `entry` goes: its group's place among the others, and its heading.
-fn key(entry: &Entry, by: GroupBy, today: NaiveDate) -> (u32, Cow<'static, str>) {
-    const KB: u64 = 1_000;
-    const MB: u64 = 1_000 * KB;
-    const GB: u64 = 1_000 * MB;
-    match (by, entry.kind) {
-        (GroupBy::Name, _) => match entry.name.chars().next().filter(|c| c.is_alphabetic()) {
-            Some(first) => (1, first.to_uppercase().collect::<String>().into()),
-            None => (0, "#".into()),
-        },
-        (GroupBy::Modified, _) => modified(entry.modified, today),
-        (GroupBy::Size | GroupBy::Kind, Kind::Dir) => (0, "Folders".into()),
-        (GroupBy::Size, Kind::File) => match entry.size {
-            size if size >= GB => (1, "Over 1 GB".into()),
-            size if size >= 100 * MB => (2, "100 MB to 1 GB".into()),
-            size if size >= MB => (3, "1 MB to 100 MB".into()),
-            size if size >= 100 * KB => (4, "100 KB to 1 MB".into()),
-            _ => (5, "Under 100 KB".into()),
-        },
-        (GroupBy::Size, _) => (6, "Other".into()),
-        (GroupBy::Kind, Kind::Link) => (1, "Aliases".into()),
-        (GroupBy::Kind, Kind::File) => match Path::new(&entry.name).extension() {
-            Some(extension) => (
-                1,
-                format!("{} Files", extension.to_string_lossy().to_uppercase()).into(),
-            ),
-            None => (1, "Documents".into()),
-        },
-        (GroupBy::Kind, Kind::Other) => (2, "Other".into()),
-    }
-}
-
-/// Finder's dates: the last days by name, then this year's months, then years.
-fn modified(secs: u64, today: NaiveDate) -> (u32, Cow<'static, str>) {
-    let date = i64::try_from(secs)
-        .ok()
-        .and_then(|secs| DateTime::from_timestamp(secs, 0))
-        .map_or(today, |time| time.with_timezone(&Local).date_naive());
-    match (today - date).num_days() {
-        ..=0 => (0, "Today".into()),
-        1 => (1, "Yesterday".into()),
-        2..=7 => (2, "Previous 7 Days".into()),
-        8..=30 => (3, "Previous 30 Days".into()),
-        _ if date.year() == today.year() => {
-            (16 - date.month(), date.format("%B").to_string().into())
-        }
-        _ => (
-            16 + today.year().abs_diff(date.year()),
-            date.year().to_string().into(),
-        ),
+    let grouped = by.indices(entries, today);
+    Grouped {
+        order: grouped.order,
+        heads: grouped
+            .heads
+            .into_iter()
+            .map(|(at, name)| (at, name.into()))
+            .collect(),
     }
 }
 
@@ -343,8 +286,9 @@ pub(in crate::browser) fn span(from: f32, to: f32, step: f32, count: usize) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::{Days, Months, NaiveTime};
+    use chrono::{Datelike, Days, Local, Months, NaiveTime};
     use monodrive_core::cloud::Availability;
+    use monodrive_core::entries::Kind;
     use std::path::PathBuf;
 
     fn entry(name: &str, kind: Kind, size: u64, modified: u64) -> Entry {

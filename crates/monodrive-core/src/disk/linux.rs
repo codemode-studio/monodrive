@@ -2,6 +2,7 @@
 //! through `FICLONE` and `copy_file_range`, `flock` and inotify.
 
 use super::{Lock, Meter, c_path, id, numbered_name};
+use std::collections::HashMap;
 use std::ffi::{CString, OsStr, OsString};
 use std::fs::File;
 use std::io::{self, Write as _};
@@ -10,6 +11,32 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
+
+/// `~/.config/user-dirs.dirs`, as `xdg-user-dirs` writes it.
+pub fn user_dirs(home: &Path) -> HashMap<String, PathBuf> {
+    let config = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .unwrap_or_else(|| home.join(".config"));
+    let Ok(text) = std::fs::read_to_string(config.join("user-dirs.dirs")) else {
+        return HashMap::new();
+    };
+    text.lines()
+        .filter_map(|line| {
+            let (key, value) = line.split_once('=')?;
+            let key = key.trim().strip_prefix("XDG_")?.strip_suffix("_DIR")?;
+            let value = value.trim().trim_matches('"');
+            let path = if let Some(relative) = value.strip_prefix("$HOME/") {
+                home.join(relative.trim_start_matches('/'))
+            } else if value == "$HOME" {
+                home.to_path_buf()
+            } else {
+                PathBuf::from(value)
+            };
+            path.is_absolute().then(|| (key.to_owned(), path))
+        })
+        .collect()
+}
 
 /// Moves `path` into the Trash the freedesktop.org Trash specification gives
 /// its filesystem, writing the `.trashinfo` file managers read for Put Back

@@ -85,15 +85,7 @@ pub enum View {
     Columns,
 }
 
-/// What a folder's files are grouped under, as Finder's Group By.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum GroupBy {
-    Name,
-    Modified,
-    Size,
-    Kind,
-}
+pub use monodrive_core::entries::groups::GroupBy;
 
 /// Grid icon sizes, in points.
 pub const GRID_ICON_SIZES: std::ops::RangeInclusive<u32> = 48..=160;

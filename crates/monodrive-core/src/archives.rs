@@ -316,7 +316,7 @@ fn split(name: &str) -> Vec<&str> {
 }
 
 /// A name's parts, or why it isn't a path inside the destination.
-fn parts(name: &str) -> Result<Vec<&str>, String> {
+pub fn parts(name: &str) -> Result<Vec<&str>, String> {
     if name.starts_with('/') {
         return Err("an absolute path, which Monodrive doesn't extract".into());
     }
@@ -535,7 +535,7 @@ impl Archive {
 
     /// It claims to expand by more than deflate can. LZMA and zstd can, but
     /// only on data no real archive holds, such as a file of zeros.
-    fn too_large(&self) -> bool {
+    pub fn too_large(&self) -> bool {
         self.claimed() > self.len.saturating_mul(MAX_RATIO)
     }
 

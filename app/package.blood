@@ -1,0 +1,19 @@
+Package {
+    name: "monodrive"
+    deps: [
+        Dep { name: "ui", allow_ffi: true }
+        Dep { name: "ui.app", allow_ffi: true }
+        Dep { name: "ui.tokens" }
+    ]
+    ffi: .Some { value: Ffi {
+        symbols: ["monodrive_*"]
+        common: Link { libs: ["monodrive_desktop"] }
+        linux: Link {
+            libs: ["wgpu_native", "wayland-client", "xkbcommon", "xcb", "xcb-randr", "freetype", "harfbuzz", "fontconfig", "m", "dl", "pthread"]
+        }
+        macos: Link {
+            libs: ["objc", "c++", "iconv", "z"]
+            frameworks: ["Foundation", "AppKit", "UniformTypeIdentifiers", "QuickLookThumbnailing", "CoreFoundation", "PDFKit", "CoreGraphics", "ImageIO", "AVFoundation", "CoreMedia", "CoreVideo", "Security", "SystemConfiguration", "IOKit", "FileProvider", "NetFS"]
+        }
+    } }
+}

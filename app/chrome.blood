@@ -1,0 +1,209 @@
+namespace monodrive
+
+fn search_field(mut v: ui.View<Intent>, b: Browser, t: Theme, p: Pane) {
+    let border = if b.searching { t.accent } else { t.selected }
+    let box = v.style(ui.Style {
+        border: .Some(border), border_w: 1.0, radius: 14.0, clip_children: true
+    })
+    let spec = field_spec(mut v, t, p.query.text, true)
+    v.row("search", ui.Box { h: .Fixed(28.0), style: box, align: .Center, pad: ui.Insets.xy(8.0, 0.0), gap: 5.0 }) { mut v =>
+        tool(mut v, t, "magnifier", .Search, "Search Options", .Run(.SearchMenu))
+        if p.query.contents || p.query.folder.is_some() {
+            let mode = if p.query.contents && p.query.folder.is_some() { "Contents here" }
+                else if p.query.contents { "Contents" } else { "Folder" }
+            v.row("mode", ui.Box { w: .Hug, h: .Fill, align: .Center }) { mut v =>
+                v.on_click(.Run(.SearchMenu))
+                label(mut v, "label", mode, t.accent, 11.0, ui.FACE_MEDIUM)
+            }
+        }
+        v.field("field", "Search", p.query.text, spec) { move value => .TypeSearch(move value) }
+        v.on_input { move event =>
+            match event.kind {
+                .Focus => .Send(.SearchFocus(true))
+                .Blur => .Send(.SearchFocus(false))
+                _ => .Pass
+            }
+        }
+        if p.query.text == "" && !b.searching && !p.query.contents && p.query.folder.is_none() {
+            label(mut v, "key", shortcut_label("cmd-f"), t.muted, 11.0)
+        } else {
+            tool(mut v, t, "clear", .Close, "Clear Search", .ClearSearch)
+        }
+    }
+}
+
+priv fn side_row(mut v: ui.View<Intent>, t: Theme, key: str, title: str, glyph: Icon, selected: bool, move intent: Intent, active: bool = true, eject: str = "") {
+    let target = !t.drop_target.is_none() && t.drop_target == v.scope_id().child(key)
+    let style = v.style(ui.Style {
+        border: .Some(t.accent), border_w: if target { 2.0 } else { 0.0 }
+        radius: 8.0, bg: if selected { .Some(t.selected) } else { .None }
+        hover_bg: .Some(if selected { t.selected } else { t.hover }), clip_children: true
+    })
+    let ink = if !active { t.disabled } else if selected { t.ink } else { t.muted }
+    v.row(key, ui.Box { h: .Fixed(32.0), pad: ui.Insets.xy(8.0, 0.0), align: .Center, gap: 8.0, style }) { mut v =>
+        if active { v.on_click(intent.clone()) }
+        v.describe(if selected { ui.SELECTED | ui.SELECTABLE } else if active { ui.SELECTABLE } else { ui.DISABLED }, title)
+        icon(mut v, "glyph", glyph, 16.0, if !active { t.disabled } else { t.glyph })
+        fitted(mut v, "name", title, ink, .Fill, 14.0)
+        if eject != "" {
+            tool(mut v, t, "eject", .Eject, "Eject $title", .Eject(eject.clone()))
+        }
+    }
+}
+
+priv fn side_heading(mut v: ui.View<Intent>, t: Theme, title: str, open: bool, move intent: Intent, edit: bool = false) {
+    v.row(title, ui.Box { h: .Fixed(34.0), pad: ui.Insets { left: 8.0, right: 8.0, top: 8.0 }, align: .Center, gap: 4.0 }) { mut v =>
+        v.row("fold", ui.Box { h: .Fill, align: .Center, gap: 4.0 }) { mut v =>
+            v.on_click(intent.clone())
+            label(mut v, "title", title, t.muted, 12.0, ui.FACE_MEDIUM)
+            icon(mut v, "caret", if open { .Down } else { .Right }, 10.0, t.glyph)
+        }
+        if edit {
+            let style = v.style(ui.Style { bg: .Some(t.bg), color: .Some(t.muted), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
+            v.button_box("edit", "Edit", .Hug, .Fixed(24.0), style, .EditFavorites)
+        }
+    }
+}
+
+fn Place.title(place: Place, home: str) -> str {
+    if place.path == home { "Home" } else { place.name.clone() }
+}
+
+fn sidebar(mut v: ui.View<Intent>, b: Browser, p: Pane, t: Theme) {
+    let here = p.history.here
+    let page = here.page
+    let full = b.picker is .None
+    let pad = ui.Insets { left: 8.0, right: 8.0, top: if std.os.target() is .MacOs { 40.0 } else { 6.0 }, bottom: 6.0 }
+    v.col("sidebar", ui.Box { w: .Fixed(b.sidebar_width()), h: .Fill, pad, gap: 4.0 }) { mut v =>
+        if full { search_field(mut v, b, t, p) }
+        v.scroll("places", ui.Box { h: .Fill, gap: 2.0 }) { mut v =>
+            if full {
+                side_row(mut v, t, "overview", "Overview", .Overview, page == .Overview, .Run(.Overview))
+                side_row(mut v, t, "recents", "Recents", .Recents, page == .Recents, .Run(.Recents))
+                if b.prefs.show_worktrees || page == .Worktrees {
+                    side_row(mut v, t, "worktrees", "Worktrees", .Branch, page == .Worktrees, .Run(.Worktrees))
+                }
+            }
+            side_heading(mut v, t, "Favorites", b.favorites_open, .ToggleFavorites, full)
+            if b.favorites_open {
+                for i in 0..b.side.favorites.len() {
+                    let place = b.side.favorites[i]
+                    let name = place.title(b.home)
+                    side_row(mut v, t, "fav-$i", name, place_glyph(name), page == .Folder && place.path == here.path,
+                        .Run(.Favorite(i)), place.available)
+                }
+                if full {
+                    for i in 0..b.side.searches.len() {
+                        let s = b.side.searches[i]
+                        side_row(mut v, t, "query-$i", s.name, .Search, p.query == s.query, .Search(s.query.clone()))
+                    }
+                }
+            }
+            side_heading(mut v, t, "Locations", b.locations_open, .ToggleLocations)
+            if b.locations_open {
+                for i in 0..b.side.locations.len() {
+                    let place = b.side.locations[i]
+                    let eject = if full && place.ejectable { place.path.clone() } else { "" }
+                    side_row(mut v, t, "vol-$i", place.name, if place.cloud { .Cloud } else { .Drive }, page == .Folder && place.path == here.path,
+                        .Visit(Location { path: place.path.clone() }), place.available, eject)
+                }
+                if full {
+                    for i in 0..b.side.shares.len() {
+                        let address = b.side.shares[i]
+                        side_row(mut v, t, "share-$i", address, .Server, false, .Mount(address.clone()))
+                    }
+                    for i in 0..b.side.remotes.len() {
+                        let id = b.side.remotes[i]
+                        side_row(mut v, t, "server-$i", id, .Server, here.source == id,
+                            .Visit(Location { page: .Remote, source: id.clone(), path: "" }))
+                    }
+                }
+            }
+        }
+        if full {
+            v.row("bottom", ui.Box { h: .Fixed(28.0), align: .Center, pad: ui.Insets.xy(3.0, 0.0) }) { mut v =>
+                tool(mut v, t, "trash", .Trash, "Trash", .Run(.Trash), if page == .Trash { .Selected } else { .Normal })
+                v.space()
+                tool(mut v, t, "settings", .Settings, "Settings", .Run(.Settings))
+            }
+        }
+    }
+}
+
+fn tab_strip(mut v: ui.View<Intent>, b: Browser, t: Theme) {
+    let count = b.tabs.len()
+    if count == 1 {
+        let pane = b.tabs[0].active
+        let title = b.tabs[0].panes[pane].history.here.title()
+        v.row("title", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+            v.on_click(.Run(.EditPath))
+            fitted(mut v, "name", title, t.ink)
+        }
+        return
+    }
+    let (start, shown, overflow) = b.tab_window()
+    v.row("tabs", ui.Box { h: .Fixed(28.0), align: .Center, gap: 4.0 }) { mut v =>
+        if overflow {
+            tool(mut v, t, "tabs-prev", .Back, "Previous Tabs", .ScrollTabs(-1), if start > 0 { .Normal } else { .Disabled })
+        }
+        for i in start..count {
+            if i - start >= shown { break }
+            let tab = b.tabs[i]
+            let title = tab.panes[tab.active].history.here.title()
+            let selected = i == b.active
+            let style = v.style(ui.Style {
+                radius: 8.0, bg: if selected { .Some(t.hover) } else { .None }
+                hover_bg: .Some(t.hover), clip_children: true
+            })
+            v.row_ix(i, ui.Box { h: .Fill, align: .Center, style, pad: ui.Insets { left: 8.0, right: 2.0 } }) { mut v =>
+                v.on_click(.Tab(i))
+                v.describe(if selected { ui.SELECTED | ui.SELECTABLE } else { ui.SELECTABLE }, title)
+                fitted(mut v, "name", title, if selected { t.ink } else { t.muted })
+                tool(mut v, t, "close", .Close, "Close Tab", .CloseTab(i))
+            }
+        }
+        if overflow {
+            tool(mut v, t, "tabs-next", .Forward, "Next Tabs", .ScrollTabs(1), if start + shown < count { .Normal } else { .Disabled })
+            v.on_input { move event =>
+                match event.kind {
+                    .Wheel { dx, dy, .. } => {
+                        let delta = if dx != 0.0 { dx } else { dy }
+                        if delta > 0.0 { .Send(.ScrollTabs(1)) }
+                        else if delta < 0.0 { .Send(.ScrollTabs(-1)) }
+                        else { .Pass }
+                    }
+                    _ => .Pass
+                }
+            }
+        }
+    }
+}
+
+fn title_bar(mut v: ui.View<Intent>, b: Browser, p: Pane, t: Theme) {
+    let left = if !b.prefs.show_sidebar && std.os.target() is .MacOs { 82.0f32 } else { 8.0f32 }
+    v.row("titlebar", ui.Box { h: .Fixed(40.0), pad: ui.Insets { left, right: 8.0 }, gap: 4.0, align: .Center }) { mut v =>
+        tool(mut v, t, "sidebar", .Sidebar, "Toggle Sidebar", .Run(.ToggleSidebar))
+        tool(mut v, t, "back", .Back, "Back", .Run(.Back), if enabled(.Back, b, p) { .Normal } else { .Disabled })
+        tool(mut v, t, "forward", .Forward, "Forward", .Run(.Forward), if enabled(.Forward, b, p) { .Normal } else { .Disabled })
+        tool(mut v, t, "up", .Up, "Enclosing Folder", .Run(.Up), if enabled(.Up, b, p) { .Normal } else { .Disabled })
+        if b.picker is .None && !b.prefs.show_sidebar && (b.searching || p.query.text != "") {
+            search_field(mut v, b, t, p)
+        } else {
+            tab_strip(mut v, b, t)
+        }
+        let available = b.width - b.sidebar_width() - left
+        if available >= 560.0 {
+            tool(mut v, t, "list", .List, "View as List", .Run(.List), if !p.grid() && !p.columns() { .Selected } else { .Normal })
+            tool(mut v, t, "grid", .Grid, "View as Grid", .Run(.Grid), if !enabled(.Grid, b, p) { .Disabled } else if p.grid() { .Selected } else { .Normal })
+            tool(mut v, t, "columns", .Columns, "View as Columns", .Run(.Columns), if !enabled(.Columns, b, p) { .Disabled } else if p.columns() { .Selected } else { .Normal })
+            if b.picker is .None {
+                tool(mut v, t, "split", .Split, "Split View", .Run(.ToggleSplit), if b.tabs[b.active].panes.len() == 2 { .Selected } else { .Normal })
+            }
+        }
+        if b.picker is .None {
+            if !b.jobs.is_empty() { tool(mut v, t, "activity", .Activity, "Activity", .Run(.Activity)) }
+            tool(mut v, t, "plus", .Plus, "New Tab", .Run(.NewTab))
+        }
+        tool(mut v, t, "more", .More, "Commands", .Run(.Palette))
+    }
+}

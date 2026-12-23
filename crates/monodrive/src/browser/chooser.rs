@@ -5,7 +5,7 @@
 
 use super::Browser;
 use super::pane::{TRAY_GAP, TRAY_HEIGHT};
-use crate::chooser::{Answer, Ask, Filter, Mode, Reply};
+use crate::chooser::{Answer, Ask, Filter, ForeignParent, Mode, Reply};
 use crate::commands::OpenSelected;
 use crate::motion;
 use crate::preferences::Preferences;
@@ -108,7 +108,10 @@ impl Browser {
         let done = reply.done();
         browser.chooser = Some(Chooser {
             title: title.into(),
-            parent,
+            parent: parent.map(|parent| match parent {
+                ForeignParent::Wayland(handle) => gpui::ForeignParent::Wayland(handle),
+                ForeignParent::X11(id) => gpui::ForeignParent::X11(id),
+            }),
             keys: name.is_some().then_some(Keys::Name),
             mode,
             accept,

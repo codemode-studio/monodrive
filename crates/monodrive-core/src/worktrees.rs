@@ -491,6 +491,36 @@ pub fn removal(git: &Git, repo: &Path, path: &Path) -> Result<Removal, String> {
         .find(|w| w.path == path || real.is_some() && crate::paths::canonical(&w.path).ok() == real)
         .cloned()
         .ok_or_else(|| format!("{} isn't a worktree of {}.", path.display(), repo.display()))?;
+    let registration = removal_registration(&inventory, &worktree)?;
+    let (folder, risk) = if worktree.state == State::Ok {
+        (Some(worktree.path.clone()), risk(git, &worktree.path)?)
+    } else {
+        // The folder's changes can't be read, but its commits can.
+        let (unpushed, commits) = match &worktree.head {
+            Some(head) => {
+                lone_commits(git, &inventory.common_dir, head, worktree.branch.as_deref())?
+            }
+            None => (0, Vec::new()),
+        };
+        let risk = Risk {
+            commits,
+            unpushed,
+            detached: worktree.branch.is_none(),
+            ..Risk::default()
+        };
+        (None, risk)
+    };
+    Ok(Removal {
+        worktree,
+        registration,
+        folder,
+        risk,
+    })
+}
+
+/// Checks the structural guards for removal without reading changes or
+/// commits. The full review calls this again with a fresh inventory.
+pub fn removal_registration(inventory: &Inventory, worktree: &Worktree) -> Result<PathBuf, String> {
     let shown = worktree.path.display();
     if worktree.main || worktree.bare {
         return Err(format!(
@@ -531,44 +561,20 @@ pub fn removal(git: &Git, repo: &Path, path: &Path) -> Result<Removal, String> {
             "{shown} has submodules checked out, which Monodrive can't look into, so it stays. Git's worktree remove refuses it too."
         ));
     }
-    let (folder, risk) = match &worktree.state {
-        State::Ok => (Some(worktree.path.clone()), risk(git, &worktree.path)?),
+    match &worktree.state {
         // Git would prune it, yet the checkout still leads to it: forgetting
         // it would leave a checkout whose `.git` leads nowhere.
-        State::Stale if is_checkout(&worktree, &inventory.common_dir).unwrap_or(false) => {
-            return Err(format!(
+        State::Stale if is_checkout(worktree, &inventory.common_dir).unwrap_or(false) => {
+            Err(format!(
                 "{shown} is still linked to its repository, though Git would prune it, so Monodrive leaves it alone. git worktree repair can fix the link."
-            ));
+            ))
         }
-        // The folder's changes can't be read, but its commits can.
-        State::Missing | State::Stale => {
-            let (unpushed, commits) = match &worktree.head {
-                Some(head) => {
-                    lone_commits(git, &inventory.common_dir, head, worktree.branch.as_deref())?
-                }
-                None => (0, Vec::new()),
-            };
-            let risk = Risk {
-                commits,
-                unpushed,
-                detached: worktree.branch.is_none(),
-                ..Risk::default()
-            };
-            (None, risk)
-        }
-        State::Replaced => {
-            return Err(format!(
-                "{shown} holds another checkout now, so Monodrive leaves it alone."
-            ));
-        }
-        State::Unreadable(why) => return Err(format!("{shown}: {why}")),
-    };
-    Ok(Removal {
-        worktree,
-        registration,
-        folder,
-        risk,
-    })
+        State::Replaced => Err(format!(
+            "{shown} holds another checkout now, so Monodrive leaves it alone."
+        )),
+        State::Unreadable(why) => Err(format!("{shown}: {why}")),
+        _ => Ok(registration),
+    }
 }
 
 /// The folder in `common_dir/worktrees` that registers the worktree at

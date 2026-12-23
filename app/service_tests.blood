@@ -1,0 +1,227 @@
+namespace monodrive
+
+test "Blood reads core listings without losing paths or truncating a large reply" {
+    provide { std.sys.Host, Native } {
+        let tmp = std.r#test.TempDir.with_prefix("monodrive-")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let dir = tmp.path()
+        let path = std.path.join(dir, "Résumé 旅行")
+        std.sys.Fs.make_dir_all(path)?
+        std.sys.write_text(std.path.join(dir, ".hidden"), "hidden")?
+        for i in 0..1200u64 {
+            std.sys.write_text(std.path.join(dir, "document $i.txt"), "sample")?
+        }
+        let d = Desktop.open()
+        defer d.close()
+        assert d.attached
+        let list = Browse { path: dir.clone() }
+        assert submit(Request { id: 7, task: .List { browse: move list } })
+        let result = receive(mut d, true)
+        match move result {
+            .Some(Reply { id, event: .Listed { listing } }) => {
+                assert id == 7
+                assert listing.len() == 1201
+                assert listing.row(0).kind == "dir"
+                assert listing.row(0).path == path
+                assert listing.row(1200).bytes == 6
+                let b = browser(1, dir, dir, Settings {})
+                b.tabs[0].panes[0].accept(move listing)
+                b.action(.SelectAll)
+                std.sys.write_text(std.path.join(dir, "a new item"), "new")?
+                b.load(0, 0)
+                assert submit(b.outbox.pop()?)
+                let reply = receive(mut d, true).get()?
+                b.reply(reply.id, reply.event)
+                assert b.tabs[0].panes[0].selection.indices.len() == 1201
+                assert !b.tabs[0].panes[0].selection.indices.contains(1)
+                assert b.tabs[0].panes[0].selection.indices.contains(1201)
+
+                b.action(.GroupName)
+                assert submit(b.outbox.pop()?)
+                let grouped = receive(mut d, true).get()?
+                b.reply(grouped.id, grouped.event)
+                let pane = b.tabs[0].panes[0]
+                assert pane.listing.heads.len() == 3
+                assert pane.listing.heads[2].at == 1201
+                assert pane.listing.row(1201).path == path
+                assert pane.selection.indices.contains(1201)
+                assert !pane.selection.indices.contains(0)
+            }
+            _ => assert false
+        }
+        assert submit(Request { id: 8, task: .List { browse: Browse { path: std.path.join(dir, "missing") } } })
+        match receive(mut d, true) {
+            .Some(Reply { id, event: .Failed { error } }) => {
+                assert id == 8
+                assert error.contains("missing")
+            }
+            _ => assert false
+        }
+    }
+}
+
+test "duplicate review keeps the last copy and dismissing never changes either file" {
+    provide { std.sys.Host, Native } {
+        let tmp = std.r#test.TempDir.with_prefix("monodrive-")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let dir = tmp.path()
+        let first = std.path.join(dir, "first.txt")
+        let second = std.path.join(dir, "second.txt")
+        std.sys.write_text(first, "same bytes")?
+        std.sys.write_text(second, "same bytes")?
+        let d = Desktop.open()
+        defer d.close()
+        let b = browser(1, dir, dir, Settings {})
+        b.tabs[0].panes[0].accept(Listing { folder: dir.clone() })
+        for review in [false, true] {
+            b.action(.FindDuplicates)
+            assert submit(b.outbox.pop()?)
+            let found = receive(mut d, true).get()?
+            b.reply(found.id, found.event)
+            assert b.dialog.sheet == .Copies
+            if review {
+                b.update(.MarkCopy(0))
+                b.update(.MarkCopy(1))
+                assert b.dialog.copies.selected.len() == 1
+                b.accept()
+                assert submit(b.outbox.pop()?)
+                let plan = receive(mut d, true).get()?
+                b.reply(plan.id, plan.event)
+                assert b.dialog.sheet == .Review
+                assert b.dialog.review.is_some()
+            }
+            b.escape()
+            assert submit(b.outbox.pop()?)
+            assert receive(mut d, true).get()?.event is .Done
+            assert b.outbox.is_empty()
+            assert std.sys.Fs.read_text(first)? == "same bytes"
+            assert std.sys.Fs.read_text(second)? == "same bytes"
+        }
+    }
+}
+
+test "an external create refreshes the open folder through the native watch" {
+    provide { std.sys.Host, Native } {
+        let tmp = std.r#test.TempDir.with_prefix("monodrive-")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let dir = tmp.path()
+        let d = Desktop.open()
+        defer d.close()
+        let b = browser(1, dir, dir, Settings {})
+        b.load(0, 0)
+        assert submit(b.outbox.pop()?)
+        let listing = receive(mut d, true).get()?
+        b.reply(listing.id, listing.event)
+        assert b.tabs[0].panes[0].listing.folder == dir
+        assert submit(Request { id: 0, task: .Observe { folders: [dir.clone()] } })
+        assert receive(mut d, true).get()?.event is .Done
+        std.sys.write_text(std.path.join(dir, "notes.md"), "notes")?
+        let change = receive(mut d, true).get()?
+        assert change.event is .FolderChanged { .. }
+        b.reply(change.id, change.event)
+        assert b.outbox.pop()?.task is .List { .. }
+    }
+}
+
+test "opening a directory link stays in the browser" {
+    provide { std.sys.Host, Native } {
+        let tmp = std.r#test.TempDir.with_prefix("monodrive-")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let dir = tmp.path()
+        let link = std.path.join(dir, "shortcut")
+        let target = std.path.join(dir, "folder")
+        std.sys.Fs.make_dir_all(target)?
+        std.r#test.make_dir_link(link, target)?
+        let d = Desktop.open()
+        defer d.close()
+        let b = browser(1, dir, dir, Settings {})
+        b.load(0, 0)
+        assert submit(b.outbox.pop()?)
+        let reply = receive(mut d, true).get()?
+        b.reply(reply.id, reply.event)
+        let index = b.tabs[0].panes[0].listing.find_path(link).get()?
+        b.choose(0, index, ui.Mods {})
+        b.action(.Open)
+        let request = b.outbox.pop()?
+        assert !(request.task is .Open { .. })
+        assert submit(request)
+        let result = receive(mut d, true).get()?
+        b.reply(result.id, result.event)
+        assert b.tabs[0].panes[0].history.here.path == link
+        assert b.outbox.pop()?.task is .List { .. }
+    }
+}
+
+test "archive opening stays read-only and Extract is absent for ordinary files" {
+    provide { std.sys.Host, Native } {
+        let tmp = std.r#test.TempDir.with_prefix("monodrive-")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let dir = tmp.path()
+        std.sys.write_text(std.path.join(dir, "broken.ZIP"), "not an archive")?
+        std.sys.write_text(std.path.join(dir, "note.txt"), "notes")?
+        let d = Desktop.open()
+        defer d.close()
+        let b = browser(1, dir, dir, Settings {})
+        b.load(0, 0)
+        assert submit(b.outbox.pop()?)
+        let reply = receive(mut d, true).get()?
+        b.reply(reply.id, reply.event)
+        b.step(1, false)
+        assert enabled(.Extract, b, b.tabs[0].panes[0])
+        b.action(.Open)
+        let request = b.outbox.pop()?
+        assert !(request.task is .Open { .. })
+        assert submit(request)
+        let result = receive(mut d, true).get()?
+        assert result.event is .Failed { .. }
+        b.reply(result.id, result.event)
+        b.step(1, false)
+        assert !enabled(.Extract, b, b.tabs[0].panes[0])
+    }
+}
+
+test "a numbered batch previews padded names, keeps extensions and can retry a conflict" {
+    provide { std.sys.Host, Native } {
+        let tmp = std.r#test.TempDir.with_prefix("monodrive-")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let dir = tmp.path()
+        let first = std.path.join(dir, "file.md")
+        let second = std.path.join(dir, "report.txt")
+        std.sys.write_text(first, "first")?
+        std.sys.write_text(second, "second")?
+        std.sys.write_text(std.path.join(dir, "007 Trip.md"), "taken")?
+        let d = Desktop.open()
+        defer d.close()
+        let b = browser(1, dir, dir, Settings {})
+        b.tabs[0].panes[0].accept(Listing { folder: dir.clone(), rows: [
+            Entry { name: "file.md", path: first.clone(), kind: "file" }
+            Entry { name: "report.txt", path: second.clone(), kind: "file" }
+        ] })
+        b.action(.SelectAll)
+        b.action(.Rename)
+        b.update(.RenameOption(.Number))
+        b.update(.RenameOption(.NumberFirst))
+        b.update(.SheetText("Trip"))
+        b.update(.SecondText("007"))
+        b.accept()
+        assert submit(b.outbox.pop()?)
+        let error = receive(mut d, true).get()?
+        b.reply(error.id, error.event)
+        assert b.error.contains("007 Trip.md")
+        assert b.dialog.sheet == .Edit(.Rename)
+        b.update(.SecondText("008"))
+        b.accept()
+        assert submit(b.outbox.pop()?)
+        let reply = receive(mut d, true).get()?
+        b.reply(reply.id, reply.event)
+        assert b.dialog.sheet == .Review
+        let review = b.dialog.review.clone().get()?
+        assert review.renames[0].result == "008 Trip.md"
+        assert review.renames[1].result == "009 Trip.txt"
+        b.escape()
+        assert submit(b.outbox.pop()?)
+        assert receive(mut d, true).get()?.event is .Done
+        assert std.sys.Fs.read_text(first)? == "first"
+        assert std.sys.Fs.read_text(second)? == "second"
+    }
+}

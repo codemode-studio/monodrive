@@ -1,0 +1,124 @@
+namespace monodrive
+
+@derive(std.Json)
+enum Connected {
+    Smb { mount: str }
+    Sftp { source: str }
+}
+
+@derive(std.Json, Copy)
+enum Purpose { Open, Preview, Tab }
+
+@derive(std.Json)
+enum Opened {
+    Folder { path: str, source: str, tab: bool }
+    Preview { local: str }
+    External
+}
+
+fn Browser.connect(mut b: Browser, move address: str) {
+    if address == "" || b.dialog.request != 0 { return }
+    b.error = ""
+    let request = b.send(.Connect { host: address.clone() })
+    b.dialog = Dialog { sheet: .Edit(.Connect), text: move address, request }
+}
+
+fn Browser.connected(mut b: Browser, move server: Connected) {
+    b.dialog = Dialog {}
+    let _ = b.send(.Sidebar)
+    let location = match move server {
+        .Sftp { source } => Location { page: .Remote, source: move source, path: "" }
+        .Smb { mount } => Location { path: move mount }
+    }
+    b.visit(move location)
+}
+
+fn Browser.disconnect(mut b: Browser, source: str) {
+    for t in 0..b.tabs.len() {
+        for k in 0..b.tabs[t].panes.len() {
+            let here = b.tabs[t].panes[k].history.here
+            if here.page == .Remote && here.source == source {
+                b.leave_disconnected(t, k)
+            }
+        }
+    }
+    if b.clipboard.source == source { b.clipboard = Clipboard {} }
+}
+
+fn Browser.fetch_remote(mut b: Browser, purpose: Purpose) {
+    let (t, k) = b.focused()
+    let p = b.tabs[t].panes[k]
+    let i = p.selection.cursor.get() ?? { return }
+    let entry = p.listing.row(i)
+    let task: Task = .OpenRemote { path: entry.path, source: p.history.here.source.clone(), purpose }
+    let request = b.send(move task)
+    b.dialog = Dialog { sheet: .Fetching, request, text: entry.name }
+}
+
+fn Browser.opened_remote(mut b: Browser, move opened: Opened) {
+    b.dialog = Dialog {}
+    match move opened {
+        .Folder { path, source, tab } => {
+            let next = Location { page: .Remote, path: move path, source: move source }
+            if tab { b.tab(move next) } else { b.visit(move next) }
+        }
+        .Preview { local } => {
+            let (t, k) = b.focused()
+            if !b.tabs[t].panes[k].remote() { return }
+            b.tabs[t].panes[k].fetched = move local
+            b.tabs[t].panes[k].preview = true
+            b.inspect()
+        }
+        .External => {}
+    }
+}
+
+fn Browser.remote_changed(mut b: Browser, source: str, path: str) {
+    let dir = std.path.parent(path) ?? "/"
+    for t in 0..b.tabs.len() {
+        for k in 0..b.tabs[t].panes.len() {
+            let here = b.tabs[t].panes[k].history.here
+            if b.tabs[t].panes[k].remote() && here.source == source && here.path == dir {
+                b.tabs[t].panes[k].reveal = [path.clone()]
+                b.load(t, k)
+            }
+        }
+    }
+}
+
+fn Pane.inspect_entry(p: Pane, index: u64) -> Entry {
+    let entry = p.listing.row(index)
+    if p.remote() {
+        entry.path = p.fetched.clone()
+        entry.kind = "file"
+    }
+    move entry
+}
+
+fn server_form(mut v: ui.View<Intent>, t: Theme, b: Browser) {
+    if b.dialog.request != 0 {
+        label(mut v, "connecting", "Connecting…", t.ink)
+        button(mut v, t, "cancel", "Cancel", .Dismiss)
+        return
+    }
+    edit_form(mut v, t, b.dialog, .Connect)
+    if b.side.remotes.is_empty() && b.side.shares.is_empty() { return }
+    line(mut v, t)
+    label(mut v, "saved", "Saved Servers", t.muted, 12.0, ui.FACE_MEDIUM)
+    let count = b.side.remotes.len() + b.side.shares.len()
+    let h = (count.to_f32() * 34.0).min((b.height - 300.0).clamp(36.0, 220.0))
+    v.scroll("servers", ui.Box { h: .Fixed(h), gap: 2.0 }) { mut v =>
+        for i in 0..count {
+            let remote = i < b.side.remotes.len()
+            let name = if remote { b.side.remotes[i].clone() } else { b.side.shares[i - b.side.remotes.len()].clone() }
+            v.row_ix(i, ui.Box { align: .Center, gap: 6.0, h: .Fixed(32.0) }) { mut v =>
+                icon(mut v, "server", .Server, 16.0, t.glyph)
+                fitted(mut v, "name", name, t.ink)
+                if remote {
+                    button(mut v, t, "connect", "Connect", .Visit(Location { page: .Remote, source: name.clone(), path: "" }))
+                } else { button(mut v, t, "connect", "Connect", .Mount(name.clone())) }
+                tool(mut v, t, "remove", .Close, "Forget Server", .ForgetServer(name.clone()))
+            }
+        }
+    }
+}

@@ -1,0 +1,445 @@
+namespace monodrive
+
+enum Msg {
+    Quit
+    RetrySearch
+    RememberSearch(u64)
+    UpdateJobs
+    Scan(u64)
+    Update { id: u64, intent: Intent }
+    Changed { id: u64, width: f32, height: f32, focused: bool }
+    Close(u64)
+    Save(u64)
+}
+
+struct App {
+    windows: Vec<Browser>
+    next: u64 = 2
+    front: u64 = 1
+    observed: Vec<str> = []
+    revision: u64 = 0
+    dirty: bool = false
+    started: bool = false
+    waiting: bool = false
+    early: Vec<Reply> = []
+    quit: bool = false
+}
+
+fn App.add(mut app: App, move here: Location) {
+    let b = browser(app.next, here.path, app.windows[0].home, app.windows[0].prefs)
+    b.tabs[0].panes[0].history.here = move here
+    b.side = app.windows[0].side.clone()
+    b.system_light = app.windows[0].system_light
+    b.clipboard = app.windows[0].clipboard.clone()
+    b.load(0, 0)
+    app.next += 1
+    app.windows.push(move b)
+    app.dirty = true
+}
+
+fn App.share_clipboard(mut app: App, i: u64) {
+    if !app.windows[i].share_clipboard { return }
+    app.windows[i].share_clipboard = false
+    for j in 0..app.windows.len() {
+        if j != i {
+            let clip = app.windows[i].clipboard.clone()
+            app.windows[j].clipboard = move clip
+        }
+    }
+}
+
+fn App.store(mut app: App) {
+    if !app.started || app.windows.is_empty() { return }
+    let windows: Vec<SavedWindow> = []
+    for w in app.windows {
+        if w.picker is .None { windows.push(w.saved()) }
+    }
+    if windows.is_empty() { return }
+    let session = std.json.encode(Session { windows: move windows })
+    let _ = app.windows[0].send(.Remember { session: move session })
+    app.dirty = false
+}
+
+fn App.close(mut app: App, index: u64) {
+    if app.windows[index].picker.is_some() {
+        app.windows[index].cancel_picker()
+        return
+    }
+    if app.windows.len() == 1 {
+        app.quit = true
+        return
+    }
+    for t in 0..app.windows[index].tabs.len() {
+        for k in 0..app.windows[index].tabs[t].panes.len() {
+            app.windows[index].cancel_search(t, k)
+        }
+    }
+    app.windows[index].stop_measuring()
+    app.windows[index].dismiss()
+    let closed = app.windows.remove(index) ?? { return }
+    for req in closed.outbox {
+        if req.task is .Dismiss { .. } { let _ = app.windows[0].send(req.task.clone()) }
+    }
+    app.dirty = true
+}
+
+fn App.apply(mut app: App, move reply: Reply) {
+    let id = reply.id
+    if !app.started {
+        match reply.event {
+            .Started { .. } | .HandedOff | .Failed { .. } => {}
+            _ => { app.early.push(move reply); return }
+        }
+    }
+    if reply.event is .PickerClosed { picker } {
+        for i in 0..app.windows.len() {
+            if app.windows[i].picker is .Some(d) && d.id == picker {
+                app.windows[i].picker = .None
+                app.close(i)
+                return
+            }
+        }
+        return
+    }
+    if id == 0 {
+        match move reply.event {
+            .Started { folder, home, settings, session, warning } => {
+                let first = browser(1, folder, home, settings)
+                first.error = warning.unwrap_or("")
+                first.width = app.windows[0].width
+                first.height = app.windows[0].height
+                app.windows[0] = move first
+                if session is .Some(raw) {
+                    let saved = std.json.decode<Session>(raw) ?? Session { windows: [] }
+                    for i in 0..saved.windows.len() {
+                        if i > 0 {
+                            let extra = browser(app.next, folder, home, settings)
+                            app.windows.push(move extra)
+                            app.next += 1
+                        }
+                        app.windows[i].restore(saved.windows[i])
+                    }
+                }
+                app.started = true
+                if !app.waiting {
+                    for w in mut app.windows {
+                        w.reload()
+                        let _ = w.send(.Sidebar)
+                    }
+                }
+                let pending = std.mem.take(mut app.early)
+                for e in pending { app.apply(e.clone()) }
+            }
+            .Picker { dialog } => {
+                let path = dialog.folder.clone().unwrap_or(app.windows[0].home.clone())
+                let b = browser(app.next, path, app.windows[0].home, app.windows[0].prefs)
+                app.next += 1
+                b.picker = .Some(move dialog)
+                b.system_light = app.windows[0].system_light
+                b.load(0, 0)
+                let _ = b.send(.Sidebar)
+                if app.waiting {
+                    app.windows[0] = move b
+                    app.waiting = false
+                } else { app.windows.push(move b) }
+            }
+            .OpenWindow { target } => app.open_target(move target)
+            .HandedOff => app.quit = true
+            other => for w in mut app.windows { w.reply(0, other.clone()) }
+        }
+        return
+    }
+    let owner = id / REQUESTS_PER_WINDOW
+    for i in 0..app.windows.len() {
+        if app.windows[i].id == owner {
+            app.windows[i].reply(id, reply.event)
+            app.share_clipboard(i)
+            return
+        }
+    }
+    if app.windows[0].clipboard.pending == id {
+        app.windows[0].reply(id, reply.event)
+        app.share_clipboard(0)
+    }
+}
+
+fn window_shell(app: App, mut sh: ui.app.Shell<u64, Msg>) {
+    sh.on_quit(.Quit)
+    for w in app.windows {
+        let id = w.id
+        let (t, k) = w.focused()
+        let here = if w.picker is .Some(d) { d.title.clone() } else { w.tabs[t].panes[k].history.here.title() }
+        sh.window_with(id, if here == "/" { "Monodrive" } else { "$here — Monodrive" }, ui.app.WindowSpec {
+            kind: .Standard {
+                initial_size: ui.app.Size.new(1100.0, 700.0), min: .Some(ui.app.Size.new(540.0, 340.0))
+                toolbar: .Unified { sidebar_w: w.sidebar_width() }, close: .Ask, tabbed: true
+            }
+            theme: if w.light() { .Light } else { .Dark }
+            capacity: 2048
+        })
+        sh.on_close(.Close(id))
+        sh.on_change { info => .Changed { id, width: info.w, height: info.h, focused: info.focused } }
+    }
+    for w in app.windows {
+        if w.busy() {
+            sh.every("activity", std.time.millis(250), .UpdateJobs)
+            break
+        }
+    }
+    for w in app.windows {
+        for p in w.tabs[w.active].panes {
+            if p.indexing != "" && p.request == 0 {
+                sh.every("index", std.time.millis(500), .RetrySearch)
+            }
+            if p.remember != 0 {
+                sh.every("search-${p.remember}", std.time.seconds(2), .RememberSearch(p.remember))
+            }
+        }
+    }
+}
+
+fn render(id: u64, app: App, mut v: ui.View<Msg>) {
+    for b in app.windows {
+        if b.id == id {
+            v.scope("browser", |move intent: Intent| -> Msg { .Update { id, intent: move intent } }) { mut child =>
+                draw(b, mut child)
+            }
+            return
+        }
+    }
+}
+
+fn window_update(mut app: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    let id = match msg {
+        .Quit => { app.quit = true; return }
+        .Update { id, .. } | .Changed { id, .. } | .Close(id) => id
+        .Save(revision) => {
+            if app.revision == revision && app.dirty { app.store() }
+            return
+        }
+        .Scan(token) => {
+            for w in mut app.windows {
+                for t in 0..w.tabs.len() {
+                    for k in 0..w.tabs[t].panes.len() {
+                        if w.tabs[t].panes[k].request == token { w.load(t, k); return }
+                    }
+                }
+            }
+            return
+        }
+        .UpdateJobs => {
+            for w in mut app.windows {
+                if w.busy() { w.fetch_jobs() }
+            }
+            return
+        }
+        .RememberSearch(token) => {
+            for w in mut app.windows {
+                let t = w.active
+                for k in 0..w.tabs[t].panes.len() {
+                    if w.tabs[t].panes[k].remember == token {
+                        w.tabs[t].panes[k].remember = 0
+                        if w.tabs[t].panes[k].listing.is_empty() { return }
+                        let query = w.tabs[t].panes[k].query.clone()
+                        let _ = w.send(.SearchHistory { edit: .Remember { query: move query } })
+                        return
+                    }
+                }
+            }
+            return
+        }
+        .RetrySearch => {
+            for i in 0..app.windows.len() {
+                let t = app.windows[i].active
+                for k in 0..app.windows[i].tabs[t].panes.len() {
+                    if app.windows[i].tabs[t].panes[k].indexing != "" && app.windows[i].tabs[t].panes[k].request == 0 {
+                        app.windows[i].load(t, k)
+                    }
+                }
+            }
+            return
+        }
+    }
+    for i in 0..app.windows.len() {
+        if app.windows[i].id != id { continue }
+        match move msg {
+            .Close(_) => app.close(i)
+            .Changed { width, height, focused, .. } => {
+                if focused && app.windows[i].picker.is_none() { app.front = id }
+                if !app.windows[i].initialized {
+                    app.windows[i].initialized = true
+                    cmds.focus(ui.key("browser").child("window"))
+                }
+                let resized = app.windows[i].width != width
+                app.windows[i].width = width
+                app.windows[i].height = height
+                if resized { app.windows[i].reveal_active_tab() }
+            }
+            .Update { intent, .. } => {
+                if intent is .Run(.Quit) { app.quit = true; return }
+                let before = app.windows[i].dialog.sheet
+                let was_searching = app.windows[i].searching
+                let typed = intent is .TypeSearch(_)
+                app.windows[i].update(move intent)
+                app.share_clipboard(i)
+                if app.windows[i].measuring != 0 && !app.windows[i].overview_visible() {
+                    app.windows[i].stop_measuring()
+                }
+                if typed {
+                    let (t, k) = app.windows[i].focused()
+                    let p = app.windows[i].tabs[t].panes[k]
+                    if p.request != 0 && p.query.scans() && !app.windows[i].reads.contains(p.request) {
+                        cmds.after(std.time.millis(120), .Scan(p.request))
+                    }
+                }
+                let after = app.windows[i].dialog.sheet
+                let root = ui.key("browser").child("window")
+                if after != before && after != .Closed {
+                    if after == .Palette || after == .Path || after == .RenameSearch || after == .Register || after is .Edit(_) {
+                        cmds.focus(root.child("backdrop").child("position").child("dialog").child("input"))
+                    } else { cmds.focus(ui.Id.none()) }
+                } else if (!was_searching || after != before) && app.windows[i].searching {
+                    let area = root.child("workspace")
+                    let toolbar = if app.windows[i].prefs.show_sidebar { area.child("sidebar") } else { area.child("main").child("titlebar") }
+                    cmds.focus(toolbar.child("search").child("field"))
+                } else if after != before || (was_searching && !app.windows[i].searching) { cmds.focus(root) }
+                if app.windows[i].save_prefs {
+                    app.windows[i].save_prefs = false
+                    let settings = app.windows[i].prefs.clone()
+                    let _ = app.windows[i].send(.Settings { settings: settings.clone() })
+                    for j in 0..app.windows.len() {
+                        if j != i { app.windows[j].prefs = settings.clone() }
+                    }
+                }
+                if app.windows[i].save_window {
+                    app.windows[i].save_window = false
+                    app.dirty = true
+                }
+                if app.windows[i].new_window {
+                    app.windows[i].new_window = false
+                    let (t, k) = app.windows[i].focused()
+                    let here = app.windows[i].tabs[t].panes[k].history.here.clone()
+                    app.add(move here)
+                } else if app.windows[i].close_window { app.close(i) }
+            }
+            _ => {}
+        }
+        if app.dirty {
+            app.revision += 1
+            cmds.after(std.time.millis(300), .Save(app.revision))
+        }
+        return
+    }
+}
+
+fn App.watched_folders(app: App) -> Vec<str> {
+    let folders: Vec<str> = []
+    for w in app.windows {
+        for tab in w.tabs {
+            for pane in tab.panes {
+                if pane.listing.folder != "" && !folders.contains(pane.listing.folder) { folders.push(pane.listing.folder.clone()) }
+                if pane.child.listing.folder != "" && !folders.contains(pane.child.listing.folder) { folders.push(pane.child.listing.folder.clone()) }
+            }
+        }
+    }
+    move folders
+}
+
+fn App.finish_done(mut app: App, id: u64) -> Option<u64> {
+    let changed: Option<u64> = .None
+    for w in mut app.windows {
+        let _ = w.reads.remove(id)
+        if id != 0 && w.measuring == id {
+            w.measuring = 0
+            changed = .Some(w.id)
+        }
+    }
+    changed
+}
+
+fn flush(mut app: App, mut r: ui.app.Runner<u64, Msg>) needs { Native, ui.WindowHost } {
+    let folders = app.watched_folders()
+    if app.observed != folders && submit(Request { id: 0, task: .Observe { folders: folders.clone() } }) {
+        app.observed = move folders
+    }
+    for i in 0..app.windows.len() {
+        let host = r.window_handle(app.windows[i].id)
+        if host != 0 {
+            if app.windows[i].request_files || app.windows[i].publish_files {
+                let origin = app.windows[i].clipboard.owner
+                let owner = if origin != 0 { r.window_handle(origin) } else { 0u64 }
+                app.windows[i].sync_files(host, owner)
+                app.share_clipboard(i)
+                r.invalidate(app.windows[i].id)
+            }
+            app.windows[i].prepare_images(host)
+        }
+        let requests = std.mem.take(mut app.windows[i].outbox)
+        for req in requests {
+            if !submit(req) {
+                app.windows[i].reply(req.id, .Failed { error: "The desktop service is unavailable." })
+                r.invalidate(app.windows[i].id)
+            }
+        }
+        if app.windows[i].clipboard_write.take() is .Some(text) {
+            if !ui.engine.host_clipboard_write(r.window_handle(app.windows[i].id), text) {
+                app.windows[i].error = "Couldn’t write to the clipboard."
+                r.invalidate(app.windows[i].id)
+            } else {
+                app.windows[i].clipboard = Clipboard {}
+                app.windows[i].share_clipboard = true
+                app.share_clipboard(i)
+            }
+        }
+    }
+}
+
+fn run_window(move folder: str, chooser: bool) -> u8 needs { Native, ui.WindowHost, std.sys.Stdio } {
+    let desktop = Desktop.open()
+    defer desktop.close()
+    if !desktop.attached || !submit(Request { id: 0, task: .Start { folder: move folder, chooser } }) {
+        std.sys.Stdio.eprintln("monodrive: couldn’t start desktop services")
+        return 1
+    }
+    let app = App { windows: [browser(1, "/", "/", Settings {})], waiting: chooser }
+    while !app.started || app.waiting {
+        let reply = receive(mut desktop, true).get() ?? { return 1 }
+        if reply.event is .Failed { error } { std.sys.Stdio.eprintln(error); return 1 }
+        app.apply(move reply)
+        if app.quit { return 0 }
+    }
+    let r = ui.app.Runner.open<u64, Msg>()
+    defer r.close()
+    r.wake_now()
+    while r.next(mut app, window_shell, render, window_update) {
+        if r.open_error_count() > 0 {
+            std.sys.Stdio.eprintln("monodrive: couldn’t open the window")
+            return 1
+        }
+        let window = r.window_handle(app.windows[0].id)
+        while receive(mut desktop, false, window) is .Some(reply) {
+            if reply.event is .Done {
+                if app.finish_done(reply.id) is .Some(changed) { r.invalidate(changed) }
+                continue
+            }
+            if reply.event is .Picture { width, height } {
+                let owner = reply.id / REQUESTS_PER_WINDOW
+                for i in 0..app.windows.len() {
+                    if app.windows[i].id == owner {
+                        app.windows[i].picture(r.window_handle(owner), reply.id, width, height, desktop.buffer.view_range(17, 17 + width * height * 4))
+                        r.invalidate(owner)
+                        break
+                    }
+                }
+            } else {
+                app.apply(move reply)
+                r.invalidate_all()
+            }
+        }
+        if app.quit { break }
+        flush(mut app, mut r)
+    }
+    if app.dirty { app.store() }
+    flush(mut app, mut r)
+    0
+}

@@ -9,6 +9,81 @@ use std::path::Path;
 use unicode_normalization::UnicodeNormalization;
 use unicode_normalization::char::is_combining_mark;
 
+/// One query, in each tool's terms. `wanted` is what a person typing `text`
+/// is after, which is the answer key: names holding all of it, without
+/// regard to case or accents. `words` is what tools with no typo tolerance
+/// are asked for.
+#[derive(Clone, Copy)]
+pub struct Case {
+    pub label: &'static str,
+    pub text: &'static str,
+    pub words: &'static [&'static str],
+    pub wanted: &'static [&'static str],
+}
+
+pub const CASES: &[Case] = &[
+    Case {
+        label: "rare word",
+        text: "zephyr",
+        words: &["zephyr"],
+        wanted: &["zephyr"],
+    },
+    Case {
+        label: "common word",
+        text: "report",
+        words: &["report"],
+        wanted: &["report"],
+    },
+    Case {
+        label: "middle of a word",
+        text: "port",
+        words: &["port"],
+        wanted: &["port"],
+    },
+    Case {
+        label: "two letters",
+        text: "re",
+        words: &["re"],
+        wanted: &["re"],
+    },
+    Case {
+        label: "Japanese",
+        text: "日本語",
+        words: &["日本語"],
+        wanted: &["日本語"],
+    },
+    Case {
+        label: "word and number",
+        text: "report 2024",
+        words: &["report", "2024"],
+        wanted: &["report", "2024"],
+    },
+    Case {
+        label: "name with extension",
+        text: "report.pdf",
+        words: &["report.pdf"],
+        wanted: &["report.pdf"],
+    },
+    Case {
+        label: "typo",
+        text: "reprot",
+        words: &["reprot"],
+        wanted: &["report"],
+    },
+    Case {
+        label: "no accent typed",
+        text: "relatorio",
+        words: &["relatorio"],
+        wanted: &["relatorio"],
+    },
+    Case {
+        label: "no match",
+        text: "qqxzzv",
+        words: &["qqxzzv"],
+        wanted: &["qqxzzv"],
+    },
+];
+
 const COMMON: &[&str] = &[
     "report", "invoice", "notes", "draft", "backup", "config", "budget", "meeting", "summary",
     "photo", "contract", "final",
@@ -362,6 +437,19 @@ pub fn normalize(path: &str) -> String {
     path.nfc().collect()
 }
 
+pub fn expected_paths(root: &str, items: &[Item], wanted: &[&str]) -> HashSet<String> {
+    let wanted: Vec<String> = wanted.iter().map(|w| fold(w)).collect();
+    items
+        .iter()
+        .filter(|item| {
+            let name = item.path.rsplit('/').next().unwrap_or(&item.path);
+            let name = fold(name);
+            wanted.iter().all(|word| name.contains(word.as_str()))
+        })
+        .map(|item| normalize(&format!("{root}/{}", item.path)))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -407,5 +495,40 @@ mod tests {
         assert_eq!(fold("Relatório"), "relatorio");
         assert_eq!(fold("Relato\u{301}rio"), "relatorio");
         assert_eq!(normalize("Relato\u{301}rio"), "Relatório");
+    }
+
+    fn item(path: &str) -> Item {
+        Item {
+            path: path.to_string(),
+            is_dir: false,
+            size: 0,
+        }
+    }
+
+    #[test]
+    fn the_answer_key_reads_names_not_folders_and_ignores_case_and_accents() {
+        let items = [
+            item("report/notes.txt"),
+            item("a/Q3-REPORT.pdf"),
+            item("a/relato\u{301}rio.pdf"),
+        ];
+        let report = expected_paths("/r", &items, &["report"]);
+        assert_eq!(report, HashSet::from(["/r/a/Q3-REPORT.pdf".to_string()]));
+        assert_eq!(expected_paths("/r", &items, &["relatorio"]).len(), 1);
+        assert!(expected_paths("/r", &items, &["report", "2024"]).is_empty());
+    }
+
+    #[test]
+    fn every_query_but_no_match_has_answers_in_a_small_corpus() {
+        let items = plan(1, 10_000);
+        for case in CASES {
+            let expected = expected_paths("/r", &items, case.wanted);
+            assert_eq!(
+                expected.is_empty(),
+                case.label == "no match",
+                "{}",
+                case.label
+            );
+        }
     }
 }

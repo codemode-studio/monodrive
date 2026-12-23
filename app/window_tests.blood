@@ -1,0 +1,350 @@
+namespace monodrive
+
+priv fn first_window(a: App, mut v: ui.View<Msg>) {
+    render(1, a, mut v)
+}
+
+priv fn dispatch(mut a: App, move m: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    window_update(mut a, move m, mut cmds)
+    move cmds
+}
+
+priv fn route(mut scene: ui.Scene<Msg>, mut app: App, move event: ui.Input) {
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(app, mut shell, ui.OutlineText {}, first_window)
+    scene.input_with(mut app, event, first_window, dispatch)
+}
+
+test "keyboard navigation, palette text and Escape stay in the focused surface" {
+    let b = browser(1, "/projects", "/", Settings {})
+    b.tabs[0].panes[0].accept(Listing { folder: "/projects", rows: [
+        Entry { name: "Media", path: "/projects/Media", kind: "dir" }
+        Entry { name: "Notes", path: "/projects/Notes", kind: "dir" }
+    ] })
+    let a = App { windows: [move b] }
+    let scene = ui.Scene.open<Msg>(2048, 1100.0, 700.0)
+    defer scene.close()
+    let cmd = ui.Mods { cmd: true }
+    route(mut scene, mut a, .Key { key: .Down })
+    assert a.windows[0].tabs[0].panes[0].paths() == ["/projects/Media"]
+    route(mut scene, mut a, .Key { key: .Char { ch: 'k' }, mods: cmd })
+    assert a.windows[0].dialog.sheet == .Palette
+    route(mut scene, mut a, .Commit { text: "new folder" })
+    assert a.windows[0].dialog.text == "new folder"
+    route(mut scene, mut a, .Key { key: .Enter })
+    assert a.windows[0].dialog.sheet == .Edit(.NewFolder)
+    route(mut scene, mut a, .Commit { text: "draft" })
+    route(mut scene, mut a, .Key { key: .Escape })
+    assert a.windows[0].dialog.sheet == .Closed
+    assert a.windows[0].outbox.is_empty()
+    route(mut scene, mut a, .Key { key: .Down, mods: cmd })
+    assert a.windows[0].tabs[0].panes[0].history.here.path == "/projects/Media"
+    route(mut scene, mut a, .Key { key: .Char { ch: '[' }, mods: cmd })
+    assert a.windows[0].tabs[0].panes[0].history.here.path == "/projects"
+    a.windows[0].side.favorites = [
+        Place { name: "Ejected", path: "/offline", available: false },
+        Place { name: "Music", path: "/music" }
+    ]
+    scene.invalidate()
+    route(mut scene, mut a, .Key { key: .Char { ch: '1' }, mods: cmd })
+    assert a.windows[0].tabs[0].panes[0].history.here.path == "/projects"
+    route(mut scene, mut a, .Key { key: .Char { ch: '2' }, mods: cmd })
+    assert a.windows[0].tabs[0].panes[0].history.here.path == "/music"
+}
+
+test "pointer and assistive activation address the scrolled rows of the active pane" {
+    let b = browser(1, "/work", "/", Settings {})
+    let rows: Vec<Entry> = []
+    for i in 0..200u64 {
+        rows.push(Entry { name: "folder-$i", path: "/work/folder-$i", kind: "dir" })
+    }
+    b.tabs[0].panes[0].accept(Listing { rows: move rows })
+    let a = App { windows: [move b] }
+    let scene = ui.Scene.open<Msg>(2048, 1100.0, 700.0)
+    defer scene.close()
+    route(mut scene, mut a, .Wheel { x: 345.0, y: 86.0, dy: 280.0 })
+    assert a.windows[0].tabs[0].panes[0].scroll == 280.0
+    route(mut scene, mut a, .Down { x: 345.0, y: 86.0 })
+    route(mut scene, mut a, .Up { x: 345.0, y: 86.0 })
+    assert a.windows[0].tabs[0].panes[0].paths() == ["/work/folder-10"]
+    let pane = ui.key("browser").child("window").child("workspace").child("main").child("panes").index(0)
+    let row = pane.child("body").child("files").index(11)
+    route(mut scene, mut a, .Activate { id: row })
+    assert a.windows[0].tabs[0].panes[0].paths() == ["/work/folder-11"]
+    assert scene.a11y.node(row) is .Some(item) && item.label_len > 0
+}
+
+test "typing in a file list moves text into search and Escape restores the folder" {
+    let b = browser(1, "/work", "/", Settings {})
+    b.tabs[0].panes[0].accept(Listing { rows: [Entry { name: "notes", path: "/work/notes", kind: "file" }] })
+    let a = App { windows: [move b] }
+    let scene = ui.Scene.open<Msg>(2048, 1100.0, 700.0)
+    defer scene.close()
+    route(mut scene, mut a, .Down { x: 345.0, y: 86.0 })
+    route(mut scene, mut a, .Up { x: 345.0, y: 86.0 })
+    route(mut scene, mut a, .Commit { text: "Résumé" })
+    assert a.windows[0].searching
+    route(mut scene, mut a, .Commit { text: " 旅行" })
+    assert a.windows[0].tabs[0].panes[0].query.text == "Résumé 旅行"
+    route(mut scene, mut a, .Key { key: .Escape })
+    assert !a.windows[0].searching
+    assert a.windows[0].tabs[0].panes[0].query.text == ""
+    assert a.windows[0].outbox.pop()?.task is .List { .. }
+}
+
+test "a fresh folder accepts type to search before any mouse click" {
+    let b = browser(1, "/work", "/", Settings {})
+    let a = App { windows: [move b] }
+    let scene = ui.Scene.open<Msg>(2048, 1100.0, 700.0)
+    defer scene.close()
+    ui.dispatch_with(mut scene, mut a, .Changed { id: 1, width: 1100.0, height: 700.0, focused: true }, first_window, dispatch)
+    route(mut scene, mut a, .Commit { text: "notes" })
+    assert a.windows[0].tabs[0].panes[0].query.text == "notes"
+}
+
+test "a cut survives a failed paste and moves once between windows" {
+    let src = browser(1, "/in", "/", Settings {})
+    src.tabs[0].panes[0].accept(Listing { folder: "/in", rows: [
+        Entry { name: "notes", path: "/in/notes", kind: "file" }
+    ] })
+    src.step(1, false)
+    let dst = browser(2, "/out", "/", Settings {})
+    dst.tabs[0].panes[0].accept(Listing { folder: "/out" })
+    let a = App { windows: [move src, move dst], started: true }
+    let cmds = ui.Cmds.new<Msg>()
+    window_update(mut a, .Update { id: 1, intent: .Run(.Cut) }, mut cmds)
+    window_update(mut a, .Update { id: 1, intent: .Run(.Paste) }, mut cmds)
+    let id = a.windows[0].outbox.pop()?.id
+    a.apply(Reply { id, event: .Failed { error: "Folder is read-only" } })
+    assert a.windows[0].clipboard.paths == ["/in/notes"]
+    window_update(mut a, .Update { id: 2, intent: .Run(.Paste) }, mut cmds)
+    let request = a.windows[1].outbox.pop()?
+    assert request.task is .Change { change: .Transfer { paths, into, cut } } && paths == ["/in/notes"] && into == "/out" && cut
+    a.close(1)
+    assert a.windows[0].clipboard.pending == request.id
+    a.apply(Reply { id: request.id, event: .Changed { changed: Changed { title: "Moved", paths: ["/out/notes"], job: false, error: "" } } })
+    assert a.windows[0].clipboard.paths.is_empty()
+    assert a.windows[0].clipboard.pending == 0
+}
+
+test "typing defers a content scan and clearing the field invalidates it" {
+    let a = App { windows: [browser(1, "/work", "/", Settings {})], started: true }
+    let cmds = ui.Cmds.new<Msg>()
+    window_update(mut a, .Update { id: 1, intent: .Run(.SearchContents) }, mut cmds)
+    window_update(mut a, .Update { id: 1, intent: .TypeSearch("intro") }, mut cmds)
+    window_update(mut a, .Update { id: 1, intent: .TypeSearch("introduction") }, mut cmds)
+    assert a.windows[0].outbox.is_empty()
+    let latest = cmds.pop().get()?
+    let previous = cmds.pop().get()?
+    if move previous is .After { msg, .. } { window_update(mut a, move msg, mut cmds) }
+    assert a.windows[0].outbox.is_empty()
+    window_update(mut a, .Update { id: 1, intent: .ClearSearch }, mut cmds)
+    if move latest is .After { msg, .. } { window_update(mut a, move msg, mut cmds) }
+    assert a.windows[0].outbox.len() == 1
+    assert a.windows[0].outbox[0].task is .List { .. }
+    window_update(mut a, .Update { id: 1, intent: .Run(.SearchContents) }, mut cmds)
+    window_update(mut a, .Update { id: 1, intent: .TypeSearch("final") }, mut cmds)
+    if cmds.pop() is .Some(.After { msg, .. }) { window_update(mut a, msg.clone(), mut cmds) }
+    assert a.windows[0].outbox.len() == 2
+    assert a.windows[0].outbox[1].task is .Search { query, .. } && query.contents && query.text == "final"
+}
+
+test "Copy Path and a new window keep a server path separate from the local disk" {
+    let b = browser(1, "/home", "/home", Settings {})
+    b.visit(Location { source: "build", page: .Remote, path: "/srv" })
+    let id = b.outbox.pop()?.id
+    b.reply(id, .Remote { path: "/srv", listing: Listing { rows: [
+        Entry { path: "/srv/release", name: "release", kind: "dir" }
+    ] } })
+    b.step(1, false)
+    b.action(.CopyPath)
+    assert b.clipboard_write == .Some("build:/srv/release")
+    let a = App { windows: [move b], started: true }
+    let cmds = ui.Cmds.new<Msg>()
+    window_update(mut a, .Update { id: 1, intent: .Run(.NewWindow) }, mut cmds)
+    assert a.windows[1].outbox.pop()?.task is .Remote { path, source, .. } && path == "/srv" && source == "build"
+}
+
+test "file clipboard preserves names and rejects partial transfers from mixed URI lists" {
+    let names: Vec<str> = ["/work/notes+draft.md", "/in/☀ #1?.txt", "/in/line\nbreak%"]
+    assert file_paths(file_uris(names)) == names
+    assert file_paths("# urls\r\nfile://localhost/a%20b\r\n") == ["/a b"]
+    for bad in ["file://server/path", "file:///x%00", "file:///broken%", "https://example.org/f"] {
+        assert file_paths("file:///valid\r\n$bad").is_empty()
+    }
+}
+
+test "arrow keys in a Save filename move the caret without leaving the folder" {
+    let b = browser(1, "/work", "/", Settings {})
+    b.picker = .Some(Picker {
+        id: 42, title: "Save", folder: .None, accept: "Save", save: true
+        multiple: false, directory: false, name: "Plan", filters: [], filter: 0
+    })
+    b.tabs[0].panes[0].accept(Listing { folder: "/work" })
+    let a = App { windows: [move b] }
+    let scene = ui.Scene.open<Msg>(2048, 1100.0, 700.0)
+    defer scene.close()
+    route(mut scene, mut a, .Down { x: 400.0, y: 635.0 })
+    route(mut scene, mut a, .Up { x: 400.0, y: 635.0 })
+    route(mut scene, mut a, .Key { key: .Left })
+    assert a.windows[0].tabs[0].panes[0].history.here.path == "/work"
+    route(mut scene, mut a, .Commit { text: "i" })
+    assert a.windows[0].picker is .Some(p) && p.name == "Plain"
+}
+
+test "assistive technology gets button names and the current value of each switch" {
+    let b = browser(1, "/work", "/", Settings { show_sidebar: true })
+    b.action(.Settings)
+    let a = App { windows: [move b] }
+    let scene = ui.Scene.open<Msg>(2048, 1100.0, 700.0)
+    defer scene.close()
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(a, mut shell, ui.OutlineText {}, first_window)
+    let dialog = ui.key("browser").child("window").child("backdrop").child("position").child("dialog")
+    let close = scene.a11y.node(dialog.child("heading").child("close"))
+    assert close is .Some(button) && button.role == .Button && button.label_len > 0
+    let sidebar = dialog.child("preferences").child("Show sidebar")
+    assert scene.a11y.node(sidebar) is .Some(toggle) && toggle.role == .Switch
+        && toggle.label_len > 0 && toggle.flags & ui.CHECKED != 0u8
+    ui.dispatch_with(mut scene, mut a, .Update { id: 1, intent: .Toggle(.Sidebar) }, first_window, dispatch)
+    let _ = scene.step_with(a, mut shell, ui.OutlineText {}, first_window)
+    assert scene.a11y.node(sidebar) is .Some(off) && off.flags & ui.CHECKED == 0u8
+}
+
+test "dragging a selection into a folder keeps every file and Escape cancels the drop" {
+    let b = browser(1, "/work", "/", Settings {})
+    b.tabs[0].panes[0].accept(Listing { folder: "/work", rows: [
+        Entry { name: "Notes", path: "/work/Notes", kind: "dir" }
+        Entry { name: "a", path: "/work/a", kind: "file" }
+        Entry { name: "b", path: "/work/b", kind: "file" }
+    ] })
+    b.choose(0, 1, ui.Mods {})
+    b.choose(0, 2, ui.Mods { shift: true })
+    let a = App { windows: [move b] }
+    let scene = ui.Scene.open<Msg>(2048, 1100.0, 700.0)
+    defer scene.close()
+    route(mut scene, mut a, .Down { x: 345.0, y: 114.0 })
+    route(mut scene, mut a, .Move { x: 345.0, y: 86.0 })
+    assert a.windows[0].tabs[0].panes[0].paths().len() == 2
+    route(mut scene, mut a, .Key { key: .Escape })
+    route(mut scene, mut a, .Up { x: 345.0, y: 86.0 })
+    for request in a.windows[0].outbox { assert !(request.task is .Change { .. }) }
+    route(mut scene, mut a, .Down { x: 345.0, y: 114.0 })
+    route(mut scene, mut a, .Move { x: 345.0, y: 86.0 })
+    route(mut scene, mut a, .Up { x: 345.0, y: 86.0 })
+    assert a.windows[0].outbox.pop()?.task is .Change { change: .Transfer { into, paths, cut } }
+        && into == "/work/Notes" && !cut && paths.len() == 2 && paths.contains("/work/a") && paths.contains("/work/b")
+}
+
+test "blank input never starts search and contents and folder scope combine" {
+    let b = browser(1, "/work", "/", Settings {})
+    b.update(.TypeSearch("  "))
+    assert b.outbox.is_empty()
+    b.action(.SearchHere)
+    b.action(.SearchContents)
+    b.action(.Search)
+    assert b.tabs[0].panes[0].query.folder == .Some("/work")
+    assert b.tabs[0].panes[0].query.contents
+    b.action(.SearchHere)
+    assert b.tabs[0].panes[0].query.folder.is_none()
+    assert b.tabs[0].panes[0].query.contents
+    b.escape()
+    assert b.outbox.is_empty()
+    assert b.tabs[0].panes[0].query == Query {}
+}
+
+test "superseding a name query cancels it and an explicit contains filter waits for typing to settle" {
+    let a = App { windows: [browser(1, "/work", "/", Settings {})], started: true }
+    let cmds = ui.Cmds.new<Msg>()
+    window_update(mut a, .Update { id: 1, intent: .TypeSearch("intro") }, mut cmds)
+    let first = a.windows[0].outbox.pop()?
+    assert first.task is .Search { .. }
+    window_update(mut a, .Update { id: 1, intent: .TypeSearch("contains:intro") }, mut cmds)
+    assert a.windows[0].outbox.len() == 1
+    assert a.windows[0].outbox[0].task is .Dismiss { token } && token == first.id
+    if cmds.pop() is .Some(.After { msg, .. }) { window_update(mut a, msg.clone(), mut cmds) }
+    assert a.windows[0].outbox.len() == 2
+    assert a.windows[0].outbox[1].task is .Search { query, .. } && query.text == "contains:intro"
+    a.windows[0].reply(first.id, .Failed { error: "Stale" })
+    assert a.windows[0].error == ""
+}
+
+test "preview scroll keys leave the file selected until Escape returns to the list" {
+    let b = browser(1, "/projects", "/", Settings {})
+    b.tabs[0].panes[0].accept(Listing { folder: "/projects", rows: [
+        Entry { name: "First.md", path: "/projects/First.md", kind: "file" }
+        Entry { name: "Next.md", path: "/projects/Next.md", kind: "file" }
+    ] })
+    let a = App { windows: [move b] }
+    let scene = ui.Scene.open<Msg>(2048, 1100.0, 700.0)
+    defer scene.close()
+    route(mut scene, mut a, .Key { key: .Down })
+    route(mut scene, mut a, .Key { key: .Space })
+    assert a.windows[0].tabs[0].panes[0].preview
+    let lines: Vec<str> = []
+    for _ in 0..100 { lines.push("line") }
+    let request = a.windows[0].tabs[0].panes[0].detail_request
+    a.windows[0].reply(request, .Details { details: Details {
+        kind: "Text", owner: "", mode: "", volume: "", lines: move lines, picture: false, cut: false
+    } })
+    scene.invalidate()
+    route(mut scene, mut a, .Key { key: .PageDown })
+    assert a.windows[0].tabs[0].panes[0].selection.cursor == .Some(0)
+    assert a.windows[0].tabs[0].panes[0].detail_scroll > 0.0
+    route(mut scene, mut a, .Key { key: .Home })
+    assert a.windows[0].tabs[0].panes[0].detail_scroll == 0.0
+    route(mut scene, mut a, .Key { key: .Down })
+    assert a.windows[0].tabs[0].panes[0].detail_scroll > 0.0
+    route(mut scene, mut a, .Key { key: .Char { ch: 'a' }, mods: ui.Mods { cmd: true } })
+    assert a.windows[0].tabs[0].panes[0].paths() == ["/projects/First.md"]
+    route(mut scene, mut a, .Key { key: .Escape })
+    route(mut scene, mut a, .Key { key: .Down })
+    assert a.windows[0].tabs[0].panes[0].selection.cursor == .Some(1)
+}
+
+test "inactive tabs stay observed and a completed storage measurement clears Stop Measuring" {
+    let b = browser(1, "/downloads", "/", Settings {})
+    b.tabs[0].panes[0].accept(Listing { folder: "/downloads" })
+    b.tab(Location { path: "/projects" })
+    let _ = b.outbox.pop()?
+    b.tabs[1].panes[0].accept(Listing { folder: "/projects" })
+    let a = App { windows: [move b], started: true }
+    let watched = a.watched_folders()
+    assert watched.contains("/downloads") && watched.contains("/projects")
+    a.apply(Reply { id: 0, event: .FolderChanged { path: "/downloads" } })
+    assert a.windows[0].outbox.pop()?.task is .List { browse } && browse.path == "/downloads"
+    a.windows[0].update(.Measure(0))
+    let id = a.windows[0].measuring
+    assert id != 0
+    assert a.finish_done(0).is_none()
+    assert a.windows[0].measuring == id
+    assert a.finish_done(id) == .Some(1)
+    assert a.windows[0].measuring == 0
+    assert !a.windows[0].reads.contains(id)
+}
+
+test "overflow tabs can be reached by mouse controls without keyboard switching" {
+    let b = browser(1, "/tab-0", "/", Settings {})
+    for i in 1..10u64 {
+        b.tab(Location { path: "/tab-$i" })
+        let _ = b.outbox.pop()?
+    }
+    let a = App { windows: [move b], started: true }
+    let scene = ui.Scene.open<Msg>(2048, 1100.0, 700.0)
+    defer scene.close()
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(a, mut shell, ui.OutlineText {}, first_window)
+    let tabs = ui.key("browser").child("window").child("workspace").child("main").child("titlebar").child("tabs")
+    assert a.windows[0].active == 9
+    assert scene.a11y.node(tabs.index(0)).is_none()
+    assert scene.a11y.node(tabs.child("tabs-prev")) is .Some(prev) && prev.flags & ui.DISABLED == 0u8
+    assert scene.a11y.node(tabs.child("tabs-next")) is .Some(next) && next.flags & ui.DISABLED != 0u8
+    for _ in 0..5u64 {
+        route(mut scene, mut a, .Activate { id: tabs.child("tabs-prev") })
+    }
+    let _ = scene.step_with(a, mut shell, ui.OutlineText {}, first_window)
+    assert a.windows[0].active == 9
+    assert scene.a11y.node(tabs.index(0)).is_some()
+    route(mut scene, mut a, .Activate { id: tabs.index(0) })
+    assert a.windows[0].active == 0
+}

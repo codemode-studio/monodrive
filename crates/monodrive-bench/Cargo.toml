@@ -6,8 +6,8 @@ license.workspace = true
 publish.workspace = true
 
 # The platform, core and workload suites build everywhere, the archives
-# suite on Linux too and the compare suite on Windows too; the other
-# Monodrive suites are macOS only. A signed-off
+# and search suites on Linux too and the compare suite on Windows too;
+# the other Monodrive suites are macOS only. A signed-off
 # exception to the no-cfg rule (2026-10-30), for this crate alone.
 [dependencies]
 monodrive-core.workspace = true
@@ -17,10 +17,8 @@ serde_json.workspace = true
 toml = { version = "1", default-features = false, features = ["parse", "serde"] }
 
 [target.'cfg(unix)'.dependencies]
-libc = "0.2"
-
-[target.'cfg(target_os = "macos")'.dependencies]
 fsearch.workspace = true
+libc = "0.2"
 rayon = "1"
 unicode-normalization = "0.1"
 

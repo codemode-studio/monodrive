@@ -1,0 +1,66 @@
+namespace monodrive
+
+struct Clipboard {
+    paths: Vec<str> = []
+    source: str = ""
+    cut: bool = false
+    pending: u64 = 0
+    owner: u64 = 0
+}
+
+fn file_uris(paths: Vec<str>) -> str {
+    let out = ""
+    for path in paths {
+        if !path.starts_with("/") { return "" }
+        out.push("file://")
+        std.enc.push_percent(mut out, path, .Path)
+        out.push("\r\n")
+    }
+    move out
+}
+
+fn file_paths(uris: str) -> Vec<str> {
+    let paths: Vec<str> = []
+    for line in std.text.lines(uris) {
+        if line == "" || line.starts_with("#") { continue }
+        let tail = std.text.strip_prefix(line, "file://") ?? { return [] }
+        let encoded = std.text.strip_prefix(tail, "localhost/") ?? (std.text.strip_prefix(tail, "/") ?? { return [] })
+        if encoded.contains("?") || encoded.contains("#") { return [] }
+        let path = "/"
+        std.enc.push_percent_decode(mut path, encoded) ?? { return [] }
+        if path.contains("\x00") { return [] }
+        paths.push(move path)
+    }
+    move paths
+}
+
+fn Browser.paste(mut b: Browser) {
+    let (_, k) = b.focused()
+    let id = b.transfer(b.clipboard.clone(), k)
+    if b.clipboard.cut {
+        b.clipboard.pending = id
+        b.share_clipboard = true
+    }
+}
+
+fn Browser.sync_files(mut b: Browser, host: u64, owner: u64) needs { Native } {
+    if b.publish_files {
+        b.publish_files = false
+        let uris = std.bytes.of_str(file_uris(b.clipboard.paths))
+        if Native.files_write(host, uris.view_of()) == 1 {
+            b.clipboard.owner = b.id
+            b.share_clipboard = true
+        } else { b.message = "Files are available to paste only in Monodrive." }
+    }
+    if !b.request_files { return }
+    b.request_files = false
+    if owner != 0 && Native.files_owned(owner) == 1 { b.paste(); return }
+    b.clipboard = Clipboard {}
+    b.share_clipboard = true
+    let bytes = Vec.filled(4194304, 0u8)
+    let n = Native.files_read(host, mut bytes.view_of_mut())
+    let paths = file_paths(std.text.from_utf8_slice(bytes.view_range(0, n)) ?? "")
+    if paths.is_empty() { b.error = "No files on the clipboard."; return }
+    let (_, k) = b.focused()
+    let _ = b.transfer(Clipboard { paths: move paths }, k)
+}

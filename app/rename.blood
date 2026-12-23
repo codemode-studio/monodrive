@@ -1,0 +1,113 @@
+namespace monodrive
+
+@derive(Copy, std.Json)
+@std.Json(rename_all: "lowercase")
+enum NumberPlace { Before, After }
+
+@derive(std.Json)
+@std.Json(tag: "type", rename_all: "snake_case")
+enum RenameRule {
+    Replace { find: str, with: str, case_sensitive: bool, extension: bool }
+    Format { name: str, start: u64, digits: u64, place: NumberPlace }
+}
+
+@derive(Copy, Eq)
+enum RenameOption { Replace, Number, Case, Extension, NumberFirst, Skip }
+
+@derive(Copy)
+struct Batch {
+    numbering: bool = false
+    first: bool = false
+    match_case: bool = false
+    extension: bool = false
+    skip: bool = false
+}
+
+fn Pane.rename_paths(p: Pane) -> Vec<str> {
+    let rows = p.selection.indices.items()
+    rows.sort()
+    p.paths_at(rows.view_of())
+}
+
+fn Dialog.option(mut d: Dialog, option: RenameOption) {
+    match option {
+        .Replace | .Number => {
+            if d.batch.numbering == (option == .Number) { return }
+            d.batch.numbering = option == .Number
+            d.text = ""
+            d.second = ""
+        }
+        .Case => d.batch.match_case = !d.batch.match_case
+        .Extension => d.batch.extension = !d.batch.extension
+        .NumberFirst => d.batch.first = !d.batch.first
+        .Skip => d.batch.skip = !d.batch.skip
+    }
+}
+
+fn Dialog.rule(d: Dialog) -> Option<RenameRule> {
+    if d.batch.numbering {
+        let digits = d.second.trim()
+        let start = if digits == "" { 1u64 } else { std.num.parse_u64(digits) ?? { return .None } }
+        return .Some(.Format {
+            name: d.text.clone(), start, digits: digits.len()
+            place: if d.batch.first { .Before } else { .After }
+        })
+    }
+    if d.text == "" { return .None }
+    .Some(.Replace {
+        find: d.text.clone(), with: d.second.clone()
+        case_sensitive: d.batch.match_case, extension: d.batch.extension
+    })
+}
+
+fn batch_form(mut v: ui.View<Intent>, t: Theme, d: Dialog) {
+    let batch = d.batch
+    label(mut v, "title", "Rename ${d.paths.len()} Items", t.ink, 15.0, ui.FACE_SEMIBOLD)
+    v.row("method", ui.Box { h: .Fixed(30.0), gap: 6.0, align: .Center }) { mut v =>
+        button(mut v, t, "replace", "Replace Text", .RenameOption(.Replace), if batch.numbering { .Plain } else { .Primary })
+        button(mut v, t, "number", "Number", .RenameOption(.Number), if batch.numbering { .Primary } else { .Plain })
+        v.space()
+        button(mut v, t, "suggest", "Suggest Names", .SuggestNames)
+    }
+    if batch.numbering {
+        prompt(mut v, t, "Name", d.text)
+        prompt(mut v, t, "Start at 1", d.second, true)
+        switch_row(mut v, t, "Number before name", batch.first, .RenameOption(.NumberFirst))
+    } else {
+        prompt(mut v, t, "Find", d.text)
+        prompt(mut v, t, "Replace with", d.second, true)
+        switch_row(mut v, t, "Match case", batch.match_case, .RenameOption(.Case))
+        switch_row(mut v, t, "Include extensions", batch.extension, .RenameOption(.Extension))
+    }
+    switch_row(mut v, t, "Skip items with conflicts", batch.skip, .RenameOption(.Skip))
+    let ready = d.rule().is_some()
+    if !ready && batch.numbering { label(mut v, "invalid", "Enter a whole number for the start.", t.danger, 12.0) }
+    dialog_buttons(mut v, t, "Review", if ready { .Primary } else { .Disabled })
+}
+
+@derive(std.Json)
+struct RenameRow {
+    path: str
+    result: str
+    skipped: bool
+}
+
+fn Review.rows(r: Review) -> u64 {
+    if r.renames.is_empty() { r.items.len() } else { r.renames.len() }
+}
+
+fn Review.row_height(r: Review) -> f32 {
+    if r.renames.is_empty() { 28.0 } else { 44.0 }
+}
+
+fn rename_row(mut v: ui.View<Intent>, t: Theme, row: RenameRow, i: u64) {
+    v.row_ix(i, ui.Box { h: .Fixed(44.0), align: .Center, gap: 10.0 }) { mut v =>
+        v.col("source", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
+            fitted(mut v, "name", std.path.file_name(row.path) ?? row.path.clone(), t.ink)
+            fitted(mut v, "folder", std.path.parent(row.path) ?? "", t.muted, .Fill, 11.0)
+        }
+        if row.skipped { label(mut v, "skipped", "Skipped", t.muted, 12.0) }
+        else { icon(mut v, "to", .Right, 14.0, t.muted) }
+        fitted(mut v, "result", row.result, if row.skipped { t.danger } else { t.ink })
+    }
+}

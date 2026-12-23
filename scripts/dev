@@ -12,7 +12,6 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 pid_file=target/dev.pid
-app="target/debug/Monodrive (Dev).app/Contents/MacOS/monodrive"
 
 # A process's start time, which tells it apart from a later one that
 # reuses its PID.
@@ -32,7 +31,13 @@ stop() {
 
 # watchexec calls back here on every change.
 if [[ ${1:-} == --relaunch ]]; then
-  scripts/bundle >/dev/null || exit 0
+  if [[ $(uname -s) == Darwin ]]; then
+    scripts/bundle >/dev/null || exit 0
+    app="target/debug/Monodrive (Dev).app/Contents/MacOS/monodrive"
+  else
+    scripts/blood build >/dev/null || exit 0
+    app=target/blood/monodrive
+  fi
   stop
   "$app" "$2" > target/dev.log 2>&1 &
   echo "$! $(started $!)" > "$pid_file"
@@ -47,5 +52,7 @@ command -v watchexec >/dev/null || {
 trap stop EXIT
 # A save during a build runs once more after it, rather than being lost.
 # No shell in between, so a folder with spaces stays one argument.
-watchexec --watch crates --watch Cargo.toml --exts rs,toml --debounce 300ms \
+watchexec --watch app --ignore 'app/.blood*/**' --ignore 'app/pkg/**' \
+  --watch scripts/blood-tools --ignore 'scripts/blood-tools/.blood/**' --watch crates --watch Cargo.toml \
+  --exts rs,toml,blood,lock,patch --debounce 300ms \
   --on-busy-update=queue --shell=none -- scripts/dev --relaunch "$folder"

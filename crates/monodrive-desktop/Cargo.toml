@@ -1,0 +1,33 @@
+[package]
+name = "monodrive-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+monodrive-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+
+[dev-dependencies]
+png = "0.18"
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+tempfile = "3"
+monodrive-core = { workspace = true, features = ["test-support"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+block2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "NSDistributedNotificationCenter", "NSNotification", "NSOperation", "NSString", "NSUserDefaults"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+accesskit = "0.25.2"
+accesskit_unix = "0.24.1"
+zbus = { version = "5.19", default-features = false, features = ["async-io", "blocking-api"] }
+url = "2"
+async-channel = "2"

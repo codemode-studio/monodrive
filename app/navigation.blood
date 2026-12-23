@@ -1,0 +1,277 @@
+namespace monodrive
+
+@derive(std.Json, Eq)
+struct Location {
+    page: Page = .Folder
+    path: str
+    source: str = ""
+}
+
+fn Location.title(here: Location) -> str {
+    match here.page {
+        .Recents => "Recents"
+        .Trash => "Trash"
+        .Overview => "Overview"
+        .Worktrees => "Worktrees"
+        .Remote => std.path.file_name(here.path) ?? here.source.clone()
+        .Folder => std.path.file_name(here.path) ?? "/"
+    }
+}
+
+@derive(std.Json)
+struct History {
+    here: Location
+    back: Vec<Location> = []
+    forward: Vec<Location> = []
+    view: str = "list"
+    sort: Order = Order {}
+    group: Option<str> = .None
+}
+
+fn History.visit(mut h: History, move there: Location) {
+    if h.here == there { return }
+    h.back.push(h.here.clone())
+    if h.back.len() > 100 { let _ = h.back.remove(0) ?? { return } }
+    h.here = move there
+    h.forward.clear()
+}
+
+fn History.traverse(mut h: History, back: bool) -> bool {
+    if back {
+        let previous = h.back.pop() ?? { return false }
+        h.forward.push(h.here.clone())
+        h.here = move previous
+    } else {
+        let next = h.forward.pop() ?? { return false }
+        h.back.push(h.here.clone())
+        h.here = move next
+    }
+    true
+}
+
+struct Selection {
+    indices: Set<u64> = Set.new<u64>()
+    valid: bool = true
+    checking: u64 = 0
+    restorable: Vec<str> = []
+    anchor: Option<u64> = .None
+    cursor: Option<u64> = .None
+}
+
+fn Selection.pick(mut sel: Selection, row: u64, mods: ui.Mods) {
+    sel.checking = 0
+    sel.restorable.clear()
+    if mods.shift {
+        let anchor = sel.anchor.unwrap_or(row)
+        if !mods.cmd { sel.indices.clear() }
+        let start = if row < anchor { row } else { anchor }
+        let end = if row < anchor { anchor } else { row }
+        for i in start..(end + 1) { let _ = sel.indices.insert(i) }
+        sel.anchor = .Some(anchor)
+        sel.cursor = .Some(row)
+        return
+    }
+    if !mods.cmd { sel.indices.clear() }
+    if !sel.indices.insert(row) {
+        let _ = sel.indices.remove(row)
+        sel.cursor = if sel.indices.is_empty() { .None } else { .Some(sel.indices.items_view()[0]) }
+        sel.anchor = sel.cursor
+    } else {
+        sel.anchor = .Some(row)
+        sel.cursor = .Some(row)
+    }
+}
+
+struct Pane {
+    history: History
+    listing: Listing = Listing {}
+    selection: Selection = Selection {}
+    query: Query = Query {}
+    limit: u64 = FIRST_RESULTS
+    remember: u64 = 0
+    request: u64 = 0
+    error: str = ""
+    access: bool = false
+    indexing: str = ""
+    changed: bool = false
+    scroll: f32 = 0.0
+    reveal: Vec<str> = []
+    preview: bool = false
+    fetched: str = ""
+    details: Option<Details> = .None
+    detail_request: u64 = 0
+    resolving: u64 = 0
+    detail_scroll: f32 = 0.0
+    child: Column = Column {}
+    storage: Option<Storage> = .None
+    section: u64 = 0
+    trees: Vec<Tree> = []
+}
+
+fn pane_at(move location: Location, settings: Settings) -> Pane {
+    let view = settings.view_for(location)
+    Pane { history: History { here: move location, view: move view, sort: settings.sort.clone(), group: settings.group.clone() } }
+}
+
+fn Settings.view_for(prefs: Settings, location: Location) -> str {
+    if location.page == .Folder {
+        return prefs.folder_views.get(std.path.normalize(location.path)) ?? prefs.view.clone()
+    }
+    prefs.view.clone()
+}
+
+fn Pane.pick(mut p: Pane, row: u64, mods: ui.Mods) {
+    if p.remote() && p.selection.cursor != .Some(row) { p.preview = false; p.fetched = "" }
+    p.selection.pick(row, mods)
+    p.selection.valid = true
+    for i in p.selection.indices.items_view() {
+        if !p.listing.has_path(i) { p.selection.valid = false; break }
+    }
+}
+
+fn Pane.paths(p: Pane) -> Vec<str> {
+    p.paths_at(p.selection.indices.items_view())
+}
+
+fn Pane.paths_at(p: Pane, rows: [u64]) -> Vec<str> {
+    let paths: Vec<str> = []
+    for i in rows {
+        if i < p.listing.len() {
+            let row = p.listing.row(i)
+            if row.path == "" { return [] }
+            paths.push(row.path.clone())
+        }
+    }
+    paths
+}
+
+fn Pane.content_results(p: Pane) -> bool {
+    p.query.scans()
+}
+
+fn Pane.grid(p: Pane) -> bool {
+    p.history.view == "grid" && !p.content_results()
+}
+
+fn Pane.row_height(p: Pane) -> f32 {
+    if p.content_results() { 60.0 } else if p.query.text != "" || p.history.here.page == .Recents { 44.0 } else { 28.0 }
+}
+
+fn Pane.remote(p: Pane) -> bool {
+    p.history.here.page == .Remote && p.query.text == ""
+}
+
+fn Pane.trash(p: Pane) -> bool {
+    p.history.here.page == .Trash && p.query.text == ""
+}
+
+fn Pane.writable(p: Pane) -> bool {
+    p.folder() && p.request == 0 && p.listing.folder == p.history.here.path
+}
+
+fn Pane.folder(p: Pane) -> bool {
+    p.history.here.page == .Folder && p.query.text == "" && !p.access && p.error == ""
+}
+
+fn Pane.reset(mut p: Pane) {
+    p.selection = Selection {}
+    p.indexing = ""
+    p.limit = FIRST_RESULTS
+    p.remember = 0
+    p.changed = false
+    p.scroll = 0.0
+    p.preview = false
+    p.fetched = ""
+    p.detail_request = 0
+    p.resolving = 0
+    p.details = .None
+    p.detail_scroll = 0.0
+    p.reveal.clear()
+    p.listing = Listing {}
+    p.trees.clear()
+    p.storage = .None
+    p.section = 0
+    p.child = Column {}
+}
+
+fn Pane.load(mut p: Pane, settings: Settings, id: u64, consent: bool = false) -> Task {
+    p.error = ""
+    p.access = false
+    let hidden = settings.show_hidden
+    p.request = id
+    if p.query.text != "" { return .Search { query: p.query.clone(), limit: p.limit } }
+    let here = p.history.here
+    if here.page == .Overview { return .Overview { measure: false } }
+    if here.page == .Worktrees { return .Worktrees }
+    if here.page == .Remote {
+        return .Remote { source: here.source.clone(), path: here.path.clone(), hidden, sort: p.history.sort.clone() }
+    }
+    .List { browse: Browse {
+        page: here.page, path: here.path.clone(), hidden, sort: p.history.sort.clone(), consent
+        group: if p.columns() { .None } else { p.history.group.clone() }
+    } }
+}
+
+fn Pane.same_selection(p: Pane, listing: Listing) -> bool {
+    if !p.reveal.is_empty() || !p.selection.valid || p.listing.folder != listing.folder { return false }
+    for i in p.selection.indices.items_view() {
+        if !p.listing.same_path(listing, i) { return false }
+    }
+    true
+}
+
+fn Pane.accept(mut p: Pane, move listing: Listing) {
+    p.request = 0
+    p.indexing = ""
+    if p.same_selection(listing) {
+        p.listing = move listing
+        return
+    }
+    let restore = if p.reveal.is_empty() { p.paths() } else { p.reveal.clone() }
+    p.reveal.clear()
+    p.listing = move listing
+    p.selection = Selection {}
+    if restore.len() == 1 {
+        if p.listing.find_path(restore[0]) is .Some(i) { p.selection.pick(i, ui.Mods {}) }
+    } else if !restore.is_empty() {
+        let paths = Set.new<str>()
+        for path in restore { let _ = paths.insert(path.clone()) }
+        for i in 0..p.listing.len() {
+            if paths.contains(p.listing.row(i).path) {
+                p.selection.pick(i, ui.Mods { cmd: true })
+                if p.selection.indices.len() == paths.len() { break }
+            }
+        }
+    }
+    if p.selection.cursor is .None {
+        p.preview = false
+        p.details = .None
+        p.detail_request = 0
+    }
+}
+
+struct Tab {
+    panes: Vec<Pane>
+    active: u64 = 0
+}
+
+fn single(move p: Pane) -> Tab {
+    Tab { panes: [move p] }
+}
+
+@derive(std.Json)
+struct SavedTab {
+    panes: Vec<History>
+    active: u64
+}
+
+@derive(std.Json)
+struct SavedWindow {
+    tabs: Vec<SavedTab>
+    active: u64
+}
+
+@derive(std.Json)
+struct Session {
+    windows: Vec<SavedWindow>
+}

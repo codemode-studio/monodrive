@@ -3779,6 +3779,7 @@ dependencies = [
  "libc",
  "libloading",
  "monodrive-core",
+ "monodrive-desktop",
  "objc2 0.6.4",
  "objc2-app-kit 0.3.2",
  "objc2-av-foundation",
@@ -3853,6 +3854,7 @@ dependencies = [
  "objc2-image-io",
  "objc2-pdf-kit",
  "objc2-quick-look-thumbnailing",
+ "objc2-uniform-type-identifiers",
  "proptest",
  "quick-xml 0.42.0",
  "schemars",
@@ -3870,6 +3872,27 @@ dependencies = [
  "windows-sys 0.61.2",
  "zip",
  "zstd",
+]
+
+[[package]]
+name = "monodrive-desktop"
+version = "0.1.0"
+dependencies = [
+ "accesskit",
+ "accesskit_unix",
+ "async-channel",
+ "block2 0.6.2",
+ "chrono",
+ "monodrive-core",
+ "objc2 0.6.4",
+ "objc2-foundation 0.3.2",
+ "png",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "url",
+ "zbus",
+ "zip",
 ]
 
 [[package]]

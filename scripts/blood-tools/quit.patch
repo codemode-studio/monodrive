@@ -1,0 +1,11 @@
+--- runner.blood
++++ runner.blood
+@@ -1964,4 +1964,8 @@
+         }
+         if ev.kind == ui.engine.EV_QUIT {
++            if (ev.mods & ui.QUIT_APP) != 0u32 && r.sh.quit_msg.is_some() {
++                let _ = queue_on_quit_once(mut r)
++                continue
++            }
+             let wid = r.live[ix].id
+             let slot_seq = r.live[ix].seq

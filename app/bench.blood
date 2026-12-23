@@ -1,0 +1,292 @@
+namespace monodrive
+
+struct BenchConfig {
+    folder: str
+    rounds: u64 = 5
+    warmup: u64 = 1
+    frames: u64 = 120
+    step: f32 = 90.0
+}
+
+@derive(Copy)
+struct ListSample {
+    count: u64
+    payload_bytes: u64
+    total_ns: u64
+    bridge_ns: u64
+    decode_ns: u64
+    reply_ns: u64
+}
+
+struct ScrollStats {
+    frames: u64
+    rebuilds: u64
+    presented: u64
+    total_ns: u64
+    min_ns: u64
+    median_ns: u64
+    p95_ns: u64
+    p99_ns: u64
+    max_ns: u64
+    nodes: u64
+    quads: u64
+    runs: u64
+}
+
+priv fn parse_bench_args(args: Vec<str>) -> Option<BenchConfig> {
+    if args.is_empty() { return .None }
+    let folder = ""
+    let rounds: u64 = 5
+    let warmup: u64 = 1
+    let frames: u64 = 120
+    let step: f32 = 90.0
+    let i: u64 = 0
+    while i < args.len() {
+        let arg = args[i]
+        if arg == "-h" || arg == "--help" { return .None }
+        if arg == "--rounds" {
+            if i + 1 >= args.len() { return .None }
+            rounds = std.num.parse_u64(args[i + 1]) ?? { return .None }
+            if rounds == 0 { return .None }
+            i += 2
+        } else if arg == "--warmup" {
+            if i + 1 >= args.len() { return .None }
+            warmup = std.num.parse_u64(args[i + 1]) ?? { return .None }
+            i += 2
+        } else if arg == "--frames" {
+            if i + 1 >= args.len() { return .None }
+            frames = std.num.parse_u64(args[i + 1]) ?? { return .None }
+            if frames == 0 { return .None }
+            i += 2
+        } else if arg == "--step" {
+            if i + 1 >= args.len() { return .None }
+            let parsed = std.num.parse_f64(args[i + 1]) ?? { return .None }
+            if !(parsed > 0.0) { return .None }
+            step = parsed.to_f32()
+            i += 2
+        } else if arg.starts_with("-") || folder != "" {
+            return .None
+        } else {
+            folder = arg.clone()
+            i += 1
+        }
+    }
+    if folder == "" { return .None }
+    .Some(BenchConfig { folder: move folder, rounds, warmup, frames, step })
+}
+
+priv fn write_line(line: str) needs { std.sys.Stdio } {
+    let _ = std.sys.Stdio.write_out(std.bytes.of_str("$line\n").view_of()) ?? {}
+}
+
+priv fn fmt_us(ns: u64) -> str {
+    let whole = ns / 1000
+    let frac = (ns % 1000) / 100
+    "$whole.$frac us"
+}
+
+priv fn fmt_ms(ns: u64) -> str {
+    let whole = ns / 1000000
+    let frac = (ns % 1000000) / 10000
+    let pad = if frac < 10 { "0" } else { "" }
+    "$whole.$pad$frac ms"
+}
+
+priv fn percentile(sorted: Vec<u64>, num: u64, den: u64) -> u64 {
+    if sorted.is_empty() { return 0 }
+    let idx = (sorted.len() * num) / den
+    sorted[if idx < sorted.len() { idx } else { sorted.len() - 1 }]
+}
+
+priv fn run_list_once(mut b: Browser, mut desktop: Desktop) -> Option<ListSample> needs { std.sys.Clock, std.sys.Stdio, Native } {
+    b.outbox.clear()
+    b.tabs[0].panes[0].reset()
+    b.load(0, 0)
+    let req = b.outbox.pop() ?? {
+        std.sys.Stdio.eprintln("bench: no .List request queued")
+        return .None
+    }
+    let total = std.time.Timer.start()
+    let bridge = std.time.Timer.start()
+    if !submit(req) {
+        std.sys.Stdio.eprintln("bench: Native.send failed")
+        return .None
+    }
+    let size = receive_frame(mut desktop, true).get() ?? {
+        std.sys.Stdio.eprintln("bench: missing or truncated listing")
+        return .None
+    }
+    let bridge_ns = bridge.elapsed_ns()
+    let decode = std.time.Timer.start()
+    let reply = decode_reply(mut desktop, size).get() ?? {
+        std.sys.Stdio.eprintln("bench: failed to decode listing")
+        return .None
+    }
+    let decode_ns = decode.elapsed_ns()
+    let apply = std.time.Timer.start()
+    b.reply(reply.id, reply.event)
+    let reply_ns = apply.elapsed_ns()
+    let total_ns = total.elapsed_ns()
+    if b.tabs[0].panes[0].error != "" {
+        std.sys.Stdio.eprintln(b.tabs[0].panes[0].error)
+        return .None
+    }
+    .Some(ListSample {
+        count: b.tabs[0].panes[0].listing.len()
+        payload_bytes: size
+        total_ns
+        bridge_ns
+        decode_ns
+        reply_ns
+    })
+}
+
+priv fn selection_cost(mut b: Browser, rounds: u64) needs { std.sys.Clock, std.sys.Stdio } {
+    let n = b.tabs[0].panes[0].listing.len()
+    if n == 0 { return }
+    let refresh = Vec.with_capacity<u64>(rounds)
+    let select = Vec.with_capacity<u64>(rounds)
+    let restore_all = Vec.with_capacity<u64>(rounds)
+    for _ in 0..rounds {
+        b.choose(0, n - 1, ui.Mods {})
+        let next = b.tabs[0].panes[0].listing.clone()
+        let t = std.time.Timer.start()
+        b.tabs[0].panes[0].accept(move next)
+        refresh.push(t.elapsed_ns())
+        assert b.tabs[0].panes[0].selection.cursor == .Some(n - 1)
+        let u = std.time.Timer.start()
+        b.action(.SelectAll)
+        select.push(u.elapsed_ns())
+        assert b.tabs[0].panes[0].selection.indices.len() == n
+        let again = b.tabs[0].panes[0].listing.clone()
+        let v = std.time.Timer.start()
+        b.tabs[0].panes[0].accept(move again)
+        restore_all.push(v.elapsed_ns())
+        assert b.tabs[0].panes[0].selection.indices.len() == n
+    }
+    b.tabs[0].panes[0].selection = Selection {}
+    report_phase("ui.restore_last", mut refresh)
+    report_phase("ui.select_all", mut select)
+    report_phase("ui.restore_all", mut restore_all)
+}
+
+priv fn run_scroll(mut b: Browser, mut scene: ui.Scene<Intent>, grid: bool, frames: u64, step: f32) -> ScrollStats needs { std.sys.Clock } {
+    b.update(.Run(if grid { .Grid } else { .List }))
+    let shell = ui.FakeShell {}
+    scene.invalidate()
+    let _ = scene.step_with(b, mut shell, ui.OutlineText {}, draw)
+    let before_presented = shell.presented
+    let samples = Vec.with_capacity<u64>(frames)
+    let rebuilds: u64 = 0
+    let dir: f32 = 1.0
+    let wall = std.time.Timer.start()
+    for _ in 0..frames {
+        let limit = b.layout(0).max_scroll
+        if limit > 0.0 {
+            let cur = b.tabs[0].panes[0].scroll
+            if dir > 0.0 && cur >= limit { dir = -1.0 }
+            else if dir < 0.0 && cur <= 0.0 { dir = 1.0 }
+        }
+        let frame_t = std.time.Timer.start()
+        b.update(.Wheel { pane: 0, delta: step * dir })
+        scene.invalidate()
+        let kind = scene.step_with(b, mut shell, ui.OutlineText {}, draw)
+        samples.push(frame_t.elapsed_ns())
+        if kind is .Rebuild { .. } { rebuilds += 1 }
+    }
+    let total_ns = wall.elapsed_ns()
+    samples.sort()
+    ScrollStats {
+        frames
+        rebuilds
+        presented: shell.presented - before_presented
+        total_ns
+        min_ns: samples[0]
+        median_ns: percentile(samples, 1, 2)
+        p95_ns: percentile(samples, 95, 100)
+        p99_ns: percentile(samples, 99, 100)
+        max_ns: samples[samples.len() - 1]
+        nodes: scene.node_count()
+        quads: shell.quads
+        runs: shell.runs
+    }
+}
+
+priv fn report_phase(label: str, mut times: Vec<u64>, elapsed_ns: Option<u64> = .None) needs { std.sys.Stdio } {
+    times.sort()
+    let med = percentile(times, 1, 2)
+    let min = times[0]
+    let max = times[times.len() - 1]
+    if elapsed_ns is .Some(total) {
+        write_line("$label: median=${fmt_us(med)} (${fmt_ms(med)})  min=${fmt_us(min)}  max=${fmt_us(max)}  elapsed=${fmt_us(total)} (${fmt_ms(total)})")
+    } else {
+        write_line("$label: median=${fmt_us(med)} (${fmt_ms(med)})  min=${fmt_us(min)}  max=${fmt_us(max)}")
+    }
+}
+
+priv fn report_scroll(label: str, count: u64, stats: ScrollStats) needs { std.sys.Stdio } {
+    let avg_ns = stats.total_ns / stats.frames
+    write_line("$label: count=$count  frames=${stats.frames} (rebuilds=${stats.rebuilds}, presented=${stats.presented})  elapsed=${fmt_us(stats.total_ns)} (${fmt_ms(stats.total_ns)})  per_frame=${fmt_us(avg_ns)}  median=${fmt_us(stats.median_ns)}  p95=${fmt_us(stats.p95_ns)}  p99=${fmt_us(stats.p99_ns)}  min=${fmt_us(stats.min_ns)}  max=${fmt_us(stats.max_ns)}  nodes=${stats.nodes}  quads=${stats.quads}  runs=${stats.runs}")
+}
+
+pub fn bench() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, Native } {
+    let cfg = parse_bench_args(std.os.args()).get() ?? {
+        std.sys.Stdio.eprintln("usage: scripts/blood bench <absolute folder> [--rounds N] [--warmup N] [--frames N] [--step PX]")
+        return 2
+    }
+    let desktop = Desktop.open()
+    defer desktop.close()
+    if !desktop.attached {
+        std.sys.Stdio.eprintln("bench: couldn't attach to Native desktop service")
+        return 1
+    }
+    let b = browser(1, cfg.folder, std.path.parent(cfg.folder) ?? "/", Settings {})
+    b.side.locations.push(Place { name: "File System", path: "/" })
+    for name in ["Home", "Documents", "Downloads", "Pictures", "Videos", "Music"] {
+        let path = if name == "Home" { b.home.clone() } else { std.path.join(b.home, name) }
+        b.side.favorites.push(Place { name: name.clone(), path: move path })
+    }
+    for _ in 0..cfg.warmup {
+        let _ = run_list_once(mut b, mut desktop).get() ?? { return 1 }
+    }
+    let totals = Vec.with_capacity<u64>(cfg.rounds)
+    let bridges = Vec.with_capacity<u64>(cfg.rounds)
+    let decodes = Vec.with_capacity<u64>(cfg.rounds)
+    let replies = Vec.with_capacity<u64>(cfg.rounds)
+    let count: u64 = 0
+    let payload: u64 = 0
+    let list_elapsed: u64 = 0
+    for _ in 0..cfg.rounds {
+        let sample = run_list_once(mut b, mut desktop).get() ?? { return 1 }
+        count = sample.count
+        payload = sample.payload_bytes
+        totals.push(sample.total_ns)
+        bridges.push(sample.bridge_ns)
+        decodes.push(sample.decode_ns)
+        replies.push(sample.reply_ns)
+        list_elapsed += sample.total_ns
+    }
+    let scene = ui.Scene.open<Intent>(2048, b.width, b.height)
+    defer scene.close()
+    let list_scroll = run_scroll(mut b, mut scene, false, cfg.frames, cfg.step)
+    let grid_scroll = run_scroll(mut b, mut scene, true, cfg.frames, cfg.step)
+    write_line("monodrive blood bench")
+    write_line("folder: ${cfg.folder}")
+    write_line("entries: $count  payload: $payload B  rounds: ${cfg.rounds} (warmup: ${cfg.warmup})  frames: ${cfg.frames} (step: ${cfg.step} px)")
+    report_phase("list.total", mut totals, .Some(list_elapsed))
+    report_phase("list.bridge", mut bridges)
+    report_phase("list.decode", mut decodes)
+    report_phase("list.reply", mut replies)
+    selection_cost(mut b, cfg.rounds)
+    report_scroll("scroll.list", count, list_scroll)
+    report_scroll("scroll.grid", count, grid_scroll)
+    0
+}
+
+namespace monodrive.bench
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, monodrive.Native } {
+        monodrive.bench()
+    }
+}

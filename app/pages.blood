@@ -1,0 +1,161 @@
+namespace monodrive
+
+fn divider(mut v: ui.View<Intent>, t: Theme, key: str) {
+    let style = v.style(ui.Style { bg: .Some(t.line) })
+    v.rect(key, ui.Box { w: .Fixed(1.0), h: .Fill, style })
+}
+
+fn disk_header(mut v: ui.View<Intent>, t: Theme, disk: Storage, width: f32, pane: u64, measuring: bool) {
+    v.col("disk", ui.Box { pad: ui.Insets.all(16.0), gap: 10.0 }) { mut v =>
+        v.row("summary", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+            if disk.capacity != 0 && width >= 300.0 {
+                label(mut v, "free", "${size_text(disk.free)} free", t.ink, 21.0, ui.FACE_MEDIUM)
+                if width > 475.0 { fitted(mut v, "total", "of ${size_text(disk.capacity)}", t.muted) }
+                else { v.space() }
+            } else { v.space() }
+            button(mut v, t, "measure", if measuring { "Stop Measuring" } else { "Measure Storage" }, .Measure(pane))
+        }
+        if disk.capacity == 0 { return }
+        let bar = v.style(ui.Style { bg: .Some(t.selected), radius: 6.0, clip_children: true })
+        let fill = v.style(ui.Style { bg: .Some(t.accent) })
+        let ratio = (1.0 - disk.free.to_f32() / disk.capacity.to_f32()).clamp(0.0, 1.0)
+        v.row("capacity", ui.Box { h: .Fixed(11.0), style: bar }) { mut v =>
+            v.rect("used", ui.Box { w: .Fixed((width - 34.0) * ratio), h: .Fill, style: fill })
+        }
+    }
+    line(mut v, t)
+}
+
+fn storage_rows(mut v: ui.View<Intent>, t: Theme, section: Section, k: u64, width: f32) {
+    v.col(section.title, ui.Box { pad: ui.Insets.xy(6.0, 8.0), gap: 3.0 }) { mut v =>
+        v.row("heading", ui.Box { h: .Fixed(28.0), pad: ui.Insets.xy(8.0, 0.0), align: .Center }) { mut v =>
+            label(mut v, "title", section.title, t.ink, 14.0, ui.FACE_MEDIUM)
+        }
+        for i in 0..section.rows.len() {
+            let row = section.rows[i]
+            let active = row.action != .None
+            let style = v.style(ui.Style { radius: 8.0, hover_bg: if active { .Some(t.hover) } else { .None } })
+            v.row_ix(i, ui.Box { h: .Fixed(54.0), gap: 10.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style }) { mut v =>
+                match row.action {
+                    .Open => v.on_click(.GoIn { pane: k, path: row.path.clone() })
+                    .Cleanup => v.on_click(.Cleanup { pane: k, path: row.path.clone() })
+                    .EmptyTrash => v.on_click(.RunIn { pane: k, action: .EmptyTrash })
+                    .Worktrees => v.on_click(.RunIn { pane: k, action: .Worktrees })
+                    .None => {}
+                }
+                icon(mut v, "glyph", if row.path == "" { .Branch } else { place_glyph(row.name) }, 16.0, t.glyph)
+                v.col("body", ui.Box { gap: 2.0 }) { mut v =>
+                    fitted(mut v, "title", row.name, t.ink)
+                    fitted(mut v, "detail", row.detail, t.muted, .Fill, 12.0)
+                }
+                if row.bytes is .Some(bytes) && width > 275.0 {
+                    label(mut v, "size", size_text(bytes), t.muted, 12.0)
+                }
+                if row.action == .Cleanup || row.action == .EmptyTrash {
+                    label(mut v, "review", "Review…", t.danger, 12.0)
+                } else if active { icon(mut v, "arrow", .Right, 11.0, t.glyph) }
+            }
+        }
+    }
+}
+
+fn overview_page(mut v: ui.View<Intent>, t: Theme, p: Pane, k: u64, disk: Storage, width: f32, measuring: bool) {
+    disk_header(mut v, t, disk, width, k, measuring)
+    if disk.sections.is_empty() {
+        v.col("empty", ui.Box { h: .Fill, justify: .Center, align: .Center }) { mut v =>
+            label(mut v, "label", "No storage measurements", t.muted)
+        }
+        return
+    }
+    let index = if p.section < disk.sections.len() { p.section } else { 0u64 }
+    v.row("storage", ui.Box { h: .Fill }) { mut v =>
+        let wide = width >= 550.0
+        if wide {
+            v.scroll("categories", ui.Box { w: .Fixed(198.0), h: .Fill, gap: 2.0, pad: ui.Insets.xy(6.0, 10.0) }) { mut v =>
+                for i in 0..disk.sections.len() {
+                    let title = disk.sections[i].title
+                    side_row(mut v, t, "section-$i", title, place_glyph(title), i == index, .Section { pane: k, index: i })
+                }
+            }
+            divider(mut v, t, "section-rule")
+        }
+        v.scroll("content-$index", ui.Box { h: .Fill }) { mut v =>
+            if wide { storage_rows(mut v, t, disk.sections[index], k, width - 199.0) }
+            else { for section in disk.sections { storage_rows(mut v, t, section, k, width) } }
+        }
+    }
+}
+
+fn worktrees_page(mut v: ui.View<Intent>, t: Theme, p: Pane, k: u64, width: f32) {
+    v.row("heading", ui.Box { h: .Fixed(48.0), align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+        fitted(mut v, "title", "Worktrees", t.ink, .Fill, 15.0)
+        button(mut v, t, "add", "Add Repository…", .Register(k))
+    }
+    line(mut v, t)
+    if p.trees.is_empty() {
+        v.col("empty", ui.Box { h: .Fill, gap: 10.0, align: .Center, justify: .Center }) { mut v =>
+            icon(mut v, "symbol", .Branch, 27.0, t.glyph)
+            label(mut v, "text", "No repositories", t.muted)
+        }
+        return
+    }
+    v.scroll("repos", ui.Box { h: .Fill, pad: ui.Insets.all(8.0), gap: 4.0 }) { mut v =>
+        for i in 0..p.trees.len() {
+            let tree = p.trees[i]
+            if i == 0 || p.trees[i - 1].common_dir != tree.common_dir {
+                v.row("repo-$i", ui.Box { h: .Fixed(36.0), pad: ui.Insets.xy(8.0, 0.0), align: .Center, gap: 8.0 }) { mut v =>
+                    fitted(mut v, "name", tree.repo, t.ink, .Fill, 14.0)
+                    tool(mut v, t, "forget", .Close, "Forget Repository", .ForgetRepo { pane: k, path: tree.common_dir.clone() })
+                }
+            }
+            let style = row_style(mut v, t, i, false)
+            v.row_ix(i, ui.Box { h: .Fixed(54.0), pad: ui.Insets.xy(10.0, 0.0), align: .Center, gap: 10.0, style }) { mut v =>
+                v.row("open", ui.Box { h: .Fill, align: .Center, gap: 10.0 }) { mut v =>
+                    v.on_click(.GoIn { pane: k, path: tree.path.clone() })
+                    icon(mut v, "branch", .Branch, 16.0, t.glyph)
+                    v.col("body", ui.Box { gap: 3.0 }) { mut v =>
+                        let branch = if tree.branch == "" { tree.name.clone() } else { tree.branch.clone() }
+                        fitted(mut v, "name", branch, t.ink)
+                        let detail = if tree.detail == "" { tree.path.clone() } else { "${tree.detail} · ${tree.path}" }
+                        fitted(mut v, "path", detail, t.muted, .Fill, 12.0)
+                    }
+                }
+                if tree.removable {
+                    let remove = Intent.RemoveTree { repo: tree.common_dir.clone(), path: tree.path.clone() }
+                    if width >= 380.0 { button(mut v, t, "remove", "Remove…", move remove) }
+                    else { tool(mut v, t, "remove", .Trash, "Review Removal", move remove) }
+                }
+            }
+        }
+    }
+}
+
+fn Browser.stop_measuring(mut b: Browser) {
+    if b.measuring == 0 { return }
+    let _ = b.send(.Dismiss { token: b.measuring })
+    b.measuring = 0
+}
+
+fn Browser.overview_visible(b: Browser) -> bool {
+    for pane in b.tabs[b.active].panes {
+        if pane.history.here.page == .Overview && pane.query.text == "" { return true }
+    }
+    false
+}
+
+fn trash_bar(mut v: ui.View<Intent>, t: Theme, p: Pane, k: u64, width: f32) {
+    let total = p.selection.indices.len()
+    let known = p.selection.restorable.len()
+    v.row("trash", ui.Box { h: .Fixed(40.0), pad: ui.Insets.xy(10.0, 0.0), align: .Center, gap: 6.0 }) { mut v =>
+        let note = if p.selection.checking != 0 || total == 0 || known == total { "" }
+            else if known == 0 { "Original location unknown" }
+            else { "$known of $total can be put back" }
+        if width > 330.0 { fitted(mut v, "origin", note, t.muted, .Fill, 12.0) }
+        if width >= 217.0 {
+            button(mut v, t, "restore", "Put Back", .RunIn { pane: k, action: .PutBack }, if known > 0 { .Plain } else { .Disabled })
+            button(mut v, t, "empty", "Empty Trash…", .RunIn { pane: k, action: .EmptyTrash }, if p.listing.is_empty() { .Disabled } else { .Plain })
+        } else {
+            tool(mut v, t, "actions", .More, "Trash Commands", .RunIn { pane: k, action: .Palette })
+        }
+    }
+}

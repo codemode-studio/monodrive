@@ -4,3 +4,8 @@
 .scratch/
 .cloudflare/
 .plans/
+
+/app/.blood/
+/app/.blood-stage.*/
+/app/pkg/
+/scripts/blood-tools/.blood/

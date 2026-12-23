@@ -1,0 +1,102 @@
+namespace monodrive
+
+@derive(std.Json)
+struct Archive {
+    path: str
+    folder: str
+    parent: Option<str>
+    warning: str
+    can_extract: bool
+    stamp: str
+    entries: Vec<Member>
+}
+
+@derive(std.Json)
+struct Member {
+    entry: Option<str>
+    name: str
+    folder: Option<str>
+    bytes: u64
+    detail: str
+}
+
+fn Browser.read_archive(mut b: Browser, path: str, folder: str) {
+    let request = b.send(.ReadArchive { path: path.clone(), folder: folder.clone() })
+    b.dialog = Dialog { sheet: .Archive, request }
+}
+
+fn Browser.extract_archive(mut b: Browser) {
+    let .Some(a) = b.dialog.archive else { return }
+    if b.dialog.marked.is_empty() && !a.can_extract { return }
+    let entries: Vec<str> = []
+    for i in b.dialog.marked.items_view() {
+        if i >= a.entries.len() { return }
+        let .Some(entry) = a.entries[i].entry else { return }
+        entries.push(entry.clone())
+    }
+    let request = Change.Extract { archive: a.path.clone(), entries: move entries, into: b.extract_to(a.path), stamp: .Some(a.stamp.clone()) }
+    b.dialog = Dialog {}
+    b.change(move request)
+}
+
+fn archive_view(mut v: ui.View<Intent>, t: Theme, b: Browser) {
+    let d = b.dialog
+    let .Some(a) = d.archive else {
+        label(mut v, "wait", "Reading archive…", t.muted)
+        button(mut v, t, "cancel", "Cancel", .Dismiss)
+        return
+    }
+    v.row("location", ui.Box { h: .Fixed(28.0), align: .Center, gap: 6.0 }) { mut v =>
+        if a.parent is .Some(folder) {
+            tool(mut v, t, "up", .Back, "Enclosing Folder", .ArchiveFolder(folder.clone()))
+            v.key(.Left, ui.Mods {}, .ArchiveFolder(folder.clone()))
+        }
+        let name = std.path.file_name(a.path) ?? a.path.clone()
+        fitted(mut v, "name", if a.folder == "" { name.clone() } else { "$name / ${a.folder}" }, t.ink, .Fill, 15.0)
+        tool(mut v, t, "close", .Close, "Close Archive", .Dismiss)
+    }
+    if a.warning != "" { fitted(mut v, "warning", a.warning, t.danger) }
+    let h = dialog_list_height(b.height)
+    v.key(.Space, ui.Mods {}, .Mark(d.selected))
+    if shortcut("cmd-shift-e") is .Some(keys) {
+        let (input, mods) = keys
+        v.key(input, mods, .ExtractArchive)
+    }
+    let at = visible(a.entries.len(), d.scroll, h, 36.0)
+    v.col("body", ui.Box { h: .Fixed(h) }) { mut v =>
+        if a.entries.is_empty() { label(mut v, "empty", "This folder is empty", t.muted) }
+        v.list("entries", ui.Box.fill(), at) { mut v =>
+            for i in at.first..at.end {
+                let entry = a.entries[i]
+                let selected = i == d.selected
+                let style = row_style(mut v, t, i, selected)
+                v.row_ix(i, ui.Box { h: .Fixed(36.0), align: .Center, gap: 8.0, pad: ui.Insets.xy(8.0, 0.0), style }) { mut v =>
+                    if entry.folder is .Some(folder) { v.on_click(.ArchiveFolder(folder.clone())) }
+                    else if entry.entry.is_some() { v.on_click(.Mark(i)) }
+                    v.describe(if selected { ui.SELECTED | ui.SELECTABLE } else { ui.SELECTABLE }, entry.name)
+                    if entry.entry.is_some() { mark_box(mut v, t, i, entry.name, d.marked.contains(i)) }
+                    else { icon(mut v, "warning", .Warning, 16.0, t.muted) }
+                    file_icon(mut v, "file", if entry.folder.is_some() { .Folder } else { .File }, 16.0)
+                    fitted(mut v, "name", entry.name, t.ink)
+                    if entry.detail != "" { fitted(mut v, "detail", entry.detail, t.muted, .Fill, 12.0) }
+                    if entry.folder.is_some() { icon(mut v, "next", .Right, 12.0, t.glyph) }
+                    else { label(mut v, "size", size_text(entry.bytes), t.muted, 12.0) }
+                }
+            }
+        }
+    }
+    v.on_input { move e =>
+        match e.kind {
+            .Wheel { dy, .. } => .Send(.ScrollDialog(dy))
+            _ => .Pass
+        }
+    }
+    let n = d.marked.len()
+    let into = b.extract_to(a.path)
+    let dest = std.path.file_name(into) ?? into.clone()
+    let what = if n == 0 { "Extract All" } else if n == 1 { "Extract 1 Item" } else { "Extract $n Items" }
+    v.row("actions", ui.Box { h: .Fixed(32.0), align: .Center, gap: 8.0 }) { mut v =>
+        fitted(mut v, "into", "To $dest", t.muted)
+        button(mut v, t, "extract", what, .ExtractArchive, if n != 0 || a.can_extract { .Primary } else { .Disabled })
+    }
+}

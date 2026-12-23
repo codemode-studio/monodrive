@@ -1,0 +1,133 @@
+namespace monodrive
+
+fn Browser.downloaded(b: Browser, entry: Entry) -> bool {
+    if entry.cloud { return false }
+    for place in b.side.locations {
+        if place.cloud && entry.path.starts_with("${place.path}/") { return true }
+    }
+    false
+}
+
+fn Browser.open_entry(mut b: Browser, new_tab: bool) {
+    let (t, k) = b.focused()
+    let p = b.tabs[t].panes[k]
+    if p.selection.indices.len() > 1 {
+        if b.picker.is_some() { b.pick(); return }
+        let paths: Vec<str> = []
+        let archives = false
+        for i in p.selection.indices.items_view() {
+            let entry = p.listing.row(i)
+            if entry.archive { archives = true }
+            else if entry.kind == "file" || entry.bundle { paths.push(entry.path) }
+        }
+        if archives { b.message = "Open archives one at a time." }
+        else if paths.is_empty() { b.message = "Choose one folder to open." }
+        if paths.len() > 20 {
+            b.dialog = Dialog { sheet: .OpenMany, paths: move paths }
+        } else { b.open_files(paths) }
+        return
+    }
+    let index = p.selection.cursor.get() ?? { return }
+    let entry = p.listing.row(index)
+    if entry.path == "" { b.error = "This file’s name can’t be represented as text."; return }
+    if p.remote() {
+        if entry.kind != "dir" { b.fetch_remote(if new_tab { .Tab } else { .Open }); return }
+        let next = Location { page: .Remote, path: entry.path, source: p.history.here.source.clone() }
+        if new_tab { b.tab(move next) } else { b.visit(move next) }
+    } else if entry.kind == "link" || entry.bundle {
+        let id = b.send(.Resolve { path: entry.path, tab: new_tab })
+        b.tabs[t].panes[k].resolving = id
+    } else {
+        let kind: OpenKind = if entry.kind == "dir" { .Folder } else if entry.archive { .Archive } else { .File }
+        b.open_local(entry.path, kind, new_tab)
+    }
+}
+
+@derive(std.Json, Copy, Eq)
+enum OpenKind { Folder, Archive, File }
+
+fn Browser.open_local(mut b: Browser, path: str, kind: OpenKind, new_tab: bool) {
+    if kind == .Folder {
+        let next = Location { path: path.clone() }
+        if new_tab { b.tab(move next) } else { b.visit(move next) }
+    } else if new_tab { b.error = "Choose a folder to open in a new tab." }
+    else if b.picker.is_some() { b.pick() }
+    else if kind == .Archive {
+        if b.prefs.extract_archives_on_open { b.extract(path) }
+        else { b.read_archive(path, "") }
+    } else { let _ = b.send(.Open { path: path.clone() }) }
+}
+
+fn Browser.open_files(mut b: Browser, paths: Vec<str>) {
+    for path in paths { let _ = b.send(.Open { path: path.clone() }) }
+}
+
+fn Browser.extract_to(b: Browser, path: str) -> str {
+    let tab = b.tabs[b.active]
+    if tab.panes.len() == 2 && tab.panes[1 - tab.active].writable() {
+        return tab.panes[1 - tab.active].history.here.path.clone()
+    }
+    std.path.parent(path) ?? "/"
+}
+
+fn Browser.extract(mut b: Browser, path: str) {
+    let into = b.extract_to(path)
+    b.change(.Extract { archive: path.clone(), into: move into })
+}
+
+@derive(std.Json)
+enum OpenTarget {
+    Window { folder: str }
+    Reveal { moves: Vec<Reveal> }
+}
+
+@derive(std.Json)
+struct Reveal {
+    folder: str
+    select: Vec<str> = []
+    new_tab: bool = false
+    info: bool = false
+}
+
+fn App.front_browser(app: App) -> Option<u64> {
+    let last: Option<u64> = .None
+    for i in 0..app.windows.len() {
+        let b = app.windows[i]
+        if b.picker.is_some() || b.dialog.sheet != .Closed { continue }
+        if b.id == app.front { return .Some(i) }
+        last = .Some(i)
+    }
+    last
+}
+
+fn App.new_browser(mut app: App, move here: Location) -> u64 {
+    if app.waiting {
+        app.waiting = false
+        app.windows[0].visit(move here)
+        let _ = app.windows[0].send(.Sidebar)
+        return 0
+    }
+    app.add(move here)
+    app.windows.len() - 1
+}
+
+fn App.open_target(mut app: App, move target: OpenTarget) {
+    match move target {
+        .Window { folder } => { let _ = app.new_browser(Location { path: move folder }) }
+        .Reveal { moves } => {
+            let front: Option<u64> = if app.waiting { .None } else { app.front_browser() }
+            for item in moves {
+                let here = Location { path: item.folder.clone() }
+                let i = if front is .Some(window) {
+                    if item.new_tab { app.windows[window].tab(move here) }
+                    else { app.windows[window].visit(move here) }
+                    window
+                } else { app.new_browser(move here) }
+                front = .Some(i)
+                let (t, k) = app.windows[i].focused()
+                app.windows[i].tabs[t].panes[k].reveal = item.select.clone()
+                if item.info { app.windows[i].prefs.show_inspector = true }
+            }
+        }
+    }
+}

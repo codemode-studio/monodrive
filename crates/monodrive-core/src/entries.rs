@@ -1,3 +1,5 @@
+pub mod groups;
+
 use crate::cloud::{self, Availability};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};

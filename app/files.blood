@@ -1,0 +1,186 @@
+namespace monodrive
+
+@derive(Copy, Eq)
+enum RowFill { Alternating, Plain }
+
+fn row_style(mut v: ui.View<Intent>, t: Theme, index: u64, selected: bool, fill: RowFill = .Alternating) -> ui.StyleId {
+    let target = !t.drop_target.is_none() && t.drop_target == v.scope_id().index(index)
+    let bg = if selected { t.selected } else if fill == .Alternating && index % 2 == 1 { t.stripe } else { t.bg }
+    v.style(ui.Style {
+        border: .Some(t.accent), border_w: if target { 2.0 } else { 0.0 }
+        bg: .Some(bg), hover_bg: .Some(if selected { t.selected } else { t.hover })
+        radius: 8.0, clip_children: true
+    })
+}
+
+fn header_cell(mut v: ui.View<Intent>, t: Theme, title: str, key: str, action: Action, sort: Order, w: ui.Sizing, pane: u64) {
+    let chosen = sort.by == key
+    let align: ui.Justify = if key == "size" { .End } else { .Start }
+    v.row(key, ui.Box { w, h: .Fill, gap: 4.0, align: .Center, justify: align }) { mut v =>
+        if sort.by != "" { v.on_click(.RunIn { pane, action }) }
+        v.describe(0, title)
+        label(mut v, "label", title, if chosen { t.ink } else { t.muted }, 12.0)
+        if chosen { icon(mut v, "direction", if sort.descending { .Down } else { .Up }, 10.0, t.glyph) }
+    }
+}
+
+fn header(mut v: ui.View<Intent>, t: Theme, p: Pane, width: f32, k: u64) {
+    let order = if p.query.text == "" { p.history.sort.clone() } else { Order { by: "" } }
+    v.row("head", ui.Box { h: .Fixed(27.0), align: .Center, gap: 12.0, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
+        header_cell(mut v, t, "Name", "name", .SortName, order, .Fill, k)
+        if width >= 500.0 { header_cell(mut v, t, "Date Modified", "modified", .SortModified, order, .Fixed(160.0), k) }
+        if width >= 320.0 { header_cell(mut v, t, "Size", "size", .SortSize, order, .Fixed(98.0), k) }
+        if width >= 660.0 { header_cell(mut v, t, "Kind", "kind", .SortKind, order, .Fixed(110.0), k) }
+    }
+    line(mut v, t, "head-rule")
+}
+
+fn row_input(mut v: ui.View<Intent>, pane: u64, index: u64) {
+    v.on_input { move e =>
+        match e.kind {
+            .Text { text } => .Send(.TypeSearch(text.clone()))
+            .Down { button: .Left, clicks } => .Send(.Press { pane, index, x: e.rect.x + e.x, y: e.rect.y + e.y, mods: e.mods, clicks })
+            .Move | .Up { button: .Left } => if e.captured_over is .Some(over) {
+                .Send(.DragRow { over, x: e.rect.x + e.x, y: e.rect.y + e.y, mods: e.mods, release: e.kind is .Up { .. } })
+            } else { .Pass }
+            .Cancel => .Send(.CancelDrag)
+            .Mods => .Send(.DragKeys(e.mods))
+            .Down { button: .Right, .. } => .Send(.Menu { pane, index: .Some(index), x: e.rect.x + e.x, y: e.rect.y + e.y })
+            .Wheel { dy, .. } => .Send(.Wheel { pane, delta: dy })
+            _ => .Pass
+        }
+    }
+}
+
+fn file_row(mut v: ui.View<Intent>, t: Theme, p: Pane, pane: u64, i: u64, width: f32) {
+    let selected = p.selection.indices.contains(i)
+    let style = row_style(mut v, t, i, selected)
+    let entry = p.listing.row(i)
+    let dir = entry.kind == "dir"
+    v.row_ix(i, ui.Box { h: .Fixed(p.row_height()), align: .Center, pad: ui.Insets.xy(10.0, 0.0), gap: 12.0, style }) { mut v =>
+        v.on_click(.Select { pane, index: i })
+        v.describe(if selected { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, entry.name)
+        v.row("name", ui.Box { h: .Fill, align: .Center, gap: 8.0 }) { mut v =>
+            file_icon(mut v, "file", file_glyph(entry), 16.0)
+            let ink = if entry.path == "" { t.disabled } else { t.ink }
+            if p.query.text != "" || p.history.here.page == .Recents {
+                v.col("result", ui.Box { gap: 1.0, justify: .Center }) { mut v =>
+                    fitted(mut v, "label", entry.name, ink)
+                    if entry.detail != "" { fitted(mut v, "match", entry.detail, ink, .Fill, 12.0) }
+                    fitted(mut v, "parent", std.path.parent(entry.path) ?? "", t.muted, .Fill, 11.0)
+                }
+            } else { fitted(mut v, "label", entry.name, ink) }
+            if entry.cloud { icon(mut v, "cloud", .Cloud, 14.0, t.glyph) }
+        }
+        if width >= 500.0 {
+            fitted(mut v, "date", entry.date, t.muted, .Fixed(160.0), 12.0)
+        }
+        if width >= 320.0 {
+            let size = if dir { "--" } else { size_text(entry.bytes) }
+            fitted(mut v, "size", size, t.muted, .Fixed(98.0), 12.0, .Right)
+        }
+        if width >= 660.0 {
+            fitted(mut v, "kind", entry.label, t.muted, .Fixed(110.0), 12.0)
+        }
+    }
+    row_input(mut v, pane, i)
+}
+
+fn grid_row(mut v: ui.View<Intent>, t: Theme, p: Pane, pane: u64, band: Band, layout: Layout, textures: Vec<Texture>) {
+    v.row_ix(band.first, ui.Box { h: .Fixed(layout.row), align: .Center, gap: 4.0 }) { mut v =>
+        for col in 0..layout.across {
+            let i = band.first + col
+            if i >= band.end {
+                v.space()
+                continue
+            }
+            let entry = p.listing.row(i)
+            let selected = p.selection.indices.contains(i)
+            let style = row_style(mut v, t, i, selected, .Plain)
+            v.col_ix(i, ui.Box { h: .Fixed(layout.row - 4.0), align: .Center, justify: .Center, gap: 6.0, style }) { mut v =>
+                v.on_click(.Select { pane, index: i })
+                v.describe(if selected { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, entry.name)
+                artwork(mut v, entry, textures, 192, layout.row - 48.0, layout.row - 48.0)
+                fitted(mut v, "name", entry.name, t.ink, .Fill, 12.0, .Center)
+            }
+            row_input(mut v, pane, i)
+        }
+    }
+}
+
+fn visible(count: u64, scroll: f32, height: f32, row: f32) -> ui.ListAt {
+    let first = (scroll / row).to_u64()
+    let cap = first + (height / row).to_u64() + 3
+    ui.ListAt {
+        first, end: if cap < count { cap } else { count }, anchor: first
+        top: first.to_f32() * row - scroll, sticky: .None, count
+    }
+}
+
+fn files(mut v: ui.View<Intent>, t: Theme, p: Pane, k: u64, layout: Layout, textures: Vec<Texture>) {
+    let bands = p.listing.bands(layout, p.scroll)
+    v.col("body", ui.Box { h: .Fill, pad: ui.Insets.xy(6.0, 4.0) }) { mut v =>
+        v.list("files", ui.Box.fill(), bands.at) { mut v =>
+            for band in bands.rows {
+                if band.heading is .Some(i) { file_heading(mut v, t, p.listing.heads[i], band.end - band.first) }
+                else if p.grid() { grid_row(mut v, t, p, k, band, layout, textures) }
+                else { file_row(mut v, t, p, k, band.first, layout.width) }
+            }
+        }
+    }
+    v.on_input { move e =>
+        match e.kind {
+            .Text { text } => .Send(.TypeSearch(text.clone()))
+            .Down { button: .Left, .. } => .Send(.Pane(k))
+            .Down { button: .Right, .. } => .Send(.Menu { pane: k, index: .None, x: e.rect.x + e.x, y: e.rect.y + e.y })
+            .Wheel { dy, .. } => .Send(.Wheel { pane: k, delta: dy })
+            _ => .Pass
+        }
+    }
+}
+
+fn summary(p: Pane) -> str {
+    let count = p.listing.len()
+    let n = p.selection.indices.len()
+    if n > 0 { return "$n of $count selected" }
+    let amount = if count == 1 { "1 item" } else if !p.listing.complete { "$count+ items" } else { "$count items" }
+    if p.listing.free is .Some(bytes) { "$amount · ${size_text(bytes)} free" } else { amount }
+}
+
+fn footer(mut v: ui.View<Intent>, t: Theme, p: Pane, width: f32, show_path: bool, k: u64) {
+    line(mut v, t, "foot-rule")
+    v.row("foot", ui.Box { h: .Fixed(27.0), align: .Center, gap: 6.0, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
+        if show_path && p.folder() && width >= 360.0 {
+            let path = p.history.here.path
+            let parts = std.text.split(path, "/")
+            let visible = ((width - 210.0) / 110.0).to_u64()
+            let more = parts.len() > visible
+            if more {
+                v.row("more", ui.Box { w: .Fixed(16.0), h: .Fill, align: .Center }) { mut v =>
+                    v.on_click(.RunIn { pane: k, action: .EditPath })
+                    icon(mut v, "icon", .More, 13.0, t.glyph)
+                }
+            }
+            let prefix = "/"
+            for i in 0..parts.len() {
+                if parts[i] != "" { prefix = std.path.join(prefix, parts[i]) }
+                if i + visible < parts.len() { continue }
+                if i > 0 { icon(mut v, "sep-$i", .Right, 10.0, t.disabled) }
+                let name = if i == 0 { "/" } else { parts[i].clone() }
+                v.row_ix(i, ui.Box { w: .Hug, max_w: 120.0, h: .Fill, align: .Center }) { mut v =>
+                    v.on_click(.GoIn { pane: k, path: prefix.clone() })
+                    fitted(mut v, "name", name, if i + 1 == parts.len() { t.ink } else { t.muted }, .Hug, 12.0)
+                }
+            }
+        }
+        if p.query.text != "" && !p.content_results() && !p.listing.complete && p.limit < 2000 {
+            v.row("more-results", ui.Box { w: .Hug, h: .Fill, align: .Center }) { mut v =>
+                v.on_click(.MoreResults(k))
+                v.describe(0, "Show More Results")
+                label(mut v, "title", "Show More Results", t.accent, 12.0)
+            }
+        }
+        v.space()
+        label(mut v, "count", summary(p), t.muted, 12.0)
+    }
+}

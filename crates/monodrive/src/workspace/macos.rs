@@ -4,12 +4,9 @@ use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2_app_kit::{NSModalResponseOK, NSOpenPanel, NSWorkspace, NSWorkspaceOpenConfiguration};
 use objc2_foundation::{NSArray, NSString, NSURL};
-use objc2_uniform_type_identifiers::{
-    UTType, UTTypeApplicationBundle, UTTypeDirectory, UTTypePackage,
-};
+use objc2_uniform_type_identifiers::UTTypeApplicationBundle;
 use std::cell::RefCell;
-use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 pub(crate) fn urls(paths: &[PathBuf]) -> Retained<NSArray<NSURL>> {
     let urls: Vec<Retained<NSURL>> = paths
@@ -69,43 +66,4 @@ pub fn open_in_terminal(folders: &[PathBuf], terminal: &Terminal) -> Result<(), 
     Ok(())
 }
 
-/// Whether `path` names an app or another package, which Finder opens
-/// rather than goes into. Decided by its extension, so it reads no disk.
-pub fn is_package(path: &Path) -> bool {
-    let Some(extension) = path.extension().and_then(|e| e.to_str()) else {
-        return false;
-    };
-    thread_local! {
-        /// The list asks for each folder row it draws.
-        static KNOWN: RefCell<HashMap<String, bool>> = RefCell::default();
-    }
-    KNOWN.with_borrow_mut(|known| {
-        if let Some(is) = known.get(extension) {
-            return *is;
-        }
-        // SAFETY: constants of UniformTypeIdentifiers, which links with AppKit.
-        let (folder, package) = unsafe { (UTTypeDirectory, UTTypePackage) };
-        // As a folder: by default an extension names a file type, never a package.
-        let is = UTType::typeWithFilenameExtension_conformingToType(
-            &NSString::from_str(extension),
-            folder,
-        )
-        .is_some_and(|kind| kind.conformsToType(package));
-        known.insert(extension.to_owned(), is);
-        is
-    })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn apps_and_document_packages_are_packages_and_folders_are_not() {
-        assert!(is_package(Path::new("/Applications/Safari.app")));
-        assert!(is_package(Path::new("/x/Plug.bundle")));
-        assert!(!is_package(Path::new("/x/docs")));
-        assert!(!is_package(Path::new("/x/release.v2")));
-        assert!(!is_package(Path::new("/x/notes.md")));
-    }
-}
+pub use monodrive_core::info::package_by_extension as is_package;

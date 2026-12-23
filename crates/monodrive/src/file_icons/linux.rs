@@ -69,7 +69,7 @@ fn special_folders() -> &'static [(PathBuf, &'static str)] {
         let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
             return Vec::new();
         };
-        let dirs = user_dirs(&home);
+        let dirs = monodrive_core::disk::user_dirs(&home);
         let named = |key: &str, fallback: &str| {
             dirs.get(key)
                 .cloned()
@@ -87,28 +87,6 @@ fn special_folders() -> &'static [(PathBuf, &'static str)] {
             (named("PUBLICSHARE", "Public"), "folder-publicshare"),
         ]
     })
-}
-
-/// `~/.config/user-dirs.dirs`, as `xdg-user-dirs` writes it.
-fn user_dirs(home: &Path) -> HashMap<String, PathBuf> {
-    let config = std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| home.join(".config"));
-    let Ok(text) = std::fs::read_to_string(config.join("user-dirs.dirs")) else {
-        return HashMap::new();
-    };
-    text.lines()
-        .filter_map(|line| {
-            let (key, value) = line.split_once('=')?;
-            let key = key.trim().strip_prefix("XDG_")?.strip_suffix("_DIR")?;
-            let value = value.trim().trim_matches('"');
-            let path = match value.strip_prefix("$HOME") {
-                Some(rest) => home.join(rest.trim_start_matches('/')),
-                None => PathBuf::from(value),
-            };
-            Some((key.to_owned(), path))
-        })
-        .collect()
 }
 
 /// Every icon in the themes searched, by name, the first theme's winning.

@@ -1,0 +1,86 @@
+namespace monodrive
+
+@derive(std.Json)
+struct Heading { at: u64, title: str }
+
+@derive(std.Json)
+struct FolderHeader {
+    id: u64
+    folder: str
+    count: u64
+    free: Option<u64>
+    heads: Vec<Heading>
+}
+
+fn Listing.len(listing: Listing) -> u64 {
+    if listing.block.is_empty() { listing.rows.len() } else { listing.count }
+}
+
+fn Listing.is_empty(listing: Listing) -> bool {
+    listing.len() == 0
+}
+
+priv fn read_string(mut reader: std.bytes.Reader) -> str {
+    let size = reader.u32_le().unwrap_or(0).to_u64()
+    let data = reader.take(size).get() ?? { return "" }
+    std.text.from_utf8_slice(data) ?? ""
+}
+
+priv fn Listing.record(listing: Listing, i: u64) -> u64 {
+    std.bytes.load_u64_le(listing.block.view_of(), listing.base + i * 8)
+}
+
+fn Listing.has_path(listing: Listing, i: u64) -> bool {
+    if listing.block.is_empty() { return listing.rows[i].path != "" }
+    listing.block[listing.record(i)] & 8u8 == 0u8
+}
+
+fn Listing.same_path(a: Listing, b: Listing, i: u64) -> bool {
+    if i >= b.len() { return false }
+    if a.block.is_empty() || b.block.is_empty() {
+        return a.row(i).path == b.row(i).path && b.has_path(i)
+    }
+    let x = a.record(i)
+    let y = b.record(i)
+    if b.block[y] & 8u8 != 0u8 { return false }
+    let len = std.bytes.load_u32_le(a.block.view_of(), x + 17).to_u64()
+    if std.bytes.load_u32_le(b.block.view_of(), y + 17).to_u64() != len { return false }
+    std.bytes.eq(a.block.view_range(x + 21, x + 21 + len), b.block.view_range(y + 21, y + 21 + len))
+}
+
+fn Listing.find_path(listing: Listing, path: str) -> Option<u64> {
+    if listing.block.is_empty() {
+        for i in 0..listing.rows.len() {
+            if listing.rows[i].path == path { return .Some(i) }
+        }
+        return .None
+    }
+    if (std.path.parent(path) ?? "") != listing.folder { return .None }
+    let name = std.bytes.of_str(std.path.file_name(path) ?? { return .None })
+    let block = listing.block.view_of()
+    for i in 0..listing.count {
+        let start = listing.record(i)
+        if block[start] & 8u8 != 0u8 { continue }
+        let n = std.bytes.load_u32_le(block, start + 17).to_u64()
+        if n == name.len() && std.bytes.eq(block[start + 21..start + 21 + n], name.view_of()) {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+fn Listing.row(listing: Listing, i: u64) -> Entry {
+    if listing.block.is_empty() { return listing.rows[i].clone() }
+    let r = std.bytes.Reader.new(listing.block.view_of())
+    let _ = r.seek(listing.record(i))
+    let flags = r.u8().unwrap_or(8u8)
+    let bytes = r.u64_le().unwrap_or(0)
+    let modified = r.u64_le().unwrap_or(0)
+    let name = read_string(mut r)
+    let kind = match flags & 3u8 { 0u8 => "file", 1u8 => "dir", 2u8 => "link", _ => "other" }
+    let path = if flags & 8u8 == 0u8 && name != "" { std.path.join(listing.folder, name) } else { "" }
+    Entry {
+        path: move path, name: move name, kind: move kind, bytes, modified, cloud: (flags & 4u8) != 0u8, archive: (flags & 16u8) != 0u8, bundle: (flags & 32u8) != 0u8
+        label: read_string(mut r), date: read_string(mut r)
+    }
+}

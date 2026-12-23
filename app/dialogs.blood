@@ -1,0 +1,320 @@
+namespace monodrive
+
+fn prompt(mut v: ui.View<Intent>, t: Theme, label: str, text: str, second: bool = false) {
+    let spec = field_spec(mut v, t, text)
+    let key = if second { "second" } else { "input" }
+    v.field(key, label, text, spec) { move value =>
+        if second { .SecondText(move value) } else { .SheetText(move value) }
+    }
+}
+
+@derive(Copy, Eq)
+enum Choice { Plain, Checked, Destructive }
+
+fn choice(mut v: ui.View<Intent>, t: Theme, key: str, title: str, detail: str, chosen: bool, move intent: Intent, kind: Choice = .Plain) {
+    let style = v.style(ui.Style {
+        bg: if chosen { .Some(t.selected) } else { .None }
+        hover_bg: .Some(t.selected), radius: 7.0, clip_children: true
+    })
+    v.row(key, ui.Box { h: .Fixed(30.0), align: .Center, gap: 8.0, style, pad: ui.Insets.xy(9.0, 0.0) }) { mut v =>
+        v.on_click(intent.clone())
+        v.describe(if chosen { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, title)
+        fitted(mut v, "name", title, if kind == .Destructive { t.danger } else { t.ink })
+        if kind == .Checked { icon(mut v, "checked", .Check, 14.0, t.accent) }
+        if detail != "" { label(mut v, "key", detail, t.muted, 12.0) }
+    }
+}
+
+fn Dialog.choice_range(d: Dialog, len: u64, room: f32, maximum: f32 = 10.0) -> (u64, f32) {
+    let limit = (room / 31.0).clamp(2.0, maximum).to_u64()
+    let count = if len < limit { len } else { limit }
+    let start = if d.selected < count || d.selected >= len { 0u64 } else { d.selected + 1 - count }
+    (start, count.to_f32() * 31.0)
+}
+
+fn palette(mut v: ui.View<Intent>, b: Browser, p: Pane, t: Theme) {
+    let menu = b.dialog.sheet == .Menu
+    if !menu { prompt(mut v, t, "Search commands", b.dialog.text) }
+    let indices = filtered(b, p)
+    if indices.is_empty() { label(mut v, "empty", "No matching commands", t.muted); return }
+    let (start, list_height) = b.dialog.choice_range(indices.len(), b.height - 124.0, if menu { 18.0 } else { 10.0 })
+    v.scroll("results-$start", ui.Box { h: .Fixed(list_height), gap: 1.0 }) { mut v =>
+        for i in start..indices.len() {
+            let c = b.commands[indices[i]]
+            let detail = if c.shortcuts.is_empty() { "" } else { shortcut_label(c.shortcuts[0]) }
+            choice(mut v, t, "cmd-$i", c.display(b), detail, b.dialog.selected == i, .Run(c.action), if c.destructive { .Destructive } else { .Plain })
+        }
+    }
+}
+
+fn dialog_buttons(mut v: ui.View<Intent>, t: Theme, confirm: str, kind: Button = .Primary) {
+    v.row("buttons", ui.Box { h: .Fixed(32.0), align: .Center, gap: 8.0, justify: .End }) { mut v =>
+        button(mut v, t, "cancel", "Cancel", .Dismiss)
+        button(mut v, t, "confirm", confirm, .Accept, kind)
+    }
+}
+
+fn edit_form(mut v: ui.View<Intent>, t: Theme, d: Dialog, action: Action) {
+    if action == .Rename && d.paths.len() > 1 { batch_form(mut v, t, d); return }
+    let (title, placeholder, confirm) = match action {
+        .NewFolder | .NewFolderWithSelection => ("New Folder", "Folder name", "Create")
+        .NewFile => ("New File", "File name", "Create")
+        .SaveSearch => ("Save Search", "Search name", "Save")
+        .Connect => ("Connect to Server", "sftp://user@host or smb://server/share", "Connect")
+        .Worktrees => ("Add Repository", "Repository path", "Add")
+        _ => ("Rename", "Name", "Rename")
+    }
+    label(mut v, "title", title, t.ink, 15.0, ui.FACE_SEMIBOLD)
+    prompt(mut v, t, placeholder, d.text)
+    dialog_buttons(mut v, t, confirm, if d.text == "" { .Disabled } else { .Primary })
+}
+
+fn review_form(mut v: ui.View<Intent>, t: Theme, d: Dialog, height: f32) {
+    let .Some(review) = d.review else { return }
+    let organize = !review.folders.is_empty()
+    label(mut v, "title", review.title, t.ink, 15.0, ui.FACE_SEMIBOLD)
+    if review.detail != "" {
+        let style = text_style(mut v, t.muted)
+        v.text_box("detail", review.detail, .Fill, .Hug, style)
+    }
+    if organize { v.key(.Space, ui.Mods {}, .Mark(d.selected)) }
+    let h = dialog_list_height(height).min(review.rows().to_f32() * review.row_height())
+    let at = visible(review.rows(), d.scroll, h, review.row_height())
+    v.col("body", ui.Box { h: .Fixed(h) }) { mut v =>
+        v.list("review", ui.Box.fill(), at) { mut v =>
+            for i in at.first..at.end {
+                if !review.renames.is_empty() {
+                    rename_row(mut v, t, review.renames[i], i)
+                    continue
+                }
+                let heading: Option<u64> = for j in 0..review.folders.len() {
+                    if review.folders[j].heading == i { break .Some(j) }
+                } else { .None }
+                let style = if heading is .Some(j) { row_style(mut v, t, 0, d.selected == j) } else { v.style(ui.Style {}) }
+                let inset = if organize && heading.is_none() { 32.0f32 } else { 8.0f32 }
+                v.row_ix(i, ui.Box { h: .Fixed(28.0), pad: ui.Insets { left: inset }, gap: 8.0, align: .Center, style }) { mut v =>
+                    let name = review.items[i]
+                    if heading is .Some(group) {
+                        v.on_click(.Mark(group))
+                        mark_box(mut v, t, group, name, d.marked.contains(group))
+                    }
+                    fitted(mut v, "name", name, if organize && heading.is_none() { t.muted } else { t.ink })
+                }
+            }
+        }
+    }
+    v.on_input { move e =>
+        match e.kind {
+            .Wheel { dy, .. } => .Send(.ScrollDialog(dy))
+            _ => .Pass
+        }
+    }
+    let moving = 0u64
+    for i in 0..review.folders.len() {
+        if !d.marked.contains(i) { continue }
+        let end = if i + 1 < review.folders.len() { review.folders[i + 1].heading } else { review.items.len() }
+        moving += end - review.folders[i].heading - 1
+    }
+    let title = if organize {
+        if moving == 1 { "Organize 1 Item" } else { "Organize $moving Items" }
+    } else { review.confirm.clone() }
+    let danger = review.confirm.starts_with("Empty") || review.confirm.starts_with("Move") || review.confirm.starts_with("Remove")
+    let kind: Button = if organize && d.marked.is_empty() { .Disabled } else if danger { .Danger } else { .Primary }
+    dialog_buttons(mut v, t, title, kind)
+}
+
+fn wrapped(mut v: ui.View<Intent>, key: str, text: str, ink: ui.Color, width: f32) {
+    let at = 0u64
+    let style = text_style(mut v, ink, 12.0, ui.FACE_MONO)
+    let columns = (width / 7.5).max(8.0).to_u64()
+    v.col(key, ui.Box {}) { mut v =>
+        while at < text.len() {
+            let line = ui.tokens.next_wrapped_line(text, columns, mut at)
+            v.text_box("line-$at", text[line.start..line.end].clone(), .Fill, .Fixed(16.0), style)
+        }
+    }
+}
+
+fn conflict(mut v: ui.View<Intent>, t: Theme, b: Browser, path: str) {
+    let name = std.path.file_name(path) ?? path.clone()
+    let width = b.width.min(476.0) - 72.0
+    wrapped(mut v, "existing", "“$name” already exists.", t.ink, width)
+    wrapped(mut v, "folder", std.path.parent(path) ?? "/", t.muted, width)
+}
+
+fn activity(mut v: ui.View<Intent>, b: Browser, t: Theme) {
+    label(mut v, "title", "Activity", t.ink, 15.0, ui.FACE_SEMIBOLD)
+    if b.jobs.is_empty() { label(mut v, "empty", "No file operations", t.muted); return }
+    v.scroll("jobs", ui.Box { h: .Fixed((b.height - 160.0).clamp(100.0, 360.0)), gap: 10.0 }) { mut v =>
+        for i in 0..b.jobs.len() {
+            let j = b.jobs[i]
+            v.col_ix(i, ui.Box { gap: 6.0 }) { mut v =>
+                v.row("name", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+                    fitted(mut v, "title", j.title, t.ink)
+                    label(mut v, "state", j.state, t.muted, 12.0)
+                    if j.state == "running" || j.state == "queued" || j.state == "waiting" {
+                        tool(mut v, t, "cancel", .Close, "Cancel", .Job(.Cancel { job: j.id }))
+                    }
+                }
+                if j.total != 0 {
+                    fitted(mut v, "bytes", "${size_text(j.bytes)} of ${size_text(j.total)}", t.muted)
+                }
+                if j.waiting is .Some(path) { conflict(mut v, t, b, path) }
+                else if j.error != "" { wrapped(mut v, "error", j.error, t.danger, b.width.min(476.0) - 72.0) }
+                if j.state == "waiting" {
+                    v.row("conflict", ui.Box { gap: 8.0 }) { mut v =>
+                        button(mut v, t, "keep", "Keep Both", .Job(.Continue { job: j.id, resolution: .KeepBoth }))
+                        button(mut v, t, "skip", "Skip", .Job(.Continue { job: j.id, resolution: .Skip }))
+                        button(mut v, t, "replace", "Replace", .Job(.Continue { job: j.id, resolution: .Replace }), .Danger)
+                    }
+                } else if j.state == "interrupted" || j.state == "failed" {
+                    button(mut v, t, "retry", "Retry", .Job(.Continue { job: j.id, resolution: .Retry }))
+                }
+                if j.undo is .Some(op) { button(mut v, t, "undo", "Undo", .Job(.UndoOf { op })) }
+                line(mut v, t)
+            }
+        }
+    }
+}
+
+fn favorites(mut v: ui.View<Intent>, b: Browser, t: Theme) {
+    label(mut v, "title", "Favorites", t.ink, 15.0, ui.FACE_SEMIBOLD)
+    v.scroll("places", ui.Box { h: .Fixed((b.height - 150.0).clamp(100.0, 320.0)), gap: 3.0 }) { mut v =>
+        for i in 0..b.side.favorites.len() {
+            let place = b.side.favorites[i]
+            v.row_ix(i, ui.Box { h: .Fixed(30.0), align: .Center, gap: 8.0 }) { mut v =>
+                icon(mut v, "folder", .Folder, 16.0, t.glyph)
+                fitted(mut v, "name", place.title(b.home), t.ink)
+                fitted(mut v, "path", std.path.parent(place.path) ?? "", t.muted, .Fill, 12.0, .Right)
+                tool(mut v, t, "remove", .Close, "Remove from Sidebar", .Unpin(place.path.clone()))
+            }
+        }
+        for i in 0..b.side.searches.len() {
+            let s = b.side.searches[i]
+            v.row("search-$i", ui.Box { h: .Fixed(30.0), align: .Center, gap: 8.0 }) { mut v =>
+                icon(mut v, "search", .Search, 16.0, t.glyph)
+                fitted(mut v, "name", s.name, t.ink)
+                button(mut v, t, "rename", "Rename", .RenameSearch(s.name.clone()))
+                tool(mut v, t, "forget", .Close, "Remove Saved Search", .ForgetSearch(s.name.clone()))
+            }
+        }
+    }
+    button(mut v, t, "done", "Done", .Dismiss)
+}
+
+fn dialog_list_height(height: f32) -> f32 {
+    (height - 220.0).clamp(60.0, 396.0)
+}
+
+fn dialog_body(mut v: ui.View<Intent>, b: Browser, p: Pane, t: Theme) {
+    let d = b.dialog
+    match d.sheet {
+        .Palette | .Menu => palette(mut v, b, p, t)
+        .Path => {
+            label(mut v, "title", "Go to Folder", t.ink, 15.0, ui.FACE_SEMIBOLD)
+            prompt(mut v, t, "Folder or file path", d.text)
+            for i in 0..d.paths.len() {
+                choice(mut v, t, "path-$i", d.paths[i], "", d.selected == i, .ChoosePath(d.paths[i].clone()))
+            }
+            dialog_buttons(mut v, t, "Go", if d.text == "" { .Disabled } else { .Primary })
+        }
+        .Edit(.Connect) => server_form(mut v, t, b)
+        .Edit(action) => edit_form(mut v, t, d, action)
+        .Fetching => {
+            fitted(mut v, "opening", "Opening ${d.text}…", t.ink)
+            button(mut v, t, "cancel", "Cancel", .Dismiss)
+        }
+        .Register => edit_form(mut v, t, d, .Worktrees)
+        .Review => review_form(mut v, t, d, b.height)
+        .Copies => copies_view(mut v, t, d, b.height)
+        .Scanning => {
+            label(mut v, "label", "Comparing files…", t.muted)
+            button(mut v, t, "cancel", "Cancel", .Dismiss)
+        }
+        .Preparing => {
+            label(mut v, "label", "Preparing review…", t.muted)
+            button(mut v, t, "cancel", "Cancel", .Dismiss)
+        }
+        .Activity => activity(mut v, b, t)
+        .Favorites => favorites(mut v, b, t)
+        .Settings => settings_view(mut v, b, t)
+        .Agents => agents_view(mut v, b, t)
+        .Archive => archive_view(mut v, t, b)
+        .SendToTab => tab_choices(mut v, t, d, b)
+        .OpenWith | .DefaultApp => applications(mut v, t, d, b.height)
+        .OpenMany => {
+            label(mut v, "name", "Open ${d.paths.len()} files?", t.ink, 15.0, ui.FACE_SEMIBOLD)
+            dialog_buttons(mut v, t, "Open")
+        }
+        .Search => searches(mut v, t, b, p)
+        .RenameSearch => {
+            label(mut v, "title", "Rename Saved Search", t.ink, 15.0, ui.FACE_SEMIBOLD)
+            prompt(mut v, t, "Search name", d.text)
+            dialog_buttons(mut v, t, "Rename", if d.text.trim() == "" { .Disabled } else { .Primary })
+        }
+        .Overwrite => {
+            label(mut v, "title", "Replace the existing file?", t.ink, 15.0, ui.FACE_SEMIBOLD)
+            conflict(mut v, t, b, d.text)
+            dialog_buttons(mut v, t, "Replace", .Danger)
+        }
+        .Closed => {}
+    }
+}
+
+fn dialog(mut v: ui.View<Intent>, b: Browser, p: Pane, t: Theme) {
+    if b.dialog.sheet == .Closed { return }
+    let menu = b.dialog.sheet == .Menu
+    let wide = match b.dialog.sheet { .Settings | .Agents | .Archive | .Review | .Copies => true, _ => false }
+    let width = (if menu { 272.0f32 } else if wide { 580.0f32 } else { 452.0f32 }).min(b.width - 24.0)
+    let x = if menu { b.dialog.x.clamp(8.0, (b.width - width - 8.0).max(8.0)) } else { (b.width - width) * 0.5 }
+    let top = if menu { b.dialog.y.clamp(8.0, (b.height - 588.0).max(8.0)) } else { (b.height * 0.16).min(106.0) }
+    let dim = v.style(ui.Style { overlay: true, bg: .Some(ui.Color.srgb(0, 0, 0, if menu { 0.0 } else { 0.36 })) })
+    let panel = v.style(ui.Style {
+        overlay: true, radius: if menu { 12.0 } else { 16.0 }, border_w: 1.0
+        border: .Some(t.selected), bg: .Some(t.sheet), clip_children: true
+        shadow_blur: 28.0, shadow_dy: 8.0, shadow_alpha: 0.38
+    })
+    v.stack("backdrop", ui.Box { h: .Fill, style: dim }) { mut v =>
+        v.rect("outside", ui.Box.fill())
+        v.on_click(.Dismiss)
+        v.decorative()
+        v.col("position", ui.Box { h: .Fill, pad: ui.Insets { left: x, top } }) { mut v =>
+            v.col("dialog", ui.Box {
+                w: .Fixed(width), max_h: b.height - top - 12.0, style: panel
+                gap: 10.0, pad: ui.Insets.all(if menu { 6.0 } else { 16.0 })
+            }) { mut v =>
+                v.describe_dialog()
+                v.key(.Escape, ui.Mods {}, .Dismiss)
+                if b.dialog.sheet.enter_confirms() { v.key(.Enter, ui.Mods {}, .Accept) }
+                v.key(.Up, ui.Mods {}, .NavigateDialog(-1))
+                v.key(.Down, ui.Mods {}, .NavigateDialog(1))
+                dialog_body(mut v, b, p, t)
+                if b.error != "" { fitted(mut v, "error", b.error, t.danger) }
+            }
+        }
+    }
+}
+
+fn Dialog.toggle_mark(mut d: Dialog, index: u64) {
+    if d.archive is .Some(a) {
+        if index >= a.entries.len() || a.entries[index].entry.is_none() { return }
+    }
+    if d.review is .Some(review) {
+        if index >= review.folders.len() { return }
+    }
+    d.selected = index
+    if !d.marked.remove(index) { let _ = d.marked.insert(index) }
+}
+
+fn mark_box(mut v: ui.View<Intent>, t: Theme, index: u64, title: str, checked: bool) {
+    let style = v.style(ui.Style {
+        radius: 4.0, border_w: 1.0, border: .Some(if checked { t.accent } else { t.glyph })
+        bg: if checked { .Some(t.accent) } else { .None }, hover_bg: .Some(if checked { t.accent } else { t.selected })
+    })
+    v.row("mark", ui.Box { w: .Fixed(16.0), h: .Fixed(16.0), justify: .Center, align: .Center, style }) { mut v =>
+        v.on_click(.Mark(index))
+        v.describe_switch(checked)
+        v.describe(0, title)
+        if checked { icon(mut v, "check", .Check, 12.0, t.bg) }
+    }
+}

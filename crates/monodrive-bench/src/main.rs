@@ -8,7 +8,7 @@
 
 mod budgets;
 mod conditions;
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 mod corpus;
 mod format;
 mod measure;

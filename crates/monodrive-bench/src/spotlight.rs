@@ -8,7 +8,7 @@
 //! `fd` are what a person or agent would run, and carry a process's cost.
 
 use crate::conditions::{self, Conditions};
-use crate::corpus::{self, Item};
+use crate::corpus::{self, CASES, expected_paths};
 mod mdquery;
 pub mod report;
 
@@ -28,81 +28,6 @@ const WINDOW_LIMIT: usize = 200;
 
 /// Builds of the index after the first, with the volume's files in memory.
 const REBUILDS: usize = 10;
-
-/// One query, in each tool's terms. `wanted` is what a person typing `text`
-/// is after, which is the answer key: names holding all of it, without
-/// regard to case or accents. `words` is what tools with no typo tolerance
-/// are asked for.
-#[derive(Clone, Copy)]
-pub struct Case {
-    pub label: &'static str,
-    pub text: &'static str,
-    pub words: &'static [&'static str],
-    pub wanted: &'static [&'static str],
-}
-
-pub const CASES: &[Case] = &[
-    Case {
-        label: "rare word",
-        text: "zephyr",
-        words: &["zephyr"],
-        wanted: &["zephyr"],
-    },
-    Case {
-        label: "common word",
-        text: "report",
-        words: &["report"],
-        wanted: &["report"],
-    },
-    Case {
-        label: "middle of a word",
-        text: "port",
-        words: &["port"],
-        wanted: &["port"],
-    },
-    Case {
-        label: "two letters",
-        text: "re",
-        words: &["re"],
-        wanted: &["re"],
-    },
-    Case {
-        label: "Japanese",
-        text: "日本語",
-        words: &["日本語"],
-        wanted: &["日本語"],
-    },
-    Case {
-        label: "word and number",
-        text: "report 2024",
-        words: &["report", "2024"],
-        wanted: &["report", "2024"],
-    },
-    Case {
-        label: "name with extension",
-        text: "report.pdf",
-        words: &["report.pdf"],
-        wanted: &["report.pdf"],
-    },
-    Case {
-        label: "typo",
-        text: "reprot",
-        words: &["reprot"],
-        wanted: &["report"],
-    },
-    Case {
-        label: "no accent typed",
-        text: "relatorio",
-        words: &["relatorio"],
-        wanted: &["relatorio"],
-    },
-    Case {
-        label: "no match",
-        text: "qqxzzv",
-        words: &["qqxzzv"],
-        wanted: &["qqxzzv"],
-    },
-];
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -297,19 +222,6 @@ pub struct Accuracy {
     /// Results that don't hold the words. For a typo-tolerant tool these may
     /// still be useful, so this is not an error count.
     pub extra: usize,
-}
-
-pub fn expected_paths(root: &str, items: &[Item], wanted: &[&str]) -> HashSet<String> {
-    let wanted: Vec<String> = wanted.iter().map(|w| corpus::fold(w)).collect();
-    items
-        .iter()
-        .filter(|item| {
-            let name = item.path.rsplit('/').next().unwrap_or(&item.path);
-            let name = corpus::fold(name);
-            wanted.iter().all(|word| name.contains(word.as_str()))
-        })
-        .map(|item| corpus::normalize(&format!("{root}/{}", item.path)))
-        .collect()
 }
 
 pub fn score(found: &[String], expected: &HashSet<String>, limit: Option<usize>) -> Accuracy {
@@ -604,27 +516,6 @@ fn print_table(results: &Results) {
 mod tests {
     use super::*;
 
-    fn item(path: &str) -> Item {
-        Item {
-            path: path.to_string(),
-            is_dir: false,
-            size: 0,
-        }
-    }
-
-    #[test]
-    fn the_answer_key_reads_names_not_folders_and_ignores_case_and_accents() {
-        let items = [
-            item("report/notes.txt"),
-            item("a/Q3-REPORT.pdf"),
-            item("a/relato\u{301}rio.pdf"),
-        ];
-        let report = expected_paths("/r", &items, &["report"]);
-        assert_eq!(report, HashSet::from(["/r/a/Q3-REPORT.pdf".to_string()]));
-        assert_eq!(expected_paths("/r", &items, &["relatorio"]).len(), 1);
-        assert!(expected_paths("/r", &items, &["report", "2024"]).is_empty());
-    }
-
     #[test]
     fn a_score_counts_misses_against_what_the_limit_allows() {
         let expected: HashSet<String> = ["/a", "/b", "/c"].map(String::from).into();
@@ -639,20 +530,6 @@ mod tests {
         let expected: HashSet<String> = ["/relatório".to_string()].into();
         let decomposed = ["/relato\u{301}rio".to_string()];
         assert_eq!(score(&decomposed, &expected, None).missed, 0);
-    }
-
-    #[test]
-    fn every_query_but_no_match_has_answers_in_a_small_corpus() {
-        let items = corpus::plan(1, 10_000);
-        for case in CASES {
-            let expected = expected_paths("/r", &items, case.wanted);
-            assert_eq!(
-                expected.is_empty(),
-                case.label == "no match",
-                "{}",
-                case.label
-            );
-        }
     }
 
     #[test]

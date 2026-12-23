@@ -150,6 +150,8 @@ mod platform;
 #[cfg(unix)]
 use libc::{R_OK, W_OK};
 use platform::last_opened;
+#[cfg(target_os = "macos")]
+pub use platform::package_by_extension;
 #[cfg(windows)]
 use platform::{R_OK, W_OK, can, group_name, user_name};
 

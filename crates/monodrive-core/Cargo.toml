@@ -7,8 +7,9 @@ publish.workspace = true
 
 [dependencies]
 serde.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["preserve_order"] }
 libc = "0.2"
+toml = { version = "1", default-features = false, features = ["parse", "serde"] }
 # Dates in local time and UTC, for search, archives and agents.
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 # JPEGs of thumbnails for agents.
@@ -81,21 +82,20 @@ uds_windows = "1.2"
 [target.'cfg(target_os = "linux")'.dependencies]
 # Decodes pictures for thumbnails and previews, as ImageIO does on macOS.
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp", "bmp", "tiff", "ico"] }
-# Reads the colors of Omarchy's desktop theme.
-toml = { version = "1", default-features = false, features = ["parse", "serde"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+objc2-uniform-type-identifiers = { version = "0.3", default-features = false, features = ["std", "UTCoreTypes", "UTType"] }
 # Moves files to the Trash the way Finder does, lists and ejects volumes, and
 # reads what Get Info shows, through Foundation.
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-core-foundation", "NSArray", "NSAttributedString", "NSBundle", "NSDictionary", "NSEnumerator", "NSError", "NSFileManager", "NSGeometry", "NSProcessInfo", "NSString", "NSURL", "NSValue"] }
-# Open With, through NSWorkspace.
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-core-foundation", "NSArray", "NSAttributedString", "NSBundle", "NSDictionary", "NSEnumerator", "NSError", "NSFileManager", "NSGeometry", "NSObject", "NSProcessInfo", "NSString", "NSURL", "NSUserDefaults", "NSValue"] }
+# Open With and Reveal in Finder, through NSWorkspace.
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-core-foundation", "objc2-core-graphics", "NSAttributedString", "NSColor", "NSFont", "NSFontDescriptor", "NSGraphicsContext", "NSRunningApplication", "NSStringDrawing", "NSWorkspace"] }
 block2 = "0.6"
 # Video and other thumbnails, from the generator Finder uses, and their JPEGs
 # for agents.
 objc2-quick-look-thumbnailing = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-core-foundation", "objc2-core-graphics", "QLThumbnailGenerationRequest", "QLThumbnailGenerator", "QLThumbnailRepresentation", "bitflags"] }
-objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFCGTypes", "CFDictionary", "CFString", "CFURL"] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFCGTypes", "CFDictionary", "CFPreferences", "CFString", "CFURL"] }
 objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGAffineTransform", "CGBitmapContext", "CGColorSpace", "CGContext", "CGImage", "CGPath"] }
 # Flattens recipes into pictures and exports edited video.
 objc2-image-io = { version = "0.3", default-features = false, features = ["std", "objc2-core-graphics", "CGImageDestination", "CGImageProperties", "CGImageSource"] }

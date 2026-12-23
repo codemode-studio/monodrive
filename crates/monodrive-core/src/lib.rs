@@ -1,6 +1,7 @@
-//! Monodrive's services. The GPUI app and the MCP server both call these, so
+//! Monodrive's services. Both desktops and the MCP server call these, so
 //! anything a user can do from the window an agent can do through MCP.
 
+pub mod agents;
 pub mod apps;
 pub mod archives;
 pub mod cloud;
@@ -23,6 +24,7 @@ pub mod paths;
 pub mod places;
 pub mod preview;
 pub mod remote;
+pub mod reveal;
 pub mod search;
 pub mod servers;
 pub mod sizes;

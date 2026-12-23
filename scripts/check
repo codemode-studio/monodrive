@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The checks CI runs. Run before pushing. CI runs each step by name, so the
-# Actions UI lists them: scripts/check design|format|clippy|test.
+# Actions UI lists them: scripts/check design|format|clippy|test|blood.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -10,8 +10,13 @@ run() {
     format) cargo fmt --all --check ;;
     clippy) cargo clippy --workspace --all-targets --all-features --locked -- -D warnings ;;
     test) cargo test --workspace --locked -- --test-threads=2 ;;
+    blood)
+      scripts/blood lint
+      scripts/blood test
+      scripts/blood build
+      target/blood/monodrive --version ;;
     *)
-      echo "usage: scripts/check [design|format|clippy|test]..." >&2
+      echo "usage: scripts/check [design|format|clippy|test|blood]..." >&2
       exit 2
       ;;
   esac
@@ -20,6 +25,9 @@ run() {
 steps=("$@")
 if [[ ${#steps[@]} -eq 0 ]]; then
   steps=(design format clippy test)
+  case "$(uname -s)" in
+    Darwin|Linux) steps+=(blood) ;;
+  esac
 fi
 for step in "${steps[@]}"; do
   run "$step"

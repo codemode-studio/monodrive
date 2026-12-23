@@ -9,7 +9,6 @@
 //! Monodrive's there, and a copy installed from the tarball answers dialogs
 //! only where the portal also reads the user's own folder.
 
-use gpui::ForeignParent;
 use monodrive_core::apps;
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStrExt;
@@ -26,6 +25,16 @@ pub const PATH: &str = "/org/freedesktop/portal/desktop";
 /// How `portals.conf` names this backend: its `.portal` file's name.
 const BACKEND: &str = "monodrive";
 const INTERFACE: &str = "org.freedesktop.impl.portal.FileChooser";
+
+/// The asking app's window, by the identifier the XDG desktop portal passes
+/// for it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ForeignParent {
+    /// The handle `zxdg_exporter_v2` gave the other app for its toplevel.
+    Wayland(String),
+    /// The other window's X11 id.
+    X11(u32),
+}
 
 /// A dialog an app asked for.
 pub struct Ask {

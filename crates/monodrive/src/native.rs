@@ -8,7 +8,6 @@ use monodrive_core::apps::{self, App as MacApp};
 use monodrive_core::cloud::{self, Asked, Progress};
 use monodrive_core::info::{self, Info};
 use monodrive_core::sizes::{self, FolderSize, Sizes};
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
@@ -143,54 +142,14 @@ pub fn native(cx: &App) -> Arc<dyn Native> {
     }
 }
 
-/// The apps Open With offers.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Offered {
-    /// A to Z, the default first.
-    pub apps: Vec<MacApp>,
-    /// Whether the first app is the default for every file.
-    pub has_default: bool,
-}
+pub use apps::Offered;
 
-/// The apps that can open all of `files`. LaunchServices answers by type and a
-/// selection can be thousands of files, so regular files with an extension ask
-/// once per extension. A link, a folder or a file with no extension may be any
-/// type, so each of those asks for itself. Reads the disk.
 pub fn offered(native: &dyn Native, files: &[PathBuf]) -> Offered {
-    let mut seen = HashSet::new();
-    let of_each: Vec<&PathBuf> = files
-        .iter()
-        .filter(|file| {
-            let regular = std::fs::symlink_metadata(file).is_ok_and(|meta| meta.is_file());
-            match file.extension().filter(|_| regular) {
-                Some(extension) => seen.insert(extension.to_string_lossy().to_lowercase()),
-                None => true,
-            }
-        })
-        .collect();
-    let Some((first, rest)) = of_each.split_first() else {
-        return Offered::default();
-    };
-    let mut apps = native.can_open(first);
-    let mut default = native.default_for(first);
-    for file in rest {
-        let also = native.can_open(file);
-        apps.retain(|app| also.iter().any(|other| other.path == app.path));
-        if native.default_for(file).map(|app| app.path) != default.as_ref().map(|d| d.path.clone())
-        {
-            default = None;
-        }
-    }
-    apps.sort_by_key(|app| app.name.to_lowercase());
-    apps.dedup_by(|a, b| a.path == b.path);
-    let default_at = default.and_then(|d| apps.iter().position(|app| app.path == d.path));
-    if let Some(at) = default_at {
-        apps[..=at].rotate_right(1);
-    }
-    Offered {
-        apps,
-        has_default: default_at.is_some(),
-    }
+    apps::offered(
+        files,
+        |path| native.can_open(path),
+        |path| native.default_for(path),
+    )
 }
 
 #[cfg(test)]

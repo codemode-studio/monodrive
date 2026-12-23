@@ -60,6 +60,8 @@ jobs:
         run: scripts/check clippy
       - name: Tests
         run: scripts/check test
+      - name: Blood desktop
+        run: scripts/check blood
 
   linux:
     name: Linux (${{ matrix.arch }})
@@ -85,6 +87,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             libfontconfig-dev libfreetype-dev libwayland-dev libxkbcommon-dev \
             libxkbcommon-x11-dev libx11-xcb-dev libxcb1-dev libvulkan-dev \
+            clang-19 binutils unzip pkg-config libharfbuzz-dev libxcb-randr0-dev libdbus-1-dev \
             openssh-sftp-server ffmpegthumbnailer poppler-utils
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -96,6 +99,10 @@ jobs:
         run: scripts/check clippy
       - name: Tests
         run: scripts/check test
+      - name: Blood desktop
+        env:
+          MONODRIVE_CLANG: clang-19
+        run: scripts/check blood
 
   windows:
     name: Windows

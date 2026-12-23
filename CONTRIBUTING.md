@@ -10,7 +10,11 @@ Report bugs and propose features in [issues](https://github.com/donnes/monodrive
 
 ## Get it running
 
-You need macOS 14 or newer, [stable Rust](https://rustup.rs) and the Xcode Command Line Tools. `scripts/bundle` also needs Xcode 26 or newer, and `scripts/dev` needs [mise](https://mise.jdx.dev) to install its watcher.
+The development desktop uses [stable Rust](https://rustup.rs) and [Blood](https://github.com/anomalyco/blood). The first `scripts/blood` invocation downloads the pinned compiler and package sources. It verifies the downloads and stages the UI package with the patches in `scripts/blood-tools`. Keep edits out of the generated `app/pkg/` directory.
+
+- On Apple silicon, use macOS 14 or newer and the Xcode Command Line Tools. `scripts/bundle` also needs Xcode 26 or newer.
+- On x86-64 or arm64 Linux, use Clang 19 or newer, binutils, curl, patch, unzip, and the Wayland, XKB, XCB, XCB RandR, FreeType, HarfBuzz and Fontconfig development libraries. The window needs a Vulkan driver. Set `MONODRIVE_CLANG` to choose a specific Clang executable.
+- `scripts/dev` uses the watcher pinned in `mise.toml`.
 
 1. Fork the repository and clone your fork.
 
@@ -28,16 +32,18 @@ You need macOS 14 or newer, [stable Rust](https://rustup.rs) and the Xcode Comma
 3. Open the app on a folder, or draw every surface without opening a window.
 
    ```sh
-   cargo run -p monodrive -- ~/Work
-   cargo run -p monodrive --example snapshot
+   scripts/blood run ~/Work
+   scripts/blood snapshot "$PWD" target/blood/screens
    ```
 
-Opening the window starts the index. On a Mac without one, that crawls the whole disk, which takes a few minutes and several hundred MB of disk and memory. On a Mac with one, your build can become the process that owns the index, so quit it when you're done. Never delete or edit `~/Library/Application Support/FSearch`.
+The Blood app starts the index on its first valid search. Opening the GPUI app starts the index. On a Mac without one, that crawls the whole disk, which takes a few minutes and several hundred MB of disk and memory. On a Mac with one, your build can become the process that owns the index, so quit it when you're done. Never delete or edit `~/Library/Application Support/FSearch`.
 
 ## Where things live
 
 - `crates/monodrive-core` holds the services and has no GPUI.
-- `crates/monodrive` is the GPUI app.
+- `app/` is the Blood desktop. The app owns the window, inputs, navigation and selection.
+- `crates/monodrive-desktop` links the Rust services into Blood and runs their work off the UI thread.
+- `crates/monodrive` is the GPUI app used for releases and Windows.
 - `vendor/` is a patched GPUI. Don't edit it.
 
 A new capability is a `monodrive-core` function that both the view and the MCP tool call. [AGENTS.md](AGENTS.md) lists the files in each crate and the rules for working here, whether you or an agent writes the code. Read [DESIGN.md](DESIGN.md) before any UI work.
@@ -69,7 +75,7 @@ Explain how you established the problem, how you checked the change and what you
 
 Run `scripts/check` before you push, since CI runs the same checks. [AGENTS.md](AGENTS.md#verifying) says which behavior gets a test and how to run the benchmarks.
 
-UI changes need before and after images, and `cargo run -p monodrive --example snapshot` draws them. Motion needs a short video. Attach evidence to the PR and never commit it.
+UI changes need before and after images. Use `scripts/blood snapshot` for Blood and `cargo run -p monodrive --example snapshot` for GPUI. Motion needs a short video. Attach evidence to the PR and never commit it.
 
 We assess the problem, scope, approval and evidence, not whether an agent wrote the PR.
 

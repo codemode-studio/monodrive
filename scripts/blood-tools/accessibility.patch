@@ -1,0 +1,31 @@
+--- view.blood
++++ view.blood
+@@ -2737,5 +2737,5 @@
+ pub fn View.describe_switch<Msg>(mut v: ui.View<Msg>, checked: bool) {
+     let .Some(node) = last_scoped_node(v) else { return }
+-    if !(v.decl.kind[node.to_u64()] is ui.engine.Kind.Button) { return }
++    if !(v.decl.kind[node.to_u64()] is ui.engine.Kind.Button) && v.decl.msg[node.to_u64()] is .None { return }
+     v.decl.marks.push(ui.engine.Mark {
+         node, is_switch: true, flags: if checked { ui.CHECKED } else { 0u8 },
+--- a11y.blood
++++ a11y.blood
+@@ -813,5 +813,7 @@
+             }
+             let raw_llen = if k is ui.engine.Kind.Text || k is ui.engine.Kind.Button { decl.text_len[i] } else { 0u32 }
+-            let (label_at, label_len) = field_label ?? (decl.text_at[i], raw_llen)
++            let described = clickable && raw_llen == 0u32 && field_label is .None && vlen > 0u32
++            let (label_at, label_len) = if described { (vat, vlen) } else { field_label ?? (decl.text_at[i], raw_llen) }
++            if described { vlen = 0u32 }
+             let (lat, llen) = if label_len == 0u32 { (0u32, 0u32) } else { put_text(mut a.curr, decl.bytes, label_at, label_len) }
+             let (vstart, vcopied) = if vlen == 0u32 { (0u32, 0u32) } else { put_text(mut a.curr, decl.bytes, vat, vlen) }
+--- window/shell.blood
++++ window/shell.blood
+@@ -1059,5 +1059,7 @@
+
+ priv fn stage_a11y(mut sh: ui.Window, a: ui.engine.Access) {
+-    let focus = if sh.a11y_dirty {
++    let focus = if std.os.target() == .Linux {
++        a.pack_full(mut sh.a11y_nodes, mut sh.a11y_removed, mut sh.a11y_bytes)
++    } else if sh.a11y_dirty {
+         a.pack_coalesced(mut sh.a11y_nodes, mut sh.a11y_removed, mut sh.a11y_bytes)
+     } else {

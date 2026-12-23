@@ -1,0 +1,119 @@
+namespace monodrive
+
+priv fn settle(mut b: Browser, mut desktop: Desktop, host: u64) -> bool needs { ui.WindowHost, Native } {
+    loop {
+        b.prepare_images(host)
+        if b.outbox.is_empty() { return true }
+        let work = std.mem.take(mut b.outbox)
+        for req in work {
+            match req.task {
+                .List { .. } | .Details { .. } | .Picture { .. } => {}
+                _ => return false
+            }
+            if !submit(req) { return false }
+        }
+        for _ in 0..work.len() {
+            let reply = receive(mut desktop, true).get() ?? { return false }
+            if reply.event is .Picture { width, height } {
+                b.picture(host, reply.id, width, height, desktop.buffer.view_range(17, 17 + width * height * 4))
+            } else { b.reply(reply.id, reply.event) }
+        }
+    }
+}
+
+priv fn render_frame(mut b: Browser, mut desktop: Desktop, out: str, name: str) -> bool needs { ui.WindowHost, Native } {
+    let theme: ui.tokens.Theme = if b.light() { .Light } else { .Dark }
+    let host = ui.Window.open(b.width, b.height, "Monodrive", theme, .Headless {})
+    defer host.close()
+    if !host.is_open() || !settle(mut b, mut desktop, host.host_handle()) { return false }
+    let scene = ui.Scene.open<Intent>(2048, b.width, b.height)
+    defer scene.close()
+    let kind = scene.step_host_with(b, mut host, draw)
+    let _ = host.present(mut scene, kind, true)
+    b.textures.clear()
+    host.screenshot(std.path.join(out, "$name.png"))
+}
+
+priv fn sample(mut b: Browser, glyph: Icon, prefer: str) -> bool {
+    let first: Option<u64> = .None
+    for i in 0..b.tabs[0].panes[0].listing.len() {
+        let row = b.tabs[0].panes[0].listing.row(i)
+        if row.name == prefer { first = .Some(i); break }
+        if first is .None && file_glyph(row) == glyph { first = .Some(i) }
+    }
+    let index = first.get() ?? { return false }
+    b.choose(0, index, ui.Mods {})
+    b.reveal_cursor()
+    true
+}
+
+pub fn snapshot() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, ui.WindowHost, Native } {
+    let args = std.os.args()
+    if args.len() < 2 {
+        std.sys.Stdio.eprintln("usage: scripts/blood snapshot <absolute folder> <output directory>")
+        return 2
+    }
+    let folder = args[0]
+    let out = args[1]
+    let desktop = Desktop.open()
+    defer desktop.close()
+    if !desktop.attached { return 1 }
+    let b = browser(1, folder, std.path.parent(folder) ?? "/", Settings {})
+    b.side.locations.push(Place { name: "File System", path: "/" })
+    for name in ["Home", "Documents", "Downloads", "Pictures", "Videos", "Music"] {
+        let path = if name == "Home" { b.home.clone() } else { std.path.join(b.home, name) }
+        b.side.favorites.push(Place { name: name.clone(), path: move path })
+    }
+    b.load(0, 0)
+    std.sys.Fs.make_dir_all(out) ?? { return 1 }
+    if !render_frame(mut b, mut desktop, out, "list") { return 1 }
+    if b.tabs[0].panes[0].error != "" {
+        std.sys.Stdio.eprintln(b.tabs[0].panes[0].error)
+        return 1
+    }
+    if sample(mut b, .Folder, "monodrive") {
+        b.action(.Columns)
+        if !render_frame(mut b, mut desktop, out, "columns") { return 1 }
+    }
+    b.action(.Grid)
+    if !render_frame(mut b, mut desktop, out, "grid") { return 1 }
+    b.update(.Theme("light"))
+    b.action(.List)
+    if !render_frame(mut b, mut desktop, out, "light") { return 1 }
+    b.update(.Theme("dark"))
+    if sample(mut b, .Image, "Monodrive.png") {
+        b.action(.ToggleInspector)
+        if !render_frame(mut b, mut desktop, out, "inspector") { return 1 }
+        b.action(.ToggleInspector)
+        b.action(.QuickLook)
+        if !render_frame(mut b, mut desktop, out, "image") { return 1 }
+        b.escape()
+    }
+    if sample(mut b, .Document, "notes.md") {
+        b.action(.QuickLook)
+        if !render_frame(mut b, mut desktop, out, "preview") { return 1 }
+        b.escape()
+    }
+    b.action(.GroupKind)
+    if !render_frame(mut b, mut desktop, out, "grouped") { return 1 }
+    b.action(.GroupKind)
+    if !settle(mut b, mut desktop, 0) { return 1 }
+    b.action(.ToggleSplit)
+    b.action(.Grid)
+    if !render_frame(mut b, mut desktop, out, "split") { return 1 }
+    b.action(.SwitchPane)
+    b.action(.ToggleSplit)
+    b.action(.Palette)
+    if !render_frame(mut b, mut desktop, out, "palette") { return 1 }
+    b.action(.Settings)
+    if !render_frame(mut b, mut desktop, out, "settings") { return 1 }
+    0
+}
+
+namespace monodrive.snap
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost, monodrive.Native } {
+        monodrive.snapshot()
+    }
+}

@@ -1,0 +1,301 @@
+namespace monodrive
+
+test "a late listing never replaces a newer folder or another pane" {
+    let b = browser(1, "/home", "/home", Settings {})
+    b.load(0, 0)
+    let first = b.tabs[0].panes[0].request
+    b.visit(Location { path: "/home/Projects" })
+    let second = b.tabs[0].panes[0].request
+    b.split()
+    b.reply(second, .Listed { listing: Listing {
+        rows: [Entry { name: "Code", path: "/home/Projects/Code", kind: "dir" }]
+    } })
+    b.reply(first, .Listed { listing: Listing {} })
+    assert b.tabs[0].panes[0].listing.len() == 1
+    assert b.tabs[0].panes[1].request != 0
+    b.traverse(true)
+    assert b.tabs[0].panes[1].history.here.path == "/home"
+    assert b.tabs[0].panes[0].history.here.path == "/home/Projects"
+}
+
+test "refresh keeps the selected paths when sorting or removing a file moves the rows" {
+    let a = Entry { name: "a", path: "/a", kind: "file" }
+    let b = Entry { name: "b", path: "/b", kind: "file" }
+    let c = Entry { name: "c", path: "/c", kind: "file" }
+    let p = pane_at(Location { path: "/" }, Settings {})
+    p.accept(Listing { rows: [a.clone(), b.clone(), move c] })
+    p.selection.pick(1, ui.Mods {})
+    p.selection.pick(2, ui.Mods { shift: true })
+    p.accept(Listing { rows: [move b, move a] })
+    assert p.selection.indices.len() == 1
+    assert p.selection.indices.contains(0)
+    assert p.paths() == ["/b"]
+}
+
+test "late failures from a previous folder never surface in the new one" {
+    let b = browser(1, "/home", "/home", Settings {})
+    b.load(0, 0)
+    let first = b.tabs[0].panes[0].request
+    b.visit(Location { path: "/home/Projects" })
+    b.reply(first, .Failed { error: "Folder disappeared" })
+    assert b.error == ""
+    assert b.tabs[0].panes[0].error == ""
+}
+
+test "an unrepresentable path cannot become an empty or partial operation" {
+    let b = browser(1, "/work", "/", Settings {})
+    b.tabs[0].panes[0].accept(Listing { rows: [
+        Entry { name: "Report", path: "/work/Report", kind: "file" }
+        Entry { name: "Report�", path: "", kind: "file" }
+    ] })
+    b.choose(0, 1, ui.Mods {})
+    assert !enabled(.Reveal, b, b.tabs[0].panes[0])
+    assert !enabled(.Extract, b, b.tabs[0].panes[0])
+    b.choose(0, 0, ui.Mods { shift: true })
+    b.action(.MoveToTrash)
+    assert b.outbox.is_empty()
+}
+
+test "columns accept only the current folder’s child and preserve the way back" {
+    let b = browser(1, "/work", "/", Settings { view: "columns" })
+    b.tabs[0].panes[0].accept(Listing { rows: [
+        Entry { name: "A", path: "/work/A", kind: "dir" }
+        Entry { name: "B", path: "/work/B", kind: "dir" }
+    ] })
+    b.step(1, false)
+    let a = b.tabs[0].panes[0].child.request
+    b.step(1, false)
+    let current = b.tabs[0].panes[0].child.request
+    b.reply(current, .Listed { listing: Listing { rows: [
+        Entry { name: "Report", path: "/work/B/Report", kind: "file" }
+    ] } })
+    b.reply(a, .Listed { listing: Listing {} })
+    b.update(.Column { pane: 0, row: 0, clicks: 1 })
+    assert b.tabs[0].panes[0].history.here.path == "/work/B"
+    assert b.tabs[0].panes[0].paths() == ["/work/B/Report"]
+    b.action(.Back)
+    assert b.tabs[0].panes[0].history.here.path == "/work"
+}
+
+test "a local search result over an SFTP tab opens locally and clears the server" {
+    let b = browser(1, "/", "/home", Settings {})
+    b.visit(Location { page: .Remote, path: "/remote", source: "docs" })
+    b.search(Query { text: "notes" })
+    let id = b.tabs[0].panes[0].request
+    b.reply(id, .Listed { listing: Listing { rows: [
+        Entry { name: "notes", path: "/home/notes", kind: "dir" }
+    ] } })
+    b.step(1, false)
+    b.action(.Open)
+    assert b.tabs[0].panes[0].history.here == Location { path: "/home/notes" }
+    assert b.outbox.pop()?.task is .List { .. }
+    b.traverse(true)
+    assert b.outbox.pop()?.task is .Remote { source, .. } && source == "docs"
+}
+
+test "a trashed folder cannot become a writable destination" {
+    let b = browser(1, "/", "/home", Settings {})
+    b.action(.Trash)
+    b.reply(b.tabs[0].panes[0].request, .Listed { listing: Listing { rows: [
+        Entry { name: "notes", path: "/home/.Trash/notes", kind: "dir" }
+        Entry { name: "copy", path: "/home/.Trash/copy", kind: "file" }
+    ] } })
+    b.step(1, false)
+    b.action(.Open)
+    assert b.tabs[0].panes[0].history.here.page == .Trash
+    assert !enabled(.PutBack, b, b.tabs[0].panes[0])
+    assert !enabled(.NewFile, b, b.tabs[0].panes[0])
+    let first = b.outbox.pop()?
+    b.step(1, true)
+    let next = b.outbox.pop()?
+    b.reply(first.id, .Restorable { paths: ["/home/.Trash/notes"] })
+    assert !enabled(.PutBack, b, b.tabs[0].panes[0])
+    b.reply(next.id, .Restorable { paths: ["/home/.Trash/copy"] })
+    b.action(.PutBack)
+    assert b.outbox.pop()?.task is .Change { change: .PutBack { paths } } && paths == ["/home/.Trash/copy"]
+}
+
+test "a Save confirmation never authorizes another file after navigation" {
+    let b = browser(1, "/work", "/", Settings {})
+    b.picker = .Some(Picker {
+        id: 42, title: "Save", folder: .None, accept: "Save", save: true
+        multiple: false, directory: false, name: "notes.txt", filters: [], filter: 0
+    })
+    b.tabs[0].panes[0].accept(Listing { folder: "/work" })
+    b.pick()
+    let id = b.outbox.pop()?.id
+    b.update(.PickerName("other.txt"))
+    b.reply(id, .Overwrite { path: "/work/notes.txt" })
+    assert b.dialog.sheet == .Closed
+    assert b.outbox.is_empty()
+    b.pick()
+    let next = b.outbox.pop()?.id
+    b.reply(next, .Overwrite { path: "/work/other.txt" })
+    assert b.dialog.sheet == .Overwrite
+    b.accept()
+    assert b.outbox.pop()?.task is .Pick { replace, .. } && replace == .Some("/work/other.txt")
+}
+
+test "a folder launch received before initialization uses the user's home and settings" {
+    let a = App { windows: [browser(1, "/", "/", Settings {})] }
+    a.apply(Reply { id: 0, event: .OpenWindow { target: .Window { folder: "/other" } } })
+    a.apply(Reply { id: 0, event: .Started {
+        home: "/home/user", folder: "/work", settings: Settings { show_hidden: true }, session: .None
+    } })
+    assert a.windows.len() == 2
+    assert a.windows[1].home == "/home/user"
+    assert a.windows[1].prefs.show_hidden
+    assert a.windows[1].tabs[0].panes[0].history.here.path == "/other"
+    a.windows[0].update(.Theme("dark"))
+    a.apply(Reply { id: 0, event: .Appearance { light: true } })
+    assert !a.windows[0].light()
+    assert a.windows[1].light()
+}
+
+test "opening several files handles every file and large selections require confirmation" {
+    let b = browser(1, "/in", "/", Settings {})
+    let files: Vec<Entry> = []
+    for i in 0..21u64 { files.push(Entry { name: "$i", path: "/in/$i", kind: "file" }) }
+    b.tabs[0].panes[0].accept(Listing { folder: "/in", rows: move files })
+    b.step(1, false)
+    b.step(1, true)
+    b.action(.Open)
+    assert b.outbox.len() == 2
+    b.outbox.clear()
+    b.action(.SelectAll)
+    b.action(.Open)
+    assert b.outbox.is_empty()
+    assert b.dialog.sheet != .Closed
+    b.escape()
+    assert b.outbox.is_empty()
+}
+
+test "closing Connect cancels the pending request and ignores a late success" {
+    let b = browser(1, "/work", "/home", Settings {})
+    b.action(.Connect)
+    b.update(.SheetText("sftp://build/work"))
+    b.accept()
+    let request = b.outbox.pop()?
+    assert request.task is .Connect { host } && host == "sftp://build/work"
+    assert b.dialog.request == request.id
+    b.escape()
+    assert b.outbox.pop()?.task is .Dismiss { token } && token == request.id
+    b.reply(request.id, .Connected { server: .Sftp { source: "build" } })
+    assert b.tabs[0].panes[0].history.here.path == "/work"
+    assert b.outbox.is_empty()
+}
+
+test "an ordinary dotted folder opens in the browser without package commands" {
+    let b = browser(1, "/work", "/", Settings {})
+    b.tabs[0].panes[0].accept(Listing { folder: "/work", rows: [
+        Entry { name: "release.v2", path: "/work/release.v2", kind: "dir" }
+    ] })
+    b.step(1, false)
+    assert !enabled(.ShowPackage, b, b.tabs[0].panes[0])
+    b.action(.OpenTab)
+    assert b.tabs.len() == 2
+    assert b.tabs[b.active].panes[0].history.here.path == "/work/release.v2"
+}
+
+test "disconnecting a drive only leaves folders on that mount" {
+    let b = browser(1, "/media/Drive/photos", "/home", Settings {})
+    b.reply(0, .Sidebar { sidebar: Sidebar { locations: [Place { name: "Drive", path: "/media/Drive" }] } })
+    b.split()
+    b.visit(Location { path: "/media/Drive2" })
+    b.reply(0, .Sidebar { sidebar: Sidebar {} })
+    assert b.tabs[0].panes[0].history.here.path == "/home"
+    assert b.tabs[0].panes[1].history.here.path == "/media/Drive2"
+}
+
+test "a finished upload refreshes its own remote folder only once" {
+    let b = browser(1, "/", "/home", Settings {})
+    b.visit(Location { page: .Remote, path: "/docs", source: "server" })
+    b.reply(b.tabs[0].panes[0].request, .Remote { path: "/docs", listing: Listing {} })
+    b.outbox.clear()
+    let jobs = std.json.decode<Vec<Job>>("[{\"id\":1,\"title\":\"Upload\",\"state\":\"completed\",\"bytes\":5,\"total\":5,\"error\":\"\",\"upload\":\"server:/docs\"}]")?
+    b.receive_jobs(jobs.clone())
+    assert b.outbox.len() == 1
+    assert b.outbox.pop()?.task is .Remote { source, path, .. } && path == "/docs" && source == "server"
+    b.reply(b.tabs[0].panes[0].request, .Remote { path: "/docs", listing: Listing {} })
+    b.receive_jobs(move jobs)
+    assert b.outbox.is_empty()
+}
+
+test "choosing Grid applies to this folder on return while other folders keep the default" {
+    let b = browser(1, "/work", "/", Settings {})
+    b.action(.Grid)
+    assert b.tabs[0].panes[0].grid()
+    b.visit(Location { path: "/work/Elsewhere" })
+    assert !b.tabs[0].panes[0].grid()
+    b.action(.Columns)
+    b.traverse(true)
+    assert b.tabs[0].panes[0].grid()
+    b.traverse(false)
+    assert b.tabs[0].panes[0].columns()
+    b.tab(Location { path: "/work/./" })
+    assert b.tabs[1].panes[0].grid()
+    b.tab(Location { path: "/other" })
+    assert b.tabs[2].panes[0].history.view == "list"
+}
+
+test "batch rename uses the displayed order even when files were picked in reverse" {
+    let b = browser(1, "/work", "/", Settings {})
+    b.tabs[0].panes[0].accept(Listing { folder: "/work", rows: [
+        Entry { name: "z", path: "/work/z", kind: "file" }
+        Entry { name: "a", path: "/work/a", kind: "file" }
+        Entry { name: "c", path: "/work/c", kind: "file" }
+    ] })
+    b.choose(0, 2, ui.Mods {})
+    b.choose(0, 0, ui.Mods { cmd: true })
+    b.action(.Rename)
+    assert b.dialog.paths == ["/work/z", "/work/c"]
+}
+
+test "Show Items selects both siblings in the front browser and opens other folders in tabs" {
+    let a = App {
+        windows: [browser(1, "/home", "/", Settings {}), browser(2, "/old", "/", Settings {})]
+        front: 2, next: 3, started: true
+    }
+    a.apply(Reply { id: 0, event: .OpenWindow { target: .Reveal { moves: [
+        Reveal { folder: "/work", select: ["/work/notes", "/work/Design"], info: true }
+        Reveal { folder: "/elsewhere", select: ["/elsewhere/a"], new_tab: true }
+    ] } } })
+    assert a.windows.len() == 2
+    assert a.windows[0].tabs[0].panes[0].history.here.path == "/home"
+    assert a.windows[1].tabs.len() == 2
+    assert a.windows[1].prefs.show_inspector
+    let request = a.windows[1].tabs[0].panes[0].request
+    a.apply(Reply { id: request, event: .Listed { listing: Listing { folder: "/work", rows: [
+        Entry { name: "Design", path: "/work/Design", kind: "dir" }
+        Entry { name: "report", path: "/work/report", kind: "file" }
+        Entry { name: "notes", path: "/work/notes", kind: "file" }
+    ] } } })
+    assert a.windows[1].tabs[0].panes[0].paths() == ["/work/Design", "/work/notes"]
+    assert a.windows[1].tabs[1].panes[0].reveal == ["/elsewhere/a"]
+}
+
+test "tab transfers follow the chosen folder and reject stale selection or destination" {
+    let b = browser(1, "/docs", "/", Settings {})
+    let rows: Vec<Entry> = [
+        Entry { name: "First.md", path: "/docs/First.md", kind: "file" },
+        Entry { name: "Next.md", path: "/docs/Next.md", kind: "file" }
+    ]
+    b.tabs[0].panes[0].accept(Listing { folder: "/docs", rows: move rows })
+    b.choose(0, 0, ui.Mods {})
+    let other = pane_at(Location { path: "/other" }, Settings {})
+    other.accept(Listing { folder: "/other" })
+    b.tabs.push(single(move other))
+    b.action(.MoveToTab)
+    b.tabs[0].panes[0].pick(1, ui.Mods {})
+    b.accept()
+    assert b.outbox.is_empty()
+    b.action(.CopyToTab)
+    b.tabs[1].panes[0].history.here.path = "/elsewhere"
+    b.accept()
+    assert b.outbox.is_empty()
+    b.tabs[1].panes[0].history.here.path = "/other"
+    b.action(.MoveToTab)
+    b.accept()
+    assert b.outbox.pop()?.task is .Change { change: .Transfer { paths, cut, into } }
+        && paths == ["/docs/Next.md"] && cut && into == "/other"
+}

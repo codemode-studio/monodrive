@@ -1,0 +1,154 @@
+--- shell_mac.m
++++ shell_mac.m
+@@ -1861,4 +1861,19 @@
+ }
+
++extern uint8_t monodrive_send(const uint8_t *bytes, size_t len);
++
++static BOOL monodrive_show(NSArray<NSURL *> *urls, NSString *source) {
++    NSMutableArray<NSString *> *paths = [NSMutableArray array];
++    for (NSURL *url in urls) {
++        if (!url.isFileURL) continue;
++        NSString *path = url.filePathURL.path;
++        if (path.isAbsolutePath) [paths addObject:path];
++    }
++    if (!paths.count) return NO;
++    NSDictionary *task = @{@"Show": @{@"paths": paths, @"from": source}};
++    NSData *request = [NSJSONSerialization dataWithJSONObject:@{@"id": @0, @"task": task} options:0 error:NULL];
++    return request && monodrive_send(request.bytes, request.length);
++}
++
+ // Process-wide application delegate initialized once across all open shells.
+ @interface UiAppDelegate : NSObject <NSApplicationDelegate>
+@@ -1867,4 +1882,14 @@
+
+ @implementation UiAppDelegate
++- (void)application:(NSApplication *)sender openURLs:(NSArray<NSURL *> *)urls {
++    (void)sender;
++    monodrive_show(urls, @"ShowInFinder");
++}
++- (void)openInMonodrive:(NSPasteboard *)pasteboard userData:(NSString *)data error:(NSString **)error {
++    (void)data;
++    NSArray *urls = [pasteboard readObjectsForClasses:@[NSURL.class]
++        options:@{NSPasteboardURLReadingFileURLsOnlyKey: @YES}];
++    if (!monodrive_show(urls, @"Service") && error) *error = @"Couldn’t show these items in Monodrive.";
++}
+ - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender {
+     (void)sender;
+@@ -2201,5 +2226,5 @@
+ }
+
+-static void ensure_app_initialized(NSString *title) {
++static void ensure_app_initialized(void) {
+     if (g_app_inited) return;
+     [NSApplication sharedApplication];
+@@ -2208,5 +2233,9 @@
+     g_app_delegate = [[UiAppDelegate alloc] init];
+     [NSApp setDelegate:g_app_delegate];
+-    build_native_menus(g_app_delegate, title);
++    NSString *bundleID = NSBundle.mainBundle.bundleIdentifier;
++    if (bundleID.length) NSRegisterServicesProvider(g_app_delegate, bundleID);
++    NSString *appName = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleDisplayName"]
++        ?: [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleName"] ?: @"Monodrive";
++    build_native_menus(g_app_delegate, appName);
+     [NSApp finishLaunching];
+     NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
+@@ -2340,5 +2369,5 @@
+         // A title that is not UTF-8 still names the window: the process's own name stands in.
+         if (!tstr || tstr.length == 0) tstr = [[NSProcessInfo processInfo] processName];
+-        ensure_app_initialized(tstr);
++        ensure_app_initialized();
+         s->launch_prev_pid = g_launch_prev_pid;
+
+@@ -2962,5 +2991,5 @@
+                                 dst->pointer_on_sibling = false;
+                                 NSPoint pt = [dst->metal_view convertPoint:e.locationInWindow fromView:nil];
+-                                inbox_push(dst, (HostEvent){ .kind = 3u, .a = (int32_t)lround(pt.x * inv_ui * 16.0), .b = (int32_t)lround(pt.y * inv_ui * 16.0), .t_ns = ts });
++                                inbox_push(dst, (HostEvent){ .kind = 3u, .mods = translate_mods(e.modifierFlags), .a = (int32_t)lround(pt.x * inv_ui * 16.0), .b = (int32_t)lround(pt.y * inv_ui * 16.0), .t_ns = ts });
+                             }
+                             // Forward standard-window motion to AppKit (matching LeftMouseDown/Up and
+@@ -3038,5 +3067,5 @@
+                             if (dst->metal_view) {
+                                 NSPoint pt = [dst->metal_view convertPoint:e.locationInWindow fromView:nil];
+-                                inbox_push(dst, (HostEvent){ .kind = 5u, .a = (int32_t)lround(pt.x * inv_ui * 16.0), .b = (int32_t)lround(pt.y * inv_ui * 16.0), .t_ns = ts });
++                                inbox_push(dst, (HostEvent){ .kind = 5u, .mods = translate_mods(e.modifierFlags), .a = (int32_t)lround(pt.x * inv_ui * 16.0), .b = (int32_t)lround(pt.y * inv_ui * 16.0), .t_ns = ts });
+                                 if (!NSPointInRect(pt, dst->metal_view.bounds)) {
+                                     inbox_push(dst, (HostEvent){ .kind = 3u, .a = -16, .b = -16, .t_ns = ts });
+@@ -3066,5 +3095,5 @@
+                                 dst->pointer_on_sibling = false;
+                                 NSPoint pt = [dst->metal_view convertPoint:e.locationInWindow fromView:nil];
+-                                inbox_push(dst, (HostEvent){ .kind = 3u, .a = (int32_t)lround(pt.x * inv_ui * 16.0), .b = (int32_t)lround(pt.y * inv_ui * 16.0), .t_ns = ts });
++                                inbox_push(dst, (HostEvent){ .kind = 3u, .mods = translate_mods(e.modifierFlags), .a = (int32_t)lround(pt.x * inv_ui * 16.0), .b = (int32_t)lround(pt.y * inv_ui * 16.0), .t_ns = ts });
+                             }
+                             bool precise = e.hasPreciseScrollingDeltas;
+@@ -3080,6 +3109,17 @@
+                         }
+                     } else if (t == NSEventTypeRightMouseDown || t == NSEventTypeRightMouseUp || t == NSEventTypeRightMouseDragged) {
++                        bool handled = false;
++                        if (dst->metal_view && !has_sibling) {
++                            NSPoint pt = [dst->metal_view convertPoint:e.locationInWindow fromView:nil];
++                            handled = NSPointInRect(pt, dst->metal_view.bounds);
++                            if (handled && t != NSEventTypeRightMouseDragged) {
++                                inbox_push(dst, (HostEvent){ .kind = t == NSEventTypeRightMouseDown ? 4u : 5u,
++                                    .mods = translate_mods(e.modifierFlags) | (1u << 16),
++                                    .a = (int32_t)lround(pt.x * inv_ui * 16.0),
++                                    .b = (int32_t)lround(pt.y * inv_ui * 16.0), .t_ns = ts });
++                            }
++                        }
+                         bool over_overlay = overlay_active && shell_hit_view(dst, e.locationInWindow) == dst->overlay_metal_view;
+-                        if (!over_overlay) {
++                        if (!handled && !over_overlay) {
+                             end_shell_borrow(dst);
+                             dst = NULL;
+@@ -3618,4 +3658,51 @@
+ }
+
++static NSInteger monodrive_pasteboard_change = -1;
++
++uint64_t monodrive_files_owned(uint64_t host) {
++    BORROW_SHELL(s, host);
++    return s && s->window && NSPasteboard.generalPasteboard.changeCount == monodrive_pasteboard_change;
++}
++
++uint64_t monodrive_files_write(uint64_t host, const uint8_t *uris, uint64_t len) {
++    BORROW_SHELL(s, host);
++    if (!s || !s->window || !uris || !len) return 0;
++    @autoreleasepool {
++        NSString *text = [[NSString alloc] initWithBytes:uris length:len encoding:NSUTF8StringEncoding];
++        NSMutableArray<NSURL *> *items = [NSMutableArray array];
++        for (NSString *line in [text componentsSeparatedByString:@"\r\n"]) {
++            if (line.length == 0) continue;
++            NSURL *url = [NSURL URLWithString:line];
++            if (!url.isFileURL) return 0;
++            [items addObject:url];
++        }
++        if (!items.count) return 0;
++        NSPasteboard *pb = NSPasteboard.generalPasteboard;
++        [pb clearContents];
++        if (![pb writeObjects:items]) return 0;
++        monodrive_pasteboard_change = pb.changeCount;
++        return 1;
++    }
++}
++
++uint64_t monodrive_files_read(uint64_t host, uint8_t *out, uint64_t cap) {
++    BORROW_SHELL(s, host);
++    if (!s || !s->window || !out || !cap) return 0;
++    @autoreleasepool {
++        NSArray *items = [NSPasteboard.generalPasteboard readObjectsForClasses:@[NSURL.class]
++            options:@{NSPasteboardURLReadingFileURLsOnlyKey: @YES}];
++        NSMutableString *text = [NSMutableString string];
++        for (NSURL *url in items) {
++            NSURL *path = url.filePathURL;
++            if (!path) return 0;
++            [text appendFormat:@"%@\r\n", path.absoluteString];
++        }
++        NSData *data = [text dataUsingEncoding:NSUTF8StringEncoding];
++        if (!data.length || data.length > cap) return 0;
++        [data getBytes:out length:data.length];
++        return data.length;
++    }
++}
++
+ uint64_t blood_ui_clipboard_read(uint64_t host, uint8_t *out, uint64_t cap) {
+     BORROW_SHELL(s, host);

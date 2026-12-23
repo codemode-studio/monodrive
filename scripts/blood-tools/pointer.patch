@@ -1,0 +1,43 @@
+--- view.blood
++++ view.blood
+@@ -1565,4 +1565,5 @@
+ @derive(Eq)
+ pub struct InputEvent {
++    pub captured_over: Option<ui.Id> = .None
+     pub kind: ui.InputKind
+     pub x: f32
+--- step.blood
++++ step.blood
+@@ -1871,4 +1871,13 @@
+ }
+
++priv fn captured_event<Msg>(w: ui.Scene<Msg>, move kind: ui.InputKind, x: f32, y: f32, rect: ui.Rect, mods: ui.Mods, time_ns: u64) -> ui.InputEvent {
++    let ev = make_pos_ev(move kind, x, y, rect, mods, time_ns)
++    ev.captured_over = .Some(match w.pick(.Control, x, y) {
++        .Some(pick) => ui.Id { bits: pick.target.owner.key }
++        .None => ui.Id.none()
++    })
++    move ev
++}
++
+ priv fn make_focus_ev(move kind: ui.InputKind, rect: ui.Rect, mods: ui.Mods, time_ns: u64) -> ui.InputEvent {
+     ui.InputEvent { kind: move kind, x: 0.0, y: 0.0, rect, mods, time_ns }
+@@ -2502,5 +2511,9 @@
+                         .None => ig.rect
+                     }
+-                    let p = start_probe(mut d, mut w, ig.owner.key, .MoveCaptured, make_pos_ev(.Move, x, y, rect, meta.mods, meta.time_ns))
++                    let dx = x - w.eph.input_clicks.last_x
++                    let dy = y - w.eph.input_clicks.last_y
++                    if dx * dx + dy * dy >= 16.0 { w.eph.input_clicks.reset() }
++                    let event = captured_event(w, .Move, x, y, rect, meta.mods, meta.time_ns)
++                    let p = start_probe(mut d, mut w, ig.owner.key, .MoveCaptured, move event)
+                     return (move d, move p)
+                 }
+@@ -2563,5 +2576,6 @@
+                     }
+                     let target = InputTarget { owner: ig.owner, window: ig.window, epoch: ig.epoch }
+-                    let p = start_probe(mut d, mut w, ig.owner.key, .UpCaptured { target, button: meta.button, started_on_top: ig.started_on_top, x, y }, make_pos_ev(.Up { button: meta.button }, x, y, rect, meta.mods, meta.time_ns))
++                    let event = captured_event(w, .Up { button: meta.button }, x, y, rect, meta.mods, meta.time_ns)
++                    let p = start_probe(mut d, mut w, ig.owner.key, .UpCaptured { target, button: meta.button, started_on_top: ig.started_on_top, x, y }, move event)
+                     return (move d, move p)
+                 }

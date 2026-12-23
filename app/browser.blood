@@ -1,0 +1,315 @@
+namespace monodrive
+
+@derive(Eq, Copy)
+enum Sheet {
+    Closed
+    Palette
+    Menu
+    Path
+    Settings
+    Agents
+    Archive
+    OpenMany
+    OpenWith
+    SendToTab
+    Fetching
+    DefaultApp
+    Activity
+    Favorites
+    Search
+    RenameSearch
+    Edit(Action)
+    Preparing
+    Scanning
+    Copies
+    Overwrite
+    Review
+    Register
+}
+
+fn Sheet.enter_confirms(sheet: Sheet) -> bool {
+    sheet != .Review && sheet != .Overwrite && sheet != .DefaultApp
+}
+
+struct Dialog {
+    sheet: Sheet = .Closed
+    text: str = ""
+    second: str = ""
+    batch: Batch = Batch {}
+    paths: Vec<str> = []
+    selected: u64 = 0
+    marked: Set<u64> = Set.new<u64>()
+    scroll: f32 = 0.0
+    request: u64 = 0
+    review: Option<Review> = .None
+    copies: Copies = Copies {}
+    archive: Option<Archive> = .None
+    agents: Vec<Agent> = []
+    handlers: Option<Handlers> = .None
+    transfer: Clipboard = Clipboard {}
+    destinations: Vec<Location> = []
+    x: f32 = 0.0
+    y: f32 = 0.0
+}
+
+struct Browser {
+    id: u64 = 1
+    picker: Option<Picker> = .None
+    editing_name: bool = false
+    width: f32 = 1100.0
+    height: f32 = 700.0
+    home: str = ""
+    prefs: Settings = Settings {}
+    system_light: bool = false
+    side: Sidebar = Sidebar {}
+    commands: Vec<Command> = []
+    tabs: Vec<Tab>
+    active: u64 = 0
+    tab_offset: u64 = 0
+    dialog: Dialog = Dialog {}
+    searching: bool = false
+    initialized: bool = false
+    answering: u64 = 0
+    favorites_open: bool = true
+    locations_open: bool = true
+    side_scroll: f32 = 0.0
+    textures: Vec<Texture> = []
+    clipboard: Clipboard = Clipboard {}
+    share_clipboard: bool = false
+    request_files: bool = false
+    publish_files: bool = false
+    clipboard_write: Option<str> = .None
+    error: str = ""
+    message: str = ""
+    undo: Option<u64> = .None
+    measuring: u64 = 0
+    job_request: u64 = 0
+    job_alert: str = ""
+    jobs: Vec<Job> = []
+    next: u64 = 1
+    reads: Set<u64> = Set.new<u64>()
+    outbox: Vec<Request> = []
+    save_window: bool = false
+    save_prefs: bool = false
+    new_window: bool = false
+    close_window: bool = false
+    drag: Option<Drag> = .None
+}
+
+fn browser(id: u64, path: str, home: str, settings: Settings) -> Browser {
+    let first = pane_at(Location { path: path.clone() }, settings)
+    Browser {
+        id, home: home.clone(), prefs: settings.clone(), commands: commands()
+        tabs: [single(move first)]
+    }
+}
+
+fn Browser.focused(b: Browser) -> (u64, u64) {
+    (b.active, b.tabs[b.active].active)
+}
+
+fn Browser.saved(b: Browser) -> SavedWindow {
+    let tabs: Vec<SavedTab> = []
+    for tab in b.tabs {
+        let panes: Vec<History> = []
+        for pane in tab.panes { panes.push(pane.history.clone()) }
+        tabs.push(SavedTab { panes: move panes, active: tab.active })
+    }
+    SavedWindow { tabs: move tabs, active: b.active }
+}
+
+fn Browser.restore(mut b: Browser, saved: SavedWindow) {
+    let tabs: Vec<Tab> = []
+    for tab in saved.tabs {
+        if tab.panes.is_empty() || tab.panes.len() > 2 || tab.active >= tab.panes.len() { continue }
+        let panes: Vec<Pane> = []
+        for h in tab.panes {
+            if h.here.page == .Remote || !h.here.path.starts_with("/") { continue }
+            panes.push(Pane { history: h.clone() })
+        }
+        if !panes.is_empty() {
+            let active = if tab.active < panes.len() { tab.active } else { 0u64 }
+            tabs.push(Tab { panes: move panes, active })
+        }
+    }
+    if !tabs.is_empty() {
+        b.tabs = move tabs
+        b.active = if saved.active < b.tabs.len() { saved.active } else { 0 }
+        b.reveal_active_tab()
+    }
+}
+
+fn Browser.tab_window(b: Browser) -> (u64, u64, bool) {
+    let count = b.tabs.len()
+    let room = b.width - b.sidebar_width() - 280.0
+    let plain = (room / 100.0).max(1.0).to_u64()
+    let overflow = count > plain
+    let shown = if overflow { ((room - 56.0) / 100.0).max(1.0).to_u64() } else { plain }
+    let max_start = if count > shown { count - shown } else { 0u64 }
+    let start = if b.tab_offset > max_start { max_start } else { b.tab_offset }
+    (start, shown, overflow)
+}
+
+fn Browser.reveal_active_tab(mut b: Browser) {
+    let (start, shown, _) = b.tab_window()
+    if b.active < start { b.tab_offset = b.active }
+    else if b.active >= start + shown { b.tab_offset = b.active + 1 - shown }
+    else { b.tab_offset = start }
+}
+
+const REQUESTS_PER_WINDOW: u64 = 4294967296u64
+
+fn Browser.reserve(mut b: Browser) -> u64 {
+    let id = b.id * REQUESTS_PER_WINDOW + b.next
+    b.next += 1
+    id
+}
+
+fn Browser.send(mut b: Browser, move task: Task) -> u64 {
+    let id = b.reserve()
+    match task {
+        .List { .. } | .PickList { .. } | .Search { .. } | .Remote { .. } | .Overview { .. }
+        | .OpenRemote { .. } | .Connect { .. } | .Handlers { .. } | .ReadArchive { .. }
+        | .Device { .. } | .Restorable { .. } | .Resolve { .. } | .Worktrees | .Register { .. } | .ForgetRepo { .. } | .Details { .. } => { let _ = b.reads.insert(id) }
+        _ => {}
+    }
+    b.outbox.push(Request { id, task: move task })
+    id
+}
+
+fn Browser.load(mut b: Browser, t: u64, k: u64, consent: bool = false) {
+    let id = b.id * REQUESTS_PER_WINDOW + b.next
+    let task = b.tabs[t].panes[k].load(b.prefs, id, consent)
+    if b.picker is .Some(d) && task is .List { browse } {
+        let _ = b.send(.PickList { browse: browse.clone(), picker: d.id, filter: d.filter })
+    } else { let _ = b.send(move task) }
+}
+
+fn Browser.leave_disconnected(mut b: Browser, t: u64, k: u64) {
+    if b.active == t && b.tabs[t].active == k {
+        b.drag = .None
+        b.dismiss()
+        b.searching = false
+    }
+    b.tabs[t].panes[k] = pane_at(Location { path: b.home.clone() }, b.prefs)
+    b.load(t, k)
+    b.save_window = true
+}
+
+fn Browser.refresh(mut b: Browser, t: u64, k: u64) {
+    if b.tabs[t].panes[k].request == 0 { b.load(t, k) }
+    else { b.tabs[t].panes[k].changed = true }
+}
+
+fn Browser.reload(mut b: Browser, include_remote: bool = false) {
+    for t in 0..b.tabs.len() {
+        for k in 0..b.tabs[t].panes.len() {
+            let p = b.tabs[t].panes[k]
+            if p.query.text != "" && (t != b.active || p.indexing != "" || (p.request != 0 && !b.reads.contains(p.request))) { continue }
+            if include_remote || !p.remote() {
+                b.refresh(t, k)
+            }
+        }
+    }
+}
+
+fn Browser.visit(mut b: Browser, move there: Location, select: str = "") {
+    let (t, k) = b.focused()
+    b.tabs[t].panes[k].history.visit(move there)
+    b.arrive(t, k)
+    b.tabs[t].panes[k].reset()
+    if select != "" { b.tabs[t].panes[k].reveal.push(select.clone()) }
+    b.searching = false
+    b.load(t, k)
+    b.save_window = true
+}
+
+fn Browser.arrive(mut b: Browser, t: u64, k: u64) {
+    b.cancel_search(t, k)
+    let here = b.tabs[t].panes[k].history.here
+    if here.page == .Folder { b.tabs[t].panes[k].history.view = b.prefs.view_for(here) }
+    b.tabs[t].panes[k].query = Query {}
+}
+
+fn Browser.traverse(mut b: Browser, back: bool) {
+    let (t, k) = b.focused()
+    if b.tabs[t].panes[k].query.text != "" && back {
+        b.search(Query {})
+        b.searching = false
+        return
+    }
+    if !b.tabs[t].panes[k].history.traverse(back) { return }
+    b.arrive(t, k)
+    b.tabs[t].panes[k].reset()
+    b.searching = false
+    b.load(t, k)
+    b.save_window = true
+}
+
+fn Browser.tab(mut b: Browser, move here: Location) {
+    let pane = pane_at(move here, b.prefs)
+    b.tabs.push(single(move pane))
+    b.active = b.tabs.len() - 1
+    b.reveal_active_tab()
+    b.searching = false
+    b.load(b.active, 0)
+    b.save_window = true
+}
+
+fn Browser.close_tab(mut b: Browser, index: u64) {
+    if index >= b.tabs.len() { return }
+    if b.tabs.len() == 1 {
+        b.close_window = true
+        return
+    }
+    let closing_active = index == b.active
+    for k in 0..b.tabs[index].panes.len() { b.cancel_search(index, k) }
+    let _ = b.tabs.remove(index) ?? { return }
+    if b.active > index || b.active >= b.tabs.len() { b.active -= 1 }
+    if closing_active { b.reveal_active_tab() }
+    else { let (start, _, _) = b.tab_window(); b.tab_offset = start }
+    b.searching = false
+    b.save_window = true
+}
+
+fn Browser.split(mut b: Browser) {
+    let (t, k) = b.focused()
+    if b.tabs[t].panes.len() == 2 {
+        b.cancel_search(t, 1 - k)
+        let _ = b.tabs[t].panes.remove(1 - k) ?? { return }
+        b.tabs[t].active = 0
+    } else {
+        let history = b.tabs[t].panes[0].history.clone()
+        b.tabs[t].panes.push(Pane { history: move history })
+        b.tabs[t].active = 1
+        b.load(t, 1)
+    }
+    b.searching = false
+    b.save_window = true
+}
+
+fn Browser.inspect(mut b: Browser) {
+    let (t, k) = b.focused()
+    b.load_column(t, k)
+    if b.tabs[t].panes[k].trash() && b.tabs[t].panes[k].selection.valid && !b.tabs[t].panes[k].selection.indices.is_empty() {
+        let paths = b.tabs[t].panes[k].paths()
+        let request = b.send(.Restorable { paths: move paths })
+        b.tabs[t].panes[k].selection.checking = request
+        b.tabs[t].panes[k].selection.restorable.clear()
+    }
+    let mode: DetailMode = if b.tabs[t].panes[k].preview { .Preview } else { .Info }
+    b.read_details(k, mode)
+}
+
+fn Browser.dismiss(mut b: Browser) {
+    let network = (b.dialog.sheet == .Fetching || b.dialog.sheet == .Edit(.Connect)) && b.dialog.request != 0
+    if network || b.dialog.sheet == .Review || b.dialog.sheet == .Preparing || b.dialog.sheet == .Copies || b.dialog.sheet == .Scanning {
+        let _ = b.send(.Dismiss { token: b.dialog.request })
+    }
+    b.dialog = Dialog {}
+}
+
+fn Browser.plan(mut b: Browser, move plan: Plan) {
+    let id = b.send(.Plan { plan: move plan })
+    b.dialog = Dialog { sheet: .Preparing, request: id }
+}

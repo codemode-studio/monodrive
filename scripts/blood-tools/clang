@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+set -euo pipefail
+flags=("-L$MONODRIVE_LIB")
+if [[ $(uname -s) == Linux ]]; then
+  flags+=(-DUI_LINUX_HAS_WGPU=1 "-I$MONODRIVE_WGPU/include" "-L$MONODRIVE_WGPU/lib")
+fi
+exec "${MONODRIVE_CLANG:-clang}" "${flags[@]}" "$@"

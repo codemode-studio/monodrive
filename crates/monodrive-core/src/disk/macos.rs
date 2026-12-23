@@ -400,7 +400,7 @@ impl Watch {
         listen(raw, STOP, libc::EVFILT_USER, 0)?;
         // The folder tells when the file is made or replaced (a trim of the
         // journal renames a new one into place); the file when it's written.
-        let at = folder.join(name);
+        let at = (!name.is_empty()).then(|| folder.join(name));
         let folder = open_events(folder)?;
         listen(
             raw,
@@ -408,7 +408,7 @@ impl Watch {
             libc::EVFILT_VNODE,
             libc::NOTE_WRITE,
         )?;
-        let mut journal = follow(raw, &at);
+        let mut journal = at.as_deref().and_then(|path| follow(raw, path));
         let thread = std::thread::spawn(move || {
             let _folder = folder;
             loop {
@@ -429,7 +429,7 @@ impl Watch {
                     .as_ref()
                     .is_some_and(|fd| event.ident == fd.as_raw_fd() as usize);
                 if !on_journal || event.fflags & gone != 0 {
-                    journal = follow(raw, &at);
+                    journal = at.as_deref().and_then(|path| follow(raw, path));
                 }
                 changed();
             }

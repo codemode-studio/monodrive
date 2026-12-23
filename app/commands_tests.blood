@@ -1,0 +1,106 @@
+namespace monodrive
+
+priv fn find_command(list: Vec<Command>, action: Action) -> Option<Command> {
+    for c in list {
+        if c.action == action {
+            return .Some(c.clone())
+        }
+    }
+    .None
+}
+
+test "the command registry binds each action once and limits Finder and cloud commands to macOS" {
+    let mac = commands_for(.MacOs)
+    let linux = commands_for(.Linux)
+    for action in [Action.Reveal, .Applications, .ShowPackage, .Download, .RemoveDownload] {
+        assert find_command(mac, action).is_some()
+        assert find_command(linux, action).is_none()
+    }
+    let platforms: Vec<std.os.Os> = [.MacOs, .Linux, .Windows]
+    for os in platforms {
+        let list = commands_for(os)
+        let destructive_count: u64 = 0u64
+        for i in 0..list.len() {
+            let ci = list[i]
+            assert !ci.title.is_empty()
+            if ci.destructive {
+                assert ci.action == .MoveToTrash || ci.action == .EmptyTrash
+                destructive_count += 1u64
+            }
+            for j in (i + 1u64)..list.len() {
+                assert ci.action != list[j].action
+            }
+            for keys in ci.shortcuts {
+                assert shortcut_for(keys, os) is .Some(_)
+                assert !shortcut_label_for(keys, os).is_empty()
+            }
+        }
+        assert destructive_count == 2u64
+    }
+}
+
+test "no two commands in the same context share a shortcut on Linux" {
+    let list = commands_for(.Linux)
+    let seen: Map<str, str> = Map.new()
+    for c in list {
+        for keys in c.shortcuts {
+            let lbl = shortcut_label_for(keys, .Linux)
+            assert !lbl.is_empty()
+            let slot = "${c.context}\t${lbl}"
+            assert !seen.contains(slot)
+            seen.insert(move slot, c.title.clone())
+        }
+    }
+}
+
+test "platform shortcut labels match macOS and Linux conventions" {
+    let hidden = find_command(commands_for(.MacOs), .ToggleHidden).get()?
+    assert shortcut_for(hidden.shortcuts[0], .MacOs) == .Some((ui.KeyIn.Char { ch: '.' }, ui.Mods { cmd: true, shift: true }))
+    assert shortcut_label_for(hidden.shortcuts[0], .Linux) == "Ctrl+Shift+."
+    assert shortcut_label_for("cmd-shift-p", .MacOs) == "⇧⌘P"
+    assert shortcut_label_for("cmd-shift-p", .Linux) == "Ctrl+Shift+P"
+    assert shortcut_label_for("ctrl-shift-tab", .MacOs) == "⌃⇧⇥"
+    assert shortcut_label_for("cmd-backspace", .Linux) == "Ctrl+Backspace"
+}
+
+test "shortcut parses keys and translates platform modifiers into ui.Mods" {
+    assert shortcut_for("cmd-c", .MacOs) == .Some((ui.KeyIn.Char { ch: 99u32 }, ui.Mods { cmd: true }))
+    assert shortcut_for("ctrl-cmd-o", .MacOs) == .Some((ui.KeyIn.Char { ch: 111u32 }, ui.Mods { cmd: true, ctrl: true }))
+    assert shortcut_for("ctrl-tab", .MacOs) == .Some((ui.KeyIn.Tab, ui.Mods { ctrl: true }))
+    assert shortcut_for("ctrl-a", .MacOs) == .Some((ui.KeyIn.Char { ch: 97u32 }, ui.Mods { ctrl: true }))
+
+    assert shortcut_for("cmd-c", .Linux) == .Some((ui.KeyIn.Char { ch: 99u32 }, ui.Mods { cmd: true }))
+    assert shortcut_for("ctrl-cmd-o", .Linux) == .Some((ui.KeyIn.Char { ch: 111u32 }, ui.Mods { cmd: true, opt: true, shift: true }))
+    assert shortcut_for("cmd-alt-o", .Linux) == .Some((ui.KeyIn.Char { ch: 111u32 }, ui.Mods { cmd: true, opt: true }))
+    assert shortcut_for("ctrl-tab", .Linux) == .Some((ui.KeyIn.Tab, ui.Mods { cmd: true }))
+    assert shortcut_for("ctrl-shift-tab", .Linux) == .Some((ui.KeyIn.Tab, ui.Mods { cmd: true, shift: true }))
+    assert shortcut_for("ctrl-a", .Linux) is .None
+
+    assert shortcut_for("alt-cmd-p", .Linux) == shortcut_for("cmd-alt-p", .Linux)
+    assert shortcut_for("cmd-P", .Linux) == shortcut_for("cmd-shift-p", .Linux)
+    assert shortcut_for("cmd--", .Linux) == .Some((ui.KeyIn.Char { ch: 45u32 }, ui.Mods { cmd: true }))
+    assert shortcut_for("-", .Linux) == .Some((ui.KeyIn.Char { ch: 45u32 }, ui.Mods {}))
+    assert shortcut_for("cmd->", .Linux) == .Some((ui.KeyIn.Char { ch: 62u32 }, ui.Mods { cmd: true }))
+    assert shortcut_for("alt-f5", .Linux) == .Some((ui.KeyIn.F { n: 5u8 }, ui.Mods { opt: true }))
+    assert shortcut_for("enter", .Linux) == .Some((ui.KeyIn.Enter, ui.Mods {}))
+    assert shortcut_for("space", .Linux) == .Some((ui.KeyIn.Space, ui.Mods {}))
+    assert shortcut_for("", .Linux) is .None
+    assert shortcut_for("   ", .Linux) is .None
+    assert shortcut_for("cmd-", .Linux) is .None
+    assert shortcut_for("--", .Linux) is .None
+    assert shortcut_for("cmd-k cmd-p", .Linux) is .None
+    assert shortcut_for("bogus-x", .Linux) is .None
+    assert shortcut_for("cmd-bogus", .Linux) is .None
+    assert shortcut_for("cmd-f13", .Linux) is .None
+
+    assert shortcut("ctrl-cmd-o") == shortcut_for("ctrl-cmd-o", std.os.target())
+}
+
+test "Windows platform keys include Explorer defaults" {
+    let win = commands_for(.Windows)
+    assert find_command(win, .Rename) is .Some(rn) && rn.shortcuts == ["f2"]
+    assert find_command(win, .MoveToTrash) is .Some(tr) && tr.shortcuts == ["delete", "cmd-backspace"]
+    assert find_command(win, .Back) is .Some(bk) && bk.shortcuts == ["alt-left", "cmd-["]
+    assert find_command(win, .Forward) is .Some(fw) && fw.shortcuts == ["alt-right", "cmd-]"]
+    assert find_command(win, .Up) is .Some(up) && up.shortcuts == ["alt-up", "cmd-up"]
+}

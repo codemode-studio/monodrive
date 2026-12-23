@@ -1,0 +1,97 @@
+namespace monodrive
+
+struct Column {
+    path: str = ""
+    request: u64 = 0
+    listing: Listing = Listing {}
+    scroll: f32 = 0.0
+    error: str = ""
+}
+
+fn Pane.columns(p: Pane) -> bool {
+    p.history.view == "columns" && p.folder()
+}
+
+fn Browser.load_column(mut b: Browser, t: u64, k: u64) {
+    b.tabs[t].panes[k].child = Column {}
+    if !b.tabs[t].panes[k].columns() || b.tabs[t].panes[k].selection.indices.len() != 1 { return }
+    let i = b.tabs[t].panes[k].selection.cursor.get() ?? { return }
+    let entry = b.tabs[t].panes[k].listing.row(i)
+    if entry.kind != "dir" || entry.path == "" { return }
+    let browse = Browse {
+        path: entry.path.clone(), hidden: b.prefs.show_hidden
+        sort: b.tabs[t].panes[k].history.sort.clone()
+    }
+    let path = entry.path.clone()
+    let id = if b.picker is .Some(d) {
+        b.send(.PickList { browse: move browse, picker: d.id, filter: d.filter })
+    } else { b.send(.List { browse: move browse }) }
+    b.tabs[t].panes[k].child = Column { path: move path, request: id }
+}
+
+fn Browser.enter_column(mut b: Browser, k: u64, row: u64, clicks: u32) {
+    let t = b.active
+    if row >= b.tabs[t].panes[k].child.listing.len() { return }
+    b.tabs[t].active = k
+    let child = std.mem.replace(mut b.tabs[t].panes[k].child, Column {})
+    b.tabs[t].panes[k].history.visit(Location { path: child.path })
+    b.tabs[t].panes[k].reset()
+    b.tabs[t].panes[k].accept(child.listing)
+    b.tabs[t].panes[k].scroll = child.scroll
+    b.save_window = true
+    b.choose(k, row, ui.Mods {})
+    if clicks == 2 { b.action(.Open) }
+}
+
+fn column_rows(mut v: ui.View<Intent>, t: Theme, p: Pane, k: u64, listing: Listing, offset: f32, height: f32, child: bool) {
+    let at = visible(listing.len(), offset, height, 28.0)
+    v.list("entries", ui.Box.fill(), at) { mut v =>
+        for i in at.first..at.end {
+            let entry = listing.row(i)
+            let selected = !child && p.selection.indices.contains(i)
+            let style = row_style(mut v, t, i, selected)
+            v.row_ix(i, ui.Box { h: .Fixed(28.0), align: .Center, gap: 8.0, pad: ui.Insets.xy(9.0, 0.0), style }) { mut v =>
+                if child { v.on_click(.Column { pane: k, row: i, clicks: 1 }) }
+                else { v.on_click(.Select { pane: k, index: i }) }
+                v.describe(if selected { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, entry.name)
+                file_icon(mut v, "file", file_glyph(entry), 16.0)
+                fitted(mut v, "name", entry.name, if entry.path == "" { t.disabled } else { t.ink })
+                if entry.kind == "dir" { icon(mut v, "disclose", .Right, 11.0, t.glyph) }
+            }
+            if child {
+                v.on_input { move e =>
+                    match e.kind {
+                        .Down { button: .Left, clicks } => .Send(.Column { pane: k, row: i, clicks })
+                        .Wheel { dy, .. } => .Send(.ScrollColumn { pane: k, delta: dy })
+                        _ => .Pass
+                    }
+                }
+            } else { row_input(mut v, k, i) }
+        }
+    }
+}
+
+fn columns_view(mut v: ui.View<Intent>, t: Theme, p: Pane, k: u64, layout: Layout) {
+    let show = layout.width >= 340.0 && p.child.path != ""
+    let first: ui.Sizing = if show { .Fixed((layout.width * 0.45).min(224.0)) } else { .Fill }
+    let pad = ui.Insets.xy(6.0, 4.0)
+    v.row("columns", ui.Box { h: .Fill }) { mut v =>
+        v.col("current", ui.Box { h: .Fill, w: first, pad }) { mut v =>
+            column_rows(mut v, t, p, k, p.listing, p.scroll.clamp(0.0, layout.max_scroll), layout.height, false)
+        }
+        if !show { return }
+        divider(mut v, t, "rule")
+        v.col("child", ui.Box { h: .Fill, pad }) { mut v =>
+            if !p.child.listing.is_empty() {
+                column_rows(mut v, t, p, k, p.child.listing, p.child.scroll, layout.height, true)
+            } else {
+                v.col("blank", ui.Box { h: .Fill, justify: .Center, align: .Center }) { mut v =>
+                    v.on_click(.RunIn { pane: k, action: .Open })
+                    let message = if p.child.error != "" { p.child.error.clone() }
+                        else if p.child.request != 0 { "Loading…" } else { "This folder is empty" }
+                    fitted(mut v, "message", message, t.muted, .Fill, 13.0, .Center)
+                }
+            }
+        }
+    }
+}
