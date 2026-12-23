@@ -86,11 +86,12 @@ xvfb-run -a -s "-screen 0 1440x900x24" dbus-run-session -- bash -c '
     cat "$out/app.log" >&2
     exit 1
   fi
-  # The window can map before its first frame.
+  # The window can map before its first frame; an unrendered screen has 1-2 colors,
+  # while a drawn dark window with icons and antialiased text has hundreds.
   for _ in {1..30}; do
     import -window root "$shot"
     colors=$(identify -format %k "$shot")
-    ((colors > 1000)) && break
+    ((colors > 100)) && break
     sleep 1
   done
   if ! kill -0 "$app" 2>/dev/null; then
@@ -99,7 +100,7 @@ xvfb-run -a -s "-screen 0 1440x900x24" dbus-run-session -- bash -c '
     exit 1
   fi
   kill "$app"
-  if ((colors <= 1000)); then
+  if ((colors <= 100)); then
     echo "smoke-linux: the window drew nothing; see $shot." >&2
     exit 1
   fi
