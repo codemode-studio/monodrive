@@ -59,6 +59,13 @@
     background: var(--bg-sunk);
     box-shadow: inset 0 0 0 1px var(--ink-08);
     overflow: hidden;
+    transition:
+      background-color 320ms ease,
+      box-shadow 320ms ease;
+  }
+  :root[data-arch="blood"] .term {
+    background: rgb(24 7 10 / 0.78);
+    box-shadow: inset 0 0 0 1px rgb(231 0 32 / 0.26);
   }
   .term-bar {
     display: flex;

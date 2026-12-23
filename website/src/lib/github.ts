@@ -72,17 +72,28 @@ const FILES: Record<Platform, RegExp> = {
   windows: /^Monodrive-.+-windows-x86_64\.exe$/,
 };
 
-export type Track = "stable" | "nightly";
+export type Track = "stable" | "nightly" | "blood";
 
 let releases: Promise<Record<Track, Release | null>> | undefined;
 
-const published = (release: ApiRelease | null | undefined) =>
-  release && !release.draft && release.assets.some((a) => FILES.macos.test(a.name)) ? toRelease(release) : null;
+const isBlood = (release: ApiRelease | null | undefined) => Boolean(release?.tag_name.includes("-blood"));
 
-/** Each track's newest release with downloads. Nightly is the newest of all, as `install.sh --nightly` installs. */
+const published = (release: ApiRelease | null | undefined) =>
+  release && !release.draft && release.assets.some((a) => FILES.macos.test(a.name) || FILES.linux.test(a.name))
+    ? toRelease(release)
+    : null;
+
+/** Each track's newest release with downloads. Nightly skips Blood Alpha tags. */
 export const trackReleases = () =>
   (releases ??= Promise.all([api<ApiRelease>("/releases/latest"), api<ApiRelease[]>("/releases?per_page=30")]).then(
-    ([stable, all]) => ({ stable: published(stable), nightly: (all ?? []).map(published).find(Boolean) ?? null }),
+    ([stable, all]) => {
+      const list = all ?? [];
+      return {
+        stable: isBlood(stable) ? null : published(stable),
+        nightly: list.filter((r) => !isBlood(r)).map(published).find(Boolean) ?? null,
+        blood: list.filter(isBlood).map(published).find(Boolean) ?? null,
+      };
+    },
   ));
 
 /** The newest stable release, or the newest nightly before there is one. */

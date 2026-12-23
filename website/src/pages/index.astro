@@ -17,6 +17,21 @@ const linuxArch = release?.downloads.debArm64 || release?.downloads.linuxArm64 ?
     <section class="morph" data-morph>
       <div class="cta-sentinel" data-cta aria-hidden="true"></div>
       <div class="morph-sticky">
+        <div class="arch-bar" data-arch-bar data-rise style="--i:0">
+          <button
+            type="button"
+            class="arch-switch"
+            data-arch-switch
+            aria-pressed="false"
+            aria-label="Toggle Blood Alpha architecture"
+          >
+            <span class="arch-label">ARCHITECTURE</span>
+            <span class="arch-divider" aria-hidden="true"></span>
+            <span class="arch-state arch-gpui">GPUI</span>
+            <span class="arch-track" aria-hidden="true"><i class="arch-knob"></i></span>
+            <span class="arch-state arch-blood">BLOOD ALPHA</span>
+          </button>
+        </div>
         <div class="morph-frame" data-frame>
           <div class="morph-win" data-mwin inert>
             <WindowDemo background="/backgrounds/starship-dither.webp" />
@@ -26,27 +41,34 @@ const linuxArch = release?.downloads.debArm64 || release?.downloads.linuxArm64 ?
           </div>
         </div>
         <div class="morph-copy" data-copy>
-          <h1 class="display" data-rise style="--i:2">Finder, minus<br />the waiting.</h1>
-          <p class="lede" data-rise style="--i:3">
+          <h1 class="display" data-rise style="--i:2" data-hero-headline>
+            Finder, minus<br />the waiting.
+          </h1>
+          <p class="lede" data-rise style="--i:3" data-hero-lede>
             A native file manager for macOS and Linux, written in Rust. It finds any file on your disk by name in about a
             millisecond, and your coding agents search the same index.
           </p>
           <div class="cta" data-rise style="--i:4">
-            <a class="btn btn-primary" href={mac} data-for="macos">Download for macOS</a>
-            <a class="btn btn-primary" href="/download#linux" data-for="linux">Download for Linux</a>
-            <a class="btn btn-primary" href="/download" data-for="other">Download</a>
-            <a class="btn btn-ghost" href={REPO}>
+            <a class="btn btn-primary cta-gpui" href={mac} data-for="macos">Download for macOS</a>
+            <a class="btn btn-primary cta-gpui" href="/download#linux" data-for="linux">Download for Linux</a>
+            <a class="btn btn-primary cta-gpui" href="/download" data-for="other">Download</a>
+            <a class="btn btn-primary cta-blood" href="/download?channel=blood">Download Blood Alpha</a>
+            <a class="btn btn-ghost" href={REPO} data-hero-source data-repo-url={REPO}>
               <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
                 <path d={GITHUB} fill="currentColor" />
               </svg>
-              View source
+              <span data-hero-source-label>View source</span>
             </a>
           </div>
-          <p class="meta" data-rise style="--i:5">
+          <p class="meta meta-gpui" data-rise style="--i:5">
             <span data-for="macos">Apple silicon · macOS 14 or later · </span>
             <span data-for="linux">{linuxArch} · Wayland or X11 · </span>
             <span data-for="other">macOS and Linux · </span>
             <a href="/download">All downloads</a>
+          </p>
+          <p class="meta meta-blood" data-rise style="--i:5">
+            <span>Alpha · Blood UI + Rust core · Runs side by side with stable · </span>
+            <a href="/download?channel=blood">All downloads</a>
           </p>
         </div>
         <div class="morph-hints" data-mhints>
@@ -60,13 +82,76 @@ const linuxArch = release?.downloads.debArm64 || release?.downloads.linuxArm64 ?
 </Base>
 
 <script>
+  import { currentArch, setArch, type Arch } from "../lib/blood";
   import { reducedMotion } from "../lib/spring";
+
+  const archSwitch = document.querySelector<HTMLButtonElement>("[data-arch-switch]");
+  const copyWrap = document.querySelector<HTMLElement>("[data-copy]");
+  const headline = document.querySelector<HTMLElement>("[data-hero-headline]");
+  const lede = document.querySelector<HTMLElement>("[data-hero-lede]");
+  const sourceLink = document.querySelector<HTMLAnchorElement>("[data-hero-source]");
+  const sourceLabel = document.querySelector<HTMLElement>("[data-hero-source-label]");
+  const baseRepo = sourceLink?.dataset.repoUrl ?? "https://github.com/donnes/monodrive";
+
+  const HERO_COPY: Record<Arch, { headline: string; lede: string; sourceHref: string; sourceLabel: string }> = {
+    gpui: {
+      headline: "Finder, minus<br />the waiting.",
+      lede: "A native file manager for macOS and Linux, written in Rust. It finds any file on your disk by name in about a millisecond, and your coding agents search the same index.",
+      sourceHref: baseRepo,
+      sourceLabel: "View source",
+    },
+    blood: {
+      headline: "Built in Blood.<br />Zero waiting.",
+      lede: "Monodrive’s next-generation UI rewritten in Blood over the same Rust engine. Sub-millisecond search, shared MCP tools, and native macOS & Linux builds.",
+      sourceHref: `${baseRepo}/tree/blood`,
+      sourceLabel: "Blood branch",
+    },
+  };
+
+  let copyTimer = 0;
+  const applyHeroArch = (arch: Arch, animate: boolean) => {
+    const blood = arch === "blood";
+    archSwitch?.classList.toggle("is-blood", blood);
+    archSwitch?.setAttribute("aria-pressed", String(blood));
+
+    const swap = () => {
+      const next = HERO_COPY[arch];
+      if (headline) headline.innerHTML = next.headline;
+      if (lede) lede.textContent = next.lede;
+      if (sourceLink) sourceLink.href = next.sourceHref;
+      if (sourceLabel) sourceLabel.textContent = next.sourceLabel;
+    };
+
+    clearTimeout(copyTimer);
+    if (!animate || reducedMotion() || !copyWrap) {
+      copyWrap?.classList.remove("is-swapping");
+      swap();
+      return;
+    }
+    copyWrap.classList.add("is-swapping");
+    copyTimer = window.setTimeout(() => {
+      swap();
+      copyWrap.classList.remove("is-swapping");
+    }, 110);
+  };
+
+  applyHeroArch(currentArch(), false);
+
+  archSwitch?.addEventListener("click", () => {
+    setArch(currentArch() === "blood" ? "gpui" : "blood", { animate: true });
+  });
+
+  window.addEventListener("monodrive:arch", (e) => {
+    const { arch, animate } = (e as CustomEvent<{ arch: Arch; animate: boolean }>).detail;
+    applyHeroArch(arch, animate);
+  });
 
   // Scrolling through the section grows the icon's frame into the app window.
   // The frame follows the scroll position 1:1, so scrolling back reverses it
   // exactly; only the frame's size changes, and the window inside is laid out
   // once at full size.
   const section = document.querySelector<HTMLElement>("[data-morph]")!;
+  const archBar = section.querySelector<HTMLElement>("[data-arch-bar]")!;
   const frame = section.querySelector<HTMLElement>("[data-frame]")!;
   const win = section.querySelector<HTMLElement>("[data-mwin]")!;
   const icon = section.querySelector<HTMLElement>("[data-micon]")!;
@@ -101,7 +186,7 @@ const linuxArch = release?.downloads.debArm64 || release?.downloads.linuxArm64 ?
     const grow = easeInOut(span(p, 0.08, 0.85));
     const w = lerp(ICON, W, grow);
     const h = lerp(ICON, H, grow);
-    const startY = Math.max(96, vh * 0.12) + ICON / 2;
+    const startY = Math.max(132, vh * 0.16) + ICON / 2;
     const endY = 60 + (vh - 60 - 56) / 2;
     frame.style.width = `${w}px`;
     frame.style.height = `${h}px`;
@@ -117,6 +202,9 @@ const linuxArch = release?.downloads.debArm64 || release?.downloads.linuxArm64 ?
     copy.style.opacity = String(1 - fadeCopy);
     copy.style.transform = `translate3d(-50%, ${-48 * fadeCopy}px, 0)`;
     copy.style.visibility = fadeCopy >= 1 ? "hidden" : "visible";
+    archBar.style.opacity = String(1 - fadeCopy);
+    archBar.style.transform = `translate3d(-50%, ${-28 * fadeCopy}px, 0)`;
+    archBar.style.visibility = fadeCopy >= 1 ? "hidden" : "visible";
     // The window shows early and the growing frame reveals the rest of it, so
     // the icon reads as opening into the window rather than swapping for it.
     win.style.opacity = String(span(p, 0.08, 0.3));
@@ -162,6 +250,113 @@ const linuxArch = release?.downloads.debArm64 || release?.downloads.linuxArm64 ?
     height: 100vh;
     overflow: hidden;
   }
+
+  /* Hero hardware architecture switch (GPUI <-> Blood Alpha) */
+  .arch-bar {
+    position: absolute;
+    left: 50%;
+    top: max(76px, 9.2vh);
+    transform: translate3d(-50%, 0, 0);
+    z-index: 4;
+    will-change: transform, opacity;
+  }
+  .arch-switch {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    height: 36px;
+    padding: 0 14px;
+    border-radius: 999px;
+    background: rgb(255 255 255 / 0.05);
+    box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.11);
+    font: 600 11px/1 var(--mono);
+    letter-spacing: 0.07em;
+    white-space: nowrap;
+    transition:
+      transform 140ms var(--ease-out),
+      background-color 240ms ease,
+      box-shadow 240ms ease;
+  }
+  .arch-switch:active {
+    transform: scale(0.97);
+    transition-duration: 80ms;
+  }
+  .arch-switch.is-blood,
+  :root[data-arch="blood"] .arch-switch {
+    background: rgb(231 0 32 / 0.12);
+    box-shadow:
+      inset 0 0 0 1px rgb(255 40 68 / 0.45),
+      0 0 28px rgb(231 0 32 / 0.28);
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .arch-switch:hover {
+      background: rgb(255 255 255 / 0.08);
+      box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.18);
+    }
+    :root[data-arch="blood"] .arch-switch:hover {
+      background: rgb(231 0 32 / 0.18);
+      box-shadow:
+        inset 0 0 0 1px rgb(255 70 94 / 0.6),
+        0 0 32px rgb(231 0 32 / 0.36);
+    }
+  }
+  .arch-label {
+    color: var(--ink-55);
+  }
+  .arch-divider {
+    width: 1px;
+    height: 14px;
+    background: var(--ink-14);
+  }
+  .arch-state {
+    transition: color 180ms ease;
+  }
+  .arch-gpui {
+    color: #fff;
+  }
+  .arch-blood {
+    color: var(--ink-55);
+  }
+  .arch-switch.is-blood .arch-gpui,
+  :root[data-arch="blood"] .arch-gpui {
+    color: var(--ink-55);
+  }
+  .arch-switch.is-blood .arch-blood,
+  :root[data-arch="blood"] .arch-blood {
+    color: #ff6b7d;
+  }
+  .arch-track {
+    position: relative;
+    width: 34px;
+    height: 18px;
+    border-radius: 999px;
+    background: rgb(255 255 255 / 0.14);
+    padding: 2px;
+    transition: background-color 220ms ease;
+  }
+  .arch-switch.is-blood .arch-track,
+  :root[data-arch="blood"] .arch-track {
+    background: #e70020;
+  }
+  .arch-knob {
+    display: block;
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    background: #fff;
+    transition: transform 220ms cubic-bezier(0.23, 1, 0.32, 1);
+  }
+  .arch-switch.is-blood .arch-knob,
+  :root[data-arch="blood"] .arch-knob {
+    transform: translateX(16px);
+  }
+  @media (max-width: 480px) {
+    .arch-label,
+    .arch-divider {
+      display: none;
+    }
+  }
+
   .morph-frame {
     position: absolute;
     left: 50%;
@@ -171,13 +366,20 @@ const linuxArch = release?.downloads.debArm64 || release?.downloads.linuxArm64 ?
     border-radius: 45px;
     /* The script's starting position, so the first paint, before any script
        runs, already puts the icon where the script will. */
-    transform: translate3d(-50%, max(96px, 12vh), 0);
+    transform: translate3d(-50%, max(132px, 16vh), 0);
     overflow: hidden;
     background: #000;
     box-shadow:
       inset 0 0 0 1px rgb(255 255 255 / 0.1),
       0 40px 100px rgb(0 0 0 / 0.6);
+    transition: box-shadow 360ms var(--ease-out);
     will-change: transform;
+  }
+  :root[data-arch="blood"] .morph-frame {
+    box-shadow:
+      inset 0 0 0 1px rgb(255 120 138 / 0.22),
+      0 40px 110px rgb(68 0 12 / 0.65),
+      0 0 42px rgb(231 0 32 / 0.22);
   }
   .morph-win {
     position: absolute;
@@ -201,13 +403,20 @@ const linuxArch = release?.downloads.debArm64 || release?.downloads.linuxArm64 ?
   .morph-copy {
     position: absolute;
     left: 50%;
-    top: calc(max(96px, 12vh) + 200px + 44px);
+    top: calc(max(132px, 16vh) + 200px + 34px);
     width: min(720px, 100% - 32px);
     transform: translateX(-50%);
     display: grid;
     justify-items: center;
     text-align: center;
     gap: 18px;
+    transition:
+      opacity 140ms ease,
+      filter 140ms ease;
+  }
+  .morph-copy.is-swapping {
+    opacity: 0.25 !important;
+    filter: blur(2px);
   }
   .morph-copy .lede {
     max-width: 560px;
@@ -218,6 +427,20 @@ const linuxArch = release?.downloads.debArm64 || release?.downloads.linuxArm64 ?
     justify-content: center;
     gap: 12px;
     margin-top: 6px;
+  }
+  .cta-blood,
+  .meta-blood {
+    display: none;
+  }
+  :root[data-arch="blood"] .cta-gpui,
+  :root[data-arch="blood"] .meta-gpui {
+    display: none !important;
+  }
+  :root[data-arch="blood"] .cta-blood {
+    display: inline-flex;
+  }
+  :root[data-arch="blood"] .meta-blood {
+    display: block;
   }
   .morph-copy .meta {
     margin: 0;
@@ -241,7 +464,7 @@ const linuxArch = release?.downloads.debArm64 || release?.downloads.linuxArm64 ?
     margin-top: 0;
   }
 
-  /* Reduce Motion: no morph. The icon, the copy and the window sit in order.
+  /* Reduce Motion: no morph. The switch, icon, copy and window sit in order.
      A media query rather than a class from the script, so the first paint
      already has this layout. */
   @media (prefers-reduced-motion: reduce) {
@@ -254,16 +477,22 @@ const linuxArch = release?.downloads.debArm64 || release?.downloads.linuxArm64 ?
       overflow: visible;
       display: grid;
       justify-items: center;
-      gap: 40px;
-      padding-top: 48px;
+      gap: 36px;
+      padding-top: 84px;
     }
-    .morph :is(.morph-frame, .morph-copy, .morph-hints, .morph-win, .morph-icon) {
+    .morph :is(.arch-bar, .morph-frame, .morph-copy, .morph-hints, .morph-win, .morph-icon) {
       position: static;
       transform: none;
       opacity: 1;
     }
+    .morph .arch-bar {
+      order: 0;
+    }
     .morph .morph-frame {
       display: contents;
+    }
+    .morph .morph-icon {
+      order: 1;
     }
     .morph .morph-win {
       order: 3;

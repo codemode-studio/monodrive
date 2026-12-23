@@ -28,15 +28,42 @@ const stars = await githubStars();
         const mobile = /Android|iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
         const os = mobile ? "other" : /mac/.test(platform) ? "macos" : /linux/.test(platform) ? "linux" : "other";
         document.documentElement.dataset.os = os;
+
+        // Restore Blood architecture mode before first paint so reloads never flash.
+        const params = new URLSearchParams(location.search);
+        let stored = null;
+        try {
+          stored = localStorage.getItem("monodrive-arch");
+        } catch {}
+        const asked = params.get("arch") || (location.pathname.startsWith("/download") ? params.get("channel") : null);
+        const arch =
+          asked === "blood"
+            ? "blood"
+            : asked === "gpui" || asked === "stable" || asked === "nightly"
+              ? "gpui"
+              : stored === "blood"
+                ? "blood"
+                : "gpui";
+        document.documentElement.dataset.arch = arch;
+        if (arch === "blood") {
+          const icon = document.querySelector('link[rel="icon"]');
+          if (icon) icon.setAttribute("href", "/blood-logo.svg");
+        }
       })();
     </script>
   </head>
   <body>
+    <canvas class="blood-canvas" data-blood-canvas aria-hidden="true"></canvas>
+
     <header class="nav">
       <div class="nav-inner">
         <a href="/" class="brand" aria-label="Monodrive home">
           <span class="brand-icon" set:html={markSvg(13)} />
-          <span>Monodrive</span>
+          <span class="brand-label">
+            <span class="brand-gpui">Monodrive</span>
+            <span class="brand-blood">Monodrive Blood</span>
+          </span>
+          <span class="brand-alpha">Alpha</span>
         </a>
         <nav class="nav-links">
           {
@@ -56,7 +83,7 @@ const stars = await githubStars();
               </a>
             )
           }
-          <a href="/download" class="nav-cta">Download</a>
+          <a href="/download" class="nav-cta" data-nav-download>Download</a>
         </nav>
       </div>
     </header>
@@ -64,6 +91,20 @@ const stars = await githubStars();
     <slot />
 
     <script>
+      import { currentArch, initBloodSurface } from "../lib/blood";
+
+      initBloodSurface();
+
+      const navDownload = document.querySelector<HTMLAnchorElement>("[data-nav-download]");
+      const syncNavCta = () => {
+        if (!navDownload) return;
+        const blood = currentArch() === "blood";
+        navDownload.textContent = blood ? "Blood Alpha" : "Download";
+        navDownload.href = blood ? "/download?channel=blood" : "/download";
+      };
+      syncNavCta();
+      window.addEventListener("monodrive:arch", syncNavCta);
+
       // The header's buttons stay away while the hero's own ([data-cta]) are on
       // screen, so the page never shows two Download buttons at once.
       const header = document.querySelector<HTMLElement>(".nav")!;
@@ -81,6 +122,20 @@ const stars = await githubStars();
     </script>
 
     <style>
+      .blood-canvas {
+        position: fixed;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        z-index: -1;
+        pointer-events: none;
+        opacity: 0;
+        transition: opacity 420ms ease;
+      }
+      :global(:root[data-arch="blood"]) .blood-canvas {
+        opacity: 1;
+      }
+
       /* A glass bar inset from the edges. It stays clear over the empty top of
          the page and turns to glass once content scrolls under it, so the
          material only shows where it separates something. */
@@ -112,6 +167,13 @@ const stars = await githubStars();
           inset 0 1px 0 rgb(255 255 255 / 0.09),
           inset 0 0 0 1px rgb(255 255 255 / 0.06),
           0 10px 30px rgb(0 0 0 / 0.35);
+      }
+      :global(:root[data-arch="blood"]) .nav[data-scrolled] {
+        background: rgb(32 8 12 / 0.72);
+        box-shadow:
+          inset 0 1px 0 rgb(255 120 138 / 0.16),
+          inset 0 0 0 1px rgb(231 0 32 / 0.26),
+          0 12px 34px rgb(40 0 6 / 0.5);
       }
       @media (prefers-reduced-transparency: reduce) {
         .nav[data-scrolled] {
@@ -145,6 +207,42 @@ const stars = await githubStars();
         box-shadow:
           inset 0 0 0 1px rgb(255 255 255 / 0.16),
           inset 0 0 4px rgb(255 255 255 / 0.12);
+        transition:
+          background 320ms ease,
+          box-shadow 320ms ease;
+      }
+      :global(:root[data-arch="blood"]) .brand-icon {
+        background: linear-gradient(145deg, #e70020, #56000c);
+        box-shadow:
+          inset 0 0 0 1px rgb(255 180 190 / 0.32),
+          0 0 16px rgb(231 0 32 / 0.45);
+      }
+      .brand-label {
+        white-space: nowrap;
+      }
+      .brand-blood {
+        display: none;
+      }
+      :global(:root[data-arch="blood"]) .brand-gpui {
+        display: none;
+      }
+      :global(:root[data-arch="blood"]) .brand-blood {
+        display: inline;
+      }
+      .brand-alpha {
+        display: none;
+        padding: 2px 7px;
+        border-radius: 999px;
+        font-size: 11px;
+        font-weight: 600;
+        letter-spacing: 0.01em;
+        background: rgb(231 0 32 / 0.18);
+        color: #ff8e9c;
+        box-shadow: inset 0 0 0 1px rgb(231 0 32 / 0.36);
+      }
+      :global(:root[data-arch="blood"]) .brand-alpha {
+        display: inline-flex;
+        align-items: center;
       }
 
       /* Out of the way, the buttons wait 6 pt up and fade in when the hero's leave. */
@@ -209,8 +307,17 @@ const stars = await githubStars();
         background: #f4f4f2;
         color: #0b0b0c;
         transition:
-          background-color 160ms ease,
+          background-color 200ms ease,
+          color 200ms ease,
+          box-shadow 200ms ease,
           transform 160ms var(--ease-out);
+      }
+      :global(:root[data-arch="blood"]) .nav-cta {
+        background: #e70020;
+        color: #fff;
+        box-shadow:
+          inset 0 1px 0 rgb(255 255 255 / 0.22),
+          0 0 22px rgb(231 0 32 / 0.42);
       }
       .nav-cta:active {
         transform: scale(0.97);
@@ -222,6 +329,9 @@ const stars = await githubStars();
         }
         .nav-cta:hover {
           background: #fff;
+        }
+        :global(:root[data-arch="blood"]) .nav-cta:hover {
+          background: #ff1936;
         }
       }
     </style>
