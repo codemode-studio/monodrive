@@ -6,6 +6,7 @@
 # Running it again updates Monodrive. Options go after `sh -s --`:
 #
 #   --nightly          the newest release, nightlies included
+#   --blood            the newest Monodrive Blood Alpha pre-release
 #   --version <ver>    one release, like 0.1.0 or 0.1.0-nightly.20261209.217
 #   --uninstall        removes Monodrive
 #
@@ -30,7 +31,12 @@ fail() {
 # The lookups skip GitHub's API, which allows 60 an hour per address.
 newest_release() {
   curl -fsSL "https://github.com/$repo/releases.atom" 2>/dev/null |
-    grep -o '/releases/tag/v[^"<]*' | head -n 1 | sed 's|.*/tag/v||'
+    grep -o '/releases/tag/v[^"<]*' | grep -v -- '-blood' | head -n 1 | sed 's|.*/tag/v||'
+}
+
+newest_blood_release() {
+  curl -fsSL "https://github.com/$repo/releases.atom" 2>/dev/null |
+    grep -o '/releases/tag/v[^"<]*' | grep -- '-blood' | head -n 1 | sed 's|.*/tag/v||'
 }
 
 # The command that runs dnf as root on Fedora, or nothing elsewhere.
@@ -111,6 +117,7 @@ main() {
   while [ $# -gt 0 ]; do
     case $1 in
       --nightly) channel=nightly ;;
+      --blood) channel=blood ;;
       --version)
         [ $# -ge 2 ] || fail "--version needs a version, like 0.1.0."
         version=${2#v}
@@ -118,7 +125,7 @@ main() {
         shift
         ;;
       --uninstall) uninstall=true ;;
-      *) fail "unknown option $1. Use --nightly, --version <version> or --uninstall." ;;
+      *) fail "unknown option $1. Use --nightly, --blood, --version <version> or --uninstall." ;;
     esac
     shift
   done
@@ -163,6 +170,8 @@ main() {
     fi
     if [ "$channel" = nightly ]; then
       version=$(newest_release)
+    elif [ "$channel" = blood ]; then
+      version=$(newest_blood_release)
     fi
     [ -n "$version" ] || fail "couldn't find Monodrive's newest release on GitHub. Check your connection, or pass --version."
   fi
