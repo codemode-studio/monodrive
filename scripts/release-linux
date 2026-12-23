@@ -25,8 +25,13 @@ if [[ $# -ne 1 ]]; then
 fi
 version=$1
 
-MONODRIVE_VERSION=$version cargo build -p monodrive --release --locked
-binary=target/release/monodrive
+if [[ "$version" == *-blood* ]]; then
+  MONODRIVE_VERSION=$version MONODRIVE_PROFILE=release scripts/blood build
+  binary=target/blood/monodrive
+else
+  MONODRIVE_VERSION=$version cargo build -p monodrive --release --locked
+  binary=target/release/monodrive
+fi
 
 # --version opens no window, so it doesn't start the index.
 reported=$("$binary" --version)
@@ -36,14 +41,19 @@ if [[ "$reported" != "Monodrive $version" ]]; then
 fi
 
 icon=assets/prod/monodrive-universal-1024.png
+desktop_name=Monodrive
 if [[ "$version" == *-blood* ]]; then
   icon=assets/blood/monodrive-universal-1024.png
+  desktop_name="Monodrive Blood"
 fi
 dist=target/release/dist
+mkdir -p "$dist"
+desktop=$dist/monodrive.desktop
+sed "s/^Name=Monodrive$/Name=$desktop_name/" packaging/linux/monodrive.desktop > "$desktop"
 name=Monodrive-$version-$(uname -m)-linux
 rm -rf "$dist/$name"
 mkdir -p "$dist/$name"
-cp "$binary" packaging/linux/monodrive.desktop packaging/linux/install "$dist/$name/"
+cp "$binary" "$desktop" packaging/linux/install "$dist/$name/"
 cp "$icon" "$dist/$name/monodrive.png"
 tar -C "$dist" -czf "$dist/$name.tar.gz" "$name"
 rm -rf "${dist:?}/$name"
@@ -54,7 +64,7 @@ echo "$dist/$name.tar.gz"
 root=$dist/root
 rm -rf "$root"
 install -Dm755 "$binary" "$root/usr/bin/monodrive"
-install -Dm644 packaging/linux/monodrive.desktop "$root/usr/share/applications/monodrive.desktop"
+install -Dm644 "$desktop" "$root/usr/share/applications/monodrive.desktop"
 # Both scales: a scale-1 desktop never looks in the @2 folder.
 install -Dm644 "$icon" "$root/usr/share/icons/hicolor/512x512/apps/monodrive.png"
 install -Dm644 "$icon" "$root/usr/share/icons/hicolor/512x512@2/apps/monodrive.png"
@@ -107,8 +117,8 @@ if command -v appimagetool >/dev/null; then
   rm -rf "$appdir"
   install -Dm755 "$binary" "$appdir/usr/bin/monodrive"
   ln -s usr/bin/monodrive "$appdir/AppRun"
-  install -Dm644 packaging/linux/monodrive.desktop "$appdir/monodrive.desktop"
-  install -Dm644 packaging/linux/monodrive.desktop "$appdir/usr/share/applications/monodrive.desktop"
+  install -Dm644 "$desktop" "$appdir/monodrive.desktop"
+  install -Dm644 "$desktop" "$appdir/usr/share/applications/monodrive.desktop"
   install -Dm644 "$icon" "$appdir/monodrive.png"
   install -Dm644 "$icon" "$appdir/usr/share/icons/hicolor/512x512/apps/monodrive.png"
   install -Dm644 "$icon" "$appdir/usr/share/icons/hicolor/512x512@2/apps/monodrive.png"
@@ -121,7 +131,7 @@ if command -v appimagetool >/dev/null; then
   fi
   # Only stable releases move GitHub's "latest" pointer, so only they embed
   # zsync update info pointing at it.
-  if [[ "$version" != *-nightly.* ]]; then
+  if [[ "$version" != *-nightly.* && "$version" != *-blood* ]]; then
     args+=(-u "gh-releases-zsync|donnes|monodrive|latest|Monodrive-*-$arch.AppImage.zsync")
   fi
   # appimagetool writes the .zsync file to the working directory.
@@ -132,4 +142,4 @@ if command -v appimagetool >/dev/null; then
 else
   echo "no appimagetool here, so no .AppImage" >&2
 fi
-rm -rf "${root:?}"
+rm -rf "${root:?}" "$desktop"

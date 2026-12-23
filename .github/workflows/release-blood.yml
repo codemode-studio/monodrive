@@ -1,0 +1,296 @@
+name: Release Blood Alpha
+
+# Builds and publishes a Monodrive Blood Alpha pre-release when a v*-blood*
+# tag is pushed on the blood branch. Always publishes as a prerelease so it
+# never moves GitHub's "latest" stable pointer.
+
+on:
+  push:
+    tags:
+      - "v*-blood*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Blood Alpha version, like 0.2.1-blood.1
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-blood
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: Prepare
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      previous_tag: ${{ steps.plan.outputs.previous_tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: plan
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v*-blood* ]]; then
+            version=${GITHUB_REF_NAME#v}
+          else
+            version=${INPUT_VERSION#v}
+          fi
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+-blood\.[0-9]+$ ]]; then
+            echo "::error::\"$version\" isn't a Blood Alpha version like 0.2.1-blood.1."
+            exit 1
+          fi
+          previous=$(git tag --list 'v*-blood.*' --sort=-v:refname | grep -v -x "v$version" | head -1 || true)
+          if [[ -z "$previous" ]]; then
+            previous=$(git tag --list 'v*' --sort=-v:refname | grep -v -e '-nightly\.' -e '-blood\.' | head -1 || true)
+          fi
+          {
+            echo "version=$version"
+            echo "previous_tag=$previous"
+          } >> "$GITHUB_OUTPUT"
+
+  check:
+    name: macOS checks
+    needs: prepare
+    runs-on: namespace-profile-donnes
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Design
+        run: scripts/check design
+      - name: Format
+        run: scripts/check format
+      - name: Clippy
+        run: scripts/check clippy
+      - name: Tests
+        run: scripts/check test
+      - name: Blood desktop
+        run: scripts/check blood
+
+  deny:
+    name: Dependencies and licenses
+    needs: prepare
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+
+  build:
+    name: Build for macOS (arm64)
+    needs: [prepare, check, deny]
+    runs-on: macos-26
+    outputs:
+      signed: ${{ steps.signing.outputs.signed }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      # This job holds the signing key, so it runs no third-party action and
+      # restores no cache.
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - id: signing
+        name: Load the signing certificate
+        env:
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+        run: |
+          if [[ -z "$CSC_LINK" ]]; then
+            echo "::warning::The signing secrets aren't set, so this build is ad hoc signed and not notarized."
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          keychain=$RUNNER_TEMP/signing.keychain-db
+          password=$(openssl rand -hex 16)
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          echo "$CSC_LINK" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+          security import "$RUNNER_TEMP/certificate.p12" -k "$keychain" -P "$CSC_KEY_PASSWORD" -T /usr/bin/codesign
+          rm "$RUNNER_TEMP/certificate.p12"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" >/dev/null
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          printf '%s' "$APPLE_API_KEY" > "$RUNNER_TEMP/AuthKey.p8"
+          {
+            echo "MONODRIVE_SIGN_IDENTITY=Developer ID Application"
+            echo "APPLE_API_KEY_PATH=$RUNNER_TEMP/AuthKey.p8"
+          } >> "$GITHUB_ENV"
+          echo "signed=true" >> "$GITHUB_OUTPUT"
+      - env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          MONODRIVE_POSTHOG_KEY: ${{ vars.POSTHOG_KEY }}
+          MONODRIVE_POSTHOG_HOST: ${{ vars.POSTHOG_HOST }}
+        run: scripts/release "$VERSION"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release
+          path: target/release/dist/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  build-linux:
+    name: Build for Linux (${{ matrix.arch }})
+    needs: [prepare, check, deny]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: System libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libfontconfig-dev libfreetype-dev libwayland-dev libxkbcommon-dev \
+            libxkbcommon-x11-dev libx11-xcb-dev libxcb1-dev libxcb-randr0-dev \
+            libharfbuzz-dev libdbus-1-dev libvulkan-dev \
+            clang-19 binutils unzip pkg-config rpm file
+      - name: AppImage tools
+        run: |
+          arch=$(uname -m)
+          case "$arch" in
+            x86_64)
+              tool_sha=ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
+              runtime_sha=2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d
+              ;;
+            aarch64)
+              tool_sha=f0837e7448a0c1e4e650a93bb3e85802546e60654ef287576f46c71c126a9158
+              runtime_sha=00cbdfcf917cc6c0ff6d3347d59e0ca1f7f45a6df1a428a0d6d8a78664d87444
+              ;;
+            *)
+              echo "::error::Unsupported arch $arch"
+              exit 1
+              ;;
+          esac
+          tools=$RUNNER_TEMP/appimage-tools
+          mkdir -p "$tools"
+          curl -fsSL -o "$tools/appimagetool.AppImage" \
+            "https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-$arch.AppImage"
+          echo "$tool_sha  $tools/appimagetool.AppImage" | sha256sum -c -
+          chmod +x "$tools/appimagetool.AppImage"
+          (cd "$tools" && ./appimagetool.AppImage --appimage-extract >/dev/null)
+          ln -s squashfs-root/AppRun "$tools/appimagetool"
+          curl -fsSL -o "$tools/runtime-$arch" \
+            "https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-$arch"
+          echo "$runtime_sha  $tools/runtime-$arch" | sha256sum -c -
+          echo "$tools" >> "$GITHUB_PATH"
+          echo "APPIMAGE_RUNTIME=$tools/runtime-$arch" >> "$GITHUB_ENV"
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          MONODRIVE_CLANG: clang-19
+          MONODRIVE_POSTHOG_KEY: ${{ vars.POSTHOG_KEY }}
+          MONODRIVE_POSTHOG_HOST: ${{ vars.POSTHOG_HOST }}
+        run: scripts/release-linux "$VERSION"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-linux-${{ matrix.arch }}
+          path: target/release/dist/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  smoke:
+    name: Smoke test on ${{ matrix.image }} (${{ matrix.arch }})
+    needs: build-linux
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { image: "fedora:latest", arch: x86_64, runner: ubuntu-24.04 }
+          - { image: "ubuntu:24.04", arch: x86_64, runner: ubuntu-24.04 }
+          - { image: "debian:13", arch: x86_64, runner: ubuntu-24.04 }
+          - { image: "archlinux:latest", arch: x86_64, runner: ubuntu-24.04 }
+          - { image: "fedora:latest", arch: arm64, runner: ubuntu-24.04-arm }
+          - { image: "ubuntu:24.04", arch: arm64, runner: ubuntu-24.04-arm }
+          - { image: "debian:13", arch: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    container: ${{ matrix.image }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-linux-${{ matrix.arch }}
+          path: dist
+      - run: scripts/smoke-linux dist smoke
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: smoke-${{ strategy.job-index }}
+          path: smoke/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  publish:
+    name: Publish Blood Alpha
+    needs: [prepare, build, build-linux, smoke]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Write release notes
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          PREVIOUS_TAG: ${{ needs.prepare.outputs.previous_tag }}
+        run: scripts/release-notes "$VERSION" "$PREVIOUS_TAG" "$GITHUB_SHA" "$RUNNER_TEMP/notes.md"
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release*
+          merge-multiple: true
+          path: dist
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          PREVIOUS_TAG: ${{ needs.prepare.outputs.previous_tag }}
+          SIGNED: ${{ needs.build.outputs.signed }}
+        run: |
+          notes=$RUNNER_TEMP/notes.md
+          args=("v$VERSION" dist/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Monodrive Blood $VERSION (Alpha)" --prerelease --latest=false)
+          if [[ -f "$notes" ]]; then
+            if [[ "$SIGNED" != true ]]; then
+              warning="This build isn't notarized, so macOS blocks it. After copying it to Applications, run \`xattr -d com.apple.quarantine '/Applications/Monodrive Blood.app'\`."
+              printf '%s\n\n%s\n' "$warning" "$(cat "$notes")" > "$notes"
+            fi
+            args+=(--notes-file "$notes")
+          else
+            args+=(--generate-notes)
+            if [[ -n "$PREVIOUS_TAG" ]]; then
+              args+=(--notes-start-tag "$PREVIOUS_TAG")
+            fi
+          fi
+          gh release create "${args[@]}"
+      # Rebuild monodrive.app so the Blood Alpha track links straight to the new binaries.
+      - name: Rebuild the website
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run website.yml --repo "$GITHUB_REPOSITORY" --ref main

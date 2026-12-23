@@ -18,7 +18,11 @@ version=$1
 identity=${MONODRIVE_SIGN_IDENTITY:--}
 
 MONODRIVE_VERSION=$version scripts/bundle --release
-app=target/release/Monodrive.app
+app_name=Monodrive
+if [[ "$version" == *-blood* ]]; then
+  app_name="Monodrive Blood"
+fi
+app="target/release/$app_name.app"
 
 # Notarization requires the hardened runtime. Ad hoc builds use it too, so a
 # nightly fails here the same way a signed release would. The share extension
@@ -52,11 +56,11 @@ dmg=$dist/Monodrive-$version-arm64.dmg
 # Finder can only lay out a writable image, and it needs room for .DS_Store.
 writable=$dist/layout.dmg
 size=$(($(du -sm "$dist/stage" | cut -f1) + 64))
-hdiutil create -quiet -volname Monodrive -srcfolder "$dist/stage" -format UDRW -fs APFS -size "${size}m" "$writable"
+hdiutil create -quiet -volname "$app_name" -srcfolder "$dist/stage" -format UDRW -fs APFS -size "${size}m" "$writable"
 rm -rf "$dist/stage"
 # Finder's reference to the background keeps this path, so use the one every
 # Mac mounts the finished image at.
-mount=/Volumes/Monodrive
+mount="/Volumes/$app_name"
 if [[ -e "$mount" ]]; then
   echo "$mount is already mounted; eject it first" >&2
   exit 1
@@ -65,9 +69,10 @@ hdiutil attach -quiet "$writable" -readwrite -noverify -noautoopen
 trap 'hdiutil detach -quiet "$mount" -force' EXIT
 # Finder saves the window's background, size and icon positions in the volume's
 # .DS_Store. Reopening the window is what makes it save them.
-osascript - "$mount" <<'APPLESCRIPT'
+osascript - "$mount" "$app_name.app" <<'APPLESCRIPT'
 on run argv
   set dmgVolume to POSIX file (item 1 of argv) as alias
+  set appBundle to item 2 of argv
   tell application "Finder"
     open dmgVolume
     set win to container window of dmgVolume
@@ -81,7 +86,7 @@ on run argv
     set icon size of opts to 112
     set text size of opts to 13
     set background picture of opts to file ".background:background.tiff" of dmgVolume
-    set position of item "Monodrive.app" of dmgVolume to {170, 200}
+    set position of item appBundle of dmgVolume to {170, 200}
     set position of item "Applications" of dmgVolume to {490, 200}
     close win
     open dmgVolume

@@ -81,7 +81,7 @@ xvfb-run -a -s "-screen 0 1440x900x24" dbus-run-session -- bash -c '
   set -euo pipefail
   monodrive "$folder" >"$out/app.log" 2>&1 &
   app=$!
-  if ! timeout 60 xdotool search --sync --onlyvisible --class monodrive >/dev/null; then
+  if ! timeout 60 xdotool search --sync --onlyvisible --name Monodrive >/dev/null; then
     echo "smoke-linux: Monodrive opened no window." >&2
     cat "$out/app.log" >&2
     exit 1
