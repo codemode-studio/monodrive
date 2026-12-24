@@ -108,6 +108,7 @@ fn settings_view(mut v: ui.View<Intent>, b: Browser, t: Theme) {
                 button(mut v, t, "size-$size", "$size", .GridSize(size), if size == b.prefs.grid_icon { .Primary } else { .Plain })
             }
         }
+        localsend_settings_rows(mut v, b, t)
     }
 }
 

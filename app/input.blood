@@ -99,6 +99,9 @@ enum Intent {
     Agents
     ConfigureAgent { name: str, add: bool }
     CopySetup(u64)
+    LocalSend(LocalSendIntent)
+    AirDrop(AirDropIntent)
+    ShareAt { x: f32, y: f32 }
     None
 }
 
@@ -166,10 +169,11 @@ fn filtered(b: Browser, p: Pane) -> Vec<u64> {
 
 fn menu_command(action: Action) -> bool {
     match action {
-        .Open | .OpenWith | .OpenTab | .QuickLook | .Disconnect | .Reveal | .Terminal | .ToggleInspector | .Enclosing
+        .Open | .OpenWith | .OpenTab | .QuickLook | .Disconnect | .Reveal | .Share | .Terminal | .ToggleInspector | .Enclosing
         | .NewFolder | .NewFolderWithSelection | .NewFile | .Rename | .Duplicate | .Copy | .Cut
         | .Paste | .CopyPath | .MoveToTrash | .PutBack | .CopyToOther | .MoveToOther | .CopyToTab | .MoveToTab | .Compress
         | .ShowPackage | .Download | .RemoveDownload | .Extract | .AddFavorite | .List | .Grid | .Columns | .ToggleHidden | .ToggleSplit => true
+        .SendWithLocalSend => !airdrop_available()
         _ => false
     }
 }
@@ -289,6 +293,7 @@ fn Browser.accept(mut b: Browser) {
 fn Browser.escape(mut b: Browser) {
     let (t, k) = b.focused()
     if b.dialog.sheet != .Closed { b.dismiss() }
+    else if b.localsend_escape() {}
     else if b.stop_side_edit() {}
     else if b.sidebar.cursor.is_some() { b.sidebar.cursor = .None }
     else if b.tabs[t].panes[k].preview { b.tabs[t].panes[k].preview = false; b.inspect() }
@@ -571,7 +576,7 @@ fn Browser.update(mut b: Browser, move intent: Intent) {
         .CancelPicker => b.cancel_picker()
         .Accept => b.accept()
         .Dismiss => b.escape()
-        .ClearMessage => { b.message = ""; b.error = ""; b.undo = .None; b.job_alert = "" }
+        .ClearMessage => { b.message = ""; b.error = ""; b.undo = .None; b.job_alert = ""; b.localsend.show_path = .None }
         .Register(pane) => {
             b.tabs[t].active = pane
             b.dialog = Dialog { sheet: .Register }
@@ -605,6 +610,9 @@ fn Browser.update(mut b: Browser, move intent: Intent) {
                 b.clipboard_write = .Some(b.dialog.agents[i].manual.clone())
             }
         }
+        .LocalSend(ls) => b.localsend_update(move ls)
+        .AirDrop(ad) => b.airdrop_update(move ad)
+        .ShareAt { x, y } => b.share_at(x, y)
         .None => {}
     }
 }

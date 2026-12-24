@@ -26,6 +26,10 @@ fn enabled(action: Action, b: Browser, p: Pane) -> bool {
         .QuickLook => one && (local || !dir)
         .SuggestNames => selected && local && !trash
         .Reveal | .Enclosing => selected && n == 1 && local && !trash
+        .Share => airdrop_available() && shareable(p)
+        .SendWithLocalSend => b.prefs.localsend && shareable(p)
+        .AirDrop => airdrop_available()
+        .LocalSend => b.prefs.localsend
         .ToggleInspector => local
         .NewFolder => writable || p.writable_remote()
         .Terminal | .NewFile | .Organize | .FindDuplicates => writable
@@ -171,8 +175,15 @@ fn Browser.action(mut b: Browser, action: Action) {
             let path = b.side.folders.get(key) ?? std.path.join(b.home, name)
             b.visit(Location { path: move path })
         }
-        .Recents | .Overview | .Trash | .Worktrees => {
-            let page: Page = match action { .Recents => .Recents, .Overview => .Overview, .Worktrees => .Worktrees, _ => .Trash }
+        .Recents | .Overview | .Trash | .Worktrees | .AirDrop | .LocalSend => {
+            let page: Page = match action {
+                .Recents => .Recents
+                .Overview => .Overview
+                .Worktrees => .Worktrees
+                .AirDrop => .AirDrop
+                .LocalSend => .LocalSend
+                _ => .Trash
+            }
             b.visit(Location { page, path: b.home.clone() })
         }
         .Back | .Forward => b.traverse(action == .Back)
@@ -276,6 +287,8 @@ fn Browser.action(mut b: Browser, action: Action) {
         }
         .Terminal => { let _ = b.send(.Terminal { path: here.path.clone() }) }
         .Reveal => { let _ = b.send(.Reveal { path: b.tabs[t].panes[k].paths()[0].clone() }) }
+        .Share => b.share_at(b.width - 60.0, TITLE_BAR)
+        .SendWithLocalSend => b.send_with_localsend(b.tabs[t].panes[k].paths())
         .AddFavorite | .RemoveFavorite => {
             let mut_path = if action == .AddFavorite && b.tabs[t].panes[k].selection.cursor is .Some(i) && b.tabs[t].panes[k].listing.row(i).kind == "dir" {
                 b.tabs[t].panes[k].listing.row(i).path.clone()

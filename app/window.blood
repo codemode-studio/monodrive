@@ -9,6 +9,7 @@ fn bindings(mut v: ui.View<Intent>, b: Browser, p: Pane, k: u64) {
         v.key(.Down, mods, .NavigateDialog(1))
         return
     }
+    if localsend_bindings(mut v, b, p) { return }
     if b.picker.is_some() {
         v.key(.Enter, mods, .Pick)
         if b.editing_name { return }
@@ -126,6 +127,14 @@ fn pane_view(mut v: ui.View<Intent>, b: Browser, p: Pane, k: u64, t: Theme) {
                 worktrees_page(mut v, t, p, k, layout.width)
                 return
             }
+            if p.history.here.page == .AirDrop {
+                airdrop_page(mut v, b, t)
+                return
+            }
+            if p.history.here.page == .LocalSend {
+                localsend_page(mut v, b, t, layout.width)
+                return
+            }
         }
         if p.trash() { trash_bar(mut v, t, p, k, layout.width) }
         if !p.grid() && !p.columns() && !p.listing.is_empty() { header(mut v, t, p, layout.width, k) }
@@ -138,6 +147,7 @@ fn pane_view(mut v: ui.View<Intent>, b: Browser, p: Pane, k: u64, t: Theme) {
 
 /// What just happened, at the foot of the files, with a way to follow it up.
 fn toast(mut v: ui.View<Intent>, b: Browser, window: Theme) {
+    if !b.localsend.transfers.is_empty() { return }
     let failed = b.error != ""
     let alert = !failed && b.job_alert != ""
     let text = if failed { b.error.clone() } else if alert { b.job_alert.clone() } else { b.message.clone() }
@@ -157,6 +167,7 @@ fn toast(mut v: ui.View<Intent>, b: Browser, window: Theme) {
             fitted(mut v, "text", text, if failed { t.danger } else { t.ink }, .Fixed(wide))
             if alert { button(mut v, t, "offer", "Show Activity", .Run(.Activity), .Ghost) }
             else if !failed && b.undo is .Some(op) { button(mut v, t, "offer", "Undo", .Job(.UndoOf { op }), .Ghost) }
+            else if !failed && b.localsend.show_path.is_some() { button(mut v, t, "offer", "Show", .LocalSend(.ShowReceived), .Ghost) }
             tool(mut v, t, "clear", .Cancel, "Dismiss", .ClearMessage, .Normal, .Above, "", 20.0)
         }
     }
@@ -210,18 +221,21 @@ fn draw(b: Browser, mut v: ui.View<Intent>) {
             }
         }
         toast(mut v, b, t)
+        localsend_transfer_toast(mut v, b, t)
         tip(mut v, b, t.on(t.sheet))
         dialog(mut v, b, b.tabs[at].panes[k], t.on(t.sheet))
+        localsend_overlays(mut v, b, t.on(t.sheet))
         if b.drag.is_some() { drag_label(mut v, b, t.on(t.sheet)) }
         if b.tab_drag is .Some(d) && d.moved && d.from < b.tabs.len() {
             let tab = b.tabs[d.from]
             pointer_card(mut v, b, t.on(t.sheet), tab.panes[tab.active].history.here.title(), d.x, d.y, t.ink)
         }
     }
-    if b.dialog.sheet == .Closed && b.picker is .None {
+    if b.dialog.sheet == .Closed && b.picker is .None && !b.localsend_overlay_open() {
+        let on_page = b.tabs[at].panes[k].history.here.page == .AirDrop || b.tabs[at].panes[k].history.here.page == .LocalSend
         v.on_input { move event =>
             match event.kind {
-                .Text { text } => .Send(.TypeSearch(text.clone()))
+                .Text { text } => if on_page { .Pass } else { .Send(.TypeSearch(text.clone())) }
                 .Mods => .Send(.Side(.Held(event.mods == ui.Mods { cmd: true })))
                 _ => .Pass
             }

@@ -1,0 +1,36 @@
+namespace monodrive
+
+priv fn has_action(list: Vec<Command>, action: Action) -> bool {
+    for c in list {
+        if c.action == action { return true }
+    }
+    false
+}
+
+test "AirDrop and Share commands exist on macOS and stay absent on Linux" {
+    let mac = commands_for(.MacOs)
+    let linux = commands_for(.Linux)
+    assert has_action(mac, .AirDrop)
+    assert has_action(mac, .Share)
+    assert !has_action(linux, .AirDrop)
+    assert !has_action(linux, .Share)
+    assert has_action(mac, .LocalSend)
+    assert has_action(linux, .LocalSend)
+    assert has_action(mac, .SendWithLocalSend)
+    assert has_action(linux, .SendWithLocalSend)
+}
+
+test "AirDrop page actions and Share LocalSend handoff dispatch cleanly" {
+    let b = browser(1, "/work", "/home/u", Settings { localsend: true })
+    b.airdrop = AirDropState { me: "Sam Rivera", discoverable: .Some(.ContactsOnly), live: false }
+    b.visit(Location { page: .AirDrop, path: "/home/u" })
+    assert b.tabs[0].panes[0].history.here.page == .AirDrop
+    b.update(.AirDrop(.ChooseFiles))
+    assert b.outbox.pop()?.task is .Share { task: .ChooseAirDrop }
+    b.update(.AirDrop(.OpenSettings))
+    assert b.outbox.pop()?.task is .Share { task: .OpenAirDropSettings }
+
+    b.reply(0, .Share { event: .PickLocalSend { paths: ["/work/a.pdf", "/work/b.pdf"] } })
+    assert b.tabs[0].panes[0].history.here.page == .LocalSend
+    assert b.localsend.sending == .Some(.Files { paths: ["/work/a.pdf", "/work/b.pdf"] })
+}

@@ -226,6 +226,8 @@ fn Browser.reply(mut b: Browser, id: u64, move event: Event) {
             b.reload()
         }
         .Jobs { jobs } => b.receive_jobs(move jobs)
+        .LocalSend { event: ls_event } => b.localsend_reply(move ls_event)
+        .Share { event: sh_event } => b.share_reply(move sh_event)
         .Failed { error } => {
             if b.edited(id, error) { return }
             if b.dialog.request == id {

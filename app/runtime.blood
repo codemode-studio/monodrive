@@ -77,10 +77,14 @@ fn App.close(mut app: App, index: u64) {
         }
     }
     app.windows[index].stop_measuring()
+    if app.windows[index].localsend.looking {
+        app.windows[index].localsend.looking = false
+        let _ = app.windows[index].send(.LocalSend { task: .Look { active: false } })
+    }
     app.windows[index].dismiss()
     let closed = app.windows.remove(index) ?? { return }
     for req in closed.outbox {
-        if req.task is .Dismiss { .. } { let _ = app.windows[0].send(req.task.clone()) }
+        if req.task is .Dismiss { .. } || req.task is .LocalSend { .. } { let _ = app.windows[0].send(req.task.clone()) }
     }
     app.dirty = true
 }
@@ -147,6 +151,34 @@ fn App.apply(mut app: App, move reply: Reply) {
             }
             .OpenWindow { target } => app.open_target(move target)
             .HandedOff => app.quit = true
+            .LocalSend { event } => {
+                match event {
+                    .PinWanted { .. } | .CopyText { .. } => {
+                        let target = app.front
+                        let delivered = for w in mut app.windows {
+                            if w.id == target { w.reply(0, .LocalSend { event: event.clone() }); break true }
+                        } else { false }
+                        if !delivered && !app.windows.is_empty() {
+                            app.windows[0].reply(0, .LocalSend { event: move event })
+                        }
+                    }
+                    _ => for w in mut app.windows { w.reply(0, .LocalSend { event: event.clone() }) }
+                }
+            }
+            .Share { event } => {
+                match event {
+                    .PickLocalSend { .. } => {
+                        let target = app.front
+                        let delivered = for w in mut app.windows {
+                            if w.id == target { w.reply(0, .Share { event: event.clone() }); break true }
+                        } else { false }
+                        if !delivered && !app.windows.is_empty() {
+                            app.windows[0].reply(0, .Share { event: move event })
+                        }
+                    }
+                    _ => for w in mut app.windows { w.reply(0, .Share { event: event.clone() }) }
+                }
+            }
             other => for w in mut app.windows { w.reply(0, other.clone()) }
         }
         return
@@ -279,8 +311,11 @@ fn window_update(mut app: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             .Close(_) => app.close(i)
             .Focus(_) => {
                 let root = ui.key("browser").child("window")
-                if app.windows[i].focus_edit { if app.windows[i].naming_id() is .Some(field) { cmds.focus(field) } else if app.windows[i].edit_id() is .Some(field) { cmds.focus(field) } }
-                else if app.windows[i].focus_window { cmds.focus(root) }
+                if app.windows[i].focus_edit {
+                    if app.windows[i].localsend_pin_id() is .Some(field) { cmds.focus(field) }
+                    else if app.windows[i].naming_id() is .Some(field) { cmds.focus(field) }
+                    else if app.windows[i].edit_id() is .Some(field) { cmds.focus(field) }
+                } else if app.windows[i].focus_window { cmds.focus(root) }
                 app.windows[i].focus_edit = false
                 app.windows[i].focus_window = false
             }
@@ -332,7 +367,10 @@ fn window_update(mut app: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                     let settings = app.windows[i].prefs.clone()
                     let _ = app.windows[i].send(.Settings { settings: settings.clone() })
                     for j in 0..app.windows.len() {
-                        if j != i { app.windows[j].prefs = settings.clone() }
+                        if j != i {
+                            app.windows[j].prefs = settings.clone()
+                            app.windows[j].sync_localsend_looking()
+                        }
                     }
                 }
                 if app.windows[i].save_window {
@@ -402,6 +440,12 @@ fn flush(mut app: App, mut r: ui.app.Runner<u64, Msg>) needs { Native, ui.Window
                 let owner = if origin != 0 { r.window_handle(origin) } else { 0u64 }
                 app.windows[i].sync_files(host, owner)
                 app.share_clipboard(i)
+                r.invalidate(app.windows[i].id)
+            }
+            if app.windows[i].localsend.want_clipboard.is_some() {
+                let origin = app.windows[i].clipboard.owner
+                let owner = if origin != 0 { r.window_handle(origin) } else { 0u64 }
+                app.windows[i].localsend_read_clipboard(host, owner)
                 r.invalidate(app.windows[i].id)
             }
             app.windows[i].prepare_images(host)

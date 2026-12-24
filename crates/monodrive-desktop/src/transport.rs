@@ -1,3 +1,4 @@
+use crate::localsend;
 use crate::service::{Event, Request, Sender, Task, Worker};
 use monodrive_core::{servers::Cancel, storage::Progress};
 use serde::Serialize;
@@ -53,10 +54,10 @@ struct Queue {
 }
 
 impl Queue {
-    fn open(name: &str, replies: Sender) -> io::Result<Self> {
+    fn open(name: &str, replies: Sender, localsend: Arc<localsend::Service>) -> io::Result<Self> {
         let (submit, requests) = mpsc::channel::<Request>();
         let thread = thread::Builder::new().name(name.into()).spawn(move || {
-            let mut worker = Worker::default();
+            let mut worker = Worker::with_localsend(localsend);
             for request in requests {
                 let event = catch_unwind(AssertUnwindSafe(|| {
                     worker.run(request.id, request.task, &replies)
@@ -114,6 +115,7 @@ struct Desktop {
     network: Queue,
     launcher: Queue,
     analysis: Queue,
+    localsend: Arc<localsend::Service>,
     replies: mpsc::Receiver<Vec<u8>>,
     pending: Option<Vec<u8>>,
     running: HashMap<u64, Cancellation>,
@@ -135,16 +137,18 @@ impl Desktop {
                 crate::platform::post_event(host, EV_TICK, 0, 0);
             }
         });
+        let localsend = Arc::new(localsend::Service::default());
         crate::drag::listen(Some(sender.clone()));
         Ok(Self {
-            browse: Queue::open("folders", sender.clone())?,
-            search: Queue::open("search", sender.clone())?,
-            pictures: Queue::open("pictures", sender.clone())?,
-            preview: Queue::open("preview", sender.clone())?,
-            operations: Queue::open("operations", sender.clone())?,
-            analysis: Queue::open("analysis", sender.clone())?,
-            launcher: Queue::open("launch", sender.clone())?,
-            network: Queue::open("servers", sender)?,
+            browse: Queue::open("folders", sender.clone(), Arc::clone(&localsend))?,
+            search: Queue::open("search", sender.clone(), Arc::clone(&localsend))?,
+            pictures: Queue::open("pictures", sender.clone(), Arc::clone(&localsend))?,
+            preview: Queue::open("preview", sender.clone(), Arc::clone(&localsend))?,
+            operations: Queue::open("operations", sender.clone(), Arc::clone(&localsend))?,
+            analysis: Queue::open("analysis", sender.clone(), Arc::clone(&localsend))?,
+            launcher: Queue::open("launch", sender.clone(), Arc::clone(&localsend))?,
+            network: Queue::open("servers", sender, Arc::clone(&localsend))?,
+            localsend,
             replies,
             pending: None,
             running: HashMap::new(),
@@ -189,7 +193,11 @@ impl Desktop {
             | Task::MakeDefault { .. }
             | Task::Open { .. }
             | Task::Reveal { .. }
-            | Task::Terminal { .. } => &self.launcher,
+            | Task::Terminal { .. }
+            | Task::Share { .. }
+            | Task::LocalSend {
+                task: localsend::Task::ChooseFiles { .. } | localsend::Task::ChooseFolder,
+            } => &self.launcher,
             Task::Picture { .. } => &self.pictures,
             Task::ReadArchive { .. } | Task::Details { .. } | Task::Suggest { .. } => &self.preview,
             Task::Search { .. } => &self.search,
@@ -235,6 +243,7 @@ impl Desktop {
     }
 
     fn close(self) {
+        self.localsend.shutdown();
         for request in self.running.values() {
             request.cancel();
         }

@@ -7,6 +7,7 @@ mod changes;
 pub mod chooser;
 mod details;
 mod drag;
+mod localsend;
 #[cfg(target_os = "linux")]
 mod omarchy;
 mod plans;
@@ -14,6 +15,7 @@ mod platform;
 mod servers;
 mod service;
 mod settings;
+mod sharing;
 mod sidebar;
 mod storage;
 mod transport;

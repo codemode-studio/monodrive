@@ -1,0 +1,191 @@
+namespace monodrive
+
+priv fn ls_first_window(a: App, mut v: ui.View<Msg>) {
+    render(1, a, mut v)
+}
+
+priv fn ls_dispatch(mut a: App, move m: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    window_update(mut a, move m, mut cmds)
+    move cmds
+}
+
+priv fn ls_route(mut scene: ui.Scene<Msg>, mut app: App, move event: ui.Input) {
+    scene.invalidate()
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(app, mut shell, ui.OutlineText {}, ls_first_window)
+    scene.input_with(mut app, event, ls_first_window, ls_dispatch)
+}
+
+priv fn sample_device(alias: str, fp: str, kind: DeviceKind = .Phone) -> LocalSendDevice {
+    LocalSendDevice {
+        alias: alias.clone(), fingerprint: fp.clone(), kind, model: .Some("Pixel"), host: "127.0.0.1", port: 53317u16, https: true
+    }
+}
+
+test "LocalSend commands and scanning stay off while Settings.localsend is false" {
+    let b = browser(1, "/work", "/home/u", Settings { localsend: false })
+    b.tabs[0].panes[0].accept(Listing { folder: "/work", rows: [
+        Entry { name: "notes.md", path: "/work/notes.md", kind: "file" }
+    ] })
+    b.choose(0, 0, ui.Mods {})
+    assert !enabled(.LocalSend, b, b.tabs[0].panes[0])
+    assert !enabled(.SendWithLocalSend, b, b.tabs[0].panes[0])
+    b.visit(Location { page: .LocalSend, path: "/home/u" })
+    assert !b.localsend.looking
+    assert b.outbox.is_empty()
+
+    b.update(.LocalSend(.Enable))
+    assert b.prefs.localsend
+    assert b.save_prefs
+    assert b.localsend.looking
+    assert b.outbox.pop()?.task is .LocalSend { task: .Look { active: true } }
+
+    b.visit(Location { path: "/work" })
+    assert !b.localsend.looking
+    assert b.outbox.pop()?.task is .List { .. }
+    assert b.outbox.pop()?.task is .LocalSend { task: .Look { active: false } }
+}
+
+test "device popover supports keyboard navigation, Send Clipboard, and Escape" {
+    let b = browser(1, "/work", "/home/u", Settings { localsend: true })
+    b.action(.LocalSend)
+    let _ = b.outbox.pop()?
+    let pixel = sample_device("Pixel 8", "FP-PIXEL")
+    b.reply(0, .LocalSend { event: .State { state: LocalSendSnapshot {
+        alias: "Desk · Monodrive", devices: [pixel.clone()], scanning: false
+    } } })
+    let a = App { windows: [move b] }
+    let scene = ui.Scene.open<Msg>(2048, 1100.0, 700.0)
+    defer scene.close()
+
+    // Empty clipboard: Send Clipboard is disabled and Down stays on Choose Files….
+    let cmds = ui.Cmds.new<Msg>()
+    window_update(mut a, .Update { id: 1, intent: .LocalSend(.ClickDevice { tile: 0, rect: ui.Rect { x: 300.0, y: 120.0, w: 120.0, h: 120.0 } }) }, mut cmds)
+    assert a.windows[0].localsend.menu.is_some()
+    a.windows[0].localsend.want_clipboard = .None
+    ls_route(mut scene, mut a, .Key { key: .Down })
+    assert a.windows[0].localsend.menu is .Some(m0) && m0.hot == .Some(0)
+    ls_route(mut scene, mut a, .Key { key: .Down })
+    assert a.windows[0].localsend.menu is .Some(m1) && m1.hot == .Some(0)
+    ls_route(mut scene, mut a, .Key { key: .Escape })
+    assert a.windows[0].localsend.menu.is_none()
+
+    // With text on the clipboard: Down reaches Send Clipboard and Enter sends it.
+    window_update(mut a, .Update { id: 1, intent: .LocalSend(.ClickDevice { tile: 0, rect: ui.Rect { x: 300.0, y: 120.0, w: 120.0, h: 120.0 } }) }, mut cmds)
+    if a.windows[0].localsend.menu.take() is .Some(m) {
+        m.clipped = .Some(.Text { text: "hello world" })
+        a.windows[0].localsend.menu = .Some(move m)
+    }
+    a.windows[0].localsend.want_clipboard = .None
+    ls_route(mut scene, mut a, .Key { key: .Down })
+    ls_route(mut scene, mut a, .Key { key: .Down })
+    assert a.windows[0].localsend.menu is .Some(m2) && m2.hot == .Some(1)
+    ls_route(mut scene, mut a, .Key { key: .Enter })
+    assert a.windows[0].localsend.menu.is_none()
+    assert a.windows[0].outbox.pop()?.task is .LocalSend { task: .Send { outgoing: .Text { text }, .. } } && text == "hello world"
+}
+
+test "holding files on LocalSend sends to the next device clicked" {
+    let b = browser(1, "/work", "/home/u", Settings { localsend: true })
+    b.tabs[0].panes[0].accept(Listing { folder: "/work", rows: [
+        Entry { name: "a.txt", path: "/work/a.txt", kind: "file" }
+    ] })
+    b.choose(0, 0, ui.Mods {})
+    b.action(.SendWithLocalSend)
+    assert b.tabs[0].panes[0].history.here.page == .LocalSend
+    assert b.localsend.sending == .Some(.Files { paths: ["/work/a.txt"] })
+    let _ = b.outbox.pop()?
+    b.localsend.devices = [sample_device("Pixel 8", "FP-1")]
+    b.update(.LocalSend(.ClickDevice { tile: 0, rect: ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } }))
+    assert b.localsend.sending.is_none()
+    assert b.outbox.pop()?.task is .LocalSend { task: .Send { outgoing: .Files { paths }, .. } } && paths == ["/work/a.txt"]
+}
+
+test "offer sheet accepts on Enter, declines on Escape, and PIN sheet retries with PIN" {
+    let b = browser(1, "/work", "/home/u", Settings { localsend: true })
+    let a = App { windows: [move b] }
+    let scene = ui.Scene.open<Msg>(2048, 1100.0, 700.0)
+    defer scene.close()
+
+    a.windows[0].reply(0, .LocalSend { event: .State { state: LocalSendSnapshot {
+        offers: [LocalSendOffer {
+            id: "o1", from: "Pixel 8", kind: .Phone, files: [LocalSendOfferFile { name: "photo.jpg", bytes: 4200 }], bytes: 4200
+        }]
+    } } })
+    ls_route(mut scene, mut a, .Key { key: .Escape })
+    assert a.windows[0].localsend.offers.is_empty()
+    assert a.windows[0].outbox.pop()?.task is .LocalSend { task: .Answer { id, accept } } && id == "o1" && !accept
+
+    a.windows[0].reply(0, .LocalSend { event: .State { state: LocalSendSnapshot {
+        offers: [LocalSendOffer {
+            id: "o2", from: "Pixel 8", kind: .Phone, text: .Some("copy me"), bytes: 7
+        }]
+    } } })
+    ls_route(mut scene, mut a, .Key { key: .Enter })
+    assert a.windows[0].outbox.pop()?.task is .LocalSend { task: .Answer { id, accept } } && id == "o2" && accept
+
+    // PIN entry: empty PIN does nothing, non-empty PIN retries Send with pin.
+    let pixel = sample_device("Pixel 8", "FP-1")
+    a.windows[0].reply(0, .LocalSend { event: .PinWanted { wanted: LocalSendPinWanted {
+        device: pixel, outgoing: .Files { paths: ["/work/a.txt"] }, what: "\"a.txt\"", wrong: false
+    } } })
+    assert a.windows[0].localsend.pin.is_some()
+    assert a.windows[0].localsend_pin_id().is_some()
+    ls_route(mut scene, mut a, .Key { key: .Enter })
+    assert a.windows[0].localsend.pin.is_some()
+    if a.windows[0].localsend.pin.take() is .Some(entry) {
+        entry.field.set("482910")
+        a.windows[0].localsend.pin = .Some(move entry)
+    }
+    ls_route(mut scene, mut a, .Key { key: .Enter })
+    assert a.windows[0].localsend.pin.is_none()
+    assert a.windows[0].outbox.pop()?.task is .LocalSend { task: .Send { pin: .Some(p), .. } } && p == "482910"
+}
+
+test "received text history copies, forgets, and clears, and transfers cancel and Show reveals received files" {
+    let b = browser(1, "/work", "/home/u", Settings { localsend: true })
+    b.reply(0, .LocalSend { event: .State { state: LocalSendSnapshot {
+        messages: [
+            LocalSendMessage { at: 1000, from: "Pixel 8", text: "first note", when: "Today at 12:00" }
+            LocalSendMessage { at: 900, from: "iPad", text: "second note", when: "Today at 11:00" }
+        ]
+        transfers: [LocalSendTransfer { key: 7, direction: .Out, peer: "Pixel 8", done: 500, total: 1000, waiting: false }]
+    } } })
+    b.update(.LocalSend(.CopyMessage(1000)))
+    assert b.clipboard_write == .Some("first note")
+    assert b.message == "Copied text from Pixel 8"
+
+    b.update(.LocalSend(.ForgetMessage(1000)))
+    assert b.localsend.messages.len() == 1
+    assert b.outbox.pop()?.task is .LocalSend { task: .ForgetMessage { at: 1000 } }
+
+    b.update(.LocalSend(.ClearMessages))
+    assert b.localsend.messages.is_empty()
+    assert b.outbox.pop()?.task is .LocalSend { task: .ClearMessages }
+
+    b.update(.LocalSend(.CancelTransfer(7)))
+    assert b.outbox.pop()?.task is .LocalSend { task: .Cancel { key: 7 } }
+
+    b.reply(0, .LocalSend { event: .Said { text: "Received \"photo.jpg\" from Pixel 8", failed: false, show: .Some("/home/u/Downloads/photo.jpg") } })
+    assert b.localsend.show_path == .Some("/home/u/Downloads/photo.jpg")
+    b.update(.LocalSend(.ShowReceived))
+    assert b.tabs[0].panes[0].history.here.path == "/home/u/Downloads"
+    assert b.tabs[0].panes[0].reveal == ["/home/u/Downloads/photo.jpg"]
+}
+
+test "LocalSend settings toggles update prefs, request PIN generation, and apply chosen folder" {
+    let b = browser(1, "/work", "/home/u", Settings {})
+    b.update(.LocalSend(.ToggleEnabled))
+    assert b.prefs.localsend && b.save_prefs
+    b.save_prefs = false
+    b.update(.LocalSend(.ToggleReceive))
+    assert b.prefs.localsend_receive && b.save_prefs
+    b.update(.LocalSend(.TogglePin))
+    assert b.outbox.pop()?.task is .LocalSend { task: .NewPin }
+    b.reply(0, .LocalSend { event: .PinGenerated { pin: "654321" } })
+    assert b.prefs.localsend_pin == .Some("654321")
+    b.update(.LocalSend(.TogglePin))
+    assert b.prefs.localsend_pin.is_none()
+    b.reply(0, .LocalSend { event: .FolderChosen { path: "/home/u/Inbox" } })
+    assert b.prefs.localsend_folder == .Some("/home/u/Inbox")
+}

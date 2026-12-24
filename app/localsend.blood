@@ -1,0 +1,1150 @@
+namespace monodrive
+
+@derive(std.Json, Eq, Copy)
+enum DeviceKind { Phone, Computer, Browser, Headless, Server }
+
+@derive(std.Json, Eq)
+struct LocalSendDevice {
+    alias: str
+    fingerprint: str
+    kind: DeviceKind
+    model: Option<str> = .None
+    host: str
+    port: u16
+    https: bool
+}
+
+@derive(std.Json, Eq)
+enum LocalSendReceiving {
+    Off
+    Starting
+    On { port: u16 }
+    Elsewhere
+    Failed { error: str }
+}
+
+@derive(std.Json, Eq, Copy)
+enum LocalSendDirection { In, Out }
+
+@derive(std.Json, Eq)
+struct LocalSendTransfer {
+    key: u64
+    direction: LocalSendDirection
+    peer: str
+    done: u64
+    total: u64
+    waiting: bool
+}
+
+@derive(std.Json, Eq)
+struct LocalSendOfferFile {
+    name: str
+    bytes: u64
+}
+
+@derive(std.Json, Eq)
+struct LocalSendOffer {
+    id: str
+    from: str
+    kind: DeviceKind
+    model: Option<str> = .None
+    files: Vec<LocalSendOfferFile> = []
+    bytes: u64 = 0
+    text: Option<str> = .None
+}
+
+@derive(std.Json, Eq)
+struct LocalSendMessage {
+    at: u64
+    from: str
+    text: str
+    when: str
+}
+
+@derive(std.Json, Eq)
+enum LocalSendOutgoing {
+    Files { paths: Vec<str> }
+    Text { text: str }
+}
+
+@derive(std.Json, Eq)
+struct LocalSendPinWanted {
+    device: LocalSendDevice
+    outgoing: LocalSendOutgoing
+    what: str
+    wrong: bool
+}
+
+@derive(std.Json)
+struct LocalSendSnapshot {
+    alias: str = ""
+    receiving: LocalSendReceiving = .Off
+    devices: Vec<LocalSendDevice> = []
+    scanning: bool = false
+    offers: Vec<LocalSendOffer> = []
+    transfers: Vec<LocalSendTransfer> = []
+    messages: Vec<LocalSendMessage> = []
+}
+
+@derive(std.Json)
+enum LocalSendTask {
+    Look { active: bool }
+    Scan
+    Send { device: LocalSendDevice, outgoing: LocalSendOutgoing, pin: Option<str> = .None }
+    Answer { id: str, accept: bool }
+    Cancel { key: u64 }
+    ForgetMessage { at: u64 }
+    ClearMessages
+    ChooseFiles { device: LocalSendDevice }
+    ChooseFolder
+    NewPin
+}
+
+@derive(std.Json)
+enum LocalSendEvent {
+    State { state: LocalSendSnapshot }
+    PinWanted { wanted: LocalSendPinWanted }
+    Said { text: str, failed: bool, show: Option<str> = .None }
+    CopyText { text: str }
+    FolderChosen { path: str }
+    PinGenerated { pin: str }
+}
+
+@derive(Copy, Eq)
+enum ClipboardRead { DeviceMenu, HoldOnPage }
+
+struct DeviceMenu {
+    tile: u64
+    device: LocalSendDevice
+    rect: ui.Rect
+    hot: Option<u64> = .None
+    clipped: Option<LocalSendOutgoing> = .None
+}
+
+struct PinEntry {
+    wanted: LocalSendPinWanted
+    field: ui.TextField
+}
+
+struct LocalSendState {
+    alias: str = ""
+    receiving: LocalSendReceiving = .Off
+    devices: Vec<LocalSendDevice> = []
+    scanning: bool = false
+    offers: Vec<LocalSendOffer> = []
+    transfers: Vec<LocalSendTransfer> = []
+    messages: Vec<LocalSendMessage> = []
+    looking: bool = false
+    sending: Option<LocalSendOutgoing> = .None
+    menu: Option<DeviceMenu> = .None
+    history: Option<ui.Rect> = .None
+    pin: Option<PinEntry> = .None
+    want_clipboard: Option<ClipboardRead> = .None
+    show_path: Option<str> = .None
+}
+
+enum LocalSendIntent {
+    Enable
+    Scan
+    LetGo
+    ClickDevice { tile: u64, rect: ui.Rect }
+    HoverMenu(u64)
+    StepMenu(bool)
+    RunMenu(u64)
+    CloseMenu
+    ToggleHistory(ui.Rect)
+    CloseHistory
+    CopyMessage(u64)
+    ForgetMessage(u64)
+    ClearMessages
+    ToggleReceive
+    ToggleEnabled
+    ChooseFolder
+    TogglePin
+    NewPin
+    AnswerOffer { id: str, accept: bool }
+    PinChange(ui.FieldChange)
+    SubmitPin
+    ClosePin
+    CancelTransfer(u64)
+    ShowReceived
+    Paste
+}
+
+fn this_computer() -> str {
+    if std.os.target() is .MacOs { "this Mac" } else { "this computer" }
+}
+
+priv fn this_computer_title() -> str {
+    if std.os.target() is .MacOs { "This Mac" } else { "This computer" }
+}
+
+fn count_word(n: u64, singular: str) -> str {
+    if n == 1 { "1 $singular" } else { "$n ${singular}s" }
+}
+
+fn localsend_described(outgoing: LocalSendOutgoing) -> str {
+    match outgoing {
+        .Files { paths } => if paths.len() == 1 {
+            let name = std.path.file_name(paths[0]) ?? paths[0].clone()
+            "\"$name\""
+        } else { count_word(paths.len(), "item") }
+        .Text { .. } => "the text"
+    }
+}
+
+priv fn one_line(text: str) -> str {
+    let words = std.text.split_whitespace(text)
+    let out = ""
+    for word in words {
+        if !out.is_empty() { out.push(" ") }
+        out.push(word)
+        if out.len() >= 200 { break }
+    }
+    move out
+}
+
+priv fn initials_of(raw: str) -> str {
+    let name = std.text.strip_suffix(raw, " · Monodrive") ?? raw.clone()
+    let out = ""
+    let count = 0u64
+    for word in std.text.split_whitespace(name) {
+        if word.is_empty() { continue }
+        let b = word.byte(0)
+        let alpha = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+        if !alpha { continue }
+        let ch = if b >= 'a' && b <= 'z' { b - 32u8 } else { b }
+        std.text.push_scalar(mut out, ch.to_u32())
+        count += 1
+        if count >= 2 { break }
+    }
+    move out
+}
+
+priv fn abbreviate_path(path: str, home: str) -> str {
+    if path == home { return "~" }
+    if home != "" && home != "/" && path.starts_with("$home/") {
+        return "~/${path[(home.len() + 1)..path.len()]}"
+    }
+    path.clone()
+}
+
+priv fn truncate_chars(text: str, limit: u64) -> str {
+    let pos = 0u64
+    let seen = 0u64
+    while pos < text.len() {
+        if seen >= limit { return "${text[0..pos]}…" }
+        let decoded = std.text.decode_char(text, pos)
+        pos += if decoded.len == 0 { 1u64 } else { decoded.len }
+        seen += 1
+    }
+    text.clone()
+}
+
+priv fn localsend_save_folder(b: Browser) -> str {
+    b.prefs.localsend_folder.clone().unwrap_or(std.path.join(b.home, "Downloads"))
+}
+
+priv fn folder_basename(path: str) -> str {
+    std.path.file_name(path) ?? path.clone()
+}
+
+priv fn device_glyph(kind: DeviceKind) -> Glyph {
+    match kind {
+        .Phone => .Smartphone
+        .Computer => .Laptop
+        .Browser => .Globe
+        .Headless => .Terminal
+        .Server => .Server
+    }
+}
+
+priv fn device_kind_name(kind: DeviceKind) -> str {
+    match kind {
+        .Phone => "Phone"
+        .Computer => "Computer"
+        .Browser => "Browser"
+        .Headless => "Command line"
+        .Server => "Server"
+    }
+}
+
+priv fn localsend_tint(t: Theme, fingerprint: str) -> ui.Color {
+    let hash = 5381u64
+    for i in 0..fingerprint.len() {
+        hash = ((hash & 0x00ffffffu64) * 33u64) ^ fingerprint.byte(i).to_u64()
+    }
+    let idx = hash % 5u64
+    let hex = if t.light {
+        match idx {
+            0 => 0x2563ebu32
+            1 => 0x8250dfu32
+            2 => 0xc4307eu32
+            3 => 0xc2620eu32
+            _ => 0x4f46e5u32
+        }
+    } else {
+        match idx {
+            0 => 0x60a5fau32
+            1 => 0xb18cf2u32
+            2 => 0xf07ab0u32
+            3 => 0xf0954fu32
+            _ => 0x818cf8u32
+        }
+    }
+    rgb(hex)
+}
+
+/// LocalSend's logo (center circle and 8 petals), tinted in `ink`.
+pub fn localsend_logo<M>(mut v: ui.View<M>, key: str, size: f32, ink: ui.Color) {
+    v.canvas_static(key, ui.Size { w: size, h: size }) { mut c =>
+        let s: f32 = size / 24.0
+        let center = ui.canvas.Pt.new(12.0 * s, 12.0 * s)
+        let core = ui.canvas.StrokeStyle { width: 9.9 * s, ink, caps: ui.CAP_ROUND }
+        c.line(center, center, core)
+        let petal = ui.canvas.StrokeStyle { width: 1.9 * s, ink, caps: ui.CAP_ROUND }
+        let step: f32 = 0.7853982
+        let span: f32 = 0.19
+        for i in 0..8u64 {
+            let a: f32 = i.to_f32() * step
+            c.arc(center, 8.25 * s, a - span, a + span, petal)
+        }
+    }
+}
+
+fn Browser.showing_localsend_anywhere(b: Browser) -> bool {
+    for tab in b.tabs {
+        for p in tab.panes {
+            if p.history.here.page == .LocalSend && p.query.text == "" { return true }
+        }
+    }
+    false
+}
+
+/// Keeps the Rust discovery session aligned with whether any pane shows the
+/// LocalSend page while Settings.localsend is on.
+fn Browser.sync_localsend_looking(mut b: Browser) {
+    let want = b.prefs.localsend && b.showing_localsend_anywhere()
+    if want == b.localsend.looking { return }
+    b.localsend.looking = want
+    if !want {
+        b.localsend.sending = .None
+        b.localsend.menu = .None
+        b.localsend.history = .None
+    }
+    let _ = b.send(.LocalSend { task: .Look { active: want } })
+}
+
+fn Browser.localsend_sheet_open(b: Browser) -> bool {
+    b.dialog.sheet == .Closed && (!b.localsend.offers.is_empty() || b.localsend.pin.is_some())
+}
+
+fn Browser.localsend_overlay_open(b: Browser) -> bool {
+    b.localsend_sheet_open() || b.localsend.menu.is_some() || b.localsend.history.is_some()
+}
+
+fn Browser.localsend_pin_id(b: Browser) -> Option<ui.Id> {
+    if b.dialog.sheet == .Closed && b.localsend.offers.is_empty() && b.localsend.pin.is_some() {
+        return .Some(ui.key("browser").child("window").child("localsend-pin").child("position").child("card").child("header").child("pin-field"))
+    }
+    .None
+}
+
+fn Browser.send_with_localsend(mut b: Browser, move paths: Vec<str>) {
+    if !b.prefs.localsend { return }
+    b.visit(Location { page: .LocalSend, path: b.home.clone() })
+    b.localsend.sending = if paths.is_empty() { .None } else { .Some(.Files { paths: move paths }) }
+    b.localsend.menu = .None
+    b.sync_localsend_looking()
+}
+
+fn Browser.localsend_send_files(mut b: Browser, move device: LocalSendDevice, move paths: Vec<str>) {
+    if !b.prefs.localsend || paths.is_empty() { return }
+    let _ = b.send(.LocalSend { task: .Send { device: move device, outgoing: .Files { paths: move paths }, pin: .None } })
+}
+
+fn Browser.localsend_reply(mut b: Browser, move event: LocalSendEvent) {
+    match move event {
+        .State { state } => {
+            b.localsend.alias = state.alias
+            b.localsend.receiving = state.receiving
+            b.localsend.devices = state.devices
+            b.localsend.scanning = state.scanning
+            b.localsend.offers = state.offers
+            b.localsend.transfers = state.transfers
+            b.localsend.messages = state.messages
+            if b.localsend.menu is .Some(m) && m.tile >= b.localsend.devices.len() {
+                b.localsend.menu = .None
+            }
+        }
+        .PinWanted { wanted } => {
+            b.localsend.menu = .None
+            b.localsend.history = .None
+            b.localsend.pin = .Some(PinEntry { wanted: move wanted, field: ui.TextField {} })
+            b.focus_edit = true
+        }
+        .Said { text, failed, show } => {
+            b.undo = .None
+            if failed {
+                b.message = ""
+                b.localsend.show_path = .None
+                b.error = move text
+            } else {
+                b.error = ""
+                b.message = move text
+                b.localsend.show_path = move show
+            }
+        }
+        .CopyText { text } => {
+            b.clipboard_write = .Some(move text)
+        }
+        .FolderChosen { path } => {
+            b.prefs.localsend_folder = .Some(move path)
+            b.save_prefs = true
+        }
+        .PinGenerated { pin } => {
+            b.prefs.localsend_pin = .Some(move pin)
+            b.save_prefs = true
+        }
+    }
+}
+
+fn Browser.localsend_read_clipboard(mut b: Browser, host: u64, owner: u64) needs { Native, ui.WindowHost } {
+    let .Some(purpose) = b.localsend.want_clipboard.take() else { return }
+    let clipped = read_localsend_clipboard(b, host, owner)
+    match purpose {
+        .DeviceMenu => {
+            if b.localsend.menu.take() is .Some(m) {
+                m.clipped = move clipped
+                b.localsend.menu = .Some(move m)
+            }
+        }
+        .HoldOnPage => {
+            b.localsend.menu = .None
+            match move clipped {
+                .Some(out) => b.localsend.sending = .Some(move out)
+                .None => {
+                    b.error = ""
+                    b.localsend.show_path = .None
+                    b.message = "The clipboard is empty."
+                }
+            }
+        }
+    }
+}
+
+priv fn read_localsend_clipboard(b: Browser, host: u64, owner: u64) -> Option<LocalSendOutgoing> needs { Native, ui.WindowHost } {
+    if owner != 0 && Native.files_owned(owner) == 1 && b.clipboard.source == "" && !b.clipboard.paths.is_empty() {
+        return .Some(.Files { paths: b.clipboard.paths.clone() })
+    }
+    let bytes = Vec.filled(1048576, 0u8)
+    let n = Native.files_read(host, mut bytes.view_of_mut())
+    if n > 0 {
+        let paths = file_paths(std.text.from_utf8_slice(bytes.view_range(0, n)) ?? "")
+        if !paths.is_empty() { return .Some(.Files { paths: move paths }) }
+    }
+    if ui.engine.host_clipboard_read(host) is .Some(text) && text.trim() != "" {
+        return .Some(.Text { text: move text })
+    }
+    .None
+}
+
+fn Browser.localsend_escape(mut b: Browser) -> bool {
+    if !b.localsend.offers.is_empty() && b.dialog.sheet == .Closed {
+        let id = b.localsend.offers[0].id.clone()
+        b.localsend_update(.AnswerOffer { id: move id, accept: false })
+        return true
+    }
+    if b.localsend.pin.is_some() && b.dialog.sheet == .Closed {
+        b.localsend.pin = .None
+        b.focus_window = true
+        return true
+    }
+    if b.localsend.menu.is_some() {
+        b.localsend.menu = .None
+        return true
+    }
+    if b.localsend.history.is_some() {
+        b.localsend.history = .None
+        return true
+    }
+    false
+}
+
+fn Browser.localsend_update(mut b: Browser, move intent: LocalSendIntent) {
+    match move intent {
+        .Enable => {
+            b.prefs.localsend = true
+            b.save_prefs = true
+            b.sync_localsend_looking()
+        }
+        .ToggleEnabled => {
+            b.prefs.localsend = !b.prefs.localsend
+            if !b.prefs.localsend {
+                b.localsend.sending = .None
+                b.localsend.menu = .None
+                b.localsend.history = .None
+                b.localsend.pin = .None
+            }
+            b.save_prefs = true
+            b.sync_localsend_looking()
+        }
+        .ToggleReceive => {
+            b.prefs.localsend_receive = !b.prefs.localsend_receive
+            b.save_prefs = true
+        }
+        .ChooseFolder => {
+            let _ = b.send(.LocalSend { task: .ChooseFolder })
+        }
+        .TogglePin => {
+            if b.prefs.localsend_pin.is_some() {
+                b.prefs.localsend_pin = .None
+                b.save_prefs = true
+            } else {
+                let _ = b.send(.LocalSend { task: .NewPin })
+            }
+        }
+        .NewPin => {
+            let _ = b.send(.LocalSend { task: .NewPin })
+        }
+        .Scan => {
+            if !b.prefs.localsend || b.localsend.scanning { return }
+            b.localsend.scanning = true
+            let _ = b.send(.LocalSend { task: .Scan })
+        }
+        .LetGo => {
+            b.localsend.sending = .None
+        }
+        .ClickDevice { tile, rect } => {
+            if tile >= b.localsend.devices.len() { return }
+            let device = b.localsend.devices[tile].clone()
+            if b.localsend.sending.take() is .Some(held) {
+                b.localsend.menu = .None
+                let _ = b.send(.LocalSend { task: .Send { device: move device, outgoing: move held, pin: .None } })
+                return
+            }
+            if b.localsend.menu is .Some(open) {
+                if open.tile == tile {
+                    b.localsend.menu = .None
+                    return
+                }
+            }
+            b.localsend.history = .None
+            let fallback: Option<LocalSendOutgoing> = if b.clipboard.source == "" && !b.clipboard.paths.is_empty() {
+                .Some(.Files { paths: b.clipboard.paths.clone() })
+            } else { .None }
+            b.localsend.menu = .Some(DeviceMenu { tile, device: move device, rect, clipped: move fallback })
+            b.localsend.want_clipboard = .Some(.DeviceMenu)
+        }
+        .HoverMenu(row) => {
+            if b.localsend.menu.take() is .Some(m) {
+                if row == 0 || m.clipped.is_some() { m.hot = .Some(row) }
+                b.localsend.menu = .Some(move m)
+            }
+        }
+        .StepMenu(down) => {
+            if b.localsend.menu.take() is .Some(m) {
+                let last = if m.clipped.is_some() { 1u64 } else { 0u64 }
+                let next = match m.hot {
+                    .None => if down { 0u64 } else { last }
+                    .Some(hot) => if down { if hot < last { hot + 1 } else { 0u64 } } else { if hot > 0 { hot - 1 } else { last } }
+                }
+                m.hot = .Some(next)
+                b.localsend.menu = .Some(move m)
+            }
+        }
+        .RunMenu(row) => {
+            let .Some(m) = b.localsend.menu else { return }
+            if row == 1 && m.clipped.is_none() { return }
+            let .Some(menu) = b.localsend.menu.take() else { return }
+            if row == 1 && menu.clipped is .Some(clipped) {
+                let _ = b.send(.LocalSend { task: .Send { device: menu.device, outgoing: move clipped, pin: .None } })
+            } else {
+                let _ = b.send(.LocalSend { task: .ChooseFiles { device: menu.device } })
+            }
+        }
+        .CloseMenu => { b.localsend.menu = .None }
+        .ToggleHistory(rect) => {
+            b.localsend.menu = .None
+            if b.localsend.history.is_some() { b.localsend.history = .None }
+            else { b.localsend.history = .Some(rect) }
+        }
+        .CloseHistory => { b.localsend.history = .None }
+        .CopyMessage(at) => {
+            b.localsend.history = .None
+            for msg in b.localsend.messages {
+                if msg.at == at {
+                    b.clipboard_write = .Some(msg.text.clone())
+                    b.error = ""
+                    b.localsend.show_path = .None
+                    b.message = "Copied text from ${msg.from}"
+                    return
+                }
+            }
+        }
+        .ForgetMessage(at) => {
+            let kept: Vec<LocalSendMessage> = []
+            for msg in b.localsend.messages {
+                if msg.at != at { kept.push(msg.clone()) }
+            }
+            b.localsend.messages = move kept
+            let _ = b.send(.LocalSend { task: .ForgetMessage { at } })
+        }
+        .ClearMessages => {
+            b.localsend.messages.clear()
+            b.localsend.history = .None
+            let _ = b.send(.LocalSend { task: .ClearMessages })
+        }
+        .AnswerOffer { id, accept } => {
+            let kept: Vec<LocalSendOffer> = []
+            for offer in b.localsend.offers {
+                if offer.id != id { kept.push(offer.clone()) }
+            }
+            b.localsend.offers = move kept
+            let _ = b.send(.LocalSend { task: .Answer { id: move id, accept } })
+            b.focus_window = true
+        }
+        .PinChange(change) => {
+            if b.localsend.pin.take() is .Some(entry) {
+                let _ = entry.field.apply_change(change)
+                b.localsend.pin = .Some(move entry)
+            }
+        }
+        .SubmitPin => {
+            let .Some(entry) = b.localsend.pin else { return }
+            let pin = entry.field.value.trim().clone()
+            if pin == "" { return }
+            let .Some(done) = b.localsend.pin.take() else { return }
+            let _ = b.send(.LocalSend {
+                task: .Send { device: done.wanted.device, outgoing: done.wanted.outgoing, pin: .Some(move pin) }
+            })
+            b.focus_window = true
+        }
+        .ClosePin => {
+            b.localsend.pin = .None
+            b.focus_window = true
+        }
+        .CancelTransfer(key) => {
+            let _ = b.send(.LocalSend { task: .Cancel { key } })
+        }
+        .ShowReceived => {
+            let .Some(path) = b.localsend.show_path.take() else { return }
+            b.message = ""
+            b.error = ""
+            let folder = std.path.parent(path) ?? "/"
+            b.visit(Location { path: move folder }, path)
+        }
+        .Paste => {
+            if b.localsend.menu.is_some() {
+                b.localsend_update(.RunMenu(1))
+                return
+            }
+            b.localsend.want_clipboard = .Some(.HoldOnPage)
+        }
+    }
+}
+
+/// Bindings while LocalSend overlays or page are active. Returns true if it
+/// owns the window's keys for this frame.
+fn localsend_bindings(mut v: ui.View<Intent>, b: Browser, p: Pane) -> bool {
+    let mods = ui.Mods {}
+    if b.dialog.sheet == .Closed && !b.localsend.offers.is_empty() {
+        let id = b.localsend.offers[0].id.clone()
+        v.key(.Escape, mods, .LocalSend(.AnswerOffer { id: id.clone(), accept: false }))
+        v.key(.Enter, mods, .LocalSend(.AnswerOffer { id: move id, accept: true }))
+        return true
+    }
+    if b.dialog.sheet == .Closed && b.localsend.pin.is_some() {
+        v.key(.Escape, mods, .LocalSend(.ClosePin))
+        v.key(.Enter, mods, .LocalSend(.SubmitPin))
+        return true
+    }
+    if b.localsend.menu is .Some(m) {
+        v.key(.Up, mods, .LocalSend(.StepMenu(false)))
+        v.key(.Down, mods, .LocalSend(.StepMenu(true)))
+        if m.hot is .Some(hot) { v.key(.Enter, mods, .LocalSend(.RunMenu(hot))) }
+        if shortcut("cmd-v") is .Some(pair) {
+            let (input, m_mods) = pair
+            v.key(input, m_mods, .LocalSend(.RunMenu(1)))
+        }
+        v.key(.Tab, mods, .LocalSend(.CloseMenu))
+        return true
+    }
+    if b.localsend.history.is_some() {
+        v.key(.Escape, mods, .LocalSend(.CloseHistory))
+        return true
+    }
+    if p.history.here.page == .LocalSend && p.query.text == "" && b.prefs.localsend {
+        if shortcut("cmd-v") is .Some(pair) {
+            let (input, m_mods) = pair
+            v.key(input, m_mods, .LocalSend(.Paste))
+        }
+    }
+    false
+}
+
+priv fn localsend_avatar(mut v: ui.View<Intent>, t: Theme, name: str) {
+    let style = v.style(ui.Style { radius: 24.0, bg: .Some(t.accent) })
+    v.row("avatar", ui.Box { w: .Fixed(48.0), h: .Fixed(48.0), align: .Center, justify: .Center, style }) { mut v =>
+        label(mut v, "initials", initials_of(name), t.on_accent, TEXT_TITLE, ui.FACE_MEDIUM)
+    }
+}
+
+priv fn localsend_header(mut v: ui.View<Intent>, b: Browser, t: Theme) {
+    let me = if b.localsend.alias == "" { this_computer_title() } else { b.localsend.alias.clone() }
+    let holding = b.localsend.sending.is_some()
+    let title = match b.localsend.sending {
+        .None => me.clone()
+        .Some(.Files { paths }) => if paths.len() == 1 {
+            std.path.file_name(paths[0]) ?? paths[0].clone()
+        } else { count_word(paths.len(), "item") }
+        .Some(.Text { text }) => one_line(text)
+    }
+    let subtitle = if holding { "Click a device to send it" } else { "Others see ${this_computer()} as" }
+    v.row("localsend-header", ui.Box { pad: ui.Insets.xy(16.0, 16.0), gap: 12.0, align: .Center }) { mut v =>
+        localsend_avatar(mut v, t, me)
+        v.col("who", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+            fitted(mut v, "line", subtitle, t.muted, .Fill, TEXT_SMALL)
+            let name_style = text_style(mut v, t.ink, TEXT_TITLE, ui.FACE_MEDIUM)
+            v.text_box("name", title, .Fill, .Fixed(19.0), name_style)
+        }
+        if holding {
+            button(mut v, t, "localsend-let-go", "Cancel", .LocalSend(.LetGo))
+        }
+        button(mut v, t, "localsend-scan", "Scan Again", .LocalSend(.Scan), if b.localsend.scanning { .Disabled } else { .Plain })
+        let open = b.localsend.history.is_some()
+        let hid = v.scope_id().child("localsend-history")
+        let over = v.is_hovered(hid)
+        let h_style = v.style(ui.Style {
+            radius: t.pill(24.0)
+            bg: if open { .Some(t.selected) } else { .None }
+            hover_bg: .Some(if open { t.selected } else { t.hover })
+            pressed_bg: .Some(t.selected)
+        })
+        v.stack("localsend-history", ui.Box { w: .Fixed(24.0), h: .Fixed(24.0), style: h_style }) { mut v =>
+            v.describe(if open { ui.SELECTABLE | ui.SELECTED } else { 0u8 }, "Received Text")
+            v.row("face", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                icon(mut v, "glyph", .Clock, 14.0, if open || over { t.ink } else { t.glyph })
+            }
+        }
+        v.on_input { move e =>
+            match e.kind {
+                .Down { button: .Left, .. } => .Send(.LocalSend(.ToggleHistory(e.rect)))
+                _ => .Pass
+            }
+        }
+        hinted(mut v, t, "Received Text", "", .Below)
+    }
+    line(mut v, t, "header-rule")
+}
+
+priv fn localsend_footer(mut v: ui.View<Intent>, b: Browser, t: Theme) {
+    let on = b.prefs.localsend_receive
+    let folder = folder_basename(localsend_save_folder(b))
+    let (said, failed) = match b.localsend.receiving {
+        .Off => ("Devices nearby can offer you files. You accept each one.", false)
+        .Starting => ("Starting…", false)
+        .On { .. } => {
+            let pin_text = if b.prefs.localsend_pin is .Some(pin) { " Senders type PIN $pin." } else { "" }
+            ("You accept each offer; files go to $folder.$pin_text", false)
+        }
+        .Elsewhere => ("Another app receives LocalSend files here.", false)
+        .Failed { error } => (error.clone(), true)
+    }
+    line(mut v, t, "footer-rule")
+    v.row("localsend-footer", ui.Box { pad: ui.Insets.xy(16.0, 12.0), gap: 12.0, align: .Center }) { mut v =>
+        v.row("localsend-receive", ui.Box { w: .Hug, align: .Center }) { mut v =>
+            v.on_click(.LocalSend(.ToggleReceive))
+            v.describe_switch(on)
+            v.describe(0, "Receive files")
+            switch_face(mut v, t, on)
+        }
+        label(mut v, "label", "Receive files", t.ink, TEXT_SMALL)
+        fitted(mut v, "status", said, if failed { t.danger } else { t.muted }, .Fill, TEXT_SMALL)
+    }
+}
+
+priv fn localsend_device_tile(mut v: ui.View<Intent>, b: Browser, t: Theme, ix: u64, device: LocalSendDevice) {
+    let open = b.localsend.menu is .Some(m) && m.tile == ix
+    let tile_id = v.scope_id().child("dev-$ix")
+    let dropping = !t.drop_target.is_none() && t.drop_target == tile_id
+    let tint = localsend_tint(t, device.fingerprint)
+    let detail = device.model.clone().unwrap_or(device_kind_name(device.kind))
+    let fill: Option<ui.Color> = if dropping { .Some(ui.Color.over_srgb(t.base, t.accent, 0.14)) }
+        else if open { .Some(t.hover) } else { .None }
+    let tile_style = v.style(ui.Style {
+        radius: t.card_radius, bg: fill, hover_bg: .Some(t.hover)
+        border: .Some(t.accent), border_w: if dropping { 2.0 } else { 0.0 }, clip_children: true
+    })
+    let circle_style = v.style(ui.Style {
+        radius: 32.0, bg: .Some(ui.Color.over_srgb(t.base, tint, 0.14))
+    })
+    v.col("dev-$ix", ui.Box { w: .Fixed(120.0), pad: ui.Insets.xy(8.0, 12.0), gap: 4.0, align: .Center, style: tile_style }) { mut v =>
+        v.describe(if open { ui.EXPANDED } else { 0u8 }, "Send to ${device.alias}")
+        v.row("circle", ui.Box { w: .Fixed(64.0), h: .Fixed(64.0), align: .Center, justify: .Center, style: circle_style }) { mut v =>
+            icon(mut v, "glyph", device_glyph(device.kind), 28.0, tint)
+        }
+        fitted(mut v, "name", device.alias, t.ink, .Fill, TEXT_BODY, .Center)
+        fitted(mut v, "detail", detail, t.muted, .Fill, TEXT_CAPTION, .Center)
+    }
+    v.on_input { move e =>
+        match e.kind {
+            .Down { button: .Left, .. } => .Send(.LocalSend(.ClickDevice { tile: ix, rect: e.rect }))
+            _ => .Pass
+        }
+    }
+}
+
+fn localsend_page(mut v: ui.View<Intent>, b: Browser, t: Theme, width: f32) {
+    if !b.prefs.localsend {
+        v.col("localsend-off", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 8.0, pad: ui.Insets.xy(24.0, 0.0) }) { mut v =>
+            label(mut v, "title", "LocalSend is off", t.ink, TEXT_TITLE, ui.FACE_MEDIUM)
+            label(mut v, "line", "Turn it on to send files to devices nearby and receive theirs.", t.muted, TEXT_SMALL)
+            v.spacer("gap", .Fixed(1.0), .Fixed(4.0))
+            button(mut v, t, "localsend-turn-on", "Use LocalSend", .LocalSend(.Enable), .Primary)
+        }
+        return
+    }
+    localsend_header(mut v, b, t)
+    if b.localsend.devices.is_empty() {
+        let title = if b.localsend.scanning { "Looking for devices nearby…" } else { "No devices found" }
+        let body = if b.localsend.scanning {
+            "Phones and computers with LocalSend open on this network show here."
+        } else {
+            "Open LocalSend on the other device, on this network, then Scan Again."
+        }
+        v.col("localsend-empty", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 8.0, pad: ui.Insets.xy(24.0, 0.0) }) { mut v =>
+            label(mut v, "title", title, t.ink, TEXT_TITLE, ui.FACE_MEDIUM)
+            label(mut v, "line", body, t.muted, TEXT_SMALL)
+        }
+    } else {
+        let across = ((width - 32.0 + 8.0) / 128.0).floor().max(1.0).to_u64()
+        let count = b.localsend.devices.len()
+        let rows = (count + across - 1) / across
+        v.scroll("localsend-devices", ui.Box { h: .Fill, pad: ui.Insets.all(16.0), gap: 8.0 }) { mut v =>
+            for r in 0..rows {
+                v.row("row-$r", ui.Box { gap: 8.0 }) { mut v =>
+                    let start = r * across
+                    let end = if start + across < count { start + across } else { count }
+                    for ix in start..end {
+                        localsend_device_tile(mut v, b, t, ix, b.localsend.devices[ix])
+                    }
+                }
+            }
+        }
+    }
+    localsend_footer(mut v, b, t)
+}
+
+priv fn clipped_line(clipped: Option<LocalSendOutgoing>) -> str {
+    match clipped {
+        .None => "The clipboard is empty"
+        .Some(.Text { text }) => one_line(text)
+        .Some(out) => localsend_described(out)
+    }
+}
+
+priv fn localsend_device_popover(mut v: ui.View<Intent>, b: Browser, t: Theme) {
+    let .Some(menu) = b.localsend.menu else { return }
+    let width = 280.0f32
+    let height = 82.0f32
+    let left = menu.rect.x.clamp(8.0, (b.width - width - 8.0).max(8.0))
+    let below = menu.rect.y + menu.rect.h + 4.0
+    let top = if below + height > b.height - 8.0 { (menu.rect.y - height - 4.0).max(8.0) } else { below.max(8.0) }
+    let hot = menu.hot
+    let enabled = menu.clipped.is_some()
+    let card = floating(mut v, t)
+    v.stack("localsend-device-menu", ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true }) }) { mut v =>
+        v.rect("outside", ui.Box.fill())
+        v.on_click(.LocalSend(.CloseMenu))
+        v.decorative()
+        v.col("position", ui.Box { h: .Fill, pad: ui.Insets { left, top } }) { mut v =>
+            v.col("card", ui.Box { w: .Fixed(width), style: card, pad: ui.Insets.all(CARD_PADDING), gap: 2.0 }) { mut v =>
+                v.describe_dialog()
+                v.key(.Escape, ui.Mods {}, .LocalSend(.CloseMenu))
+                v.key(.Up, ui.Mods {}, .LocalSend(.StepMenu(false)))
+                v.key(.Down, ui.Mods {}, .LocalSend(.StepMenu(true)))
+                if hot is .Some(row) { v.key(.Enter, ui.Mods {}, .LocalSend(.RunMenu(row))) }
+                if shortcut("cmd-v") is .Some(pair) {
+                    let (input, m_mods) = pair
+                    v.key(input, m_mods, .LocalSend(.RunMenu(1)))
+                }
+                v.key(.Tab, ui.Mods {}, .LocalSend(.CloseMenu))
+                let f_active = hot == .Some(0)
+                let f_style = v.style(ui.Style {
+                    radius: t.row_radius, bg: if f_active { .Some(t.selection) } else { .None }
+                    hover_bg: .Some(t.selection)
+                })
+                let f_ink = if f_active { t.on_selection } else { t.ink }
+                let f_muted = if f_active { t.on_selection } else { t.muted }
+                v.row("files", ui.Box { h: .Fixed(28.0), pad: ui.Insets.xy(8.0, 0.0), gap: 8.0, align: .Center, style: f_style }) { mut v =>
+                    v.on_click(.LocalSend(.RunMenu(0)))
+                    v.describe(if f_active { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "Choose Files…")
+                    icon(mut v, "glyph", .Folder, 16.0, f_muted)
+                    fitted(mut v, "title", "Choose Files…", f_ink)
+                }
+                v.on_input { move e => match e.kind { .Move => .Send(.LocalSend(.HoverMenu(0))), _ => .Pass } }
+
+                let c_active = enabled && hot == .Some(1)
+                let c_style = v.style(ui.Style {
+                    radius: t.row_radius, bg: if c_active { .Some(t.selection) } else { .None }
+                    hover_bg: if enabled { .Some(t.selection) } else { .None }
+                })
+                let c_ink = if !enabled { t.disabled } else if c_active { t.on_selection } else { t.ink }
+                let c_muted = if !enabled { t.disabled } else if c_active { t.on_selection } else { t.muted }
+                v.row("clipboard", ui.Box { h: .Fixed(40.0), pad: ui.Insets.xy(8.0, 0.0), gap: 8.0, align: .Center, style: c_style }) { mut v =>
+                    if enabled { v.on_click(.LocalSend(.RunMenu(1))) }
+                    v.describe(if !enabled { ui.DISABLED } else if c_active { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "Send Clipboard")
+                    icon(mut v, "glyph", .Clipboard, 16.0, c_muted)
+                    v.col("words", ui.Box { w: .Fill, justify: .Center }) { mut v =>
+                        fitted(mut v, "title", "Send Clipboard", c_ink)
+                        fitted(mut v, "sub", clipped_line(menu.clipped), c_muted, .Fill, TEXT_CAPTION)
+                    }
+                    label(mut v, "key", shortcut_label("cmd-v"), c_muted, TEXT_CAPTION)
+                }
+                if enabled {
+                    v.on_input { move e => match e.kind { .Move => .Send(.LocalSend(.HoverMenu(1))), _ => .Pass } }
+                }
+            }
+        }
+    }
+}
+
+priv fn localsend_history_popover(mut v: ui.View<Intent>, b: Browser, t: Theme) {
+    let .Some(anchor) = b.localsend.history else { return }
+    let width = 320.0f32
+    let left = (anchor.x + anchor.w - width).clamp(8.0, (b.width - width - 8.0).max(8.0))
+    let top = (anchor.y + anchor.h + 4.0).clamp(8.0, (b.height - 100.0).max(8.0))
+    let card = floating(mut v, t)
+    v.stack("localsend-history-popover", ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true }) }) { mut v =>
+        v.rect("outside", ui.Box.fill())
+        v.on_click(.LocalSend(.CloseHistory))
+        v.decorative()
+        v.col("position", ui.Box { h: .Fill, pad: ui.Insets { left, top } }) { mut v =>
+            v.col("card", ui.Box { w: .Fixed(width), style: card, pad: ui.Insets.all(CARD_PADDING), gap: 2.0 }) { mut v =>
+                v.describe_dialog()
+                v.key(.Escape, ui.Mods {}, .LocalSend(.CloseHistory))
+                v.row("heading", ui.Box { pad: ui.Insets { left: 8.0, top: 4.0, bottom: 4.0 } }) { mut v =>
+                    label(mut v, "title", "Received Text", t.muted, TEXT_SMALL, ui.FACE_MEDIUM)
+                }
+                if b.localsend.messages.is_empty() {
+                    v.row("empty", ui.Box { pad: ui.Insets { left: 8.0, right: 8.0, bottom: 8.0 } }) { mut v =>
+                        let style = text_style(mut v, t.muted, TEXT_SMALL)
+                        v.text_box("line", "Text a device sends you lands here once you copy it.", .Fill, .Hug, style)
+                    }
+                } else {
+                    let count = b.localsend.messages.len()
+                    let list_h = (count.to_f32() * 42.0).min(252.0)
+                    v.scroll("messages", ui.Box { h: .Fixed(list_h), gap: 2.0 }) { mut v =>
+                        for i in 0..count {
+                            let msg = b.localsend.messages[i]
+                            let row_style = v.style(ui.Style { radius: t.row_radius, hover_bg: .Some(t.hover) })
+                            v.row("msg-$i", ui.Box { h: .Fixed(40.0), pad: ui.Insets { left: 8.0, right: 4.0 }, gap: 6.0, align: .Center, style: row_style }) { mut v =>
+                                v.col("copy", ui.Box { w: .Fill, h: .Fill, justify: .Center }) { mut v =>
+                                    v.on_click(.LocalSend(.CopyMessage(msg.at)))
+                                    v.describe(ui.SELECTABLE, "Copy text from ${msg.from}")
+                                    fitted(mut v, "line", one_line(msg.text), t.ink)
+                                    let sub = if msg.when == "" { msg.from.clone() } else { "${msg.from} · ${msg.when}" }
+                                    fitted(mut v, "meta", sub, t.muted, .Fill, TEXT_CAPTION)
+                                }
+                                row_tool(mut v, t, "forget", .Cancel, "Remove", .LocalSend(.ForgetMessage(msg.at)))
+                            }
+                        }
+                    }
+                    let clr_style = v.style(ui.Style { radius: t.row_radius, hover_bg: .Some(t.hover) })
+                    v.row("clear", ui.Box { h: .Fixed(28.0), pad: ui.Insets.xy(8.0, 0.0), align: .Center, style: clr_style }) { mut v =>
+                        v.on_click(.LocalSend(.ClearMessages))
+                        v.describe(ui.SELECTABLE, "Clear History")
+                        fitted(mut v, "title", "Clear History", t.ink)
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn well_bg(t: Theme) -> ui.Color {
+    ui.Color.over_srgb(t.base, ui.Color.srgb(0, 0, 0, 1.0), if t.light { 0.04 } else { 0.2 })
+}
+
+priv fn scrim_bg(t: Theme) -> ui.Color {
+    ui.Color.srgb(0, 0, 0, if t.light { 0.15 } else { 0.3 })
+}
+
+priv fn localsend_offer_sheet(mut v: ui.View<Intent>, b: Browser, t: Theme) {
+    if b.dialog.sheet != .Closed || b.localsend.offers.is_empty() { return }
+    let offer = b.localsend.offers[0]
+    let width = 420.0f32.min(b.width - 24.0)
+    let left = (b.width - width) * 0.5
+    let top = (b.height * 0.16).min(106.0)
+    let is_text = offer.text.is_some()
+    let title = if is_text {
+        "${offer.from} wants to send you text"
+    } else {
+        "${offer.from} wants to send you ${count_word(offer.files.len(), "file")}"
+    }
+    let take = if is_text { "Copy to Clipboard" } else { "Accept" }
+    let dim = v.style(ui.Style { overlay: true, bg: .Some(scrim_bg(t)) })
+    let card = floating(mut v, t, true)
+    v.stack("localsend-offer", ui.Box { h: .Fill, style: dim }) { mut v =>
+        v.col("position", ui.Box { h: .Fill, pad: ui.Insets { left, top } }) { mut v =>
+            v.col("card", ui.Box { w: .Fixed(width), style: card }) { mut v =>
+                v.describe_dialog()
+                v.key(.Escape, ui.Mods {}, .LocalSend(.AnswerOffer { id: offer.id.clone(), accept: false }))
+                v.key(.Enter, ui.Mods {}, .LocalSend(.AnswerOffer { id: offer.id.clone(), accept: true }))
+                v.row("header", ui.Box { h: .Fixed(TITLE_BAR), pad: ui.Insets.xy(13.0, 0.0), align: .Center }) { mut v =>
+                    let style = text_style(mut v, t.ink, TEXT_TITLE, ui.FACE_MEDIUM)
+                    v.text_box("title", title, .Fill, .Fixed(19.0), style)
+                }
+                line(mut v, t, "rule")
+                v.col("body", ui.Box { pad: ui.Insets.all(13.0), gap: 12.0 }) { mut v =>
+                    if offer.text is .Some(text) {
+                        let shown = truncate_chars(text, 2000)
+                        let box = v.style(ui.Style { radius: t.card_radius, bg: .Some(well_bg(t)), clip_children: true })
+                        v.scroll("message", ui.Box { max_h: 132.0, pad: ui.Insets.xy(12.0, 8.0), style: box }) { mut v =>
+                            let style = text_style(mut v, t.ink, TEXT_BODY)
+                            v.text_box("text", shown, .Fill, .Hug, style)
+                        }
+                    } else {
+                        v.col("files", ui.Box { gap: 4.0 }) { mut v =>
+                            let shown = if offer.files.len() < 5 { offer.files.len() } else { 5u64 }
+                            for i in 0..shown {
+                                let file = offer.files[i]
+                                v.row("file-$i", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+                                    fitted(mut v, "name", file.name, t.ink)
+                                    label(mut v, "size", size_text(file.bytes), t.muted, TEXT_BODY)
+                                }
+                            }
+                            if offer.files.len() > 5 {
+                                label(mut v, "more", "and ${offer.files.len() - 5} more", t.muted, TEXT_BODY)
+                            }
+                        }
+                        let folder = folder_basename(localsend_save_folder(b))
+                        label(mut v, "about", "${size_text(offer.bytes)} in all. They'll go to $folder.", t.muted, TEXT_SMALL)
+                    }
+                    v.row("buttons", ui.Box { justify: .End, gap: 8.0 }) { mut v =>
+                        button(mut v, t, "localsend-decline", "Decline", .LocalSend(.AnswerOffer { id: offer.id.clone(), accept: false }))
+                        button(mut v, t, "localsend-accept", take, .LocalSend(.AnswerOffer { id: offer.id.clone(), accept: true }), .Primary)
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn localsend_pin_sheet(mut v: ui.View<Intent>, b: Browser, t: Theme) {
+    if b.dialog.sheet != .Closed || !b.localsend.offers.is_empty() { return }
+    let .Some(entry) = b.localsend.pin else { return }
+    let width = 420.0f32.min(b.width - 24.0)
+    let left = (b.width - width) * 0.5
+    let top = (b.height * 0.16).min(106.0)
+    let alias = entry.wanted.device.alias
+    let (said, ink) = if entry.wanted.wrong {
+        ("$alias didn't take that PIN.", t.danger)
+    } else {
+        ("$alias asks for a PIN before it takes ${entry.wanted.what}.", t.muted)
+    }
+    let dim = v.style(ui.Style { overlay: true, bg: .Some(scrim_bg(t)) })
+    let card = floating(mut v, t, true)
+    let spec = field_spec(mut v, t, entry.field.value, true)
+    v.stack("localsend-pin", ui.Box { h: .Fill, style: dim }) { mut v =>
+        v.rect("outside", ui.Box.fill())
+        v.on_click(.LocalSend(.ClosePin))
+        v.decorative()
+        v.col("position", ui.Box { h: .Fill, pad: ui.Insets { left, top } }) { mut v =>
+            v.col("card", ui.Box { w: .Fixed(width), style: card }) { mut v =>
+                v.describe_dialog()
+                v.key(.Enter, ui.Mods {}, .LocalSend(.SubmitPin))
+                v.key(.Escape, ui.Mods {}, .LocalSend(.ClosePin))
+                v.row("header", ui.Box { h: .Fixed(TITLE_BAR), pad: ui.Insets.xy(13.0, 0.0), align: .Center }) { mut v =>
+                    v.text_field("pin-field", "PIN for $alias", entry.field, spec) { move change => .LocalSend(.PinChange(move change)) }
+                    v.key(.Enter, ui.Mods {}, .LocalSend(.SubmitPin))
+                    v.key(.Escape, ui.Mods {}, .LocalSend(.ClosePin))
+                }
+                line(mut v, t, "rule")
+                v.col("body", ui.Box { pad: ui.Insets.all(CARD_PADDING) }) { mut v =>
+                    v.row("said", ui.Box { h: .Fixed(28.0), pad: ui.Insets.xy(8.0, 0.0), align: .Center }) { mut v =>
+                        fitted(mut v, "text", said, ink, .Fill, TEXT_SMALL)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// All LocalSend window-level popovers and sheets.
+fn localsend_overlays(mut v: ui.View<Intent>, b: Browser, t: Theme) {
+    localsend_device_popover(mut v, b, t)
+    localsend_history_popover(mut v, b, t)
+    localsend_offer_sheet(mut v, b, t)
+    localsend_pin_sheet(mut v, b, t)
+}
+
+/// The active send or receive card where a toast shows: peer, progress bar,
+/// bytes transferred, and Cancel.
+fn localsend_transfer_toast(mut v: ui.View<Intent>, b: Browser, window: Theme) {
+    if b.localsend.transfers.is_empty() || b.dialog.sheet != .Closed { return }
+    let transfer = b.localsend.transfers[0]
+    let more = b.localsend.transfers.len() - 1
+    let base_text = match transfer.direction {
+        .Out => if transfer.waiting { "Waiting for ${transfer.peer} to accept…" } else { "Sending to ${transfer.peer}" }
+        .In => "Receiving from ${transfer.peer}"
+    }
+    let said = if more == 0 { base_text } else { "$base_text, and $more more" }
+    let fraction = if transfer.total == 0 { 0.0f32 } else { (transfer.done.to_f32() / transfer.total.to_f32()).min(1.0) }
+    let t = window.on(window.sheet)
+    let foot = 16.0 + b.gap() + (if b.prefs.show_path_bar { PATH_BAR } else { 0.0f32 }) + (if b.picker.is_some() { 52.0f32 } else { 0.0f32 })
+    let place = v.style(ui.Style { overlay: true, blocks_input: false })
+    let card = v.style(ui.Style {
+        radius: t.card_radius, bg: .Some(t.base), border: .Some(t.outline), border_w: 1.0, clip_children: true
+        shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: 0.25
+    })
+    v.col("localsend-transfer", ui.Box { h: .Fill, justify: .End, align: .Center, style: place, pad: ui.Insets { bottom: foot, left: b.sidebar_width() + 16.0, right: 16.0 } }) { mut v =>
+        v.row("card", ui.Box { w: .Hug, h: .Fixed(36.0), max_w: 520.0, align: .Center, gap: 12.0, style: card, pad: ui.Insets { left: 12.0, right: 6.0 } }) { mut v =>
+            let font = ui.Font.sized(TEXT_BODY, ui.FACE_REGULAR)
+            let wide = (v.measure_text(said, font) + 2.0).min(240.0)
+            fitted(mut v, "text", said, t.ink, .Fixed(wide))
+            if !transfer.waiting {
+                progress(mut v, t, "bar", fraction, 90.0, t.accent)
+                label(mut v, "bytes", "${size_text(transfer.done)} of ${size_text(transfer.total)}", t.muted, TEXT_SMALL)
+            }
+            button(mut v, t, "localsend-cancel", "Cancel", .LocalSend(.CancelTransfer(transfer.key)), .Ghost)
+        }
+    }
+}
+
+/// The LocalSend rows in Settings › General.
+fn localsend_settings_rows(mut v: ui.View<Intent>, b: Browser, t: Theme) {
+    line(mut v, t, "rule-localsend")
+    label(mut v, "localsend-heading", "LocalSend", t.muted, 12.0, ui.FACE_MEDIUM)
+    switch_row(mut v, t, "Use LocalSend", b.prefs.localsend, .LocalSend(.ToggleEnabled))
+    if !b.prefs.localsend { return }
+    switch_row(mut v, t, "Receive files", b.prefs.localsend_receive, .LocalSend(.ToggleReceive))
+    let folder = abbreviate_path(localsend_save_folder(b), b.home)
+    v.row("localsend-folder", ui.Box { h: .Fixed(40.0), align: .Center, gap: 10.0 }) { mut v =>
+        v.col("words", ui.Box { w: .Fill, justify: .Center }) { mut v =>
+            fitted(mut v, "name", "Save to", t.ink)
+            fitted(mut v, "path", folder, t.muted, .Fill, TEXT_CAPTION)
+        }
+        button(mut v, t, "choose", "Choose…", .LocalSend(.ChooseFolder))
+    }
+    let pin_said = match b.prefs.localsend_pin {
+        .Some(pin) => "Senders type $pin."
+        .None => "Anyone nearby can offer you files."
+    }
+    v.row("localsend-pin-row", ui.Box { h: .Fixed(40.0), align: .Center, gap: 10.0 }) { mut v =>
+        v.col("words", ui.Box { w: .Fill, justify: .Center }) { mut v =>
+            fitted(mut v, "name", "Require a PIN", t.ink)
+            fitted(mut v, "sub", pin_said, t.muted, .Fill, TEXT_CAPTION)
+        }
+        if b.prefs.localsend_pin.is_some() {
+            button(mut v, t, "new-pin", "New PIN", .LocalSend(.NewPin))
+        }
+        v.row("pin-toggle", ui.Box { w: .Hug, align: .Center }) { mut v =>
+            v.on_click(.LocalSend(.TogglePin))
+            v.describe_switch(b.prefs.localsend_pin.is_some())
+            v.describe(0, "Require a PIN")
+            switch_face(mut v, t, b.prefs.localsend_pin.is_some())
+        }
+    }
+}

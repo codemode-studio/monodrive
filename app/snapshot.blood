@@ -117,7 +117,92 @@ pub fn snapshot() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, ui.Windo
     if !render_frame(mut b, mut desktop, out, "palette") { return 1 }
     b.action(.Settings)
     if !render_frame(mut b, mut desktop, out, "settings") { return 1 }
+    b.escape()
+    if !shoot_sharing(mut b, mut desktop, out) { return 1 }
     0
+}
+
+priv fn shoot_sharing(mut b: Browser, mut desktop: Desktop, out: str) -> bool needs { ui.WindowHost, Native } {
+    b.prefs.localsend = true
+    b.prefs.localsend_receive = true
+    b.prefs.localsend_pin = .Some("482910")
+    b.side.locations.push(SidePlace { id: "\"air_drop\"", kind: .AirDrop, name: "AirDrop", own: "AirDrop" })
+    b.side.locations.push(SidePlace { id: "\"local_send\"", kind: .LocalSend, name: "LocalSend", own: "LocalSend" })
+    b.airdrop = AirDropState { me: "Sam Rivera", discoverable: .Some(.ContactsOnly), live: false }
+    b.tabs[0].panes[0].history.here = Location { page: .AirDrop, path: b.home.clone() }
+    if !render_frame(mut b, mut desktop, out, "airdrop") { return false }
+    b.update(.Theme("light"))
+    if !render_frame(mut b, mut desktop, out, "airdrop-light") { return false }
+    b.update(.Theme("dark"))
+
+    let pixel = LocalSendDevice {
+        alias: "Pixel 8", fingerprint: "FP-PIXEL-8", kind: .Phone, model: .Some("Pixel 8"), host: "127.0.0.1", port: 53317u16, https: true
+    }
+    let laptop = LocalSendDevice {
+        alias: "MacBook Air", fingerprint: "FP-MACBOOK", kind: .Computer, model: .Some("macOS"), host: "127.0.0.1", port: 53317u16, https: true
+    }
+    let server = LocalSendDevice {
+        alias: "homelab", fingerprint: "FP-HOMELAB", kind: .Server, model: .Some("Linux"), host: "127.0.0.1", port: 53317u16, https: true
+    }
+    b.tabs[0].panes[0].history.here = Location { page: .LocalSend, path: b.home.clone() }
+    b.localsend.alias = "Sam's Computer · Monodrive"
+    b.localsend.receiving = .On { port: 53317u16 }
+    b.localsend.devices = [pixel.clone(), move laptop, move server]
+    b.localsend.messages = [
+        LocalSendMessage { at: 2000, from: "Pixel 8", text: "https://monodrive.app/docs/localsend", when: "Today at 14:22" }
+        LocalSendMessage { at: 1000, from: "MacBook Air", text: "Check the release notes before shipping.", when: "Yesterday at 19:05" }
+    ]
+    if !render_frame(mut b, mut desktop, out, "localsend") { return false }
+    b.update(.Theme("light"))
+    if !render_frame(mut b, mut desktop, out, "localsend-light") { return false }
+    b.update(.Theme("dark"))
+
+    b.localsend.menu = .Some(DeviceMenu {
+        tile: 0, device: pixel.clone(), rect: ui.Rect { x: 264.0, y: 136.0, w: 120.0, h: 126.0 }
+        hot: .Some(1), clipped: .Some(.Files { paths: ["/work/report.pdf"] })
+    })
+    if !render_frame(mut b, mut desktop, out, "localsend-menu") { return false }
+    b.localsend.menu = .None
+
+    b.localsend.history = .Some(ui.Rect { x: 1044.0, y: 68.0, w: 24.0, h: 24.0 })
+    if !render_frame(mut b, mut desktop, out, "localsend-history") { return false }
+    b.localsend.history = .None
+
+    b.localsend.transfers = [LocalSendTransfer {
+        key: 1, direction: .Out, peer: "Pixel 8", done: 14800000, total: 24000000, waiting: false
+    }]
+    if !render_frame(mut b, mut desktop, out, "localsend-transfer") { return false }
+    b.localsend.transfers.clear()
+
+    b.localsend.offers = [LocalSendOffer {
+        id: "o1", from: "Pixel 8", kind: .Phone, model: .Some("Pixel 8")
+        files: [
+            LocalSendOfferFile { name: "IMG_2041.HEIC", bytes: 4200000 }
+            LocalSendOfferFile { name: "notes.md", bytes: 1840 }
+        ]
+        bytes: 4201840
+    }]
+    if !render_frame(mut b, mut desktop, out, "localsend-offer") { return false }
+
+    b.localsend.offers = [LocalSendOffer {
+        id: "o2", from: "Pixel 8", kind: .Phone, model: .Some("Pixel 8")
+        text: .Some("Meet at the north entrance at 6:30 PM. Bring the test device and USB-C cable.")
+        bytes: 76
+    }]
+    if !render_frame(mut b, mut desktop, out, "localsend-offer-text") { return false }
+    b.localsend.offers.clear()
+
+    let field = ui.TextField {}
+    field.set("4829")
+    b.localsend.pin = .Some(PinEntry {
+        wanted: LocalSendPinWanted {
+            device: move pixel, outgoing: .Files { paths: ["/work/report.pdf"] }, what: "\"report.pdf\"", wrong: false
+        }
+        field: move field
+    })
+    if !render_frame(mut b, mut desktop, out, "localsend-pin") { return false }
+    b.localsend.pin = .None
+    true
 }
 
 namespace monodrive.snap

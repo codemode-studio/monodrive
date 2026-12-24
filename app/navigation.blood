@@ -13,6 +13,8 @@ fn Location.title(here: Location) -> str {
         .Trash => "Trash"
         .Overview => "Overview"
         .Worktrees => "Worktrees"
+        .AirDrop => "AirDrop"
+        .LocalSend => "LocalSend"
         .Remote => std.path.file_name(here.path) ?? here.source.clone()
         .Folder => std.path.file_name(here.path) ?? "/"
     }
