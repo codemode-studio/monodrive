@@ -99,7 +99,6 @@ const stars = await githubStars();
       const syncNavCta = () => {
         if (!navDownload) return;
         const blood = currentArch() === "blood";
-        navDownload.textContent = blood ? "Blood Alpha" : "Download";
         navDownload.href = blood ? "/download?channel=blood" : "/download";
       };
       syncNavCta();
