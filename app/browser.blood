@@ -21,13 +21,12 @@ enum Sheet {
     Preparing
     Scanning
     Copies
-    Overwrite
     Review
     Register
 }
 
 fn Sheet.enter_confirms(sheet: Sheet) -> bool {
-    sheet != .Review && sheet != .Overwrite && sheet != .DefaultApp
+    sheet != .Review && sheet != .DefaultApp
 }
 
 struct Dialog {
@@ -54,11 +53,14 @@ struct Dialog {
 struct Browser {
     id: u64 = 1
     picker: Option<Picker> = .None
+    chooser: ChooserState = ChooserState {}
     editing_name: bool = false
     width: f32 = 1100.0
     height: f32 = 700.0
+    scale: f32 = 1.0
     home: str = ""
     prefs: Settings = Settings {}
+    motion: MotionState = MotionState {}
     system_light: bool = false
     omarchy: Option<Omarchy> = .None
     tab_drag: Option<TabDrag> = .None
@@ -73,6 +75,7 @@ struct Browser {
     answering: u64 = 0
     sidebar: SideState = SideState {}
     textures: Vec<Texture> = []
+    icons: IconCache = IconCache {}
     sidebar_art: SidebarArt = SidebarArt {}
     clipboard: Clipboard = Clipboard {}
     share_clipboard: bool = false
@@ -113,8 +116,10 @@ struct Browser {
 
 fn browser(id: u64, path: str, home: str, settings: Settings) -> Browser {
     let first = pane_at(Location { path: path.clone() }, settings)
+    let open = settings.show_sidebar
     Browser {
         id, home: home.clone(), prefs: settings.clone(), commands: commands()
+        motion: MotionState { sidebar_open: open, sidebar_fraction: if open { 1.0 } else { 0.0 } }
         tabs: [single(move first)]
     }
 }
@@ -268,6 +273,7 @@ fn Browser.visit(mut b: Browser, move there: Location, select: str = "") {
     b.tabs[t].panes[k].reset()
     if select != "" { b.tabs[t].panes[k].reveal.push(select.clone()) }
     b.searching = false
+    b.sync_chooser()
     b.load(t, k)
     b.save_window = true
 }
@@ -290,6 +296,7 @@ fn Browser.traverse(mut b: Browser, back: bool) {
     b.arrive(t, k)
     b.tabs[t].panes[k].reset()
     b.searching = false
+    b.sync_chooser()
     b.load(t, k)
     b.save_window = true
 }
@@ -354,7 +361,8 @@ fn Browser.dismiss(mut b: Browser) {
     if network || b.dialog.sheet == .Review || b.dialog.sheet == .Preparing || b.dialog.sheet == .Copies || b.dialog.sheet == .Scanning {
         let _ = b.send(.Dismiss { token: b.dialog.request })
     }
-    b.dialog = Dialog {}
+    let closed = std.mem.replace(mut b.dialog, Dialog {})
+    if closed.sheet != .Closed { b.motion.leave_sheet(move closed) }
 }
 
 fn Browser.plan(mut b: Browser, move plan: Plan) {

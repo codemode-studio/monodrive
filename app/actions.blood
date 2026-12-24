@@ -214,7 +214,12 @@ fn Browser.action(mut b: Browser, action: Action) {
         .Search | .SearchContents | .SearchHere => b.focus_search(action)
         .SearchMenu => b.dialog.sheet = .Search
         .ClearRecents => { let _ = b.send(.ClearRecents) }
-        .ToggleSidebar => { b.prefs.show_sidebar = !b.prefs.show_sidebar; b.reveal_active_tab(); b.save_prefs = true }
+        .ToggleSidebar => {
+            b.prefs.show_sidebar = !b.prefs.show_sidebar
+            b.motion.sync_sidebar(b.prefs.show_sidebar, b.sidebar_full_width())
+            b.reveal_active_tab()
+            b.save_prefs = true
+        }
         .TogglePathBar => { b.prefs.show_path_bar = !b.prefs.show_path_bar; b.save_prefs = true }
         .ToggleHidden => b.toggle(.Hidden)
         .ToggleInspector => {

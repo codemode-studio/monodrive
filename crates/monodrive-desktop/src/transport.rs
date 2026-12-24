@@ -110,6 +110,7 @@ struct Desktop {
     search: Queue,
     preview: Queue,
     pictures: Queue,
+    icons: Queue,
     operations: Queue,
     network: Queue,
     launcher: Queue,
@@ -140,6 +141,7 @@ impl Desktop {
             browse: Queue::open("folders", sender.clone())?,
             search: Queue::open("search", sender.clone())?,
             pictures: Queue::open("pictures", sender.clone())?,
+            icons: Queue::open("icons", sender.clone())?,
             preview: Queue::open("preview", sender.clone())?,
             operations: Queue::open("operations", sender.clone())?,
             analysis: Queue::open("analysis", sender.clone())?,
@@ -191,6 +193,7 @@ impl Desktop {
             | Task::Reveal { .. }
             | Task::Terminal { .. } => &self.launcher,
             Task::Picture { .. } => &self.pictures,
+            Task::Icon { .. } => &self.icons,
             Task::ReadArchive { .. } | Task::Details { .. } | Task::Suggest { .. } => &self.preview,
             Task::Search { .. } => &self.search,
             Task::Overview { .. }

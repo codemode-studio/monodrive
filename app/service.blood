@@ -114,6 +114,7 @@ struct Entry {
     cloud: bool = false
     archive: bool = false
     bundle: bool = false
+    dimmed: bool = false
     detail: str = ""
     depth: u64 = 0
 }
@@ -218,6 +219,13 @@ enum Change {
     Redo
 }
 
+@derive(std.Json, Eq)
+enum IconArt {
+    Type { ext: str }
+    Path { path: str }
+    Folder
+}
+
 @derive(std.Json)
 enum Task {
     Overview { measure: bool }
@@ -252,6 +260,7 @@ enum Task {
     Go { input: str, base: str }
     Complete { input: str, hidden: bool }
     Picture { path: str, edge: u64 }
+    Icon { art: IconArt, pixels: u64 }
     Details { path: str, mode: DetailMode }
     Suggest { path: str }
     Eject { mount: str }
@@ -295,8 +304,9 @@ enum Event {
     HandedOff
     Picker { dialog: Picker }
     PickerClosed { picker: u64 }
-    Overwrite { path: str }
-    Started { folder: str, home: str, settings: Settings, session: Option<str>, warning: Option<str> = .None }
+    Overwrite { paths: Vec<str> }
+    PickerFolder { path: str }
+    Started { folder: str, home: str, settings: Settings, session: Option<str>, warning: Option<str> = .None, reduce_motion: bool = false }
     Sidebar { sidebar: Sidebar }
     Listed { listing: Listing }
     Access

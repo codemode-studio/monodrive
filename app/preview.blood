@@ -38,7 +38,7 @@ fn Browser.inspector_open(b: Browser) -> bool {
         b.width - b.sidebar_width() >= INSPECTOR_WIDTH + b.tabs[t].panes.len().to_f32() * 208.0
 }
 
-fn inspector(mut v: ui.View<Intent>, t: Theme, p: Pane, textures: Vec<Texture>) {
+fn inspector(mut v: ui.View<Intent>, t: Theme, b: Browser, p: Pane) {
     let style = v.style(ui.Style { border: .Some(t.line), border_w: 1.0, radius: t.card_radius, clip_children: true, bg: .Some(t.pane) })
     v.col("inspector", ui.Box { w: .Fixed(INSPECTOR_WIDTH), h: .Fill, style, pad: ui.Insets.xy(13.0, 7.0) }) { mut v =>
         v.row("toolbar", ui.Box { align: .Center, justify: .End, h: .Fixed(24.0) }) { mut v =>
@@ -53,7 +53,7 @@ fn inspector(mut v: ui.View<Intent>, t: Theme, p: Pane, textures: Vec<Texture>) 
         }
         v.scroll("details", ui.Box { h: .Fill, gap: 5.0 }) { mut v =>
             v.col("identity", ui.Box { gap: 7.0, align: .Center, pad: ui.Insets { bottom: 18.0 } }) { mut v =>
-                artwork(mut v, entry, textures, 384, 190.0, 100.0)
+                artwork(mut v, t, b.icons, b.scale, entry, b.textures, Artwork { edge: inspector_thumb_edge(b.scale), width: 190.0, height: 100.0, local: !p.remote(), thumbnails: b.prefs.thumbnails })
                 fitted(mut v, "name", entry.name, t.ink, .Fill, 14.0, .Center)
                 fitted(mut v, "kind", entry.label, t.muted, .Fill, 12.0, .Center)
             }
@@ -98,11 +98,11 @@ fn preview_keys(mut v: ui.View<Intent>, p: Pane, k: u64, layout: Layout) {
     v.key(.Right, ui.Mods {}, .Step { distance: 1, extend: false })
 }
 
-fn preview_page(mut v: ui.View<Intent>, t: Theme, p: Pane, k: u64, layout: Layout, textures: Vec<Texture>) {
+fn preview_page(mut v: ui.View<Intent>, t: Theme, b: Browser, p: Pane, k: u64, layout: Layout) {
     let i = p.selection.cursor.get() ?? { return }
     let entry = p.inspect_entry(i)
     v.row("toolbar", ui.Box { h: .Fixed(40.0), align: .Center, gap: 8.0, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
-        file_icon(mut v, "file", file_glyph(entry), 16.0)
+        draw_file_icon(mut v, t, b.icons, b.scale, "file", entry, 16.0, !p.remote())
         fitted(mut v, "name", entry.name, t.ink)
         if layout.width > 430.0 { label(mut v, "size", size_text(entry.bytes), t.muted, 12.0) }
         if p.details is .Some(d) && d.control is .Some(control) {
@@ -142,7 +142,7 @@ fn preview_page(mut v: ui.View<Intent>, t: Theme, p: Pane, k: u64, layout: Layou
         if d.cut { label(mut v, "cut", "Preview truncated", t.muted, 12.0) }
     } else {
         v.col("hero", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 12.0 }) { mut v =>
-            artwork(mut v, entry, textures, 1536, layout.width - 32.0, (height - 42.0).max(32.0))
+            artwork(mut v, t, b.icons, b.scale, entry, b.textures, Artwork { edge: 1536, width: layout.width - 32.0, height: (height - 42.0).max(32.0), local: !p.remote(), thumbnails: true })
             fitted(mut v, "type", if p.detail_request != 0 { "Loading…" } else { entry.label.clone() }, t.muted, .Fill, 13.0, .Center)
         }
     }

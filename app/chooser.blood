@@ -1,5 +1,11 @@
 namespace monodrive
 
+const TRAY_HEIGHT: f32 = 36.0
+const TRAY_GAP: f32 = 16.0
+const CHOOSER_NAME_WIDTH: f32 = 260.0
+const CHOOSER_MENU_WIDTH: f32 = 240.0
+const CHOOSER_CHIPS: u64 = 3
+
 @derive(std.Json)
 struct Picker {
     id: u64
@@ -14,6 +20,37 @@ struct Picker {
     filter: u64
 }
 
+struct ChooserReplace {
+    target: str
+    folder: str
+    name: str
+    taken: Vec<str>
+}
+
+struct ChooserState {
+    field: ui.TextField = ui.TextField {}
+    menu: bool = false
+    menu_rect: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    replacing: Option<ChooserReplace> = .None
+    focus_name: bool = false
+}
+
+enum ChooserIntent {
+    EditName(ui.FieldChange)
+    ToggleMenu(ui.Rect)
+    CloseMenu
+    ChooseFilter(u64)
+    CancelReplace
+    ConfirmReplace
+}
+
+enum ChooserReady {
+    No
+    Answer { paths: Vec<str> }
+    GoIn
+    Check { paths: Vec<str>, folder: str }
+}
+
 fn picker_action(action: Action) -> bool {
     match action {
         .Favorite(_) | .Home | .Computer | .Applications | .Desktop | .Downloads | .Documents | .Up | .Back | .Forward | .Open | .NewFolder
@@ -24,59 +61,390 @@ fn picker_action(action: Action) -> bool {
     }
 }
 
+/// Byte offset where a file name's extension begins, or its end when none.
+fn chooser_stem(name: str) -> u64 {
+    let bytes = std.bytes.of_str(name)
+    let i = bytes.len()
+    while i > 1 {
+        i -= 1
+        if bytes[i] == 46u8 { return i }
+    }
+    bytes.len()
+}
+
+fn Browser.chooser_name_id() -> ui.Id {
+    ui.key("browser").child("window").child("chooser-tray").child("card").child("chooser-name")
+}
+
+fn Browser.init_chooser(mut b: Browser, move dialog: Picker) {
+    let field = ui.TextField {}
+    let focus_name = dialog.save && !dialog.directory
+    if focus_name {
+        field.set(dialog.name)
+        field.select(0, chooser_stem(dialog.name))
+    }
+    b.picker = .Some(move dialog)
+    b.chooser = ChooserState { field: move field, focus_name }
+    b.motion.enter_tray()
+}
+
+fn Browser.sync_chooser(mut b: Browser) {
+    let .Some(r) = b.chooser.replacing else { return }
+    let (t, k) = b.focused()
+    let here = b.tabs[t].panes[k].history.here.path
+    let name = if b.picker is .Some(d) { d.name.clone() } else { "" }
+    if here != r.folder || name != r.name {
+        b.chooser.replacing = .None
+        if b.picker is .Some(d) && d.save && !d.directory { b.chooser.focus_name = true }
+    }
+}
+
 fn Browser.cancel_picker(mut b: Browser) {
+    b.chooser.menu = false
+    b.chooser.replacing = .None
     if b.picker is .Some(dialog) {
         let _ = b.send(.CancelPicker { picker: dialog.id })
     }
 }
 
-fn Browser.pick(mut b: Browser, move replace: Option<str> = .None) {
-    let d = b.picker.clone().get() ?? { return }
-    let (t, k) = b.focused()
-    if b.answering != 0 || !b.tabs[t].panes[k].writable() { return }
-    let current = b.tabs[t].panes[k].history.here.path
-    let paths = b.tabs[t].panes[k].paths()
-    let name: Option<str> = .None
+fn Browser.chooser_ready(b: Browser, p: Pane) -> ChooserReady {
+    let .Some(d) = b.picker else { return .No }
+    if p.remote() || !p.writable() || b.answering != 0 || !p.selection.valid { return .No }
+    let here = p.history.here.path
     if d.save && !d.directory {
-        if d.name == "" { b.error = "Enter a file name."; return }
-        if replace is .Some(path) {
-            if std.path.join(current, d.name) != path { return }
-        }
-        paths = [current.clone()]
-        name = .Some(d.name.clone())
-    } else if paths.is_empty() && d.directory && b.tabs[t].panes[k].selection.indices.is_empty() {
-        paths = [current.clone()]
-    } else if !d.directory && paths.len() == 1 && b.tabs[t].panes[k].selection.cursor is .Some(i) {
-        let entry = b.tabs[t].panes[k].listing.row(i)
-        if entry.kind == "dir" { b.visit(Location { path: entry.path.clone() }); return }
+        let name = d.name.trim()
+        let usable = name != "" && !name.contains("/") && name != "." && name != ".."
+        return if usable { .Check { paths: [here.clone()], folder: here.clone() } } else { .No }
     }
-    if paths.is_empty() { return }
-    let id = b.send(.Pick { picker: d.id, filter: d.filter, paths: move paths, name: move name, replace: move replace })
-    b.answering = id
+    let dirs: Vec<str> = []
+    let files: Vec<str> = []
+    let single_dir = false
+    let n = p.selection.indices.len()
+    for i in p.selection.indices.items_view() {
+        if i >= p.listing.len() { continue }
+        let entry = p.listing.row(i)
+        if entry.path == "" { continue }
+        if entry.kind == "dir" {
+            dirs.push(entry.path.clone())
+            if n == 1 { single_dir = true }
+        } else if !entry.dimmed {
+            files.push(entry.path.clone())
+        }
+    }
+    if d.save && d.directory {
+        if n == 1 && dirs.len() == 1 { return .Check { paths: [dirs[0].clone()], folder: dirs[0].clone() } }
+        if n == 0 { return .Check { paths: [here.clone()], folder: here.clone() } }
+        return .No
+    }
+    if d.directory {
+        if dirs.is_empty() && n == 0 { return .Answer { paths: [here.clone()] } }
+        if dirs.is_empty() { return .No }
+        let chosen: Vec<str> = if d.multiple { move dirs } else { [dirs[0].clone()] }
+        return .Answer { paths: move chosen }
+    }
+    if !files.is_empty() {
+        let chosen: Vec<str> = if d.multiple { move files } else { [files[0].clone()] }
+        return .Answer { paths: move chosen }
+    }
+    if single_dir { return .GoIn }
+    .No
 }
 
-fn chooser_bar(mut v: ui.View<Intent>, b: Browser, p: Pane, d: Picker, t: Theme) {
-    line(mut v, t, "chooser-line")
-    v.col("chooser", ui.Box { gap: 6.0, pad: ui.Insets.xy(8.0, 8.0) }) { mut v =>
-        if d.save && !d.directory {
-            let spec = field_spec(mut v, t, d.name)
-            v.field("name", "File name", d.name, spec) { move text => .PickerName(move text) }
-            v.on_input { move event =>
-                match event.kind {
-                    .Focus => .Send(.PickerFocus(true))
-                    .Blur => .Send(.PickerFocus(false))
-                    _ => .Pass
-                }
+fn Browser.chooser_opened_file(mut b: Browser, path: str) {
+    let .Some(d) = b.picker else { return }
+    if d.save && !d.directory {
+        let name = std.path.file_name(path) ?? path.clone()
+        b.set_picker_name(name, true)
+        return
+    }
+    if !d.directory { b.pick() }
+}
+
+fn Browser.set_picker_name(mut b: Browser, name: str, select_stem: bool) {
+    b.answering = 0
+    b.chooser.replacing = .None
+    if b.picker.take() is .Some(d) {
+        d.name = name.clone()
+        b.picker = .Some(move d)
+    }
+    b.chooser.field.set(name)
+    if select_stem {
+        b.chooser.field.select(0, chooser_stem(name))
+        b.chooser.focus_name = true
+    }
+}
+
+fn Browser.chooser_escape(mut b: Browser) -> bool {
+    if b.chooser.menu {
+        b.chooser.menu = false
+        return true
+    }
+    if b.chooser.replacing.is_some() {
+        b.chooser.replacing = .None
+        if b.picker is .Some(d) && d.save && !d.directory { b.chooser.focus_name = true }
+        return true
+    }
+    false
+}
+
+fn Browser.chooser_overwrite(mut b: Browser, move taken: Vec<str>) {
+    let .Some(d) = b.picker else { return }
+    let (t, k) = b.focused()
+    let here = b.tabs[t].panes[k].history.here.path
+    let target = if d.save && !d.directory {
+        let trimmed = d.name.trim().clone()
+        std.path.join(here, trimmed)
+    } else if taken.is_empty() {
+        here.clone()
+    } else {
+        std.path.parent(taken[0]) ?? here.clone()
+    }
+    b.chooser.replacing = .Some(ChooserReplace { target: move target, folder: here.clone(), name: d.name.clone(), taken: move taken })
+    b.editing_name = false
+    b.focus_window = true
+}
+
+fn Browser.chooser_update(mut b: Browser, move intent: ChooserIntent) {
+    let (t, k) = b.focused()
+    match move intent {
+        .EditName(change) => {
+            b.answering = 0
+            b.chooser.replacing = .None
+            let _ = b.chooser.field.apply_change(change)
+            if b.picker.take() is .Some(d) {
+                d.name = b.chooser.field.value.clone()
+                b.picker = .Some(move d)
             }
         }
-        v.row("actions", ui.Box { h: .Fixed(30.0), gap: 8.0, align: .Center }) { mut v =>
-            if d.filters.len() > 0 && d.filter < d.filters.len() {
-                button(mut v, t, "filter", d.filters[d.filter], .NextFilter)
+        .ToggleMenu(rect) => {
+            b.chooser.menu_rect = rect
+            b.chooser.menu = !b.chooser.menu
+        }
+        .CloseMenu => b.chooser.menu = false
+        .ChooseFilter(ix) => {
+            b.chooser.menu = false
+            if b.picker.take() is .Some(d) {
+                if ix < d.filters.len() { d.filter = ix }
+                b.picker = .Some(move d)
+                b.load(t, k)
             }
-            v.space()
-            button(mut v, t, "cancel", "Cancel", .CancelPicker)
-            let active = p.writable() && b.answering == 0 && p.selection.valid && (d.directory || (d.save && d.name != "") || !p.selection.indices.is_empty())
-            button(mut v, t, "accept", d.accept, .Pick, if active { .Primary } else { .Disabled })
+        }
+        .CancelReplace => {
+            b.chooser.replacing = .None
+            if b.picker is .Some(d) && d.save && !d.directory { b.chooser.focus_name = true }
+        }
+        .ConfirmReplace => {
+            if b.chooser.replacing.take() is .Some(r) { b.pick(.Some(r.target)) }
+        }
+    }
+}
+
+fn Browser.pick(mut b: Browser, move replace: Option<str> = .None) {
+    let d = b.picker.clone().get() ?? { return }
+    if replace.is_none() && b.chooser.replacing.take() is .Some(r) {
+        b.pick(.Some(r.target))
+        return
+    }
+    let (t, k) = b.focused()
+    let p = b.tabs[t].panes[k]
+    match b.chooser_ready(p) {
+        .No => {
+            if d.save && !d.directory && d.name.trim() == "" { b.error = "Enter a file name." }
+        }
+        .GoIn => {
+            if p.selection.cursor is .Some(i) && i < p.listing.len() {
+                let entry = p.listing.row(i)
+                if entry.kind == "dir" { b.visit(Location { path: entry.path }) }
+            }
+        }
+        .Answer { paths } => {
+            let id = b.send(.Pick { picker: d.id, filter: d.filter, paths: move paths, name: .None, replace: move replace })
+            b.answering = id
+        }
+        .Check { paths, folder } => {
+            let name: Option<str> = if d.save && !d.directory { .Some(d.name.trim().clone()) } else { .None }
+            if replace is .Some(target) {
+                let expected = if name is .Some(n) { std.path.join(folder, n) } else { folder.clone() }
+                if target != expected { return }
+            }
+            let id = b.send(.Pick { picker: d.id, filter: d.filter, paths: move paths, name: move name, replace: move replace })
+            b.answering = id
+        }
+    }
+}
+
+/// Entries shown as chips in the tray, so `prepare_images` can rasterize their 14 pt icons.
+fn Browser.chooser_chip_entries(b: Browser) -> Vec<Entry> {
+    let entries: Vec<Entry> = []
+    let .Some(d) = b.picker else { return entries }
+    if d.save && !d.directory { return entries }
+    let (t, k) = b.focused()
+    let p = b.tabs[t].panes[k]
+    let paths: Vec<str> = match b.chooser_ready(p) {
+        .Answer { paths } => move paths
+        .Check { folder, .. } => [move folder]
+        _ => []
+    }
+    let shown = if paths.len() < CHOOSER_CHIPS { paths.len() } else { CHOOSER_CHIPS }
+    for i in 0..shown {
+        if p.listing.find_path(paths[i]) is .Some(ix) {
+            entries.push(p.listing.row(ix))
+        }
+    }
+    move entries
+}
+
+priv fn tray_separator(mut v: ui.View<Intent>, t: Theme, key: str = "sep") {
+    v.rect(key, ui.Box { w: .Fixed(1.0), h: .Fixed(16.0), style: v.style(ui.Style { bg: .Some(t.hover) }) })
+}
+
+priv fn chooser_chips(mut v: ui.View<Intent>, b: Browser, p: Pane, ready: ChooserReady, t: Theme) {
+    let paths: Vec<str> = match ready {
+        .Answer { paths } => paths.clone()
+        .Check { folder, .. } => [folder.clone()]
+        _ => []
+    }
+    let chip_style = v.style(ui.Style { radius: t.pill(24.0), bg: .Some(t.hover), clip_children: true })
+    v.row("chips", ui.Box { w: .Hug, max_w: (b.panes_width() - 280.0).max(120.0), h: .Fixed(24.0), align: .Center, gap: 4.0 }) { mut v =>
+        if paths.is_empty() {
+            v.row("none", ui.Box { w: .Hug, h: .Fixed(24.0), align: .Center, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
+                label(mut v, "label", "No file chosen", t.glyph, TEXT_SMALL)
+            }
+            return
+        }
+        let shown = if paths.len() < CHOOSER_CHIPS { paths.len() } else { CHOOSER_CHIPS }
+        for i in 0..shown {
+            let path = paths[i]
+            let name = std.path.file_name(path) ?? path.clone()
+            let font = ui.Font.sized(TEXT_SMALL, ui.FACE_REGULAR)
+            let wide = (v.measure_text(name, font) + 2.0).min(140.0)
+            v.row("chip-$i", ui.Box { w: .Hug, h: .Fixed(24.0), align: .Center, gap: 6.0, pad: ui.Insets { left: 6.0, right: 8.0 }, style: chip_style }) { mut v =>
+                if p.listing.find_path(path) is .Some(ix) {
+                    draw_file_icon(mut v, t, b.icons, b.scale, "icon", p.listing.row(ix), 14.0, true)
+                } else {
+                    icon(mut v, "icon", .Folder, 12.0, t.muted)
+                }
+                fitted(mut v, "name", name, t.ink, .Fixed(wide.ceil()), TEXT_SMALL)
+            }
+        }
+        if paths.len() > CHOOSER_CHIPS {
+            let extra = paths.len() - CHOOSER_CHIPS
+            v.row("more", ui.Box { w: .Hug, h: .Fixed(24.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: chip_style }) { mut v =>
+                label(mut v, "count", "+$extra", t.ink, TEXT_SMALL)
+            }
+        }
+    }
+}
+
+/// Floating 36 pt Popover tray centered 16 pt above the path bar.
+fn chooser_tray(mut v: ui.View<Intent>, b: Browser, p: Pane, d: Picker, window: Theme) {
+    let t = window.on(window.sheet)
+    let path_bar = if b.prefs.show_path_bar { PATH_BAR } else { 0.0f32 }
+    let bottom = (TRAY_GAP + path_bar + b.gap() - b.motion.tray_dy).max(4.0)
+    let left = b.sidebar_width() + b.gap() * (1.0 - b.motion.sidebar_fraction) + 16.0
+    let right = b.gap() + (if b.inspector_open() { INSPECTOR_WIDTH + b.gap() } else { 0.0f32 }) + 16.0
+    let place = v.style(ui.Style { overlay: true, blocks_input: false })
+    let card = v.style(ui.Style {
+        overlay: true, radius: t.card_radius, border_w: 1.0, border: .Some(t.outline), bg: .Some(t.sheet), clip_children: true
+        shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: 0.25, opacity: b.motion.tray_opacity
+    })
+    v.col("chooser-tray", ui.Box { h: .Fill, justify: .End, align: .Center, style: place, pad: ui.Insets { bottom, left, right } }) { mut v =>
+        v.row("card", ui.Box { w: .Hug, max_w: (b.panes_width() - 32.0).max(240.0), h: .Fixed(TRAY_HEIGHT), align: .Center, gap: 8.0, pad: ui.Insets.xy(6.0, 0.0), style: card }) { mut v =>
+            v.describe(0, if d.title == "" { "File Dialog" } else { d.title.clone() })
+            if b.chooser.replacing is .Some(r) {
+                let said = if r.taken.len() == 1 {
+                    let name = std.path.file_name(r.taken[0]) ?? r.taken[0].clone()
+                    "\"$name\" already exists."
+                } else { "${r.taken.len()} files already exist." }
+                let font = ui.Font.sized(TEXT_SMALL, ui.FACE_REGULAR)
+                let wide = (v.measure_text(said, font) + 4.0).min(360.0)
+                v.row("ask", ui.Box { w: .Hug, h: .Fixed(24.0), align: .Center, pad: ui.Insets { left: 4.0 } }) { mut v =>
+                    fitted(mut v, "text", said, t.ink, .Fixed(wide.ceil()), TEXT_SMALL)
+                }
+                tray_separator(mut v, t)
+                button(mut v, t, "dialog-keep", "Cancel", .Chooser(.CancelReplace))
+                button(mut v, t, "dialog-replace", "Replace", .Chooser(.ConfirmReplace), .Danger)
+                return
+            }
+            let ready = b.chooser_ready(p)
+            let can = !(ready is .No)
+            if d.save && !d.directory {
+                let name_w = CHOOSER_NAME_WIDTH.min((b.panes_width() - 240.0).max(120.0))
+                let border = if b.editing_name { t.accent } else { t.outline }
+                let style = v.style(ui.Style {
+                    font: ui.Font.sized(TEXT_SMALL, ui.FACE_REGULAR)
+                    color: .Some(if d.name == "" { t.muted } else { t.ink }), caret_ink: .Some(t.accent)
+                    pad: ui.Insets.xy(8.0, 5.0), bg: .Some(ui.Color.clear()), radius: t.pill(28.0)
+                    border_w: 1.0, border: .Some(border), pressed_border: .Some(t.accent)
+                })
+                v.text_field("chooser-name", "Name", b.chooser.field, ui.FieldSpec { w: .Fixed(name_w), h: .Fixed(28.0), style }) { move change => .Chooser(.EditName(move change)) }
+                v.on_input { move e =>
+                    match e.kind {
+                        .Focus => .Send(.PickerFocus(true))
+                        .Blur => .Send(.PickerFocus(false))
+                        _ => .Pass
+                    }
+                }
+                v.key(.Enter, ui.Mods {}, .Pick)
+                v.key(.Escape, ui.Mods {}, .Dismiss)
+            } else {
+                chooser_chips(mut v, b, p, ready, t)
+            }
+            tray_separator(mut v, t)
+            if d.filters.len() > 1 && d.filter < d.filters.len() {
+                let name = d.filters[d.filter]
+                let fstyle = v.style(ui.Style { radius: t.pill(24.0), bg: .Some(t.hover), hover_bg: .Some(t.selected), pressed_bg: .Some(t.pressed) })
+                v.row("dialog-filter", ui.Box { w: .Hug, h: .Fixed(24.0), align: .Center, gap: 6.0, pad: ui.Insets.xy(12.0, 0.0), style: fstyle }) { mut v =>
+                    v.describe(0, "Filter: $name")
+                    label(mut v, "name", name, t.ink, TEXT_SMALL)
+                    icon(mut v, "caret", .ChevronDown, 12.0, t.glyph)
+                }
+                v.on_input { move e =>
+                    match e.kind {
+                        .Down { button: .Left, .. } => .Send(.Chooser(.ToggleMenu(e.rect)))
+                        _ => .Pass
+                    }
+                }
+            }
+            button(mut v, t, "dialog-cancel", "Cancel", .CancelPicker)
+            button(mut v, t, "dialog-accept", d.accept, .Pick, if can { .Primary } else { .Disabled })
+        }
+    }
+}
+
+/// 240 pt Popover menu of file filters anchored above the filter button.
+fn chooser_filter_menu(mut v: ui.View<Intent>, b: Browser, d: Picker, window: Theme) {
+    if !b.chooser.menu || d.filters.len() <= 1 { return }
+    let t = window.on(window.sheet)
+    let menu_h = d.filters.len().to_f32() * 30.0 + 2.0 * CARD_PADDING
+    let r = b.chooser.menu_rect
+    let left = (r.x + r.w - CHOOSER_MENU_WIDTH).clamp(8.0, (b.width - CHOOSER_MENU_WIDTH - 8.0).max(8.0))
+    let top = (r.y - 8.0 - menu_h).clamp(8.0, (b.height - menu_h - 8.0).max(8.0))
+    let backdrop = v.style(ui.Style { overlay: true })
+    let card = floating(mut v, t, false)
+    v.stack("chooser-menu-backdrop", ui.Box { h: .Fill, style: backdrop }) { mut v =>
+        v.rect("outside", ui.Box.fill())
+        v.on_click(.Chooser(.CloseMenu))
+        v.decorative()
+        v.col("place", ui.Box { h: .Fill, pad: ui.Insets { left, top } }) { mut v =>
+            v.col("dialog-filters", ui.Box { w: .Fixed(CHOOSER_MENU_WIDTH), pad: ui.Insets.all(CARD_PADDING), gap: 2.0, style: card }) { mut v =>
+                v.describe(0, "Filter")
+                for i in 0..d.filters.len() {
+                    let on = i == d.filter
+                    let name = d.filters[i]
+                    let style = v.style(ui.Style {
+                        radius: t.row_radius, bg: .None, hover_bg: .Some(t.hover), clip_children: true
+                    })
+                    v.row("filter-$i", ui.Box { h: .Fixed(28.0), align: .Center, gap: 6.0, pad: ui.Insets.xy(8.0, 0.0), style }) { mut v =>
+                        v.on_click(.Chooser(.ChooseFilter(i)))
+                        v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, name)
+                        v.row("lead", ui.Box { w: .Fixed(14.0), h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                            if on { icon(mut v, "check", .Check, 12.0, t.muted) }
+                        }
+                        fitted(mut v, "name", name, t.ink, .Fill, TEXT_SMALL)
+                    }
+                }
+            }
         }
     }
 }

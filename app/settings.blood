@@ -14,7 +14,10 @@ fn Browser.toggle(mut b: Browser, pref: Preference) {
             b.reload(true)
         }
         .Path => b.prefs.show_path_bar = !b.prefs.show_path_bar
-        .Sidebar => b.prefs.show_sidebar = !b.prefs.show_sidebar
+        .Sidebar => {
+            b.prefs.show_sidebar = !b.prefs.show_sidebar
+            b.motion.sync_sidebar(b.prefs.show_sidebar, b.sidebar_full_width())
+        }
         .Worktrees => b.prefs.show_worktrees = !b.prefs.show_worktrees
         .Inspector => { b.prefs.show_inspector = !b.prefs.show_inspector; b.inspect() }
         .Extract => b.prefs.extract_archives_on_open = !b.prefs.extract_archives_on_open

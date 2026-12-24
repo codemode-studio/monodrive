@@ -169,6 +169,255 @@ fn Browser.prepare_sidebar_art(mut b: Browser, host: u64) needs { ui.WindowHost 
     b.sidebar_art = SidebarArt { image: ui.ImageId { raw: raw.to_u32() }, light, ready: true }
 }
 
+const ICON_SIZES_KEPT: u64 = 6
+const ICON_BYTES_KEPT: u64 = 67108864
+const ICON_IN_FLIGHT: u64 = 16
+const THUMB_BYTES_KEPT: u64 = 67108864
+const THUMB_MAX_FILE: u64 = 67108864
+
+struct IconSlot {
+    key: str
+    art: IconArt
+    pixels: u64
+    pending: u64 = 0
+    loaded: bool = false
+    image: ui.ImageId = ui.ImageId.none()
+    used_at: u64 = 0
+}
+
+struct IconCache {
+    slots: Vec<IconSlot> = []
+    index: Map<str, u64> = Map.new<str, u64>()
+    pending_index: Map<u64, u64> = Map.new<u64, u64>()
+    sizes: Vec<u64> = []
+    clock: u64 = 0
+}
+
+fn inspector_thumb_edge(scale: f32) -> u64 {
+    let px = icon_pixels(100.0, scale)
+    if px > 192 { px } else { 192 }
+}
+
+fn icon_pixels(side: f32, scale: f32) -> u64 {
+    (side * scale.max(1.0)).ceil().max(1.0).to_u64()
+}
+
+fn entry_ext(name: str) -> str {
+    std.text.lower(std.path.extension(name) ?? "")
+}
+
+/// An app keeps its own icon even in Omarchy's flat preset.
+fn is_app_entry(entry: Entry) -> bool {
+    entry.bundle || (std.os.target() is .Linux && entry_ext(entry.name) == "desktop")
+}
+
+priv fn own_icon(entry: Entry) -> bool {
+    std.os.target() is .Linux && entry_ext(entry.name) == "desktop"
+}
+
+fn entry_art(entry: Entry, local: bool = true) -> IconArt {
+    if !local {
+        return if entry.kind == "dir" { .Folder } else { .Type { ext: entry_ext(entry.name) } }
+    }
+    if (entry.kind == "dir" || entry.kind == "link" || own_icon(entry)) && entry.path != "" {
+        return .Path { path: entry.path.clone() }
+    }
+    if entry.kind == "dir" { return .Folder }
+    .Type { ext: entry_ext(entry.name) }
+}
+
+fn generic_art(entry: Entry, local: bool = true) -> Option<IconArt> {
+    if !local { return .None }
+    if own_icon(entry) { return .Some(.Type { ext: entry_ext(entry.name) }) }
+    if entry.kind == "dir" && !entry.bundle { return .Some(.Folder) }
+    if entry.kind == "dir" { return .Some(.Type { ext: entry_ext(entry.name) }) }
+    .None
+}
+
+fn icon_key(art: IconArt, pixels: u64) -> str {
+    match art {
+        .Folder => "$pixels:F"
+        .Type { ext } => "$pixels:T:$ext"
+        .Path { path } => "$pixels:P:$path"
+    }
+}
+
+priv fn IconCache.get_ready(cache: IconCache, key: str) -> Option<ui.ImageId> {
+    let idx = cache.index.get(key) ?? { return .None }
+    let slot = cache.slots[idx]
+    if slot.loaded && !slot.image.is_none() { .Some(slot.image) } else { .None }
+}
+
+fn IconCache.lookup(cache: IconCache, art: IconArt, generic: Option<IconArt>, pixels: u64) -> Option<ui.ImageId> {
+    if cache.slots.is_empty() { return .None }
+    if cache.get_ready(icon_key(art, pixels)) is .Some(img) { return .Some(img) }
+    for s in cache.sizes {
+        if s == pixels { continue }
+        if cache.get_ready(icon_key(art, s)) is .Some(img) { return .Some(img) }
+    }
+    if generic is .Some(gen) {
+        if cache.get_ready(icon_key(gen, pixels)) is .Some(img) { return .Some(img) }
+        for s in cache.sizes {
+            if s == pixels { continue }
+            if cache.get_ready(icon_key(gen, s)) is .Some(img) { return .Some(img) }
+        }
+    }
+    .None
+}
+
+priv fn IconCache.touch_size(mut cache: IconCache, pixels: u64) {
+    if !cache.sizes.is_empty() && cache.sizes[0] == pixels { return }
+    let next: Vec<u64> = [pixels]
+    for s in cache.sizes { if s != pixels { next.push(s) } }
+    cache.sizes = move next
+}
+
+fn IconCache.touch(mut cache: IconCache, art: IconArt, pixels: u64) {
+    cache.touch_size(pixels)
+    let key = icon_key(art, pixels)
+    let found: Option<u64> = try { .Some(cache.index.get(key)?) } catch { std.NotFound { .. } => .None }
+    if found is .Some(idx) {
+        cache.slots[idx].used_at = cache.clock
+        return
+    }
+    let idx = cache.slots.len()
+    cache.index.insert(key.clone(), idx)
+    cache.slots.push(IconSlot { key: move key, art: art.clone(), pixels, used_at: cache.clock })
+}
+
+priv fn IconCache.evict_slot(mut cache: IconCache, host: u64, idx: u64) needs { ui.WindowHost } {
+    let old = cache.slots.swap_remove(idx) ?? { return }
+    let _ = cache.index.remove(old.key)
+    if old.pending != 0 { let _ = cache.pending_index.remove(old.pending) }
+    if host != 0 && !old.image.is_none() {
+        let _ = ui.WindowHost.release_image(host, old.image.raw.to_u64())
+    }
+    if idx < cache.slots.len() {
+        cache.index.insert(cache.slots[idx].key.clone(), idx)
+        if cache.slots[idx].pending != 0 {
+            cache.pending_index.insert(cache.slots[idx].pending, idx)
+        }
+    }
+}
+
+fn IconCache.evict(mut cache: IconCache, host: u64) needs { ui.WindowHost } {
+    if cache.sizes.len() > ICON_SIZES_KEPT {
+        let kept: Vec<u64> = []
+        for i in 0..ICON_SIZES_KEPT { kept.push(cache.sizes[i]) }
+        cache.sizes = move kept
+        let i = 0u64
+        while i < cache.slots.len() {
+            let px = cache.slots[i].pixels
+            let keep = for s in cache.sizes { if s == px { break true } } else { false }
+            if !keep && cache.slots[i].pending == 0 {
+                cache.evict_slot(host, i)
+                continue
+            }
+            i += 1
+        }
+    }
+    for px in cache.sizes {
+        let raw_bytes = px * px * 4
+        let per_icon = if raw_bytes > 1 { raw_bytes } else { 1 }
+        let raw_fits = ICON_BYTES_KEPT / per_icon
+        let fits = if raw_fits > 1 { raw_fits } else { 1 }
+        loop {
+            let count = 0u64
+            let oldest: Option<u64> = .None
+            let oldest_at = 0xffffffffffffffffu64
+            for i in 0..cache.slots.len() {
+                let slot = cache.slots[i]
+                if slot.pixels != px { continue }
+                count += 1
+                if slot.pending == 0 && slot.used_at < oldest_at {
+                    oldest_at = slot.used_at
+                    oldest = .Some(i)
+                }
+            }
+            if count <= fits { break }
+            let victim = oldest.get() ?? { break }
+            cache.evict_slot(host, victim)
+        }
+    }
+}
+
+fn IconCache.clear(mut cache: IconCache, host: u64) needs { ui.WindowHost } {
+    if host != 0 {
+        for slot in cache.slots {
+            if !slot.image.is_none() { let _ = ui.WindowHost.release_image(host, slot.image.raw.to_u64()) }
+        }
+    }
+    cache.slots.clear()
+    cache.index.clear()
+    cache.pending_index.clear()
+    cache.sizes.clear()
+}
+
+priv fn badge_syntax(ext: str) -> Option<Syntax> {
+    match ext {
+        "zip" | "tar" | "gz" | "tgz" | "xz" | "bz2" | "zst" | "7z" | "rar" => .Some(.Meta)
+        "pdf" => .Some(.Tag)
+        "xlsx" | "xls" | "csv" | "ods" | "numbers" => .Some(.String)
+        "jpg" | "jpeg" | "png" | "gif" | "webp" | "heic" | "avif" | "svg" | "bmp" | "tiff" | "ico" => .Some(.Type)
+        "mp4" | "mov" | "mkv" | "webm" | "avi" | "mp3" | "wav" | "flac" | "ogg" | "m4a" => .Some(.Keyword)
+        "rs" | "ts" | "tsx" | "js" | "jsx" | "py" | "go" | "c" | "h" | "cpp" | "swift" | "kt" | "java" | "rb" | "sh" | "lua" | "zig" | "html" | "css" | "json" | "toml" | "yaml" | "yml" | "xml" => .Some(.Number)
+        "md" | "txt" | "doc" | "docx" | "odt" | "rtf" | "pages" | "key" | "pptx" => .Some(.Callable)
+        _ => .None
+    }
+}
+
+/// A flat icon `side` across, as Omarchy's apps draw files: a folder's shape,
+/// or a page with its type on a badge in the palette's color for it.
+fn flat_file_icon(mut v: ui.View<Intent>, t: Theme, key: str, kind: str, name: str, side: f32) {
+    if kind == "dir" {
+        let tab_r = ui.CornerRadii { tl: t.thumb_radius, tr: t.thumb_radius, br: 0.0, bl: 0.0 }
+        let tab = v.style(ui.Style { radii: .Some(tab_r), bg: .Some(t.pressed) })
+        let body = v.style(ui.Style { radius: t.thumb_radius, bg: .Some(t.pressed) })
+        v.col(key, ui.Box { w: .Fixed(side), h: .Fixed(side), justify: .Center, align: .Center }) { mut v =>
+            v.row("tab-row", ui.Box { w: .Fixed(side), pad: ui.Insets { left: side * 0.06 } }) { mut v =>
+                v.rect("tab", ui.Box { w: .Fixed(side * 0.4), h: .Fixed(side * 0.1), style: tab })
+            }
+            v.rect("body", ui.Box { w: .Fixed(side * 0.88), h: .Fixed(side * 0.62), style: body })
+        }
+        return
+    }
+    let ext = entry_ext(name)
+    let page = v.style(ui.Style { radius: t.thumb_radius, bg: .Some(t.hover), border_w: 1.0, border: .Some(t.outline) })
+    v.stack(key, ui.Box { w: .Fixed(side), h: .Fixed(side) }) { mut v =>
+        v.col("center", ui.Box { w: .Fixed(side), h: .Fixed(side), align: .Center, justify: .Center }) { mut v =>
+            v.rect("page", ui.Box { w: .Fixed(side * 0.72), h: .Fixed(side * 0.9), style: page })
+        }
+        if badge_syntax(ext) is .Some(syntax) {
+            let worded = side >= 24.0
+            let bh = side * (if worded { 0.2 } else { 0.24 })
+            let top = (side * 0.95 - side * 0.12 - bh).max(0.0)
+            let badge = v.style(ui.Style { radius: t.thumb_radius, bg: .Some(t.syntax_ink(syntax, 1.0)) })
+            v.col("place", ui.Box { w: .Fixed(side), h: .Fixed(side), pad: ui.Insets { left: side * 0.06, top } }) { mut v =>
+                v.row("badge", ui.Box { w: .Hug, min_w: side * 0.4, h: .Fixed(bh), pad: ui.Insets.xy(side * 0.04, 0.0), align: .Center, justify: .Center, style: badge }) { mut v =>
+                    if worded {
+                        let short = std.text.upper(if ext.len() > 4 { ext[0..4].clone() } else { ext.clone() })
+                        label(mut v, "ext", short, t.pane, (side * 0.13).max(6.0), ui.FACE_BOLD)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Draws the system file icon (or Omarchy's flat icon) for `entry` at `side` pt.
+fn draw_file_icon(mut v: ui.View<Intent>, t: Theme, icons: IconCache, scale: f32, key: str, entry: Entry, side: f32, local: bool = true) {
+    if t.omarchy && !is_app_entry(entry) {
+        flat_file_icon(mut v, t, key, entry.kind, entry.name, side)
+        return
+    }
+    let pixels = icon_pixels(side, scale)
+    if icons.lookup(entry_art(entry, local), generic_art(entry, local), pixels) is .Some(img) {
+        v.image(key, ui.Size { w: side, h: side }, img)
+    } else {
+        v.spacer(key, .Fixed(side), .Fixed(side))
+    }
+}
+
 struct Texture {
     path: str
     edge: u64
@@ -180,67 +429,183 @@ struct Texture {
     image: ui.ImageId = ui.ImageId.none()
     width: u64 = 0
     height: u64 = 0
+    used_at: u64 = 0
 }
 
 fn Texture.matches(tex: Texture, entry: Entry, edge: u64) -> bool {
     tex.edge == edge && tex.path == entry.path && tex.modified == entry.modified && tex.bytes == entry.bytes
 }
 
-fn want(mut textures: Vec<Texture>, entry: Entry, edge: u64) {
+fn want(mut textures: Vec<Texture>, entry: Entry, edge: u64, clock: u64) {
     if entry.path == "" || entry.cloud || entry.kind != "file" { return }
     for i in 0..textures.len() {
-        if textures[i].matches(entry, edge) { textures[i].wanted = true; return }
+        if textures[i].matches(entry, edge) {
+            textures[i].wanted = true
+            textures[i].used_at = clock
+            return
+        }
     }
     textures.push(Texture {
-        path: entry.path.clone(), edge, modified: entry.modified, bytes: entry.bytes
+        path: entry.path.clone(), edge, modified: entry.modified, bytes: entry.bytes, used_at: clock
     })
 }
 
+fn Entry.is_picture(entry: Entry) -> bool {
+    match entry_ext(entry.name) {
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "tif" | "tiff" | "heic" | "heif" | "avif" => true
+        _ => false
+    }
+}
+
+fn Entry.is_video(entry: Entry) -> bool {
+    match entry_ext(entry.name) {
+        "mov" | "mp4" | "m4v" | "mpg" | "3gp" => true
+        _ => false
+    }
+}
+
+/// Whether the grid draws `entry` as a thumbnail (matching GPUI's `thumbnails::wanted`).
 fn Entry.thumbnail(entry: Entry) -> bool {
-    let glyph = file_glyph(entry)
-    glyph == .Image || glyph == .Video || glyph == .Pdf
+    if entry.kind != "file" || entry.cloud || entry.path == "" { return false }
+    (entry.is_picture() && entry.bytes <= THUMB_MAX_FILE) || entry.is_video()
+}
+
+priv fn Browser.want_icon(mut b: Browser, entry: Entry, side: f32, local: bool, omarchy: bool) {
+    if omarchy && !is_app_entry(entry) { return }
+    let pixels = icon_pixels(side, b.scale)
+    b.icons.touch(entry_art(entry, local), pixels)
+    if generic_art(entry, local) is .Some(gen) { b.icons.touch(gen, pixels) }
 }
 
 fn Browser.prepare_images(mut b: Browser, host: u64) needs { ui.WindowHost } {
     b.prepare_sidebar_art(host)
+    b.icons.clock += 1
+    let clock = b.icons.clock
+    let omarchy = b.theme().omarchy
     let (t, k) = b.focused()
     for texture in mut b.textures { texture.wanted = false }
     for j in 0..b.tabs[t].panes.len() {
         let layout = b.layout(j)
         let p = b.tabs[t].panes[j]
-        if (p.preview || (k == j && b.inspector_open())) && p.details is .Some(d) && p.selection.cursor is .Some(i) {
+        let local = !p.remote()
+        if (p.preview || (k == j && b.inspector_open())) && p.selection.cursor is .Some(i) {
             let entry = p.inspect_entry(i)
-            if d.picture || (!p.preview && b.prefs.thumbnails && entry.thumbnail()) {
-                want(mut b.textures, entry, if p.preview { 1536 } else { 384 })
+            let edge = if p.preview { 1536u64 } else { inspector_thumb_edge(b.scale) }
+            b.want_icon(entry, if p.preview { 16.0 } else { 100.0 }, local, omarchy)
+            if p.preview { b.want_icon(entry, 100.0, local, omarchy) }
+            if p.details is .Some(d) && (d.picture || (!p.preview && b.prefs.thumbnails && entry.thumbnail())) {
+                want(mut b.textures, entry, edge, clock)
             }
         }
-        if b.prefs.thumbnails && !p.preview && !p.remote() && p.grid() {
+        if !p.preview && p.columns() {
+            let pitch = column_pitch(layout)
+            for col in p.trail {
+                let shown = visible(col.listing.len(), col.scroll, layout.height, pitch)
+                for i in shown.first..shown.end { b.want_icon(col.listing.row(i), layout.icon, true, omarchy) }
+            }
+            let shown = visible(p.listing.len(), p.scroll.clamp(0.0, layout.max_scroll), layout.height, pitch)
+            for i in shown.first..shown.end { b.want_icon(p.listing.row(i), layout.icon, true, omarchy) }
+            if p.child.path != "" {
+                let child = visible(p.child.listing.len(), p.child.scroll, layout.height, pitch)
+                for i in child.first..child.end { b.want_icon(p.child.listing.row(i), layout.icon, true, omarchy) }
+            } else if p.selection.indices.len() == 1 && p.selection.cursor is .Some(i) && i < p.listing.len() {
+                let entry = p.listing.row(i)
+                b.want_icon(entry, 128.0, true, omarchy)
+                if b.prefs.thumbnails && entry.thumbnail() { want(mut b.textures, entry, icon_pixels(128.0, b.scale), clock) }
+            }
+        } else if !p.preview && !p.listing.is_empty() {
             let bands = p.listing.bands(layout, p.scroll)
+            let grid = p.grid()
+            let edge = icon_pixels(layout.icon, b.scale)
+            let shown_first: Option<u64> = .None
+            let shown_end = 0u64
             for band in bands.rows {
                 if band.heading.is_some() { continue }
-                for i in band.first..(band.first + layout.across) {
+                let span = if grid { layout.across } else { 1u64 }
+                for i in band.first..(band.first + span) {
                     if i >= band.end { break }
+                    if shown_first is .None { shown_first = .Some(i) }
+                    shown_end = i + 1
                     let entry = p.listing.row(i)
-                    if entry.thumbnail() { want(mut b.textures, entry, 192) }
+                    b.want_icon(entry, layout.icon, local, omarchy)
+                    if grid && local && b.prefs.thumbnails && entry.thumbnail() {
+                        want(mut b.textures, entry, edge, clock)
+                    }
+                }
+            }
+            // Prefetch grid thumbnails a screen above and below what's visible.
+            if grid && local && b.prefs.thumbnails && shown_first is .Some(first) && shown_end > first {
+                let span = shown_end - first
+                let near_start = if first > span { first - span } else { 0u64 }
+                let near_end = if shown_end + span < p.listing.len() { shown_end + span } else { p.listing.len() }
+                for i in near_start..first {
+                    let entry = p.listing.row(i)
+                    if entry.thumbnail() { want(mut b.textures, entry, edge, clock) }
+                }
+                for i in shown_end..near_end {
+                    let entry = p.listing.row(i)
+                    if entry.thumbnail() { want(mut b.textures, entry, edge, clock) }
                 }
             }
         }
     }
+    if b.dialog.sheet == .Archive && b.dialog.archive is .Some(a) {
+        let at = visible(a.entries.len(), b.dialog.scroll, dialog_list_height(b.height), 36.0)
+        for i in at.first..at.end {
+            let m = a.entries[i]
+            let entry = Entry { name: m.name, path: "", kind: if m.folder.is_some() { "dir" } else { "file" } }
+            b.want_icon(entry, 16.0, false, omarchy)
+        }
+    }
+    if b.picker.is_some() {
+        for entry in b.chooser_chip_entries() { b.want_icon(entry, 14.0, true, omarchy) }
+    }
+    b.icons.evict(host)
+    let icon_pending = b.icons.pending_index.len()
+    for i in 0..b.icons.slots.len() {
+        if icon_pending >= ICON_IN_FLIGHT { break }
+        if b.icons.slots[i].loaded || b.icons.slots[i].pending != 0 { continue }
+        let id = b.send(.Icon { art: b.icons.slots[i].art.clone(), pixels: b.icons.slots[i].pixels })
+        b.icons.slots[i].pending = id
+        b.icons.pending_index.insert(id, i)
+        icon_pending += 1
+    }
+    // Drop unneeded or uncached thumbnails beyond the LRU byte budget.
+    let kept_bytes = 0u64
     let i = 0u64
     let pending = 0u64
     while i < b.textures.len() {
-        if b.textures[i].pending != 0 {
+        let tex = b.textures[i]
+        if tex.pending != 0 {
             pending += 1
-        } else if !b.textures[i].wanted {
+        } else if !tex.wanted && (!b.prefs.thumbnails || tex.image.is_none()) {
             let old = b.textures.swap_remove(i) ?? { break }
-            if !old.image.is_none() { let _ = ui.WindowHost.release_image(host, old.image.raw.to_u64()) }
+            if host != 0 && !old.image.is_none() { let _ = ui.WindowHost.release_image(host, old.image.raw.to_u64()) }
             continue
+        } else if !tex.wanted {
+            kept_bytes += tex.width * tex.height * 4
         }
         i += 1
     }
+    while kept_bytes > THUMB_BYTES_KEPT {
+        let victim: Option<u64> = .None
+        let oldest = 0xffffffffffffffffu64
+        for j in 0..b.textures.len() {
+            let tex = b.textures[j]
+            if !tex.wanted && tex.pending == 0 && tex.used_at < oldest {
+                oldest = tex.used_at
+                victim = .Some(j)
+            }
+        }
+        let at = victim.get() ?? { break }
+        let old = b.textures.swap_remove(at) ?? { break }
+        let bytes = old.width * old.height * 4
+        kept_bytes = if kept_bytes > bytes { kept_bytes - bytes } else { 0 }
+        if host != 0 && !old.image.is_none() { let _ = ui.WindowHost.release_image(host, old.image.raw.to_u64()) }
+    }
     for j in 0..b.textures.len() {
         if pending >= 4 { break }
-        if b.textures[j].loaded || b.textures[j].pending != 0 { continue }
+        if !b.textures[j].wanted || b.textures[j].loaded || b.textures[j].pending != 0 { continue }
         let id = b.send(.Picture { path: b.textures[j].path.clone(), edge: b.textures[j].edge })
         b.textures[j].pending = id
         pending += 1
@@ -248,11 +613,19 @@ fn Browser.prepare_images(mut b: Browser, host: u64) needs { ui.WindowHost } {
 }
 
 fn Browser.picture(mut b: Browser, host: u64, id: u64, width: u64, height: u64, rgba: [u8]) needs { ui.WindowHost } {
+    if b.icons.pending_index.remove(id) is .Some(idx) && idx < b.icons.slots.len() {
+        b.icons.slots[idx].pending = 0
+        b.icons.slots[idx].loaded = true
+        if host == 0 || width == 0 || height == 0 { return }
+        let raw = ui.WindowHost.image(host, 0, rgba, width, height)
+        b.icons.slots[idx].image = ui.ImageId { raw: raw.to_u32() }
+        return
+    }
     for i in 0..b.textures.len() {
         if b.textures[i].pending != id { continue }
         b.textures[i].pending = 0
         b.textures[i].loaded = true
-        if host == 0 || !b.textures[i].wanted || width == 0 || height == 0 { return }
+        if host == 0 || (!b.textures[i].wanted && !b.prefs.thumbnails) || width == 0 || height == 0 { return }
         let raw = ui.WindowHost.image(host, 0, rgba, width, height)
         b.textures[i].image = ui.ImageId { raw: raw.to_u32() }
         b.textures[i].width = width
@@ -261,14 +634,41 @@ fn Browser.picture(mut b: Browser, host: u64, id: u64, width: u64, height: u64, 
     }
 }
 
-fn artwork(mut v: ui.View<Intent>, entry: Entry, textures: Vec<Texture>, edge: u64, width: f32, height: f32) {
-    v.col("art", ui.Box { h: .Fixed(height), align: .Center, justify: .Center }) { mut v =>
-        for tex in textures {
-            if tex.image.is_none() || !tex.matches(entry, edge) { continue }
-            let scale = (width / tex.width.to_f32()).min(height / tex.height.to_f32())
-            v.image("picture", ui.Size { w: tex.width.to_f32() * scale, h: tex.height.to_f32() * scale }, tex.image)
-            return
+fn Browser.release_all_images(mut b: Browser, host: u64) needs { ui.WindowHost } {
+    b.icons.clear(host)
+    if host != 0 {
+        for tex in b.textures {
+            if !tex.image.is_none() { let _ = ui.WindowHost.release_image(host, tex.image.raw.to_u64()) }
         }
-        file_icon(mut v, "icon", file_glyph(entry), height.min(100.0).min(width))
+    }
+    b.textures.clear()
+    b.sidebar_art = SidebarArt {}
+}
+
+@derive(Copy)
+struct Artwork {
+    edge: u64
+    width: f32
+    height: f32
+    local: bool = true
+    thumbnails: bool = true
+}
+
+fn artwork(mut v: ui.View<Intent>, t: Theme, icons: IconCache, scale: f32, entry: Entry, textures: Vec<Texture>, art: Artwork) {
+    v.col("art", ui.Box { w: .Fixed(art.width), h: .Fixed(art.height), align: .Center, justify: .Center }) { mut v =>
+        if art.thumbnails {
+            for tex in textures {
+                if tex.image.is_none() || !tex.matches(entry, art.edge) { continue }
+                let ratio = (art.width / tex.width.to_f32()).min(art.height / tex.height.to_f32())
+                let w = (tex.width.to_f32() * ratio).max(1.0)
+                let h = (tex.height.to_f32() * ratio).max(1.0)
+                let clip = v.style(ui.Style { radius: t.thumb_radius, clip_children: true })
+                v.col("thumb", ui.Box { w: .Fixed(w), h: .Fixed(h), style: clip }) { mut v =>
+                    v.image("picture", ui.Size { w, h }, tex.image)
+                }
+                return
+            }
+        }
+        draw_file_icon(mut v, t, icons, scale, "icon", entry, art.height.min(100.0).min(art.width), art.local)
     }
 }

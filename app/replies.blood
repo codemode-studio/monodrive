@@ -22,7 +22,7 @@ fn Browser.reply(mut b: Browser, id: u64, move event: Event) {
             if event is .Changed { changed } && changed.error == "" { b.clipboard = Clipboard {} }
             b.share_clipboard = true
         }
-        if event is .Overwrite { .. } && b.answering != id { return }
+        if (event is .Overwrite { .. } || event is .PickerFolder { .. }) && b.answering != id { return }
         if b.answering == id { b.answering = 0 }
         let read = b.reads.remove(id)
         if event is .Device { device } { b.device_read(id, device); return }
@@ -31,6 +31,8 @@ fn Browser.reply(mut b: Browser, id: u64, move event: Event) {
                 if b.tabs[t].panes[k].request == id {
                     if t == b.active { b.grab = .None }
                     b.tabs[t].panes[k].request = 0
+                    b.tabs[t].panes[k].loading_for = 0
+                    b.tabs[t].panes[k].waiting = false
                     let reveal = !b.tabs[t].panes[k].reveal.is_empty()
                     match move event {
                         .Listed { listing } => {
@@ -134,7 +136,8 @@ fn Browser.reply(mut b: Browser, id: u64, move event: Event) {
                 b.dialog.request = 0
             }
         }
-        .Overwrite { path } => b.dialog = Dialog { sheet: .Overwrite, text: move path }
+        .Overwrite { paths } => b.chooser_overwrite(move paths)
+        .PickerFolder { path } => b.visit(Location { path: move path })
         .Appearance { light } => b.system_light = light
         .Omarchy { theme } => b.omarchy = move theme
         .Sidebar { sidebar } => b.places_changed(move sidebar)

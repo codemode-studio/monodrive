@@ -1,0 +1,308 @@
+namespace monodrive
+
+/// Appearing: a sheet, a toast, the chooser tray (200 ms).
+const MOTION_ENTER_NS: u64 = 200000000u64
+/// Leaving, faster than appearing (150 ms).
+const MOTION_EXIT_NS: u64 = 150000000u64
+/// A drag's outline dips once before its folder opens (150 ms).
+const MOTION_PULSE_NS: u64 = 150000000u64
+/// How far something rises as it appears, in points.
+const MOTION_RISE: f32 = 8.0
+
+/// Quintic ease-out, cubic-bezier(0.22, 1, 0.36, 1).
+fn ease_out(t: f32) -> f32 {
+    let u = 1.0 - t.clamp(0.0, 1.0)
+    1.0 - u * u * u * u * u
+}
+
+/// Critically damped spring for reversible motion such as the sidebar.
+@derive(Copy)
+struct Slide {
+    from: f32
+    to: f32
+    velocity: f32
+    frequency: f32
+    pixels_per_unit: f32
+    low: f32
+    high: f32
+    start_ns: Option<u64> = .None
+}
+
+fn Slide.new(from: f32, to: f32, distance: f32) -> Slide {
+    let pace = (distance.abs() / 360.0).sqrt().clamp(1.0, 1.35)
+    let opening = to > from
+    let delta = to - from
+    Slide {
+        from, to
+        velocity: delta * (if opening { 12.0 } else { 13.5 }) / pace
+        frequency: (if opening { 34.0 } else { 40.0 }) / pace
+        pixels_per_unit: if delta.abs() > 1.0e-6 { (distance / delta).abs().max(1.0) } else { 1.0 }
+        low: from.min(to)
+        high: from.max(to)
+    }
+}
+
+fn Slide.sample(mut s: Slide, now_ns: u64) -> (f32, f32, bool) {
+    let start = match s.start_ns {
+        .Some(t0) => t0
+        .None => { s.start_ns = .Some(now_ns); now_ns }
+    }
+    let elapsed_ns = if now_ns > start { now_ns - start } else { 0u64 }
+    let t = elapsed_ns.to_f32() / 1000000000.0
+    let displacement = s.from - s.to
+    let c = s.velocity + s.frequency * displacement
+    let decay = (-(s.frequency * t)).exp()
+    let value = s.to + (displacement + c * t) * decay
+    let velocity = (s.velocity - s.frequency * c * t) * decay
+    let done = (value - s.to).abs() * s.pixels_per_unit < 0.2
+        && velocity.abs() * s.pixels_per_unit < 5.0
+    if done { return (s.to, 0.0, true) }
+    if value < s.low { return (s.low, velocity.max(0.0), false) }
+    if value > s.high { return (s.high, velocity.min(0.0), false) }
+    (value, velocity, false)
+}
+
+fn Slide.at(mut s: Slide, now_ns: u64) -> (f32, bool) {
+    let (value, _, done) = s.sample(now_ns)
+    (value, done)
+}
+
+fn Slide.retarget(mut s: Slide, to: f32, now_ns: u64) -> Slide {
+    let (from, velocity, _) = s.sample(now_ns)
+    let distance = (to - from) * s.pixels_per_unit
+    let next = Slide.new(from, to, distance)
+    next.velocity = if distance.abs() < 0.2 { 0.0 } else { velocity }
+    next.pixels_per_unit = s.pixels_per_unit
+    next.low = s.low.min(to)
+    next.high = s.high.max(to)
+    next
+}
+
+/// One-shot rise-in or sink-out animation on `ease_out`.
+@derive(Copy)
+struct OneShot {
+    entering: bool
+    duration_ns: u64
+    start_ns: Option<u64> = .None
+}
+
+fn OneShot.enter() -> OneShot { OneShot { entering: true, duration_ns: MOTION_ENTER_NS } }
+
+fn OneShot.exit() -> OneShot { OneShot { entering: false, duration_ns: MOTION_EXIT_NS } }
+
+/// Returns `(opacity, dy, done)` at `now_ns`.
+fn OneShot.sample(mut o: OneShot, now_ns: u64) -> (f32, f32, bool) {
+    let start = match o.start_ns {
+        .Some(t0) => t0
+        .None => { o.start_ns = .Some(now_ns); now_ns }
+    }
+    let elapsed = if now_ns > start { now_ns - start } else { 0u64 }
+    let done = elapsed >= o.duration_ns
+    let raw = if o.duration_ns == 0 { 1.0f32 } else { (elapsed.to_f32() / o.duration_ns.to_f32()).clamp(0.0, 1.0) }
+    let k = ease_out(raw)
+    if o.entering {
+        (if done { 1.0 } else { k }, if done { 0.0 } else { MOTION_RISE * (1.0 - k) }, done)
+    } else {
+        (if done { 0.0 } else { 1.0 - k }, if done { MOTION_RISE * 0.5 } else { (MOTION_RISE * 0.5) * k }, done)
+    }
+}
+
+/// Whether `sheet` animates when appearing and leaving. Menus and the command
+/// palette open many times an hour and stay still.
+fn Sheet.animates(sheet: Sheet) -> bool {
+    sheet != .Closed && sheet != .Menu && sheet != .Palette && sheet != .Search
+}
+
+struct MotionState {
+    reduce_motion: bool = false
+    sidebar_open: bool = true
+    sidebar_fraction: f32 = 1.0
+    sidebar_slide: Option<Slide> = .None
+    sidebar_retarget: Option<f32> = .None
+    toast_visible: bool = false
+    toast_leaving: bool = false
+    toast_anim: Option<OneShot> = .None
+    toast_opacity: f32 = 1.0
+    toast_dy: f32 = 0.0
+    sheet_anim: Option<OneShot> = .None
+    sheet_opacity: f32 = 1.0
+    sheet_dy: f32 = 0.0
+    leaving_dialog: Option<Dialog> = .None
+    tray_anim: Option<OneShot> = .None
+    tray_opacity: f32 = 1.0
+    tray_dy: f32 = 0.0
+}
+
+fn MotionState.animating(m: MotionState) -> bool {
+    m.sidebar_slide.is_some() || m.toast_anim.is_some() || m.sheet_anim.is_some() || m.tray_anim.is_some()
+}
+
+fn MotionState.sync_sidebar(mut m: MotionState, open: bool, full_width: f32) {
+    if open == m.sidebar_open { return }
+    m.sidebar_open = open
+    let to = if open { 1.0f32 } else { 0.0f32 }
+    if m.reduce_motion {
+        m.sidebar_slide = .None
+        m.sidebar_retarget = .None
+        m.sidebar_fraction = to
+        return
+    }
+    if m.sidebar_slide.is_some() {
+        m.sidebar_retarget = .Some(to)
+        return
+    }
+    let width = full_width.max(160.0)
+    m.sidebar_slide = .Some(Slide.new(m.sidebar_fraction, to, (to - m.sidebar_fraction).abs() * width))
+}
+
+fn MotionState.enter_toast(mut m: MotionState) {
+    if m.toast_visible && !m.toast_leaving { return }
+    m.toast_visible = true
+    m.toast_leaving = false
+    if m.reduce_motion {
+        m.toast_anim = .None
+        m.toast_opacity = 1.0
+        m.toast_dy = 0.0
+        return
+    }
+    m.toast_anim = .Some(OneShot.enter())
+    m.toast_opacity = 0.0
+    m.toast_dy = MOTION_RISE
+}
+
+fn MotionState.leave_toast(mut m: MotionState) -> bool {
+    if !m.toast_visible { return true }
+    if m.reduce_motion {
+        m.toast_visible = false
+        m.toast_leaving = false
+        m.toast_anim = .None
+        m.toast_opacity = 1.0
+        m.toast_dy = 0.0
+        return true
+    }
+    if !m.toast_leaving {
+        m.toast_leaving = true
+        m.toast_anim = .Some(OneShot.exit())
+        m.toast_opacity = 1.0
+        m.toast_dy = 0.0
+    }
+    false
+}
+
+fn MotionState.reset_toast(mut m: MotionState) {
+    m.toast_visible = false
+    m.toast_leaving = false
+    m.toast_anim = .None
+    m.toast_opacity = 1.0
+    m.toast_dy = 0.0
+}
+
+fn MotionState.enter_sheet(mut m: MotionState, sheet: Sheet) {
+    m.leaving_dialog = .None
+    if m.reduce_motion || !sheet.animates() {
+        m.sheet_anim = .None
+        m.sheet_opacity = 1.0
+        m.sheet_dy = 0.0
+        return
+    }
+    m.sheet_anim = .Some(OneShot.enter())
+    m.sheet_opacity = 0.0
+    m.sheet_dy = MOTION_RISE
+}
+
+fn MotionState.leave_sheet(mut m: MotionState, move closed: Dialog) {
+    if m.reduce_motion || !closed.sheet.animates() {
+        m.leaving_dialog = .None
+        m.sheet_anim = .None
+        m.sheet_opacity = 1.0
+        m.sheet_dy = 0.0
+        return
+    }
+    m.leaving_dialog = .Some(move closed)
+    m.sheet_anim = .Some(OneShot.exit())
+    m.sheet_opacity = 1.0
+    m.sheet_dy = 0.0
+}
+
+fn MotionState.enter_tray(mut m: MotionState) {
+    if m.reduce_motion {
+        m.tray_anim = .None
+        m.tray_opacity = 1.0
+        m.tray_dy = 0.0
+        return
+    }
+    m.tray_anim = .Some(OneShot.enter())
+    m.tray_opacity = 0.0
+    m.tray_dy = MOTION_RISE
+}
+
+fn MotionState.settle_all(mut m: MotionState) {
+    m.sidebar_slide = .None
+    m.sidebar_retarget = .None
+    m.sidebar_fraction = if m.sidebar_open { 1.0 } else { 0.0 }
+    m.toast_anim = .None
+    if m.toast_leaving {
+        m.toast_visible = false
+        m.toast_leaving = false
+    }
+    m.toast_opacity = 1.0
+    m.toast_dy = 0.0
+    m.sheet_anim = .None
+    m.leaving_dialog = .None
+    m.sheet_opacity = 1.0
+    m.sheet_dy = 0.0
+    m.tray_anim = .None
+    m.tray_opacity = 1.0
+    m.tray_dy = 0.0
+}
+
+/// Advances active animations to `now_ns`. Returns true if a leaving toast finished.
+fn MotionState.step(mut m: MotionState, now_ns: u64) -> bool {
+    let toast_gone = false
+    if m.sidebar_slide is .Some(slide) {
+        let s = slide
+        if m.sidebar_retarget.take() is .Some(to) { s = s.retarget(to, now_ns) }
+        let (frac, done) = s.at(now_ns)
+        m.sidebar_fraction = frac
+        m.sidebar_slide = if done { .None } else { .Some(s) }
+    }
+    if m.toast_anim is .Some(anim) {
+        let a = anim
+        let (op, dy, done) = a.sample(now_ns)
+        m.toast_opacity = op
+        m.toast_dy = dy
+        if done {
+            m.toast_anim = .None
+            if m.toast_leaving {
+                m.toast_visible = false
+                m.toast_leaving = false
+                m.toast_opacity = 1.0
+                m.toast_dy = 0.0
+                toast_gone = true
+            }
+        } else { m.toast_anim = .Some(a) }
+    }
+    if m.sheet_anim is .Some(anim) {
+        let a = anim
+        let (op, dy, done) = a.sample(now_ns)
+        m.sheet_opacity = op
+        m.sheet_dy = dy
+        if done {
+            m.sheet_anim = .None
+            m.leaving_dialog = .None
+            m.sheet_opacity = 1.0
+            m.sheet_dy = 0.0
+        } else { m.sheet_anim = .Some(a) }
+    }
+    if m.tray_anim is .Some(anim) {
+        let a = anim
+        let (op, dy, done) = a.sample(now_ns)
+        m.tray_opacity = op
+        m.tray_dy = dy
+        if done { m.tray_anim = .None }
+        else { m.tray_anim = .Some(a) }
+    }
+    toast_gone
+}
+
+fn Browser.animating(b: Browser) -> bool { b.motion.animating() }

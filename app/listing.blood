@@ -106,6 +106,7 @@ fn Listing.row(listing: Listing, i: u64) -> Entry {
     Entry {
         path: move path, name: move name, kind: move kind, bytes, modified, depth
         cloud: (flags & 4u8) != 0u8, archive: (flags & 16u8) != 0u8, bundle: (flags & 32u8) != 0u8
+        dimmed: (flags & 64u8) != 0u8
         label: read_string(mut r), date: read_string(mut r)
     }
 }

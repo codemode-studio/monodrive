@@ -230,21 +230,6 @@ fn line(mut v: ui.View<Intent>, t: Theme, key: str = "rule") {
     v.rect(key, ui.Box { h: .Fixed(1.0), style })
 }
 
-fn file_glyph(entry: Entry) -> Icon {
-    if entry.kind == "dir" { return .Folder }
-    let ext = std.path.extension(entry.name) ?? ""
-    match std.text.lower(ext) {
-        "png" | "jpg" | "jpeg" | "gif" | "svg" | "webp" | "heic" | "tiff" => .Image
-        "mp4" | "mov" | "mkv" | "avi" | "webm" => .Video
-        "mp3" | "flac" | "wav" | "m4a" | "ogg" => .Music
-        "pdf" => .Pdf
-        "rs" | "blood" | "py" | "toml" | "json" | "c" | "go" | "ts" | "js" | "html" | "tsx" | "css" => .Code
-        "gz" | "tar" | "zip" | "7z" | "rar" | "xz" | "bz2" => .Archive
-        "txt" | "rtf" | "md" | "doc" | "docx" | "xls" | "xlsx" => .Document
-        _ => .File
-    }
-}
-
 fn place_glyph(name: str) -> Glyph {
     match name {
         "Downloads" => .ArrowDownCircle

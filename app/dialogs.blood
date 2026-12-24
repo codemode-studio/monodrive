@@ -181,8 +181,7 @@ fn dialog_list_height(height: f32) -> f32 {
     (height - 220.0).clamp(60.0, 396.0)
 }
 
-fn dialog_body(mut v: ui.View<Intent>, b: Browser, p: Pane, t: Theme) {
-    let d = b.dialog
+fn dialog_body(mut v: ui.View<Intent>, b: Browser, d: Dialog, p: Pane, t: Theme) {
     match d.sheet {
         .Palette | .Menu => palette(mut v, b, p, t)
         .Path => {
@@ -226,44 +225,48 @@ fn dialog_body(mut v: ui.View<Intent>, b: Browser, p: Pane, t: Theme) {
             prompt(mut v, t, "Search name", d.text)
             dialog_buttons(mut v, t, "Rename", if d.text.trim() == "" { .Disabled } else { .Primary })
         }
-        .Overwrite => {
-            label(mut v, "title", "Replace the existing file?", t.ink, 15.0, ui.FACE_SEMIBOLD)
-            conflict(mut v, t, b, d.text)
-            dialog_buttons(mut v, t, "Replace", .Danger)
-        }
         .Closed => {}
     }
 }
 
 fn dialog(mut v: ui.View<Intent>, b: Browser, p: Pane, t: Theme) {
-    if b.dialog.sheet == .Closed { return }
-    let menu = b.dialog.sheet == .Menu
-    let wide = match b.dialog.sheet { .Settings | .Agents | .Archive | .Review | .Copies => true, _ => false }
+    let leaving = b.dialog.sheet == .Closed
+    let d = if leaving { b.motion.leaving_dialog.clone().get() ?? { return } } else { b.dialog.clone() }
+    if d.sheet == .Closed { return }
+    let menu = d.sheet == .Menu
+    let anim = d.sheet.animates()
+    let opacity = if anim { b.motion.sheet_opacity } else { 1.0f32 }
+    let dy = if anim { b.motion.sheet_dy } else { 0.0f32 }
+    let wide = match d.sheet { .Settings | .Agents | .Archive | .Review | .Copies => true, _ => false }
     let width = (if menu { 272.0f32 } else if wide { 580.0f32 } else { 452.0f32 }).min(b.width - 24.0)
-    let x = if menu { b.dialog.x.clamp(8.0, (b.width - width - 8.0).max(8.0)) } else { (b.width - width) * 0.5 }
-    let top = if menu { b.dialog.y.clamp(8.0, (b.height - 588.0).max(8.0)) } else { (b.height * 0.16).min(106.0) }
-    let dim = v.style(ui.Style { overlay: true, bg: .Some(ui.Color.srgb(0, 0, 0, if menu { 0.0 } else { 0.36 })) })
+    let x = if menu { d.x.clamp(8.0, (b.width - width - 8.0).max(8.0)) } else { (b.width - width) * 0.5 }
+    let top = (if menu { d.y.clamp(8.0, (b.height - 588.0).max(8.0)) } else { (b.height * 0.16).min(106.0) }) + dy
+    let dim = v.style(ui.Style { overlay: true, blocks_input: !leaving, bg: .Some(ui.Color.srgb(0, 0, 0, if menu { 0.0 } else { 0.36 * opacity })) })
     let panel = v.style(ui.Style {
-        overlay: true, radius: if menu { 12.0 } else { 16.0 }, border_w: 1.0
-        border: .Some(t.selected), bg: .Some(t.sheet), clip_children: true
-        shadow_blur: 28.0, shadow_dy: 8.0, shadow_alpha: 0.38
+        overlay: true, blocks_input: !leaving, radius: if menu { t.card_radius.min(12.0) } else { t.card_radius }, border_w: 1.0
+        border: .Some(t.outline), bg: .Some(t.sheet), clip_children: true, opacity
+        shadow_blur: if menu { 24.0 } else { 40.0 }, shadow_dy: if menu { 8.0 } else { 16.0 }, shadow_alpha: if menu { 0.25 } else { 0.3 }
     })
     v.stack("backdrop", ui.Box { h: .Fill, style: dim }) { mut v =>
-        v.rect("outside", ui.Box.fill())
-        v.on_click(.Dismiss)
-        v.decorative()
+        if !leaving {
+            v.rect("outside", ui.Box.fill())
+            v.on_click(.Dismiss)
+            v.decorative()
+        }
         v.col("position", ui.Box { h: .Fill, pad: ui.Insets { left: x, top } }) { mut v =>
             v.col("dialog", ui.Box {
-                w: .Fixed(width), max_h: b.height - top - 12.0, style: panel
+                w: .Fixed(width), max_h: (b.height - top - 12.0).max(60.0), style: panel
                 gap: 10.0, pad: ui.Insets.all(if menu { 6.0 } else { 16.0 })
             }) { mut v =>
-                v.describe_dialog()
-                v.key(.Escape, ui.Mods {}, .Dismiss)
-                if b.dialog.sheet.enter_confirms() { v.key(.Enter, ui.Mods {}, .Accept) }
-                v.key(.Up, ui.Mods {}, .NavigateDialog(-1))
-                v.key(.Down, ui.Mods {}, .NavigateDialog(1))
-                dialog_body(mut v, b, p, t)
-                if b.error != "" { fitted(mut v, "error", b.error, t.danger) }
+                if !leaving {
+                    v.describe_dialog()
+                    v.key(.Escape, ui.Mods {}, .Dismiss)
+                    if d.sheet.enter_confirms() { v.key(.Enter, ui.Mods {}, .Accept) }
+                    v.key(.Up, ui.Mods {}, .NavigateDialog(-1))
+                    v.key(.Down, ui.Mods {}, .NavigateDialog(1))
+                }
+                dialog_body(mut v, b, d, p, t)
+                if !leaving && b.error != "" { fitted(mut v, "error", b.error, t.danger) }
             }
         }
     }

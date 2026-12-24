@@ -76,7 +76,7 @@ fn archive_view(mut v: ui.View<Intent>, t: Theme, b: Browser) {
                     v.describe(if selected { ui.SELECTED | ui.SELECTABLE } else { ui.SELECTABLE }, entry.name)
                     if entry.entry.is_some() { mark_box(mut v, t, i, entry.name, d.marked.contains(i)) }
                     else { icon(mut v, "warning", .CloudAlert, 16.0, t.muted) }
-                    file_icon(mut v, "file", if entry.folder.is_some() { .Folder } else { .File }, 16.0)
+                    draw_file_icon(mut v, t, b.icons, b.scale, "file", Entry { name: entry.name.clone(), path: "", kind: if entry.folder.is_some() { "dir" } else { "file" } }, 16.0, false)
                     fitted(mut v, "name", entry.name, t.ink)
                     if entry.detail != "" { fitted(mut v, "detail", entry.detail, t.muted, .Fill, 12.0) }
                     if entry.folder.is_some() { icon(mut v, "next", .ChevronRight, 12.0, t.glyph) }

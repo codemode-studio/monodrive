@@ -104,7 +104,7 @@ fn Column.max_scroll(c: Column, view: Layout) -> f32 {
 @derive(Copy, Eq)
 priv enum Chain { Before, Keys, Next }
 
-priv fn column_rows(mut v: ui.View<Intent>, r: Rows, listing: Listing, offset: f32, at: Option<u64>, p: Pane, editing: Option<Edit>, place: Chain) {
+priv fn column_rows(mut v: ui.View<Intent>, r: Rows, icons: IconCache, listing: Listing, offset: f32, at: Option<u64>, p: Pane, editing: Option<Edit>, place: Chain) {
     let t = r.t
     let view = r.view
     let keys = place == .Keys
@@ -122,6 +122,7 @@ priv fn column_rows(mut v: ui.View<Intent>, r: Rows, listing: Listing, offset: f
             let style = v.style(ui.Style {
                 radius: t.row_radius, bg: .Some(fill), hover_bg: .Some(if selected { fill } else { t.hover }), clip_children: true
                 border: .Some(t.accent), border_w: if target { 2.0 } else { 0.0 }
+                opacity: if (r.dims || entry.dimmed) && !dir { 0.5 } else { 1.0 }
             })
             let gap = v.style(ui.Style { pad: ui.Insets { bottom: 2.0 } })
             let renaming = keys && editing is .Some(edit) && edit.path == entry.path
@@ -130,7 +131,7 @@ priv fn column_rows(mut v: ui.View<Intent>, r: Rows, listing: Listing, offset: f
                 if keys && !renaming { v.on_click(.Select { pane: r.k, index: i }) }
                 v.describe(if selected { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, entry.name)
                 v.row("name", ui.Box { h: .Fixed(view.row), align: .Center, gap: 8.0, pad: ui.Insets.xy(11.0, 0.0), style }) { mut v =>
-                    file_icon(mut v, "file", file_glyph(entry), view.icon)
+                    draw_file_icon(mut v, t, icons, r.scale, "file", entry, view.icon, true)
                     if renaming && editing is .Some(edit) { rename_field(mut v, t, edit, room, view) }
                     else { fitted(mut v, "label", entry.name, ink, .Fill, view.text) }
                     if dir { icon(mut v, "disclose", .ChevronRight, 12.0, if hot { ink } else { t.glyph }) }
@@ -155,7 +156,10 @@ priv fn column_rows(mut v: ui.View<Intent>, r: Rows, listing: Listing, offset: f
 /// The chain of folders, 220 pt each, with the keys' last but one; then what
 /// its selection holds, or says about itself.
 fn columns_view(mut v: ui.View<Intent>, b: Browser, t: Theme, p: Pane, k: u64, view: Layout) {
-    let rows = Rows { t: t.clone(), active: b.tabs[b.active].active == k, ink: t.ink, k, view }
+    let rows = Rows {
+        t: t.clone(), active: b.tabs[b.active].active == k, ink: t.ink, k, view
+        dims: b.picker is .Some(d) && d.directory, local: true, scale: b.scale, thumbnails: b.prefs.thumbnails
+    }
     let last = view.width - COLUMN_WIDTH
     let shows = last >= 120.0
     let room = view.width - (if shows { 280.0f32.min(last) } else { 0.0f32 })
@@ -171,7 +175,7 @@ fn columns_view(mut v: ui.View<Intent>, b: Browser, t: Theme, p: Pane, k: u64, v
             for i in first..depth {
                 let c = p.trail[i]
                 v.col_ix(i, ui.Box { w: .Fixed(COLUMN_WIDTH), h: .Fill, pad }) { mut v =>
-                    column_rows(mut v, rows, c.listing, c.scroll, c.chosen, p, .None, .Before)
+                    column_rows(mut v, rows, b.icons, c.listing, c.scroll, c.chosen, p, .None, .Before)
                 }
                 let scroll = c.scroll
                 let pitch = column_pitch(view)
@@ -190,7 +194,7 @@ fn columns_view(mut v: ui.View<Intent>, b: Browser, t: Theme, p: Pane, k: u64, v
             }
             v.stack("keys", ui.Box { h: .Fill, w: width, style: clip }) { mut v =>
                 v.col("pad", ui.Box { h: .Fill, pad }) { mut v =>
-                    column_rows(mut v, rows, p.listing, p.scroll.clamp(0.0, view.max_scroll), .None, p, b.edit, .Keys)
+                    column_rows(mut v, rows, b.icons, p.listing, p.scroll.clamp(0.0, view.max_scroll), .None, p, b.edit, .Keys)
                 }
                 marquee_box(mut v, b, p, k, t, view)
             }
@@ -200,7 +204,7 @@ fn columns_view(mut v: ui.View<Intent>, b: Browser, t: Theme, p: Pane, k: u64, v
         divider(mut v, t, "rule")
         v.col("child", ui.Box { h: .Fill, pad }) { mut v =>
             if p.child.path != "" {
-                if !p.child.listing.is_empty() { column_rows(mut v, rows, p.child.listing, p.child.scroll, .None, p, .None, .Next) }
+                if !p.child.listing.is_empty() { column_rows(mut v, rows, b.icons, p.child.listing, p.child.scroll, .None, p, .None, .Next) }
                 else {
                     let message = if p.child.error != "" { p.child.error.clone() } else if p.child.request != 0 { "" } else { "Empty folder" }
                     v.col("blank", ui.Box { h: .Fill, justify: .Center, align: .Center }) { mut v =>
@@ -224,7 +228,7 @@ priv fn column_facts(mut v: ui.View<Intent>, t: Theme, b: Browser, p: Pane) {
             return
         }
         let entry = p.listing.row(p.selection.cursor ?? 0)
-        artwork(mut v, entry, b.textures, 384, 128.0, 128.0)
+        artwork(mut v, t, b.icons, b.scale, entry, b.textures, Artwork { edge: icon_pixels(128.0, b.scale), width: 128.0, height: 128.0, thumbnails: b.prefs.thumbnails })
         fitted(mut v, "name", entry.name, t.ink, .Fill, TEXT_TITLE, .Center)
         label(mut v, "kind", entry.label, t.muted)
         for (title, value) in [("Size", if entry.kind == "file" { size_text(entry.bytes) } else { "" }), ("Modified", entry.date.clone())] {

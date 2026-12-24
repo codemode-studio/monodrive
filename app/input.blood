@@ -82,6 +82,7 @@ enum Intent {
     SelectOption(u64)
     DefaultApp
     Accept
+    Chooser(ChooserIntent)
     Pick
     CancelPicker
     PickerName(str)
@@ -110,9 +111,7 @@ fn Browser.choose(mut b: Browser, k: u64, index: u64, mods: ui.Mods) {
     let multi = if b.picker is .Some(picker) { picker.multiple } else { true }
     b.tabs[t].panes[k].pick(index, if multi { mods } else { ui.Mods {} })
     if b.picker is .Some(picker) && picker.save && !picker.directory && b.tabs[t].panes[k].listing.row(index).kind != "dir" {
-        let updated = picker.clone()
-        updated.name = b.tabs[t].panes[k].listing.row(index).name.clone()
-        b.picker = .Some(move updated)
+        b.set_picker_name(b.tabs[t].panes[k].listing.row(index).name.clone(), false)
     }
     b.searching = false
     b.message = ""
@@ -217,10 +216,6 @@ fn Browser.accept(mut b: Browser) {
                 else { b.dialog.toggle_mark(b.dialog.selected) }
             }
         }
-        .Overwrite => {
-            b.dialog = Dialog {}
-            b.pick(.Some(move text))
-        }
         .Copies => {
             if b.dialog.copies.selected.is_empty() { return }
             let paths: Vec<str> = []
@@ -289,13 +284,14 @@ fn Browser.accept(mut b: Browser) {
 fn Browser.escape(mut b: Browser) {
     let (t, k) = b.focused()
     if b.dialog.sheet != .Closed { b.dismiss() }
+    else if b.chooser_escape() {}
     else if b.stop_side_edit() {}
     else if b.sidebar.cursor.is_some() { b.sidebar.cursor = .None }
     else if b.tabs[t].panes[k].preview { b.tabs[t].panes[k].preview = false; b.inspect() }
     else if b.searching || b.tabs[t].panes[k].query != (Query {}) { b.searching = false; b.search(Query {}) }
+    else if b.error != "" { b.error = ""; b.motion.reset_toast() }
+    else if !b.tabs[t].panes[k].selection.indices.is_empty() { b.tabs[t].panes[k].selection = Selection {}; b.inspect() }
     else if b.picker.is_some() { b.cancel_picker() }
-    else if b.error != "" { b.error = "" }
-    else { b.tabs[t].panes[k].selection = Selection {}; b.inspect() }
 }
 
 fn Browser.update(mut b: Browser, move intent: Intent) {
@@ -551,27 +547,19 @@ fn Browser.update(mut b: Browser, move intent: Intent) {
         .SelectOption(index) => b.dialog.selected = index
         .DefaultApp => b.dialog.sheet = .DefaultApp
         .ChoosePath(path) => { b.dialog.text = move path; b.accept() }
+        .Chooser(c) => b.chooser_update(move c)
         .Pick => b.pick()
         .PickerFocus(focused) => b.editing_name = focused
-        .PickerName(text) => {
-            b.answering = 0
-            if b.picker.take() is .Some(d) {
-                d.name = move text
-                b.picker = .Some(move d)
-            }
-        }
+        .PickerName(text) => b.set_picker_name(text, false)
         .NextFilter => {
-            if b.picker.take() is .Some(d) {
-                if !d.filters.is_empty() { d.filter = (d.filter + 1) % d.filters.len() }
-                b.picker = .Some(move d)
-                b.tabs[t].panes[k].reset()
-                b.load(t, k)
+            if b.picker is .Some(d) && !d.filters.is_empty() {
+                b.chooser_update(.ChooseFilter((d.filter + 1) % d.filters.len()))
             }
         }
         .CancelPicker => b.cancel_picker()
         .Accept => b.accept()
         .Dismiss => b.escape()
-        .ClearMessage => { b.message = ""; b.error = ""; b.undo = .None; b.job_alert = "" }
+        .ClearMessage => { b.message = ""; b.error = ""; b.undo = .None; b.job_alert = ""; b.motion.reset_toast() }
         .Register(pane) => {
             b.tabs[t].active = pane
             b.dialog = Dialog { sheet: .Register }

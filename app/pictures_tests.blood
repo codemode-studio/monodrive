@@ -1,0 +1,84 @@
+namespace monodrive
+
+test "files of one type share one icon key while folders and links key by path" {
+    let a = Entry { name: "alpha.RS", path: "/work/alpha.RS", kind: "file" }
+    let b = Entry { name: "beta.rs", path: "/work/beta.rs", kind: "file" }
+    assert icon_key(entry_art(a), 32) == icon_key(entry_art(b), 32)
+    assert icon_key(entry_art(a), 32) == "32:T:rs"
+    let dir1 = Entry { name: "Downloads", path: "/home/u/Downloads", kind: "dir" }
+    let dir2 = Entry { name: "src", path: "/home/u/src", kind: "dir" }
+    assert icon_key(entry_art(dir1), 32) != icon_key(entry_art(dir2), 32)
+    assert generic_art(dir1) is .Some(.Folder)
+    // Non-local (remote / archive) entries use generic Folder or Type without path reads.
+    assert entry_art(dir1, false) is .Folder
+    assert generic_art(dir1, false).is_none()
+}
+
+test "IconCache falls back to another cached size or generic Folder and evicts past 6 sizes" {
+    let b = browser(1, "/work", "/", Settings {})
+    b.scale = 1.0
+    let dir = Entry { name: "Projects", path: "/work/Projects", kind: "dir" }
+    // Populate a generic Folder icon at 32 px.
+    b.icons.clock = 1
+    b.icons.touch(.Folder, 32)
+    let id = b.send(.Icon { art: .Folder, pixels: 32 })
+    b.icons.slots[0].pending = id
+    b.icons.pending_index.insert(id, 0)
+    b.icons.slots[0].loaded = true
+    b.icons.slots[0].image = ui.ImageId { raw: 7 }
+    b.icons.slots[0].pending = 0
+    let _ = b.icons.pending_index.remove(id)
+    // Looking up /work/Projects at 64 px finds the 32 px generic Folder stand-in.
+    let standin = b.icons.lookup(entry_art(dir), generic_art(dir), 64)
+    assert standin is .Some(img) && img.raw == 7
+
+    // Touch 7 distinct sizes: eviction drops the oldest size.
+    let sizes: Vec<u64> = [16, 24, 32, 48, 64, 96, 128]
+    let clock = 2u64
+    for s in sizes {
+        b.icons.clock = clock
+        clock += 1
+        b.icons.touch(.Type { ext: "txt" }, s)
+    }
+    provide { ui.WindowHost } { b.icons.evict(0) }
+    assert b.icons.sizes.len() == ICON_SIZES_KEPT
+    assert !b.icons.sizes.contains(16)
+    assert b.icons.sizes.contains(128)
+}
+
+test "Entry.thumbnail matches images and videos while skipping large, remote and cloud files" {
+    assert Entry { name: "photo.PNG", path: "/a/photo.PNG", kind: "file", bytes: 1024 }.thumbnail()
+    assert Entry { name: "clip.mp4", path: "/a/clip.mp4", kind: "file", bytes: 4096 }.thumbnail()
+    assert !Entry { name: "notes.md", path: "/a/notes.md", kind: "file", bytes: 100 }.thumbnail()
+    assert !Entry { name: "pics", path: "/a/pics", kind: "dir", bytes: 0 }.thumbnail()
+    assert !Entry { name: "huge.png", path: "/a/huge.png", kind: "file", bytes: THUMB_MAX_FILE + 1 }.thumbnail()
+    assert !Entry { name: "icloud.jpg", path: "/a/icloud.jpg", kind: "file", bytes: 1024, cloud: true }.thumbnail()
+    assert icon_pixels(16.0, 2.0) == 32
+    assert icon_pixels(68.0, 1.5) == 102
+}
+
+test "turning thumbnails off skips picture requests and scrolling a large folder reuses type slots" {
+    let b = browser(1, "/work", "/", Settings { view: "grid", thumbnails: false })
+    let rows: Vec<Entry> = []
+    let exts: Vec<str> = ["rs", "md", "png", "pdf", "zip"]
+    for i in 0..500u64 {
+        let ext = exts[i % 5]
+        rows.push(Entry { name: "file_$i.$ext", path: "/work/file_$i.$ext", kind: "file", bytes: 2048 })
+    }
+    b.tabs[0].panes[0].accept(Listing { folder: "/work", rows: move rows })
+    provide { ui.WindowHost } { b.prepare_images(0) }
+    // Only 5 unique file type icon requests, zero thumbnail Picture requests when thumbnails is off.
+    assert b.icons.slots.len() == 5
+    for req in b.outbox { assert !(req.task is .Picture { .. }) }
+    b.outbox.clear()
+    // Scrolling further through the folder creates zero new icon slots or requests.
+    b.tabs[0].panes[0].scroll = 800.0
+    provide { ui.WindowHost } { b.prepare_images(0) }
+    assert b.icons.slots.len() == 5
+    assert b.outbox.is_empty()
+    // Turning thumbnails back on queues Picture requests for visible + prefetched PNGs.
+    b.prefs.thumbnails = true
+    provide { ui.WindowHost } { b.prepare_images(0) }
+    let has_pic = for req in b.outbox { if req.task is .Picture { .. } { break true } } else { false }
+    assert has_pic
+}

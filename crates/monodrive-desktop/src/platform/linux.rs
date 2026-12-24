@@ -149,6 +149,21 @@ fn register_with(
     }
 }
 
+/// Whether the user asked for reduced motion, read once at launch.
+pub(crate) fn reduce_motion() -> bool {
+    let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
+        return false;
+    };
+    let Ok(ini) = std::fs::read_to_string(home.join(".config/gtk-3.0/settings.ini")) else {
+        return false;
+    };
+    ini.lines().any(|line| {
+        line.strip_prefix("gtk-enable-animations")
+            .and_then(|rest| rest.trim_start().strip_prefix('='))
+            .is_some_and(|val| matches!(val.trim(), "0" | "false" | "False"))
+    })
+}
+
 /// Opens `path` with the desktop's default handler (`xdg-open`, falling back
 /// to `gio open`). Never invokes a shell and never blocks on the launched app.
 pub(crate) fn open(path: &Path) -> Result<(), String> {

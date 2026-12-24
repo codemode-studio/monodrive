@@ -90,7 +90,7 @@ priv fn view_state(fits: bool, on: bool) -> ToolState {
 }
 
 fn title_bar(mut v: ui.View<Intent>, b: Browser, p: Pane, t: Theme) {
-    let left = if !b.prefs.show_sidebar && std.os.target() is .MacOs { 82.0f32 } else { 8.0f32 }
+    let left = if std.os.target() is .MacOs { 8.0 + 74.0 * (1.0 - b.motion.sidebar_fraction) } else { 8.0f32 }
     v.row("titlebar", ui.Box { h: .Fixed(40.0), pad: ui.Insets { left, right: 8.0 }, gap: 4.0, align: .Center }) { mut v =>
         tool(mut v, t, "sidebar", .SidebarLeft, if b.prefs.show_sidebar { "Hide Sidebar" } else { "Show Sidebar" }, .Run(.ToggleSidebar), .Normal, .Below, b.keys(.ToggleSidebar))
         tool(mut v, t, "back", .ChevronLeft, "Back", .Run(.Back), ready(enabled(.Back, b, p)), .Below, b.keys(.Back))

@@ -4,7 +4,7 @@ use crate::{
     browse::{self, Browse, Listing, Query, Sidebar, store},
     changes::{self, Change, Changed, Job},
     details::{self, DetailMode, Details},
-    drag,
+    drag, file_icons,
     plans::{self, Plan, Review},
     platform, servers,
     settings::{self, Settings},
@@ -229,6 +229,10 @@ pub(crate) enum Task {
         path: PathBuf,
         edge: u32,
     },
+    Icon {
+        art: file_icons::Art,
+        pixels: u32,
+    },
     Details {
         path: PathBuf,
         mode: DetailMode,
@@ -375,6 +379,10 @@ pub(crate) enum Event {
     },
     #[cfg(target_os = "linux")]
     Overwrite {
+        paths: Vec<PathBuf>,
+    },
+    #[cfg(target_os = "linux")]
+    PickerFolder {
         path: PathBuf,
     },
     Started {
@@ -383,6 +391,7 @@ pub(crate) enum Event {
         settings: Settings,
         session: Option<String>,
         warning: Option<String>,
+        reduce_motion: bool,
     },
     Sidebar {
         sidebar: Sidebar,
@@ -595,6 +604,7 @@ impl Worker {
                     settings,
                     session,
                     warning,
+                    reduce_motion: platform::reduce_motion(),
                 }
             }
             #[cfg(target_os = "linux")]
@@ -603,18 +613,20 @@ impl Worker {
                 picker,
                 filter,
             } => {
+                let folders = self.dialogs.as_ref().is_some_and(|d| d.is_folders(picker));
                 let pattern = self.dialogs.as_ref().and_then(|d| d.filter(picker, filter));
-                let listing = match pattern {
-                    Some(pattern) => {
-                        let keep = |entry: &monodrive_core::entries::Entry| {
-                            entry.kind == monodrive_core::entries::Kind::Dir
-                                || pattern.takes(&entry.name)
-                        };
-                        browse.list_filtered(Some(&keep))?
+                let dims = |entry: &monodrive_core::entries::Entry| {
+                    if entry.kind == monodrive_core::entries::Kind::Dir {
+                        false
+                    } else if folders {
+                        true
+                    } else {
+                        pattern
+                            .as_ref()
+                            .is_some_and(|pattern| !pattern.takes(&entry.name))
                     }
-                    None => browse.list()?,
                 };
-                match listing {
+                match browse.list_dimmed(Some(&dims))? {
                     Some(listing) => Event::Listed { listing },
                     None => Event::Access,
                 }
@@ -637,12 +649,23 @@ impl Worker {
                         return Err("Choose a folder.".into());
                     };
                     let path = folder.join(name);
-                    if replace.as_ref() != Some(&path)
-                        && path.try_exists().map_err(|e| e.to_string())?
-                    {
-                        return Ok(Event::Overwrite { path });
+                    if path.is_dir() {
+                        return Ok(Event::PickerFolder { path });
+                    }
+                    if replace.as_ref() != Some(&path) && std::fs::symlink_metadata(&path).is_ok() {
+                        return Ok(Event::Overwrite { paths: vec![path] });
                     }
                     paths = vec![path];
+                } else if let [folder] = paths.as_slice()
+                    && let Some(targets) = dialogs.save_files_targets(picker, folder)
+                {
+                    let taken: Vec<PathBuf> = targets
+                        .into_iter()
+                        .filter(|p| std::fs::symlink_metadata(p).is_ok())
+                        .collect();
+                    if !taken.is_empty() && replace.as_ref() != Some(folder) {
+                        return Ok(Event::Overwrite { paths: taken });
+                    }
                 }
                 dialogs.answer(picker, paths, filter)?;
                 Event::PickerClosed { picker }
@@ -859,6 +882,7 @@ impl Worker {
                     .collect(),
             },
             Task::Picture { path, edge } => Event::Picture(details::image(&path, edge)),
+            Task::Icon { art, pixels } => Event::Picture(file_icons::render(&art, pixels)),
             Task::Details { path, mode } => Event::Details {
                 details: details::read(&path, mode)?,
             },

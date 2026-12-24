@@ -1,0 +1,131 @@
+namespace monodrive
+
+test "critically damped Slide settles without overshoot across refresh rates" {
+    let freqs: Vec<u64> = [60, 90, 120, 144]
+    for hz in freqs {
+        let dt = 1_000_000_000u64 / hz
+        // Open 0 -> 1
+        let opening = Slide.new(0.0, 1.0, 220.0)
+        let t = 1_000_000u64
+        let prev = -0.001f32
+        let settled = false
+        for _ in 0..120u64 {
+            let (v, done) = opening.at(t)
+            assert v >= prev - 0.0001 && v <= 1.0001
+            prev = v
+            if done { settled = true; assert v == 1.0; break }
+            t += dt
+        }
+        assert settled
+        // Close 1 -> 0
+        let closing = Slide.new(1.0, 0.0, 220.0)
+        let t2 = 1_000_000u64
+        let prev2 = 1.001f32
+        let settled2 = false
+        for _ in 0..120u64 {
+            let (v, done) = closing.at(t2)
+            assert v <= prev2 + 0.0001 && v >= -0.0001
+            prev2 = v
+            if done { settled2 = true; assert v == 0.0; break }
+            t2 += dt
+        }
+        assert settled2
+    }
+}
+
+test "retargeting a Slide mid-flight preserves position and velocity and settles at the new target" {
+    let slide = Slide.new(1.0, 0.0, 220.0)
+    let t0 = 10_000_000u64
+    let _ = slide.at(t0)
+    let mid = t0 + 90_000_000u64
+    let (pos, done) = slide.at(mid)
+    assert !done && pos > 0.05 && pos < 0.95
+    let reversed = slide.retarget(1.0, mid)
+    let (at_turn, done_turn) = reversed.at(mid)
+    assert !done_turn && (at_turn - pos).abs() < 0.0005
+    // Initial negative velocity carries slightly before turning back to 1.0.
+    let (after, _) = reversed.at(mid + 16_000_000u64)
+    assert after < 1.0
+    let settled = false
+    let t = mid
+    for _ in 0..120u64 {
+        t += 16_666_666u64
+        let (v, ok) = reversed.at(t)
+        if ok { settled = true; assert v == 1.0; break }
+    }
+    assert settled
+}
+
+test "OneShot enter rises from 8 pt and exit sinks 4 pt on quintic ease_out" {
+    assert ease_out(0.0) == 0.0 && ease_out(1.0) == 1.0
+    assert ease_out(0.5) > 0.9
+    let enter = OneShot.enter()
+    let (op0, dy0, done0) = enter.sample(1_000_000)
+    assert !done0 && op0 == 0.0 && dy0 == MOTION_RISE
+    let (op1, dy1, done1) = enter.sample(1_000_000 + MOTION_ENTER_NS / 2)
+    assert !done1 && op1 > 0.9 && dy1 < 1.0
+    let (op2, dy2, done2) = enter.sample(1_000_000 + MOTION_ENTER_NS)
+    assert done2 && op2 == 1.0 && dy2 == 0.0
+
+    let exit = OneShot.exit()
+    let (eop0, edy0, edone0) = exit.sample(2_000_000)
+    assert !edone0 && eop0 == 1.0 && edy0 == 0.0
+    let (eop1, edy1, edone1) = exit.sample(2_000_000 + MOTION_EXIT_NS)
+    assert edone1 && eop1 == 0.0 && edy1 == MOTION_RISE * 0.5
+}
+
+test "Reduce Motion snaps sidebar, sheets, toasts and chooser tray with no active animation" {
+    let b = browser(1, "/work", "/", Settings { show_sidebar: true })
+    b.motion.reduce_motion = true
+    b.action(.ToggleSidebar)
+    assert !b.prefs.show_sidebar
+    assert b.motion.sidebar_fraction == 0.0
+    assert !b.animating()
+    b.action(.Settings)
+    assert b.motion.sheet_opacity == 1.0 && b.motion.sheet_dy == 0.0
+    assert !b.animating()
+    b.dismiss()
+    assert b.motion.leaving_dialog.is_none()
+    assert !b.animating()
+    b.motion.enter_toast()
+    assert b.motion.toast_visible && b.motion.toast_opacity == 1.0 && !b.animating()
+    assert b.motion.leave_toast() && !b.motion.toast_visible
+    b.motion.enter_tray()
+    assert b.motion.tray_opacity == 1.0 && b.motion.tray_dy == 0.0 && !b.animating()
+}
+
+test "sidebar and sheet animations stop reporting animating once settled" {
+    let a = App { windows: [browser(1, "/work", "/", Settings { show_sidebar: true })], started: true }
+    let cmds = ui.Cmds.new<Msg>()
+    window_update(mut a, .Update { id: 1, intent: .Run(.ToggleSidebar) }, mut cmds)
+    assert a.windows[0].animating()
+    let now = 1_000_000u64
+    let _ = a.windows[0].step_motion(now)
+    assert a.windows[0].sidebar_width() > 0.0 && a.windows[0].sidebar_width() <= a.windows[0].sidebar_full_width()
+    // Reversing partway preserves partial width and smoothly returns to open.
+    let _ = a.windows[0].step_motion(now + 80_000_000)
+    let mid_w = a.windows[0].sidebar_width()
+    assert mid_w > 10.0 && mid_w < a.windows[0].sidebar_full_width() - 10.0
+    window_update(mut a, .Update { id: 1, intent: .Run(.ToggleSidebar) }, mut cmds)
+    let _ = a.windows[0].step_motion(now + 80_000_000)
+    assert (a.windows[0].sidebar_width() - mid_w).abs() < 1.0
+    let _ = a.windows[0].step_motion(now + 1_000_000_000)
+    assert !a.windows[0].animating()
+    assert a.windows[0].sidebar_width() == a.windows[0].sidebar_full_width()
+    // Now close to completion.
+    window_update(mut a, .Update { id: 1, intent: .Run(.ToggleSidebar) }, mut cmds)
+    let _ = a.windows[0].step_motion(now + 1_000_000_000)
+    let _ = a.windows[0].step_motion(now + 2_000_000_000)
+    assert !a.windows[0].animating()
+    assert a.windows[0].sidebar_width() == 0.0
+    window_update(mut a, .Update { id: 1, intent: .Run(.Settings) }, mut cmds)
+    assert a.windows[0].animating()
+    let _ = a.windows[0].step_motion(now + 2_000_000_000)
+    let _ = a.windows[0].step_motion(now + 2_500_000_000)
+    assert !a.windows[0].animating()
+    a.windows[0].dismiss()
+    assert a.windows[0].motion.leaving_dialog.is_some() && a.windows[0].animating()
+    let _ = a.windows[0].step_motion(now + 2_500_000_000)
+    let _ = a.windows[0].step_motion(now + 3_000_000_000)
+    assert a.windows[0].motion.leaving_dialog.is_none() && !a.windows[0].animating()
+}

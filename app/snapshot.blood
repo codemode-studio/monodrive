@@ -7,7 +7,7 @@ priv fn settle(mut b: Browser, mut desktop: Desktop, host: u64) -> bool needs { 
         let work = std.mem.take(mut b.outbox)
         for req in work {
             match req.task {
-                .List { .. } | .Details { .. } | .Picture { .. } => {}
+                .List { .. } | .Details { .. } | .Picture { .. } | .Icon { .. } => {}
                 _ => return false
             }
             if !submit(req) { return false }
@@ -25,22 +25,33 @@ priv fn render_frame(mut b: Browser, mut desktop: Desktop, out: str, name: str) 
     let theme: ui.tokens.Theme = if b.light() { .Light } else { .Dark }
     let host = ui.Window.open(b.width, b.height, "Monodrive", theme, .Headless {})
     defer host.close()
-    if !host.is_open() || !settle(mut b, mut desktop, host.host_handle()) { return false }
+    if !host.is_open() { return false }
+    b.scale = 2.0
+    b.motion.reduce_motion = true
+    b.motion.sidebar_open = b.prefs.show_sidebar
+    b.motion.settle_all()
+    if !settle(mut b, mut desktop, host.host_handle()) { return false }
     let scene = ui.Scene.open<Intent>(2048, b.width, b.height)
     defer scene.close()
     let kind = scene.step_host_with(b, mut host, draw)
     let _ = host.present(mut scene, kind, true)
-    b.textures.clear()
-    b.sidebar_art = SidebarArt {}
+    b.release_all_images(host.host_handle())
     host.screenshot(std.path.join(out, "$name.png"))
 }
 
-priv fn sample(mut b: Browser, glyph: Icon, prefer: str) -> bool {
+priv fn sample_kind(mut b: Browser, want_kind: str, prefer: str) -> bool {
     let first: Option<u64> = .None
     for i in 0..b.tabs[0].panes[0].listing.len() {
         let row = b.tabs[0].panes[0].listing.row(i)
         if row.name == prefer { first = .Some(i); break }
-        if first is .None && file_glyph(row) == glyph { first = .Some(i) }
+        if first is .None {
+            let matched = match want_kind {
+                "dir" => row.kind == "dir"
+                "image" => row.is_picture()
+                _ => row.kind == "file" && !row.is_picture()
+            }
+            if matched { first = .Some(i) }
+        }
     }
     let index = first.get() ?? { return false }
     b.choose(0, index, ui.Mods {})
@@ -72,7 +83,7 @@ pub fn snapshot() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, ui.Windo
         std.sys.Stdio.eprintln(b.tabs[0].panes[0].error)
         return 1
     }
-    if sample(mut b, .Folder, "monodrive") {
+    if sample_kind(mut b, "dir", "monodrive") {
         b.action(.Columns)
         if !render_frame(mut b, mut desktop, out, "columns") { return 1 }
     }
@@ -91,7 +102,7 @@ pub fn snapshot() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, ui.Windo
     if !render_frame(mut b, mut desktop, out, "settings-blood") { return 1 }
     b.escape()
     b.update(.Palette("default"))
-    if sample(mut b, .Image, "Monodrive.png") {
+    if sample_kind(mut b, "image", "Monodrive.png") {
         b.action(.ToggleInspector)
         if !render_frame(mut b, mut desktop, out, "inspector") { return 1 }
         b.action(.ToggleInspector)
@@ -99,7 +110,7 @@ pub fn snapshot() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, ui.Windo
         if !render_frame(mut b, mut desktop, out, "image") { return 1 }
         b.escape()
     }
-    if sample(mut b, .Document, "notes.md") {
+    if sample_kind(mut b, "file", "notes.md") {
         b.action(.QuickLook)
         if !render_frame(mut b, mut desktop, out, "preview") { return 1 }
         b.escape()
@@ -117,6 +128,85 @@ pub fn snapshot() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, ui.Windo
     if !render_frame(mut b, mut desktop, out, "palette") { return 1 }
     b.action(.Settings)
     if !render_frame(mut b, mut desktop, out, "settings") { return 1 }
+    b.escape()
+    // Sidebar closed
+    b.action(.ToggleSidebar)
+    if !render_frame(mut b, mut desktop, out, "sidebar-closed") { return 1 }
+    b.action(.ToggleSidebar)
+    // Toast
+    b.message = "Copied 3 items"
+    b.motion.enter_toast()
+    if !render_frame(mut b, mut desktop, out, "toast") { return 1 }
+    b.message = ""
+    b.motion.reset_toast()
+    // Omarchy flat icons (list + grid)
+    b.omarchy = .Some(Omarchy {
+        light: false, surface: 0x1a1b26u32, content: 0xc0caf5u32, accent: 0x7aa2f7u32, selection: 0x33467cu32
+        corners: .Some(0u32)
+        syntax: [0xbb9af7u32, 0x7aa2f7u32, 0x9ece6au32, 0x2ac3deu32, 0xf7768eu32, 0xff9e64u32, 0xe0af68u32, 0x7dcfffu32, 0x73dacaau32, 0x565f89u32, 0xc0caf5u32]
+    })
+    b.update(.Palette("omarchy"))
+    if !render_frame(mut b, mut desktop, out, "omarchy") { return 1 }
+    b.action(.Grid)
+    if !render_frame(mut b, mut desktop, out, "omarchy-grid") { return 1 }
+    b.action(.List)
+    b.omarchy = .None
+    b.update(.Palette("default"))
+    // Chooser Open tray + filter popover + Save + inline Replace
+    let chooser = browser(2, folder, std.path.parent(folder) ?? "/", Settings { palette: "default", theme: "dark" })
+    chooser.side.locations = b.side.locations.clone()
+    chooser.side.favorites = b.side.favorites.clone()
+    chooser.tabs[0].panes[0].accept(Listing {
+        folder: folder.clone()
+        rows: [
+            Entry { name: "Documents", path: std.path.join(folder, "Documents"), kind: "dir" }
+            Entry { name: "notes.md", path: std.path.join(folder, "notes.md"), kind: "file", bytes: 4200 }
+            Entry { name: "main.rs", path: std.path.join(folder, "main.rs"), kind: "file", bytes: 1280 }
+            Entry { name: "Monodrive.png", path: std.path.join(folder, "Monodrive.png"), kind: "file", bytes: 74000, dimmed: true }
+        ]
+    })
+    chooser.init_chooser(Picker {
+        id: 10, title: "Open Files", folder: .Some(folder.clone()), accept: "Open", save: false
+        multiple: true, directory: false, name: ""
+        filters: ["Markdown & Rust", "All files"], filter: 0
+    })
+    chooser.choose(0, 1, ui.Mods {})
+    chooser.choose(0, 2, ui.Mods { cmd: true })
+    if !render_frame(mut chooser, mut desktop, out, "chooser-open") { return 1 }
+    chooser.chooser.menu = true
+    chooser.chooser.menu_rect = ui.Rect { x: 660.0, y: 620.0, w: 140.0, h: 36.0 }
+    if !render_frame(mut chooser, mut desktop, out, "chooser-filter") { return 1 }
+    chooser.chooser.menu = false
+    chooser.init_chooser(Picker {
+        id: 11, title: "Save As", folder: .Some(folder.clone()), accept: "Save", save: true
+        multiple: false, directory: false, name: "report.md"
+        filters: ["Markdown", "All files"], filter: 0
+    })
+    if !render_frame(mut chooser, mut desktop, out, "chooser-save") { return 1 }
+    chooser.chooser.replacing = .Some(ChooserReplace {
+        target: std.path.join(folder, "report.md")
+        folder: folder.clone()
+        name: "report.md"
+        taken: [std.path.join(folder, "report.md")]
+    })
+    if !render_frame(mut chooser, mut desktop, out, "chooser-replace") { return 1 }
+    // Loading skeleton (List, Grid, Columns) + empty states
+    let skel = browser(3, folder, std.path.parent(folder) ?? "/", Settings { palette: "default", theme: "dark" })
+    skel.side.locations = b.side.locations.clone()
+    skel.side.favorites = b.side.favorites.clone()
+    skel.tabs[0].panes[0].request = 999
+    skel.tabs[0].panes[0].waiting = true
+    if !render_frame(mut skel, mut desktop, out, "skeleton-list") { return 1 }
+    skel.tabs[0].panes[0].history.view = "grid"
+    if !render_frame(mut skel, mut desktop, out, "skeleton-grid") { return 1 }
+    skel.tabs[0].panes[0].history.view = "columns"
+    if !render_frame(mut skel, mut desktop, out, "skeleton-columns") { return 1 }
+    skel.tabs[0].panes[0].request = 0
+    skel.tabs[0].panes[0].waiting = false
+    skel.tabs[0].panes[0].history.view = "list"
+    if !render_frame(mut skel, mut desktop, out, "empty-folder") { return 1 }
+    skel.tabs[0].panes[0].access = true
+    if !render_frame(mut skel, mut desktop, out, "consent") { return 1 }
     0
 }
 

@@ -7,6 +7,7 @@ mod changes;
 pub mod chooser;
 mod details;
 mod drag;
+mod file_icons;
 #[cfg(target_os = "linux")]
 mod omarchy;
 mod plans;

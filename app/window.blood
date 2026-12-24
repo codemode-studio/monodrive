@@ -71,23 +71,132 @@ fn bindings(mut v: ui.View<Intent>, b: Browser, p: Pane, k: u64) {
     v.key(.F { n: 5 }, mods, .Run(.Refresh))
 }
 
+const SKELETON_NAMES: [f32; 12] = [0.55, 0.8, 0.4, 0.7, 0.5, 0.9, 0.45, 0.65, 0.6, 0.35, 0.75, 0.5]
+
+priv fn skel_bar(mut v: ui.View<Intent>, t: Theme, key: str, width: f32, size: f32) {
+    let h = (size * 0.75).round()
+    let style = v.style(ui.Style { radius: t.pill(h), bg: .Some(t.hover) })
+    v.rect(key, ui.Box { w: .Fixed(width.max(8.0)), h: .Fixed(h), style })
+}
+
+priv fn skel_icon(mut v: ui.View<Intent>, t: Theme, key: str, side: f32) {
+    let style = v.style(ui.Style { radius: t.thumb_radius, bg: .Some(t.hover) })
+    v.rect(key, ui.Box { w: .Fixed(side), h: .Fixed(side), style })
+}
+
+priv fn skel_fading(ix: u64) -> f32 {
+    1.0 - ix.to_f32() / 12.0
+}
+
+/// Static placeholder rows laid out in the active view while a slow folder loads.
+fn skeleton(mut v: ui.View<Intent>, t: Theme, b: Browser, p: Pane, view: Layout) {
+    let clip = v.style(ui.Style { clip_children: true })
+    if p.grid() {
+        let label_size = row_metrics(b.prefs.grid_label).text
+        v.col("skeleton", ui.Box { h: .Fill, pad: ui.Insets.all(4.0), style: clip }) { mut v =>
+            v.describe(0, "Loading")
+            for line in 0..3u64 {
+                let row_style = v.style(ui.Style { opacity: 1.0 - line.to_f32() / 3.0 })
+                v.row("line-$line", ui.Box { h: .Fixed(view.row), pad: ui.Insets.xy(4.0, 0.0), style: row_style }) { mut v =>
+                    for at in 0..view.across {
+                        let name = SKELETON_NAMES[(line * view.across + at) % 12]
+                        v.col("cell-$at", ui.Box { w: .Fixed(view.cell), h: .Fixed(view.row), align: .Center, gap: 6.0, pad: ui.Insets { top: 8.0 } }) { mut v =>
+                            v.col("art", ui.Box { w: .Fixed(view.icon + 8.0), h: .Fixed(view.icon + 8.0), align: .Center, justify: .Center }) { mut v =>
+                                skel_icon(mut v, t, "icon", view.icon)
+                            }
+                            skel_bar(mut v, t, "label", (view.icon * (0.5 + name * 0.5)).min((view.cell - 20.0).max(16.0)), label_size)
+                        }
+                    }
+                }
+            }
+        }
+        return
+    }
+    if p.columns() {
+        let rule = v.style(ui.Style { border: .Some(t.line), border_w: 1.0 })
+        v.row("skeleton", ui.Box { h: .Fill, style: clip }) { mut v =>
+            v.describe(0, "Loading")
+            v.col("col", ui.Box { w: .Fixed(COLUMN_WIDTH), h: .Fill, pad: ui.Insets.all(CARD_PADDING), gap: 2.0 }) { mut v =>
+                for ix in 0..12u64 {
+                    let name = SKELETON_NAMES[ix]
+                    let style = v.style(ui.Style { opacity: skel_fading(ix) })
+                    v.row("row-$ix", ui.Box { h: .Fixed(view.row), align: .Center, gap: 8.0, pad: ui.Insets.xy(11.0, 0.0), style }) { mut v =>
+                        skel_icon(mut v, t, "icon", view.icon)
+                        skel_bar(mut v, t, "name", (COLUMN_WIDTH - 64.0) * name, view.text)
+                    }
+                }
+            }
+            v.rect("rule", ui.Box { w: .Fixed(1.0), h: .Fill, style: rule })
+        }
+        return
+    }
+    let shown = shown_columns(view.width)
+    v.col("skeleton", ui.Box { h: .Fill, pad: ui.Insets.all(CARD_PADDING), style: clip }) { mut v =>
+        v.describe(0, "Loading")
+        for ix in 0..12u64 {
+            let name = SKELETON_NAMES[ix]
+            let style = v.style(ui.Style {
+                radius: t.row_radius, bg: if ix % 2 == 1 { .Some(t.stripe) } else { .None }, opacity: skel_fading(ix)
+            })
+            v.row("row-$ix", ui.Box { h: .Fixed(view.row), align: .Center, gap: 12.0, pad: ui.Insets.xy(11.0, 0.0), style }) { mut v =>
+                v.row("name", ui.Box { h: .Fill, align: .Center, gap: 8.0 }) { mut v =>
+                    v.spacer("disclosure", .Fixed(14.0), .Fixed(14.0))
+                    skel_icon(mut v, t, "icon", view.icon)
+                    skel_bar(mut v, t, "bar", (240.0 * name).min((view.width - 120.0).max(24.0)), view.text)
+                }
+                if shown.date {
+                    v.row("date", ui.Box { w: .Fixed(180.0), h: .Fill, align: .Center }) { mut v =>
+                        skel_bar(mut v, t, "bar", 110.0, view.text)
+                    }
+                }
+                if shown.size {
+                    v.row("size", ui.Box { w: .Fixed(80.0), h: .Fill, align: .Center, justify: .End }) { mut v =>
+                        skel_bar(mut v, t, "bar", if ix % 3 == 0 { 32.0 } else { 48.0 }, view.text)
+                    }
+                }
+                if shown.kind {
+                    v.row("kind", ui.Box { w: .Fixed(110.0), h: .Fill, align: .Center }) { mut v =>
+                        skel_bar(mut v, t, "bar", 50.0 + 40.0 * name, view.text)
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn empty(mut v: ui.View<Intent>, t: Theme, p: Pane, k: u64) {
-    v.col("empty", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 12.0, pad: ui.Insets.all(20.0) }) { mut v =>
-        if p.error != "" {
-            icon(mut v, "warning", .CloudAlert, 26.0, t.glyph)
-            fitted(mut v, "error", p.error, t.muted, .Fill, 13.0, .Center)
-            button(mut v, t, "retry", "Try Again", .Run(.Refresh))
-        } else if p.access {
-            icon(mut v, "folder", .Folder, 26.0, t.glyph)
-            button(mut v, t, "grant", "Open Folder", .Consent(k), .Primary)
+    v.col("empty", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 8.0, pad: ui.Insets.xy(24.0, 20.0) }) { mut v =>
+        if p.access {
+            let name = p.history.here.title()
+            label(mut v, "title", "Open $name?", t.ink, TEXT_TITLE, ui.FACE_MEDIUM)
+            fitted(mut v, "about", "macOS may ask for permission, so it waits until you open it.", t.muted, .Fill, TEXT_BODY, .Center)
+            v.row("actions", ui.Box { w: .Hug, h: .Fixed(32.0), align: .Center, gap: 8.0, pad: ui.Insets { top: 8.0 } }) { mut v =>
+                button(mut v, t, "back", "Back", .RunIn { pane: k, action: .Back }, if p.history.back.is_empty() { .Disabled } else { .Plain })
+                button(mut v, t, "goto", "Go to Folder…", .RunIn { pane: k, action: .Goto })
+                button(mut v, t, "open", "Open", .Consent(k), .Primary)
+            }
+        } else if p.error != "" {
+            if p.remote() {
+                let title = if p.history.here.source == "" { p.history.here.title() } else { p.history.here.source.clone() }
+                label(mut v, "title", title, t.ink, TEXT_TITLE, ui.FACE_MEDIUM)
+                fitted(mut v, "error", p.error, t.danger, .Fixed(420.0), TEXT_BODY, .Center)
+                v.row("actions", ui.Box { w: .Hug, h: .Fixed(32.0), align: .Center, gap: 8.0, pad: ui.Insets { top: 8.0 } }) { mut v =>
+                    button(mut v, t, "back", "Back", .RunIn { pane: k, action: .Back }, if p.history.back.is_empty() { .Disabled } else { .Plain })
+                    button(mut v, t, "retry", "Try Again", .RunIn { pane: k, action: .Refresh }, .Primary)
+                }
+            } else {
+                fitted(mut v, "error", p.error, t.muted, .Fill, TEXT_BODY, .Center)
+            }
         } else {
             let text = if p.indexing != "" { p.indexing.clone() }
-                else if p.request != 0 { "Loading…" }
+                else if p.remote() && p.request != 0 { "Connecting to ${p.history.here.source}…" }
+                else if p.request != 0 { "" }
                 else if p.query.text != "" { "No results" }
                 else if p.history.here.page == .Trash { "Trash is empty" }
                 else if p.history.here.page == .Recents { "No recent files" }
+                else if p.remote() { "This folder is empty." }
                 else { "This folder is empty" }
-            label(mut v, "message", text, t.muted)
+            if text != "" { label(mut v, "message", text, t.muted) }
         }
     }
     v.on_input { move event =>
@@ -114,7 +223,7 @@ fn pane_view(mut v: ui.View<Intent>, b: Browser, p: Pane, k: u64, t: Theme) {
     })
     v.col_ix(k, ui.Box { w: .Fixed(b.pane_width(k)), h: .Fill, pad: ui.Insets.all(1.0), style }) { mut v =>
         if p.preview && p.selection.cursor.is_some() {
-            preview_page(mut v, t, p, k, layout, b.textures)
+            preview_page(mut v, t, b, p, k, layout)
             return
         }
         if p.query.text == "" && p.error == "" {
@@ -128,11 +237,12 @@ fn pane_view(mut v: ui.View<Intent>, b: Browser, p: Pane, k: u64, t: Theme) {
             }
         }
         if p.trash() { trash_bar(mut v, t, p, k, layout.width) }
-        if !p.grid() && !p.columns() && !p.listing.is_empty() { header(mut v, t, p, layout.width, k) }
-        if p.columns() && (!p.listing.is_empty() || !p.trail.is_empty()) { columns_view(mut v, b, t, p, k, layout) }
+        if !p.grid() && !p.columns() && (!p.listing.is_empty() || p.waiting) { header(mut v, t, p, layout.width, k) }
+        if p.waiting { skeleton(mut v, t, b, p, layout) }
+        else if p.columns() && (!p.listing.is_empty() || !p.trail.is_empty()) { columns_view(mut v, b, t, p, k, layout) }
         else if p.listing.is_empty() { empty(mut v, t, p, k) }
         else { files(mut v, b, t, p, k, layout) }
-        if b.prefs.show_path_bar { footer(mut v, t, p, layout, k) }
+        if b.prefs.show_path_bar && !p.access { footer(mut v, t, p, layout, k) }
     }
 }
 
@@ -143,12 +253,12 @@ fn toast(mut v: ui.View<Intent>, b: Browser, window: Theme) {
     let text = if failed { b.error.clone() } else if alert { b.job_alert.clone() } else { b.message.clone() }
     if text == "" || b.dialog.sheet != .Closed { return }
     let t = window.on(if failed { ui.Color.over_srgb(window.sheet, window.danger, 0.12) } else { window.sheet })
-    let foot = 16.0 + b.gap() + (if b.prefs.show_path_bar { PATH_BAR } else { 0.0f32 }) + (if b.picker.is_some() { 52.0f32 } else { 0.0f32 })
+    let tray = if b.picker.is_some() { TRAY_HEIGHT + TRAY_GAP * 0.5 } else { 0.0f32 }
+    let foot = (16.0 + b.gap() + (if b.prefs.show_path_bar { PATH_BAR } else { 0.0f32 }) + tray - b.motion.toast_dy).max(4.0)
     let place = v.style(ui.Style { overlay: true, blocks_input: false })
     let card = v.style(ui.Style {
         radius: t.card_radius, bg: .Some(t.base), border: .Some(t.outline), border_w: 1.0, clip_children: true
-        shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: 0.25
-        fade_enter: true, enter_dy: 8.0, transition: .Curve(RISE)
+        shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: 0.25, opacity: b.motion.toast_opacity
     })
     v.col("toast", ui.Box { h: .Fill, justify: .End, align: .Center, style: place, pad: ui.Insets { bottom: foot, left: b.sidebar_width() + 16.0, right: 16.0 } }) { mut v =>
         v.row("card", ui.Box { w: .Hug, h: .Fixed(36.0), max_w: 520.0, align: .Center, gap: 8.0, style: card, pad: ui.Insets { left: 12.0, right: 6.0 } }) { mut v =>
@@ -161,8 +271,6 @@ fn toast(mut v: ui.View<Intent>, b: Browser, window: Theme) {
         }
     }
 }
-
-const RISE: ui.motion.Spring = ui.motion.Spring { duration: 0.2, bounce: 0.0 }
 
 /// Between two regions, where a drag resizes them.
 fn grip(mut v: ui.View<Intent>, key: str, width: f32, sidebar: bool) {
@@ -185,11 +293,12 @@ fn draw(b: Browser, mut v: ui.View<Intent>) {
     let (at, k) = b.focused()
     let base = v.style(ui.Style { bg: .Some(t.bg), clip_children: true })
     let gap = b.gap()
+    let left_gap = gap * (1.0 - b.motion.sidebar_fraction)
     v.stack("window", ui.Box { h: .Fill, style: base }) { mut v =>
         bindings(mut v, b, b.tabs[at].panes[k], k)
         v.row("workspace", ui.Box.fill()) { mut v =>
-            if b.prefs.show_sidebar { sidebar(mut v, b, b.tabs[at].panes[k], t) }
-            v.col("main", ui.Box { h: .Fill, pad: ui.Insets { left: if b.prefs.show_sidebar { 0.0 } else { gap }, right: gap, bottom: gap } }) { mut v =>
+            if b.motion.sidebar_fraction > 0.0 { sidebar(mut v, b, b.tabs[at].panes[k], t) }
+            v.col("main", ui.Box { h: .Fill, pad: ui.Insets { left: left_gap, right: gap, bottom: gap } }) { mut v =>
                 title_bar(mut v, b, b.tabs[at].panes[k], t.on(t.bg))
                 v.row("panes", ui.Box { h: .Fill }) { mut v =>
                     for i in 0..b.tabs[at].panes.len() {
@@ -198,20 +307,21 @@ fn draw(b: Browser, mut v: ui.View<Intent>) {
                     }
                     if b.inspector_open() {
                         v.spacer("inspector-gap", .Fixed(gap), .Fill)
-                        inspector(mut v, t, b.tabs[at].panes[k], b.textures)
+                        inspector(mut v, t, b, b.tabs[at].panes[k])
                     }
                 }
-                if b.picker is .Some(picker) { chooser_bar(mut v, b, b.tabs[at].panes[k], picker, t) }
             }
         }
-        if b.prefs.show_sidebar {
+        if b.prefs.show_sidebar && b.motion.sidebar_slide.is_none() {
             v.row("edge", ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: false }), pad: ui.Insets { left: b.sidebar_width() - 3.0, top: TITLE_BAR } }) { mut v =>
                 grip(mut v, "grip", 5.0, true)
             }
         }
+        if b.picker is .Some(picker) { chooser_tray(mut v, b, b.tabs[at].panes[k], picker, t) }
         toast(mut v, b, t)
         tip(mut v, b, t.on(t.sheet))
         dialog(mut v, b, b.tabs[at].panes[k], t.on(t.sheet))
+        if b.picker is .Some(picker) { chooser_filter_menu(mut v, b, picker, t) }
         if b.drag.is_some() { drag_label(mut v, b, t.on(t.sheet)) }
         if b.tab_drag is .Some(d) && d.moved && d.from < b.tabs.len() {
             let tab = b.tabs[d.from]
