@@ -712,16 +712,22 @@ mod tests {
         let progress = Progress::default();
         let scan = find_duplicates(&folder, &progress).unwrap();
         let groups = scan.groups();
-        assert_eq!(
-            groups,
-            vec![DuplicateGroup {
-                bytes: 18,
-                members: vec![
-                    a.to_str().unwrap().to_owned(),
-                    b.to_str().unwrap().to_owned(),
-                ],
-            }]
-        );
+        // `a.bin` and `hardlink.bin` share an inode; depending on directory
+        // iteration order either path is kept alongside `b.bin`, never both.
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].bytes, 18);
+        assert_eq!(groups[0].members.len(), 2);
+        let a_str = a.to_str().unwrap().to_owned();
+        let b_str = b.to_str().unwrap().to_owned();
+        let hardlink_str = folder.join("hardlink.bin").to_str().unwrap().to_owned();
+        assert!(groups[0].members.contains(&b_str));
+        let keeper = if groups[0].members.contains(&a_str) {
+            assert!(!groups[0].members.contains(&hardlink_str));
+            a.clone()
+        } else {
+            assert!(groups[0].members.contains(&hardlink_str));
+            folder.join("hardlink.bin")
+        };
         let json = serde_json::to_value(&groups).unwrap();
         assert_eq!(json[0]["bytes"], 18);
         assert_eq!(json[0]["members"].as_array().unwrap().len(), 2);
@@ -732,7 +738,7 @@ mod tests {
         assert!(scan.prepare(vec![PathBuf::from("b.bin")]).is_err());
 
         let scan = find_duplicates(&folder, &progress).unwrap();
-        assert!(scan.prepare(vec![a.clone(), b.clone()]).is_err());
+        assert!(scan.prepare(vec![keeper, b.clone()]).is_err());
 
         let scan = find_duplicates(&folder, &progress).unwrap();
         assert!(scan.prepare(vec![unique]).is_err());
@@ -753,7 +759,20 @@ mod tests {
         }
 
         let scan = find_duplicates(&folder, &progress).unwrap();
-        let scanned_a = disk::stamp(&a).unwrap();
+        let keeper_name = scan.groups()[0]
+            .members
+            .iter()
+            .find(|m| *m != &b_str)
+            .cloned()
+            .unwrap();
+        let keeper_path = PathBuf::from(&keeper_name);
+        let keeper_file = keeper_path
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_owned();
+        let scanned_keeper = disk::stamp(&keeper_path).unwrap();
         let scanned_b = disk::stamp(&b).unwrap();
 
         let late = folder.join("late.bin");
@@ -785,7 +804,7 @@ mod tests {
             review
                 .items
                 .iter()
-                .any(|line| line.starts_with("Keep: ") && line.ends_with("a.bin"))
+                .any(|line| line.starts_with("Keep: ") && line.ends_with(&keeper_file))
         );
 
         let Request::TrashDuplicates { groups } = request else {
@@ -796,8 +815,8 @@ mod tests {
         assert_eq!(groups[0].trash[0].path, b);
         assert_eq!(groups[0].trash[0].found, scanned_b);
         assert_eq!(groups[0].keep.len(), 1);
-        assert_eq!(groups[0].keep[0].path, a);
-        assert_eq!(groups[0].keep[0].found, scanned_a);
+        assert_eq!(groups[0].keep[0].path, keeper_path);
+        assert_eq!(groups[0].keep[0].found, scanned_keeper);
 
         let scan = find_duplicates(&folder, &progress).unwrap();
         let late_only = folder.join("after-second-scan.bin");

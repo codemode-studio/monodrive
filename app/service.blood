@@ -37,6 +37,7 @@ struct Settings {
     show_inspector: bool = false
     sidebar_width: f32 = 240.0
     theme: str = "system"
+    palette: str = "blood"
     view: str = "list"
     folder_views: Map<str, str> = Map.new<str, str>()
     group: Option<str> = .None

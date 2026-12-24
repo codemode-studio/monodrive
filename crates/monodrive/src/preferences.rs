@@ -484,7 +484,8 @@ impl Preferences {
         let icon = self.app_icon.or(AppIcon::bundled());
         #[cfg(not(target_os = "macos"))]
         let icon = AppIcon::bundled();
-        self.sidebar_art.or(icon)
+        let palette = (self.palette == "blood").then_some(AppIcon::Blood);
+        self.sidebar_art.or(palette).or(icon)
     }
 
     /// Everything on the Appearance page. What other pages own, and the

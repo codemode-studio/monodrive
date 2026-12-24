@@ -74,6 +74,7 @@ struct Browser {
     locations_open: bool = true
     side_scroll: f32 = 0.0
     textures: Vec<Texture> = []
+    sidebar_art: SidebarArt = SidebarArt {}
     clipboard: Clipboard = Clipboard {}
     share_clipboard: bool = false
     request_files: bool = false

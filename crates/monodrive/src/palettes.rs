@@ -55,6 +55,28 @@ pub(crate) const PALETTES: &[(&str, &str, Palette, Palette)] = &[
         },
     ),
     (
+        "blood",
+        "Blood",
+        Palette {
+            surface: 0x170a0d,
+            content: 0xf5ecee,
+            accent: 0xe70020,
+            syntax: [
+                0xff5c72, 0xf5c2a8, 0xf2a39b, 0xe8b4bc, 0xe70020, 0xff9a76, 0x8f6b72, 0xf7b2bd,
+                0xc29aa1, 0xff4d63, 0xff8ea0,
+            ],
+        },
+        Palette {
+            surface: 0xfaf0f2,
+            content: 0x2b1116,
+            accent: 0xc8001b,
+            syntax: [
+                0xb8001a, 0x8c3a2b, 0x9e2a3b, 0x7a3444, 0xc8001b, 0xa63d1f, 0x8a6a70, 0x732030,
+                0x6e4e55, 0xd40020, 0x9e1128,
+            ],
+        },
+    ),
+    (
         "harbor",
         "Harbor",
         Palette {

@@ -3,6 +3,7 @@ namespace monodrive
 fn search_field(mut v: ui.View<Intent>, b: Browser, t: Theme, p: Pane) {
     let border = if b.searching { t.accent } else { t.selected }
     let box = v.style(ui.Style {
+        bg: t.search_bg
         border: .Some(border), border_w: 1.0, radius: 14.0, clip_children: true
     })
     let spec = field_spec(mut v, t, p.query.text, true)
@@ -36,8 +37,8 @@ priv fn side_row(mut v: ui.View<Intent>, t: Theme, key: str, title: str, glyph: 
     let target = !t.drop_target.is_none() && t.drop_target == v.scope_id().child(key)
     let style = v.style(ui.Style {
         border: .Some(t.accent), border_w: if target { 2.0 } else { 0.0 }
-        radius: 8.0, bg: if selected { .Some(t.selected) } else { .None }
-        hover_bg: .Some(if selected { t.selected } else { t.hover }), clip_children: true
+        radius: 8.0, bg: if selected { .Some(t.side_selected) } else { .None }
+        hover_bg: .Some(if selected { t.side_selected } else { t.side_hover }), clip_children: true
     })
     let ink = if !active { t.disabled } else if selected { t.ink } else { t.muted }
     v.row(key, ui.Box { h: .Fixed(32.0), pad: ui.Insets.xy(8.0, 0.0), align: .Center, gap: 8.0, style }) { mut v =>
@@ -59,7 +60,10 @@ priv fn side_heading(mut v: ui.View<Intent>, t: Theme, title: str, open: bool, m
             icon(mut v, "caret", if open { .Down } else { .Right }, 10.0, t.glyph)
         }
         if edit {
-            let style = v.style(ui.Style { bg: .Some(t.bg), color: .Some(t.muted), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
+            let style = v.style(ui.Style {
+                radius: 6.0, bg: .Some(ui.Color.from_rgb(0u32, 0.0)), hover_bg: .Some(t.side_hover)
+                color: .Some(t.muted), font: ui.Font.sized(12.0, ui.FACE_REGULAR)
+            })
             v.button_box("edit", "Edit", .Hug, .Fixed(24.0), style, .EditFavorites)
         }
     }
@@ -73,8 +77,18 @@ fn sidebar(mut v: ui.View<Intent>, b: Browser, p: Pane, t: Theme) {
     let here = p.history.here
     let page = here.page
     let full = b.picker is .None
+    let width = b.sidebar_width()
     let pad = ui.Insets { left: 8.0, right: 8.0, top: if std.os.target() is .MacOs { 40.0 } else { 6.0 }, bottom: 6.0 }
-    v.col("sidebar", ui.Box { w: .Fixed(b.sidebar_width()), h: .Fill, pad, gap: 4.0 }) { mut v =>
+    let clip = v.style(ui.Style { clip_children: true })
+    v.stack("sidebar", ui.Box { w: .Fixed(width), h: .Fill, style: clip }) { mut v =>
+        if b.prefs.palette == "blood" && !b.sidebar_art.image.is_none() {
+            v.col("blood-wash", ui.Box { w: .Fixed(width), h: .Fill }) { mut v =>
+                v.row("art", ui.Box { w: .Fixed(width), h: .Fixed(SIDEBAR_ART_H.to_f32()), justify: .End, style: clip }) { mut v =>
+                    v.image("glow", ui.Size { w: SIDEBAR_ART_W.to_f32(), h: SIDEBAR_ART_H.to_f32() }, b.sidebar_art.image)
+                }
+            }
+        }
+        v.col("body", ui.Box { w: .Fixed(width), h: .Fill, pad, gap: 4.0 }) { mut v =>
         if full { search_field(mut v, b, t, p) }
         v.scroll("places", ui.Box { h: .Fill, gap: 2.0 }) { mut v =>
             if full {
@@ -126,6 +140,7 @@ fn sidebar(mut v: ui.View<Intent>, b: Browser, p: Pane, t: Theme) {
                 v.space()
                 tool(mut v, t, "settings", .Settings, "Settings", .Run(.Settings))
             }
+        }
         }
     }
 }

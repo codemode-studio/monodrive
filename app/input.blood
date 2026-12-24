@@ -42,6 +42,7 @@ enum Intent {
     Eject(str)
     Mount(str)
     Theme(str)
+    Palette(str)
     GridSize(u64)
     DefaultView(str)
     ResetViews
@@ -405,6 +406,7 @@ fn Browser.update(mut b: Browser, move intent: Intent) {
         }
         .ForgetSearch(name) => { let _ = b.send(.ForgetSearch { name: move name }) }
         .Theme(name) => { b.prefs.theme = move name; b.save_prefs = true }
+        .Palette(name) => { b.prefs.palette = move name; b.save_prefs = true }
         .Toggle(pref) => b.toggle(pref)
         .DefaultView(view) => { b.prefs.view = move view; b.save_prefs = true }
         .ResetViews => { b.prefs.folder_views.clear(); b.save_prefs = true }

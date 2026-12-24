@@ -93,7 +93,7 @@ fn pane_view(mut v: ui.View<Intent>, b: Browser, p: Pane, k: u64, t: Theme) {
     let target = t.drop_target == base.child("body") || t.drop_target == base.child("empty")
     let style = v.style(ui.Style {
         border: .Some(if target || (split && focused) { t.accent } else { t.line })
-        border_w: if target { 2.0 } else { 1.0 }, radius: 14.0, clip_children: true, bg: .Some(t.bg)
+        border_w: if target { 2.0 } else { 1.0 }, radius: 14.0, clip_children: true, bg: .Some(t.pane)
     })
     v.col_ix(k, ui.Box { h: .Fill, pad: ui.Insets.all(1.0), style }) { mut v =>
         if p.preview && p.selection.cursor.is_some() {
@@ -120,7 +120,7 @@ fn pane_view(mut v: ui.View<Intent>, b: Browser, p: Pane, k: u64, t: Theme) {
 }
 
 fn draw(b: Browser, mut v: ui.View<Intent>) {
-    let t = theme(b.light())
+    let t = theme(b.light(), b.prefs.palette)
     if b.drag is .Some(d) && d.target is .Some(target) { t.drop_target = target.spot }
     let (at, k) = b.focused()
     let base = v.style(ui.Style { bg: .Some(t.bg), clip_children: true })

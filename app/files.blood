@@ -5,7 +5,7 @@ enum RowFill { Alternating, Plain }
 
 fn row_style(mut v: ui.View<Intent>, t: Theme, index: u64, selected: bool, fill: RowFill = .Alternating) -> ui.StyleId {
     let target = !t.drop_target.is_none() && t.drop_target == v.scope_id().index(index)
-    let bg = if selected { t.selected } else if fill == .Alternating && index % 2 == 1 { t.stripe } else { t.bg }
+    let bg = if selected { t.selected } else if fill == .Alternating && index % 2 == 1 { t.stripe } else { t.pane }
     v.style(ui.Style {
         border: .Some(t.accent), border_w: if target { 2.0 } else { 0.0 }
         bg: .Some(bg), hover_bg: .Some(if selected { t.selected } else { t.hover })

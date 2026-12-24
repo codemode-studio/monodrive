@@ -1,5 +1,174 @@
 namespace monodrive
 
+const SIDEBAR_ART_W: u64 = 400
+const SIDEBAR_ART_H: u64 = 150
+
+@derive(Copy)
+struct SidebarArt {
+    image: ui.ImageId = ui.ImageId.none()
+    light: bool = false
+    ready: bool = false
+}
+
+priv fn clamp01(v: f32) -> f32 {
+    if v < 0.0 { 0.0 } else if v > 1.0 { 1.0 } else { v }
+}
+
+priv fn lerp(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t
+}
+
+priv fn to_byte(v: f32) -> u8 {
+    let n = (clamp01(v) * 255.0 + 0.5).to_i64()
+    if n < 0 { 0u8 } else if n > 255 { 255u8 } else { n.to_u8() }
+}
+
+/// Renders the exact 400x150 crimson sidebar art (`assets/sidebars/blood-{dark,light}.svg`)
+/// into straight-alpha sRGB RGBA8 so Blood matches GPUI pixel-for-pixel with zero idle cost.
+priv fn blood_sidebar_art(light: bool) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(SIDEBAR_ART_W * SIDEBAR_ART_H * 4)
+    for yi in 0..SIDEBAR_ART_H {
+        let y = yi.to_f32() + 0.5
+        let ey = clamp01((150.0 - y) / 8.0)
+        for xi in 0..SIDEBAR_ART_W {
+            let x = xi.to_f32() + 0.5
+            let ex = clamp01((400.0 - x) / 8.0)
+
+            // 1. Base linear gradient (0,0) -> (400,90).
+            let tb = clamp01((x * 400.0 + y * 90.0) / 168100.0)
+            let r = 0.0f32
+            let g = 0.0f32
+            let b = 0.0f32
+            if light {
+                if tb < 0.55 {
+                    let s = tb / 0.55
+                    r = lerp(246.0, 247.0, s) / 255.0
+                    g = lerp(241.0, 235.0, s) / 255.0
+                    b = lerp(241.0, 235.0, s) / 255.0
+                } else {
+                    let s = (tb - 0.55) / 0.45
+                    r = lerp(247.0, 249.0, s) / 255.0
+                    g = lerp(235.0, 224.0, s) / 255.0
+                    b = lerp(235.0, 227.0, s) / 255.0
+                }
+            } else {
+                if tb < 0.55 {
+                    let s = tb / 0.55
+                    r = lerp(20.0, 34.0, s) / 255.0
+                    g = lerp(9.0, 10.0, s) / 255.0
+                    b = lerp(11.0, 14.0, s) / 255.0
+                } else {
+                    let s = (tb - 0.55) / 0.45
+                    r = lerp(34.0, 53.0, s) / 255.0
+                    g = lerp(10.0, 9.0, s) / 255.0
+                    b = lerp(14.0, 16.0, s) / 255.0
+                }
+            }
+
+            // 2. Crimson radial glow centered at (355, -12), r = 300.
+            let rx = x - 355.0
+            let ry = y + 12.0
+            let u = clamp01((rx * rx + ry * ry).sqrt() / 300.0)
+            let cr = 0.0f32
+            let cg = 0.0f32
+            let cb = 0.0f32
+            let ca = 0.0f32
+            if light {
+                if u < 0.35 {
+                    let s = u / 0.35
+                    cr = lerp(231.0, 217.0, s) / 255.0
+                    cg = lerp(0.0, 75.0, s) / 255.0
+                    cb = lerp(32.0, 94.0, s) / 255.0
+                    ca = lerp(0.34, 0.18, s)
+                } else if u < 0.70 {
+                    let s = (u - 0.35) / 0.35
+                    cr = lerp(217.0, 235.0, s) / 255.0
+                    cg = lerp(75.0, 163.0, s) / 255.0
+                    cb = lerp(94.0, 174.0, s) / 255.0
+                    ca = lerp(0.18, 0.08, s)
+                } else {
+                    let s = (u - 0.70) / 0.30
+                    cr = 235.0 / 255.0
+                    cg = 163.0 / 255.0
+                    cb = 174.0 / 255.0
+                    ca = lerp(0.08, 0.0, s)
+                }
+            } else {
+                if u < 0.35 {
+                    let s = u / 0.35
+                    cr = lerp(231.0, 176.0, s) / 255.0
+                    cg = 0.0
+                    cb = lerp(32.0, 24.0, s) / 255.0
+                    ca = lerp(0.55, 0.28, s)
+                } else if u < 0.70 {
+                    let s = (u - 0.35) / 0.35
+                    cr = lerp(176.0, 90.0, s) / 255.0
+                    cg = 0.0
+                    cb = lerp(24.0, 13.0, s) / 255.0
+                    ca = lerp(0.28, 0.10, s)
+                } else {
+                    let s = (u - 0.70) / 0.30
+                    cr = 90.0 / 255.0
+                    cg = 0.0
+                    cb = 13.0 / 255.0
+                    ca = lerp(0.10, 0.0, s)
+                }
+            }
+            r = r * (1.0 - ca) + cr * ca
+            g = g * (1.0 - ca) + cg * ca
+            b = b * (1.0 - ca) + cb * ca
+
+            // 3. Soft blurred ellipse highlight at (350, -6), rx = 68, ry = 30, sigma = 14.
+            let hx = (x - 350.0) / 68.0
+            let hy = (y + 6.0) / 30.0
+            let hd = (hx * hx + hy * hy).sqrt()
+            let ax = if hx < 0.0 { -hx } else { hx }
+            let ay = if hy < 0.0 { -hy } else { hy }
+            let hdist = (hd - 1.0) * (30.0 + 38.0 * (ax / (ax + ay + 0.0001)))
+            let hsoft = 1.0 / (1.0 + (hdist * 0.1216).exp())
+            let ha = (if light { 0.32 } else { 0.28 }) * hsoft
+            let hr = 1.0
+            let hg = if light { 140.0 / 255.0 } else { 58.0 / 255.0 }
+            let hb = if light { 155.0 / 255.0 } else { 82.0 / 255.0 }
+            r = r * (1.0 - ha) + hr * ha
+            g = g * (1.0 - ha) + hg * ha
+            b = b * (1.0 - ha) + hb * ha
+
+            // 4. Feathered rounded-rect mask (-200,-200 .. 366,106, rx = 78, sigma = 20).
+            let qx = x - 288.0
+            let qy = y - 28.0
+            let ox = if qx > 0.0 { qx } else { 0.0 }
+            let oy = if qy > 0.0 { qy } else { 0.0 }
+            let inside_d = if qx > qy { qx } else { qy }
+            let sd = (ox * ox + oy * oy).sqrt() + (if inside_d < 0.0 { inside_d } else { 0.0 }) - 78.0
+            let mask = (1.0 / (1.0 + (sd * 0.0851).exp())) * ex * ey
+
+            out.push(to_byte(r))
+            out.push(to_byte(g))
+            out.push(to_byte(b))
+            out.push(to_byte(mask))
+        }
+    }
+    move out
+}
+
+fn Browser.prepare_sidebar_art(mut b: Browser, host: u64) needs { ui.WindowHost } {
+    if host == 0 { return }
+    let active = b.prefs.palette == "blood" && b.prefs.show_sidebar
+    if !active {
+        if !b.sidebar_art.image.is_none() {
+            let _ = ui.WindowHost.release_image(host, b.sidebar_art.image.raw.to_u64())
+        }
+        b.sidebar_art = SidebarArt {}
+        return
+    }
+    let light = b.light()
+    if b.sidebar_art.ready && b.sidebar_art.light == light && !b.sidebar_art.image.is_none() { return }
+    let rgba = blood_sidebar_art(light)
+    let raw = ui.WindowHost.image(host, b.sidebar_art.image.raw.to_u64(), rgba.view_range(0, rgba.len()), SIDEBAR_ART_W, SIDEBAR_ART_H)
+    b.sidebar_art = SidebarArt { image: ui.ImageId { raw: raw.to_u32() }, light, ready: true }
+}
+
 struct Texture {
     path: str
     edge: u64
@@ -33,6 +202,7 @@ fn Entry.thumbnail(entry: Entry) -> bool {
 }
 
 fn Browser.prepare_images(mut b: Browser, host: u64) needs { ui.WindowHost } {
+    b.prepare_sidebar_art(host)
     let (t, k) = b.focused()
     for texture in mut b.textures { texture.wanted = false }
     for j in 0..b.tabs[t].panes.len() {

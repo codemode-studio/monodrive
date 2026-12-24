@@ -3,6 +3,7 @@ namespace monodrive
 struct Theme {
     drop_target: ui.Id = ui.Id.none()
     bg: ui.Color
+    pane: ui.Color
     ink: ui.Color
     muted: ui.Color
     glyph: ui.Color
@@ -11,16 +12,67 @@ struct Theme {
     line: ui.Color
     hover: ui.Color
     selected: ui.Color
+    side_hover: ui.Color
+    side_selected: ui.Color
+    search_bg: Option<ui.Color> = .None
     accent: ui.Color
+    on_accent: ui.Color
     danger: ui.Color
     sheet: ui.Color
 }
 
-fn theme(light: bool) -> Theme {
+fn theme(light: bool, palette: str = "default") -> Theme {
+    if palette == "blood" {
+        if light {
+            let bg = ui.Color.from_rgb(0xfaf0f2u32, 1.0)
+            let pane = ui.Color.from_rgb(0xfff7f8u32, 1.0)
+            let ink = ui.Color.from_rgb(0x2b1116u32, 1.0)
+            let accent = ui.Color.from_rgb(0xc8001bu32, 1.0)
+            return Theme {
+                bg, pane, ink
+                muted: ui.Color.over_srgb(bg, ink, 0.65)
+                glyph: ui.Color.over_srgb(bg, ink, 0.55)
+                disabled: ui.Color.over_srgb(bg, ink, 0.30)
+                stripe: ui.Color.over_srgb(pane, accent, 0.03)
+                line: ui.Color.over_srgb(bg, ui.Color.from_rgb(0x7a1222u32, 1.0), 0.14)
+                hover: ui.Color.over_srgb(pane, accent, 0.07)
+                selected: ui.Color.over_srgb(pane, accent, 0.16)
+                side_hover: ui.Color.from_rgb(0xc8001bu32, 0.09)
+                side_selected: ui.Color.from_rgb(0xc8001bu32, 0.18)
+                search_bg: .Some(ui.Color.from_rgb(0xfff7f8u32, 0.72))
+                accent
+                on_accent: ui.Color.from_rgb(0xffffffu32, 1.0)
+                danger: ui.Color.from_rgb(0xc93428u32, 1.0)
+                sheet: ui.Color.from_rgb(0xffffffu32, 1.0)
+            }
+        }
+        let bg = ui.Color.from_rgb(0x170a0du32, 1.0)
+        let pane = ui.Color.from_rgb(0x1c1013u32, 1.0)
+        let ink = ui.Color.from_rgb(0xf5eceeu32, 1.0)
+        let accent = ui.Color.from_rgb(0xe70020u32, 1.0)
+        let ruby = ui.Color.from_rgb(0xff6e82u32, 1.0)
+        return Theme {
+            bg, pane, ink
+            muted: ui.Color.over_srgb(bg, ink, 0.68)
+            glyph: ui.Color.over_srgb(bg, ink, 0.56)
+            disabled: ui.Color.over_srgb(bg, ink, 0.32)
+            stripe: ui.Color.over_srgb(pane, ruby, 0.035)
+            line: ui.Color.over_srgb(bg, ruby, 0.16)
+            hover: ui.Color.over_srgb(pane, ruby, 0.09)
+            selected: ui.Color.over_srgb(pane, accent, 0.28)
+            side_hover: ui.Color.from_rgb(0xff6e82u32, 0.11)
+            side_selected: ui.Color.from_rgb(0xe70020u32, 0.28)
+            search_bg: .Some(ui.Color.from_rgb(0x170a0du32, 0.55))
+            accent
+            on_accent: ui.Color.from_rgb(0xffffffu32, 1.0)
+            danger: ui.Color.from_rgb(0xff6b7au32, 1.0)
+            sheet: ui.Color.from_rgb(0x2a1216u32, 1.0)
+        }
+    }
     let bg = ui.Color.from_rgb(if light { 0xf5f5f5u32 } else { 0x131313u32 }, 1.0)
     let ink = ui.Color.from_rgb(if light { 0x2e2e2eu32 } else { 0xebebebu32 }, 1.0)
     Theme {
-        bg, ink
+        bg, pane: bg, ink
         muted: ui.Color.over_srgb(bg, ink, 0.65)
         glyph: ui.Color.over_srgb(bg, ink, 0.55)
         disabled: ui.Color.over_srgb(bg, ink, 0.30)
@@ -28,7 +80,10 @@ fn theme(light: bool) -> Theme {
         line: ui.Color.over_srgb(bg, ink, 0.065)
         hover: ui.Color.over_srgb(bg, ink, 0.08)
         selected: ui.Color.over_srgb(bg, ink, 0.14)
+        side_hover: ui.Color.over_srgb(bg, ink, 0.08)
+        side_selected: ui.Color.over_srgb(bg, ink, 0.14)
         accent: ui.Color.from_rgb(if light { 0x1477ccu32 } else { 0x4da3f5u32 }, 1.0)
+        on_accent: if light { ui.Color.from_rgb(0xffffffu32, 1.0) } else { bg }
         danger: ui.Color.from_rgb(if light { 0xc93428u32 } else { 0xff706bu32 }, 1.0)
         sheet: ui.Color.from_rgb(if light { 0xffffffu32 } else { 0x222222u32 }, 1.0)
     }
@@ -40,7 +95,7 @@ fn field_spec(mut v: ui.View<Intent>, t: Theme, value: str, in_search: bool = fa
         font: ui.Font.sized(13.0, ui.FACE_REGULAR)
         color: .Some(if value == "" { t.muted } else { t.ink }), caret_ink: .Some(t.accent)
         pad: ui.Insets.xy(if in_search { 0.0 } else { 11.0 }, (height - 18.0) / 2.0)
-        bg: .Some(t.bg), radius: if in_search { 0.0 } else { height / 2.0 }
+        bg: if in_search { .Some(ui.Color.from_rgb(0u32, 0.0)) } else { .Some(t.bg) }, radius: if in_search { 0.0 } else { height / 2.0 }
         border_w: if in_search { 0.0 } else { 1.0 }, border: .Some(t.selected), pressed_border: .Some(t.accent)
     })
     ui.FieldSpec { h: .Fixed(height), style }
@@ -93,7 +148,7 @@ enum Button { Plain, Primary, Danger, Disabled }
 
 fn button(mut v: ui.View<Intent>, t: Theme, key: str, title: str, move intent: Intent, kind: Button = .Plain) {
     let fill = match kind { .Danger => t.danger, .Primary => t.accent, _ => t.hover }
-    let ink = match kind { .Danger | .Primary => t.bg, .Disabled => t.disabled, .Plain => t.ink }
+    let ink = match kind { .Primary => t.on_accent, .Danger => t.bg, .Disabled => t.disabled, .Plain => t.ink }
     let style = v.style(ui.Style {
         font: ui.Font.sized(13.0, ui.FACE_MEDIUM), radius: 14.0
         pad: ui.Insets.xy(12.0, 0.0), bg: .Some(fill)

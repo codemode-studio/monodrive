@@ -300,7 +300,7 @@ fn window_update(mut app: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                     } else { cmds.focus(ui.Id.none()) }
                 } else if (!was_searching || after != before) && app.windows[i].searching {
                     let area = root.child("workspace")
-                    let toolbar = if app.windows[i].prefs.show_sidebar { area.child("sidebar") } else { area.child("main").child("titlebar") }
+                    let toolbar = if app.windows[i].prefs.show_sidebar { area.child("sidebar").child("body") } else { area.child("main").child("titlebar") }
                     cmds.focus(toolbar.child("search").child("field"))
                 } else if after != before || (was_searching && !app.windows[i].searching) { cmds.focus(root) }
                 if app.windows[i].save_prefs {

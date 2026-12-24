@@ -74,6 +74,14 @@ fn settings_view(mut v: ui.View<Intent>, b: Browser, t: Theme) {
                 button(mut v, t, name, name, .Theme(value.clone()), if selected { .Primary } else { .Plain })
             }
         }
+        v.row("palette", ui.Box { h: .Fixed(34.0), gap: 6.0, align: .Center }) { mut v =>
+            fitted(mut v, "name", "Color preset", t.ink)
+            for name in ["Default", "Blood"] {
+                let value = std.text.lower(name)
+                let selected = value == b.prefs.palette || (value == "default" && b.prefs.palette != "blood")
+                button(mut v, t, name, name, .Palette(value.clone()), if selected { .Primary } else { .Plain })
+            }
+        }
         setting(mut v, t, "Show sidebar", b.prefs.show_sidebar, .Sidebar)
         setting(mut v, t, "Show Worktrees", b.prefs.show_worktrees, .Worktrees)
         setting(mut v, t, "Show path bar", b.prefs.show_path_bar, .Path)

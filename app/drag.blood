@@ -75,7 +75,7 @@ priv fn folder_for(spot: ui.Id, directory: str, entry: Entry, source: str) -> Op
 fn Browser.drop_folder(b: Browser, over: ui.Id) -> Option<DropFolder> {
     if over.is_none() || b.dialog.sheet != .Closed { return .None }
     let area = ui.key("browser").child("window").child("workspace")
-    let places = area.child("sidebar").child("places")
+    let places = area.child("sidebar").child("body").child("places")
     for i in 0..b.side.favorites.len() {
         if b.side.favorites[i].available && over == places.child("fav-$i") {
             return .Some(DropFolder { spot: over, path: b.side.favorites[i].path.clone() })

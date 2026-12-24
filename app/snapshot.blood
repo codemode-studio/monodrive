@@ -31,6 +31,7 @@ priv fn render_frame(mut b: Browser, mut desktop: Desktop, out: str, name: str) 
     let kind = scene.step_host_with(b, mut host, draw)
     let _ = host.present(mut scene, kind, true)
     b.textures.clear()
+    b.sidebar_art = SidebarArt {}
     host.screenshot(std.path.join(out, "$name.png"))
 }
 
@@ -81,6 +82,15 @@ pub fn snapshot() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, ui.Windo
     b.action(.List)
     if !render_frame(mut b, mut desktop, out, "light") { return 1 }
     b.update(.Theme("dark"))
+    b.update(.Palette("blood"))
+    if !render_frame(mut b, mut desktop, out, "blood") { return 1 }
+    b.update(.Theme("light"))
+    if !render_frame(mut b, mut desktop, out, "blood-light") { return 1 }
+    b.update(.Theme("dark"))
+    b.action(.Settings)
+    if !render_frame(mut b, mut desktop, out, "settings-blood") { return 1 }
+    b.escape()
+    b.update(.Palette("default"))
     if sample(mut b, .Image, "Monodrive.png") {
         b.action(.ToggleInspector)
         if !render_frame(mut b, mut desktop, out, "inspector") { return 1 }
