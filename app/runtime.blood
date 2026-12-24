@@ -12,6 +12,7 @@ enum Msg {
     Changed { id: u64, width: f32, height: f32, focused: bool }
     Close(u64)
     Save(u64)
+    Viewer { id: u64, msg: ViewerMsg }
 }
 
 struct App {
@@ -77,6 +78,8 @@ fn App.close(mut app: App, index: u64) {
         }
     }
     app.windows[index].stop_measuring()
+    app.windows[index].media_close()
+    app.windows[index].edit_leave()
     app.windows[index].dismiss()
     let closed = app.windows.remove(index) ?? { return }
     for req in closed.outbox {
@@ -184,7 +187,18 @@ fn window_shell(app: App, mut sh: ui.app.Shell<u64, Msg>) {
     }
     for w in app.windows {
         let id = w.id
-        if w.focus_edit || w.focus_window { sh.every("focus-$id", std.time.millis(1), .Focus(id)) }
+        if w.focus_edit || w.focus_window || w.viewer.inspector.focus_rename || w.viewer.edit.focus_note || w.viewer.edit.focus_save_as {
+            sh.every("focus-$id", std.time.millis(1), .Focus(id))
+        }
+        if w.viewer.inspector.schedule_rest is .Some(tok) {
+            sh.every("insp-rest-$id-$tok", std.time.millis(100), .Viewer { id, msg: .InspectorRest(tok) })
+        }
+        if w.viewer.inspector.schedule_patience is .Some(tok) {
+            sh.every("insp-pat-$id-$tok", std.time.millis(250), .Viewer { id, msg: .InspectorPatience(tok) })
+        }
+        if w.media_needs_tick() {
+            sh.every("media-$id", std.time.millis(250), .Viewer { id, msg: .MediaTick })
+        }
         if w.edge_step() != 0.0 { sh.every("edge-$id", std.time.millis(16), .Update { id, intent: .EdgeScroll }) }
         let said = if w.error != "" { w.error.clone() } else { w.message.clone() }
         if said != "" { sh.every("toast-$id-$said", std.time.seconds(5), .HideToast { id, text: said }) }
@@ -221,7 +235,7 @@ fn render(id: u64, app: App, mut v: ui.View<Msg>) {
 fn window_update(mut app: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     let id = match msg {
         .Quit => { app.quit = true; return }
-        .Update { id, .. } | .Changed { id, .. } | .Close(id) | .Focus(id) | .HideToast { id, .. } => id
+        .Update { id, .. } | .Changed { id, .. } | .Close(id) | .Focus(id) | .HideToast { id, .. } | .Viewer { id, .. } => id
         .Save(revision) => {
             if app.revision == revision && app.dirty { app.store() }
             return
@@ -276,9 +290,32 @@ fn window_update(mut app: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             .Focus(_) => {
                 let root = ui.key("browser").child("window")
                 if app.windows[i].focus_edit { if app.windows[i].edit_id() is .Some(field) { cmds.focus(field) } }
+                else if app.windows[i].viewer.inspector.focus_rename { cmds.focus(Browser.inspector_rename_id()) }
+                else if app.windows[i].viewer.edit.focus_note { cmds.focus(Browser.edit_note_id(app.windows[i].focused().1)) }
+                else if app.windows[i].viewer.edit.focus_save_as { cmds.focus(Browser.edit_save_as_id(app.windows[i].focused().1)) }
                 else if app.windows[i].focus_window { cmds.focus(root) }
                 app.windows[i].focus_edit = false
+                app.windows[i].viewer.inspector.focus_rename = false
+                app.windows[i].viewer.edit.focus_note = false
+                app.windows[i].viewer.edit.focus_save_as = false
                 app.windows[i].focus_window = false
+            }
+            .Viewer { msg: vmsg, .. } => {
+                match vmsg {
+                    .InspectorRest(tok) => {
+                        if app.windows[i].viewer.inspector.schedule_rest == .Some(tok) {
+                            app.windows[i].viewer.inspector.schedule_rest = .None
+                        }
+                        app.windows[i].inspector_start_read(tok)
+                    }
+                    .InspectorPatience(tok) => {
+                        if app.windows[i].viewer.inspector.schedule_patience == .Some(tok) {
+                            app.windows[i].viewer.inspector.schedule_patience = .None
+                        }
+                        app.windows[i].inspector_patience_expired(tok)
+                    }
+                    .MediaTick => app.windows[i].media_tick()
+                }
             }
             .HideToast { text, .. } => {
                 if app.windows[i].error == text { app.windows[i].error = "" }
@@ -293,7 +330,10 @@ fn window_update(mut app: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 let resized = app.windows[i].width != width
                 app.windows[i].width = width
                 app.windows[i].height = height
-                if resized { app.windows[i].reveal_active_tab() }
+                if resized {
+                    app.windows[i].reveal_active_tab()
+                    app.windows[i].sync_inspector(false)
+                }
             }
             .Update { intent, .. } => {
                 if intent is .Run(.Quit) { app.quit = true; return }
@@ -444,11 +484,26 @@ fn run_window(move folder: str, chooser: bool) -> u8 needs { Native, ui.WindowHo
                 if app.finish_done(reply.id) is .Some(changed) { r.invalidate(changed) }
                 continue
             }
-            if reply.event is .Picture { width, height } {
+            if reply.event is .VideoFrame { width, height } {
+                let owner = reply.id
+                for i in 0..app.windows.len() {
+                    if app.windows[i].id == owner {
+                        app.windows[i].upload_video_frame(r.window_handle(owner), width, height, desktop.buffer.view_range(17, 17 + width * height * 4))
+                        r.invalidate(owner)
+                        break
+                    }
+                }
+            } else if reply.event is .Picture { width, height } {
                 let owner = reply.id / REQUESTS_PER_WINDOW
                 for i in 0..app.windows.len() {
                     if app.windows[i].id == owner {
-                        app.windows[i].picture(r.window_handle(owner), reply.id, width, height, desktop.buffer.view_range(17, 17 + width * height * 4))
+                        let host = r.window_handle(owner)
+                        let pixels = desktop.buffer.view_range(17, 17 + width * height * 4)
+                        if !app.windows[i].edit_picture_reply(host, reply.id, width, height, pixels)
+                            && !app.windows[i].preview_picture_reply(host, reply.id, width, height, pixels)
+                        {
+                            app.windows[i].picture(host, reply.id, width, height, pixels)
+                        }
                         r.invalidate(owner)
                         break
                     }

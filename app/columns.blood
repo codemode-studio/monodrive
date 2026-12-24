@@ -218,9 +218,27 @@ priv fn column_facts(mut v: ui.View<Intent>, t: Theme, b: Browser, p: Pane) {
     if n == 0 { return }
     v.col("facts", ui.Box { h: .Fill, justify: .Center, align: .Center, gap: 8.0, pad: ui.Insets.all(12.0) }) { mut v =>
         if n > 1 {
+            let items: Vec<Entry> = []
+            let size = 0u64
+            let folders = 0u64
+            for i in p.selection.indices.items_view() {
+                if i < p.listing.len() {
+                    let row = p.listing.row(i)
+                    if row.kind == "dir" { folders += 1 } else { size += row.bytes }
+                    items.push(move row)
+                }
+            }
+            if !items.is_empty() {
+                file_icon(mut v, "icon", file_glyph(items[0]), 96.0)
+            }
             label(mut v, "count", "${grouped(n)} items", t.ink, TEXT_TITLE, ui.FACE_MEDIUM)
-            let size = p.listing.size_of(p.selection.indices.items_view())
-            if size > 0 { label(mut v, "size", size_text(size), t.muted) }
+            let summary = kinds_summary(items.view_of())
+            if summary != "" { fitted(mut v, "kinds", summary, t.muted, .Fill, TEXT_SMALL, .Center) }
+            let size_val = if folders == 0 { size_text(size) } else if size > 0 { "${size_text(size)} in files" } else { "--" }
+            v.row("Size", ui.Box { w: .Fill, max_w: 260.0, h: .Fixed(24.0), align: .Center }) { mut v =>
+                label(mut v, "title", "Size", t.muted)
+                fitted(mut v, "value", size_val, t.ink, .Fill, TEXT_BODY, .Right)
+            }
             return
         }
         let entry = p.listing.row(p.selection.cursor ?? 0)

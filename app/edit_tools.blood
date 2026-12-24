@@ -1,0 +1,1345 @@
+namespace monodrive
+
+@derive(Copy, Eq)
+enum EditKind { Picture, Video, Audio }
+
+@derive(Copy, Eq)
+enum EditTool { Move, Crop, Pen, Highlight, Arrow, Box, Circle, Text, Redact }
+
+@derive(Copy, Eq)
+enum EditMenu { None, Save, Tools }
+
+@derive(Copy, Eq)
+enum CropGrab { None, Left, Right, Top, Bottom, TopLeft, TopRight, BottomLeft, BottomRight, Move, New }
+
+@derive(Copy, Eq)
+enum TrimGrab { None, Start, End, Playhead }
+
+struct CropState {
+    rect: EditRect
+    grab: CropGrab = .None
+    start_x: f64 = 0.0
+    start_y: f64 = 0.0
+    orig: EditRect
+}
+
+@derive(Copy)
+struct TrimState {
+    start: f64
+    end: f64
+    length: f64
+    grab: TrimGrab = .None
+    offset: f64 = 0.0
+}
+
+struct NoteCard {
+    at_x: f64
+    at_y: f64
+    field: ui.TextField
+    rewriting: Option<u64> = .None
+}
+
+struct VideoSnap {
+    trim_start: Option<f64> = .None
+    trim_end: Option<f64> = .None
+    muted: bool = false
+    turns: i64 = 0
+    crop: Option<EditRect> = .None
+}
+
+struct EditModeState {
+    active: bool = false
+    path: str = ""
+    kind: EditKind = .Picture
+    opened: str = ""
+    open_request: u64 = 0
+    tool: EditTool = .Move
+    ink_idx: u64 = 0
+    // Picture recipe & undo/redo history.
+    steps: Vec<EditStep> = []
+    undo_steps: Vec<Vec<EditStep>> = []
+    redo_steps: Vec<Vec<EditStep>> = []
+    selected_mark: Option<u64> = .None
+    dragging_mark: bool = false
+    mark_start_x: f64 = 0.0
+    mark_start_y: f64 = 0.0
+    mark_orig: Option<EditStep> = .None
+    // Live draft stroke/shape in image pixel coordinates.
+    draft: Vec<EditPt> = []
+    // Video/Audio edits & undo/redo history.
+    trim_start: Option<f64> = .None
+    trim_end: Option<f64> = .None
+    muted: bool = false
+    turns: i64 = 0
+    crop: Option<EditRect> = .None
+    video_undo: Vec<VideoSnap> = []
+    video_redo: Vec<VideoSnap> = []
+    // Interactive sub-modes.
+    cropping: Option<CropState> = .None
+    trimming: Option<TrimState> = .None
+    note: Option<NoteCard> = .None
+    focus_note: bool = false
+    save_as: Option<ui.TextField> = .None
+    focus_save_as: bool = false
+    menu: EditMenu = .None
+    confirming: bool = false
+    saving_request: u64 = 0
+    error: str = ""
+    // Rendered edit image, frozen crop frame, and trim filmstrip.
+    image: ui.ImageId = ui.ImageId.none()
+    img_w: u64 = 0
+    img_h: u64 = 0
+    render_request: u64 = 0
+    frozen: ui.ImageId = ui.ImageId.none()
+    frozen_w: u64 = 0
+    frozen_h: u64 = 0
+    freeze_request: u64 = 0
+    strip: ui.ImageId = ui.ImageId.none()
+    strip_w: u64 = 0
+    strip_h: u64 = 0
+    strip_request: u64 = 0
+}
+
+enum EditIntent {
+    Toggle
+    SelectTool(EditTool)
+    PickInk(u64)
+    Rotate
+    Flip
+    StartCrop
+    ApplyCrop
+    CancelCrop
+    StartTrim
+    ApplyTrim
+    CancelTrim
+    ToggleRemoveSound
+    SaveFrame
+    DeleteMark
+    Undo
+    Redo
+    ToggleMenu(EditMenu)
+    CloseMenu
+    SaveCopy
+    SaveReplace
+    OpenSaveAs
+    SaveAsChange(ui.FieldChange)
+    SaveAsCommit
+    SaveAsCancel
+    CancelSave
+    KeepEditing
+    Discard
+    SurfaceDown { x: f32, y: f32, w: f32, h: f32, clicks: u32 }
+    SurfaceMove { x: f32, y: f32, w: f32, h: f32 }
+    SurfaceUp { x: f32, y: f32, w: f32, h: f32 }
+    NoteChange(ui.FieldChange)
+    NoteCommit
+    NoteCancel
+    TrimDown { x: f32, w: f32 }
+    TrimMove { x: f32, w: f32 }
+    TrimUp
+}
+
+priv const EDIT_INKS: [EditColor; 4] = [
+    EditColor { r: 0.9, g: 0.2, b: 0.15, a: 1.0 },
+    EditColor { r: 1.0, g: 0.85, b: 0.1, a: 1.0 },
+    EditColor { r: 0.15, g: 0.45, b: 0.95, a: 1.0 },
+    EditColor { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }
+]
+
+priv const EDIT_INK_RGB: [u32; 4] = [0xe63326u32, 0xffd91au32, 0x2673f2u32, 0x000000u32]
+
+priv const SMALLEST_CROP: f64 = 8.0
+priv const FILMSTRIP_H: f32 = 40.0
+priv const TRIM_HANDLE_W: f32 = 14.0
+
+fn EditModeState.changed(e: EditModeState) -> bool {
+    if !e.active { return false }
+    if e.kind == .Picture { return !e.steps.is_empty() }
+    e.trim_start.is_some() || e.trim_end.is_some() || e.muted || e.turns != 0 || e.crop.is_some()
+}
+
+fn EditModeState.editing_image(e: EditModeState) -> bool {
+    e.active && (e.kind == .Picture || (e.kind == .Video && e.cropping.is_some()))
+}
+
+fn EditModeState.typing(e: EditModeState) -> bool {
+    e.active && (e.note.is_some() || e.save_as.is_some())
+}
+
+fn EditModeState.clips(e: EditModeState) -> Vec<EditClip> {
+    let out: Vec<EditClip> = []
+    if e.trim_start.is_some() || e.trim_end.is_some() {
+        out.push(.Trim { start: e.trim_start ?? 0.0, end: e.trim_end ?? 1000000000.0 })
+    }
+    if e.turns != 0 { out.push(.Rotate { quarter_turns: e.turns }) }
+    if e.crop is .Some(rect) { out.push(.Crop { rect }) }
+    if e.muted { out.push(.Mute) }
+    move out
+}
+
+fn Browser.edit_trimmed_range(b: Browser, length: Option<f64>) -> (Option<f64>, Option<f64>) {
+    if !b.viewer.edit.active || b.viewer.edit.kind == .Picture { return (.None, .None) }
+    if b.viewer.edit.trimming is .Some(tr) {
+        return (.Some(tr.start), .Some(tr.end))
+    }
+    if b.viewer.edit.trim_start.is_none() && b.viewer.edit.trim_end.is_none() { return (.None, .None) }
+    (.Some(b.viewer.edit.trim_start ?? 0.0), if b.viewer.edit.trim_end.is_some() { b.viewer.edit.trim_end } else { length })
+}
+
+fn Browser.can_edit_preview(b: Browser) -> bool {
+    let .Some(d) = b.viewer.preview.details else { return false }
+    match d.body {
+        .Picture { .. } | .Media { .. } => true
+        _ => false
+    }
+}
+
+fn Browser.edit_enter_or_leave(mut b: Browser) {
+    if b.viewer.edit.active {
+        b.edit_ask_leave()
+        return
+    }
+    if !b.can_edit_preview() || b.viewer.preview.path == "" { return }
+    let .Some(d) = b.viewer.preview.details else { return }
+    let kind: EditKind = match d.body {
+        .Picture { .. } => .Picture
+        .Media { video: true, .. } => .Video
+        .Media { video: false, .. } => .Audio
+        _ => return
+    }
+    let path = b.viewer.preview.path.clone()
+    let open_req = b.send(.Edit { task: .Open { path: path.clone() } })
+    let prev_img = b.viewer.edit.image
+    let prev_frozen = b.viewer.edit.frozen
+    let prev_strip = b.viewer.edit.strip
+    b.viewer.edit = EditModeState {
+        active: true, path: path.clone(), kind, open_request: open_req
+        image: prev_img, frozen: prev_frozen, strip: prev_strip
+    }
+    if kind == .Picture {
+        b.edit_render_picture()
+    }
+}
+
+fn Browser.edit_ask_leave(mut b: Browser) -> bool {
+    if !b.viewer.edit.active { return false }
+    if b.viewer.edit.saving_request != 0 { return true }
+    if b.viewer.edit.save_as.is_some() {
+        b.viewer.edit.save_as = .None
+        b.focus_window = true
+        return true
+    }
+    if b.viewer.edit.note.is_some() {
+        b.viewer.edit.note = .None
+        b.focus_window = true
+        return true
+    }
+    if b.viewer.edit.trimming.is_some() {
+        b.viewer.edit.trimming = .None
+        let _ = b.send(.Media { task: .Pause })
+        return true
+    }
+    if b.viewer.edit.cropping.is_some() {
+        b.viewer.edit.cropping = .None
+        b.viewer.edit.tool = .Move
+        return true
+    }
+    if b.viewer.edit.menu != .None {
+        b.viewer.edit.menu = .None
+        return true
+    }
+    if b.viewer.edit.selected_mark.is_some() {
+        b.viewer.edit.selected_mark = .None
+        return true
+    }
+    if b.viewer.edit.changed() && !b.viewer.edit.confirming {
+        b.viewer.edit.confirming = true
+        return true
+    }
+    b.edit_leave()
+    true
+}
+
+fn Browser.edit_leave(mut b: Browser) {
+    if !b.viewer.edit.active { return }
+    if b.viewer.media.active {
+        let _ = b.send(.Media { task: .Silence { silenced: false } })
+    }
+    let keep_img = b.viewer.edit.image
+    let keep_frozen = b.viewer.edit.frozen
+    let keep_strip = b.viewer.edit.strip
+    b.viewer.edit = EditModeState { image: keep_img, frozen: keep_frozen, strip: keep_strip }
+    b.focus_window = true
+}
+
+priv fn Browser.edit_render_picture(mut b: Browser) {
+    if !b.viewer.edit.active || b.viewer.edit.kind != .Picture { return }
+    let steps = b.viewer.edit.steps.clone()
+    let id = b.send(.Edit { task: .Render { path: b.viewer.edit.path.clone(), steps: move steps, max_edge: 2048 } })
+    b.viewer.edit.render_request = id
+}
+
+priv fn Browser.edit_push_step(mut b: Browser, move step: EditStep) {
+    b.viewer.edit.undo_steps.push(b.viewer.edit.steps.clone())
+    b.viewer.edit.redo_steps.clear()
+    b.viewer.edit.steps.push(move step)
+    b.viewer.edit.error = ""
+    b.edit_render_picture()
+}
+
+priv fn Browser.edit_remember_video(mut b: Browser) {
+    b.viewer.edit.video_undo.push(VideoSnap {
+        trim_start: b.viewer.edit.trim_start
+        trim_end: b.viewer.edit.trim_end
+        muted: b.viewer.edit.muted
+        turns: b.viewer.edit.turns
+        crop: b.viewer.edit.crop
+    })
+    b.viewer.edit.video_redo.clear()
+}
+
+fn Browser.edit_undo(mut b: Browser) {
+    if !b.viewer.edit.active { return }
+    if b.viewer.edit.kind == .Picture {
+        let prev = b.viewer.edit.undo_steps.pop() ?? { return }
+        b.viewer.edit.redo_steps.push(b.viewer.edit.steps.clone())
+        b.viewer.edit.steps = move prev
+        b.viewer.edit.selected_mark = .None
+        b.edit_render_picture()
+    } else {
+        let prev = b.viewer.edit.video_undo.pop() ?? { return }
+        b.viewer.edit.video_redo.push(VideoSnap {
+            trim_start: b.viewer.edit.trim_start, trim_end: b.viewer.edit.trim_end
+            muted: b.viewer.edit.muted, turns: b.viewer.edit.turns, crop: b.viewer.edit.crop
+        })
+        b.viewer.edit.trim_start = prev.trim_start
+        b.viewer.edit.trim_end = prev.trim_end
+        b.viewer.edit.muted = prev.muted
+        b.viewer.edit.turns = prev.turns
+        b.viewer.edit.crop = prev.crop
+        let _ = b.send(.Media { task: .Silence { silenced: prev.muted } })
+    }
+}
+
+fn Browser.edit_redo(mut b: Browser) {
+    if !b.viewer.edit.active { return }
+    if b.viewer.edit.kind == .Picture {
+        let next = b.viewer.edit.redo_steps.pop() ?? { return }
+        b.viewer.edit.undo_steps.push(b.viewer.edit.steps.clone())
+        b.viewer.edit.steps = move next
+        b.viewer.edit.selected_mark = .None
+        b.edit_render_picture()
+    } else {
+        let next = b.viewer.edit.video_redo.pop() ?? { return }
+        b.viewer.edit.video_undo.push(VideoSnap {
+            trim_start: b.viewer.edit.trim_start, trim_end: b.viewer.edit.trim_end
+            muted: b.viewer.edit.muted, turns: b.viewer.edit.turns, crop: b.viewer.edit.crop
+        })
+        b.viewer.edit.trim_start = next.trim_start
+        b.viewer.edit.trim_end = next.trim_end
+        b.viewer.edit.muted = next.muted
+        b.viewer.edit.turns = next.turns
+        b.viewer.edit.crop = next.crop
+        let _ = b.send(.Media { task: .Silence { silenced: next.muted } })
+    }
+}
+
+priv fn Browser.edit_save(mut b: Browser, move target: SaveTarget) {
+    if !b.viewer.edit.active || b.viewer.edit.saving_request != 0 || b.viewer.edit.opened == "" { return }
+    b.viewer.edit.menu = .None
+    b.viewer.edit.confirming = false
+    b.viewer.edit.error = ""
+    let id = if b.viewer.edit.kind == .Picture {
+        b.send(.Edit { task: .SavePicture {
+            path: b.viewer.edit.path.clone(), opened: b.viewer.edit.opened.clone()
+            steps: b.viewer.edit.steps.clone(), save: move target
+        } })
+    } else {
+        b.send(.Edit { task: .SaveMedia {
+            path: b.viewer.edit.path.clone(), opened: b.viewer.edit.opened.clone()
+            clips: b.viewer.edit.clips(), audio_only: b.viewer.edit.kind == .Audio, save: move target
+        } })
+    }
+    b.viewer.edit.saving_request = id
+}
+
+fn Browser.edit_handle_event(mut b: Browser, id: u64, move ev: EditEvent) -> bool {
+    if !b.viewer.edit.active { return false }
+    match move ev {
+        .Opened { opened, width, height } => {
+            if id != b.viewer.edit.open_request { return false }
+            b.viewer.edit.open_request = 0
+            b.viewer.edit.opened = move opened
+            if b.viewer.edit.img_w == 0 && width > 0 {
+                b.viewer.edit.img_w = width
+                b.viewer.edit.img_h = height
+            }
+            true
+        }
+        .Saved { changed } => {
+            if id != b.viewer.edit.saving_request { return false }
+            b.viewer.edit.saving_request = 0
+            b.message = changed.title
+            b.undo = changed.undo
+            b.error = changed.error
+            b.edit_leave()
+            let (t, k) = b.focused()
+            b.reload()
+            if b.tabs[t].panes[k].preview { b.preview_load(k, .Preview) }
+            true
+        }
+    }
+}
+
+fn Browser.edit_handle_failed(mut b: Browser, id: u64, move error: str) -> bool {
+    if !b.viewer.edit.active || id == 0 { return false }
+    if id == b.viewer.edit.saving_request {
+        b.viewer.edit.saving_request = 0
+        if error != "cancelled" { b.viewer.edit.error = move error }
+        return true
+    }
+    if id == b.viewer.edit.open_request {
+        b.viewer.edit.open_request = 0
+        b.viewer.edit.error = "This file can’t be read now."
+        return true
+    }
+    if id == b.viewer.edit.render_request {
+        b.viewer.edit.render_request = 0
+        b.viewer.edit.error = move error
+        return true
+    }
+    if id == b.viewer.edit.freeze_request {
+        b.viewer.edit.freeze_request = 0
+        b.viewer.edit.error = move error
+        return true
+    }
+    if id == b.viewer.edit.strip_request {
+        b.viewer.edit.strip_request = 0
+        b.viewer.edit.error = move error
+        return true
+    }
+    false
+}
+
+fn Browser.edit_picture_reply(mut b: Browser, host: u64, id: u64, w: u64, h: u64, rgba: [u8]) -> bool needs { ui.WindowHost } {
+    if id == 0 { return false }
+    if id == b.viewer.edit.render_request {
+        b.viewer.edit.render_request = 0
+        if host != 0 && w > 0 && h > 0 {
+            let raw = ui.WindowHost.image(host, b.viewer.edit.image.raw.to_u64(), rgba, w, h)
+            b.viewer.edit.image = ui.ImageId { raw: raw.to_u32() }
+            b.viewer.edit.img_w = w
+            b.viewer.edit.img_h = h
+        }
+        return true
+    }
+    if id == b.viewer.edit.freeze_request {
+        b.viewer.edit.freeze_request = 0
+        if host != 0 && w > 0 && h > 0 {
+            let raw = ui.WindowHost.image(host, b.viewer.edit.frozen.raw.to_u64(), rgba, w, h)
+            b.viewer.edit.frozen = ui.ImageId { raw: raw.to_u32() }
+            b.viewer.edit.frozen_w = w
+            b.viewer.edit.frozen_h = h
+            let rect = b.viewer.edit.crop ?? EditRect { x: 0.0, y: 0.0, width: w.to_f64(), height: h.to_f64() }
+            b.viewer.edit.cropping = .Some(CropState { rect, orig: rect })
+            b.viewer.edit.tool = .Crop
+        }
+        return true
+    }
+    if id == b.viewer.edit.strip_request {
+        b.viewer.edit.strip_request = 0
+        if host != 0 && w > 0 && h > 0 {
+            let raw = ui.WindowHost.image(host, b.viewer.edit.strip.raw.to_u64(), rgba, w, h)
+            b.viewer.edit.strip = ui.ImageId { raw: raw.to_u32() }
+            b.viewer.edit.strip_w = w
+            b.viewer.edit.strip_h = h
+        }
+        return true
+    }
+    false
+}
+
+priv fn edit_dims(b: Browser) -> (f32, f32) {
+    if b.viewer.edit.kind == .Video && b.viewer.edit.frozen_w > 0 {
+        return (b.viewer.edit.frozen_w.to_f32(), b.viewer.edit.frozen_h.to_f32())
+    }
+    if b.viewer.edit.img_w > 0 {
+        return (b.viewer.edit.img_w.to_f32(), b.viewer.edit.img_h.to_f32())
+    }
+    (0.0, 0.0)
+}
+
+fn Browser.edit_note_id(pane: u64) -> ui.Id {
+    ui.key("browser").child("window").child("workspace").child("main").child("panes")
+        .index(pane).child("edit-surface").child("note-wrap").child("note-card").child("field")
+}
+
+fn Browser.edit_save_as_id(pane: u64) -> ui.Id {
+    ui.key("browser").child("window").child("workspace").child("main").child("panes")
+        .index(pane).child("edit-surface").child("save-as-wrap").child("save-as-card").child("field")
+}
+
+priv fn screen_to_pixel(b: Browser, x: f32, y: f32, box_w: f32, box_h: f32) -> Option<EditPt> {
+    let (iw, ih) = edit_dims(b)
+    if iw <= 0.0 || ih <= 0.0 || box_w <= 0.0 || box_h <= 0.0 { return .None }
+    let (ox, oy, scale) = place_image(box_w, box_h, iw, ih, b.viewer.preview.zoom_level, b.viewer.preview.pan_x, b.viewer.preview.pan_y)
+    if scale <= 0.0 { return .None }
+    .Some(EditPt { x: ((x - ox) / scale).to_f64(), y: ((y - oy) / scale).to_f64() })
+}
+
+priv fn rect_from_corners(a: EditPt, c: EditPt, iw: f64, ih: f64) -> EditRect {
+    let x0 = a.x.clamp(0.0, iw)
+    let x1 = c.x.clamp(0.0, iw)
+    let y0 = a.y.clamp(0.0, ih)
+    let y1 = c.y.clamp(0.0, ih)
+    EditRect { x: x0.min(x1), y: y0.min(y1), width: (x1 - x0).abs(), height: (y1 - y0).abs() }
+}
+
+priv fn crop_grab_at(rect: EditRect, ox: f32, oy: f32, scale: f32, sx: f32, sy: f32) -> CropGrab {
+    let grip = 10.0f32
+    let l = ox + rect.x.to_f32() * scale
+    let t = oy + rect.y.to_f32() * scale
+    let r = l + rect.width.to_f32() * scale
+    let b = t + rect.height.to_f32() * scale
+    let in_x = sx >= l - grip && sx <= r + grip
+    let in_y = sy >= t - grip && sy <= b + grip
+    let near_l = (sx - l).abs() <= grip && in_y
+    let near_r = (sx - r).abs() <= grip && in_y
+    let near_t = (sy - t).abs() <= grip && in_x
+    let near_b = (sy - b).abs() <= grip && in_x
+    if near_l && near_t { return .TopLeft }
+    if near_r && near_t { return .TopRight }
+    if near_l && near_b { return .BottomLeft }
+    if near_r && near_b { return .BottomRight }
+    if near_l { return .Left }
+    if near_r { return .Right }
+    if near_t { return .Top }
+    if near_b { return .Bottom }
+    if sx >= l && sx <= r && sy >= t && sy <= b { return .Move }
+    .New
+}
+
+priv fn reshape_crop(orig: EditRect, grab: CropGrab, fx: f64, fy: f64, tx: f64, ty: f64, iw: f64, ih: f64) -> EditRect {
+    let min_w = SMALLEST_CROP.min(iw)
+    let min_h = SMALLEST_CROP.min(ih)
+    let dx = tx - fx
+    let dy = ty - fy
+    match grab {
+        .Move => EditRect {
+            x: (orig.x + dx).clamp(0.0, (iw - orig.width).max(0.0))
+            y: (orig.y + dy).clamp(0.0, (ih - orig.height).max(0.0))
+            width: orig.width, height: orig.height
+        }
+        .New => {
+            let r = rect_from_corners(EditPt { x: fx, y: fy }, EditPt { x: tx, y: ty }, iw, ih)
+            let rw = r.width.max(min_w)
+            let rh = r.height.max(min_h)
+            EditRect { x: r.x.min((iw - rw).max(0.0)), y: r.y.min((ih - rh).max(0.0)), width: rw, height: rh }
+        }
+        _ => {
+            let x0 = orig.x
+            let x1 = orig.x + orig.width
+            let y0 = orig.y
+            let y1 = orig.y + orig.height
+            let left = grab == .Left || grab == .TopLeft || grab == .BottomLeft
+            let right = grab == .Right || grab == .TopRight || grab == .BottomRight
+            let top = grab == .Top || grab == .TopLeft || grab == .TopRight
+            let bottom = grab == .Bottom || grab == .BottomLeft || grab == .BottomRight
+            if left { x0 = (x0 + dx).clamp(0.0, x1 - min_w) }
+            if right { x1 = (x1 + dx).clamp(x0 + min_w, iw) }
+            if top { y0 = (y0 + dy).clamp(0.0, y1 - min_h) }
+            if bottom { y1 = (y1 + dy).clamp(y0 + min_h, ih) }
+            EditRect { x: x0, y: y0, width: x1 - x0, height: y1 - y0 }
+        }
+    }
+}
+
+priv fn step_is_mark(step: EditStep) -> bool {
+    match step {
+        .Crop { .. } | .Rotate { .. } | .Flip { .. } => false
+        _ => true
+    }
+}
+
+priv fn step_bounds(step: EditStep) -> Option<EditRect> {
+    match step {
+        .Rectangle { rect, .. } | .Ellipse { rect, .. } | .Redact { rect, .. } => .Some(rect)
+        .Arrow { from, to, .. } => .Some(EditRect {
+            x: from.x.min(to.x), y: from.y.min(to.y)
+            width: (to.x - from.x).abs().max(8.0), height: (to.y - from.y).abs().max(8.0)
+        })
+        .Pen { points, .. } | .Highlighter { points, .. } => {
+            if points.is_empty() { return .None }
+            let x0 = points[0].x
+            let y0 = points[0].y
+            let x1 = x0
+            let y1 = y0
+            for p in points {
+                x0 = x0.min(p.x); y0 = y0.min(p.y)
+                x1 = x1.max(p.x); y1 = y1.max(p.y)
+            }
+            .Some(EditRect { x: x0, y: y0, width: (x1 - x0).max(8.0), height: (y1 - y0).max(8.0) })
+        }
+        .Text { at, text, size, .. } => {
+            let w = (text.len().to_f64() * size * 0.65).max(size)
+            .Some(EditRect { x: at.x, y: at.y, width: w, height: size * 1.3 })
+        }
+        _ => .None
+    }
+}
+
+priv fn move_step(step: EditStep, dx: f64, dy: f64) -> EditStep {
+    match step.clone() {
+        .Rectangle { rect, color, width, rotation } => .Rectangle { rect: EditRect { x: rect.x + dx, y: rect.y + dy, ..rect }, color, width, rotation }
+        .Ellipse { rect, color, width, rotation } => .Ellipse { rect: EditRect { x: rect.x + dx, y: rect.y + dy, ..rect }, color, width, rotation }
+        .Redact { rect, rotation } => .Redact { rect: EditRect { x: rect.x + dx, y: rect.y + dy, ..rect }, rotation }
+        .Arrow { from, to, color, width } => .Arrow { from: EditPt { x: from.x + dx, y: from.y + dy }, to: EditPt { x: to.x + dx, y: to.y + dy }, color, width }
+        .Text { at, text, size, color, wrap, rotation } => .Text { at: EditPt { x: at.x + dx, y: at.y + dy }, text, size, color, wrap, rotation }
+        .Pen { points, color, width, rotation } => {
+            let moved: Vec<EditPt> = []
+            for p in points { moved.push(EditPt { x: p.x + dx, y: p.y + dy }) }
+            .Pen { points: move moved, color, width, rotation }
+        }
+        .Highlighter { points, color, width, rotation } => {
+            let moved: Vec<EditPt> = []
+            for p in points { moved.push(EditPt { x: p.x + dx, y: p.y + dy }) }
+            .Highlighter { points: move moved, color, width, rotation }
+        }
+        other => other
+    }
+}
+
+priv fn recolor_step(step: EditStep, ink: EditColor) -> EditStep {
+    match step.clone() {
+        .Rectangle { rect, width, rotation, .. } => .Rectangle { rect, color: ink, width, rotation }
+        .Ellipse { rect, width, rotation, .. } => .Ellipse { rect, color: ink, width, rotation }
+        .Arrow { from, to, width, .. } => .Arrow { from, to, color: ink, width }
+        .Text { at, text, size, wrap, rotation, .. } => .Text { at, text, size, color: ink, wrap, rotation }
+        .Pen { points, width, rotation, .. } => .Pen { points, color: ink, width, rotation }
+        .Highlighter { points, width, rotation, .. } => .Highlighter { points, color: EditColor { r: ink.r, g: ink.g, b: ink.b, a: 0.4 }, width, rotation }
+        other => other
+    }
+}
+
+priv fn first_movable_step(steps: [EditStep]) -> u64 {
+    let i = steps.len()
+    while i > 0 {
+        i -= 1
+        if !step_is_mark(steps[i]) { return i + 1 }
+    }
+    0
+}
+
+fn Browser.handle_edit(mut b: Browser, move intent: EditIntent) {
+    match move intent {
+        .Toggle => b.edit_enter_or_leave()
+        .SelectTool(tool) => {
+            b.viewer.edit.menu = .None
+            if tool == .Crop {
+                b.handle_edit(.StartCrop)
+                return
+            }
+            b.viewer.edit.cropping = .None
+            b.viewer.edit.tool = if b.viewer.edit.tool == tool && tool != .Move { .Move } else { tool }
+            if tool != .Move { b.viewer.edit.selected_mark = .None }
+        }
+        .PickInk(idx) => {
+            if idx >= 4 { return }
+            b.viewer.edit.ink_idx = idx
+            b.viewer.edit.menu = .None
+            if b.viewer.edit.selected_mark is .Some(at) && at < b.viewer.edit.steps.len() {
+                b.viewer.edit.undo_steps.push(b.viewer.edit.steps.clone())
+                b.viewer.edit.redo_steps.clear()
+                b.viewer.edit.steps[at] = recolor_step(b.viewer.edit.steps[at].clone(), EDIT_INKS[idx])
+                b.edit_render_picture()
+            }
+        }
+        .Rotate => {
+            b.viewer.edit.menu = .None
+            if b.viewer.edit.kind == .Picture {
+                b.viewer.edit.selected_mark = .None
+                b.edit_push_step(.Rotate { quarter_turns: 1 })
+            } else if b.viewer.edit.kind == .Video {
+                b.edit_remember_video()
+                b.viewer.edit.turns = (b.viewer.edit.turns + 1) % 4
+            }
+        }
+        .Flip => {
+            b.viewer.edit.menu = .None
+            if b.viewer.edit.kind == .Picture {
+                b.viewer.edit.selected_mark = .None
+                b.edit_push_step(.Flip { vertical: false })
+            }
+        }
+        .StartCrop => {
+            b.viewer.edit.menu = .None
+            if b.viewer.edit.cropping.is_some() {
+                b.viewer.edit.cropping = .None
+                b.viewer.edit.tool = .Move
+                return
+            }
+            if b.viewer.edit.kind == .Picture {
+                let (iw, ih) = edit_dims(b)
+                if iw <= 0.0 || ih <= 0.0 { return }
+                let rect = EditRect { x: 0.0, y: 0.0, width: iw.to_f64(), height: ih.to_f64() }
+                b.viewer.edit.cropping = .Some(CropState { rect, orig: rect })
+                b.viewer.edit.tool = .Crop
+                b.viewer.edit.selected_mark = .None
+            } else if b.viewer.edit.kind == .Video {
+                let _ = b.send(.Media { task: .Pause })
+                let id = b.send(.Edit { task: .FreezeFrame {
+                    path: b.viewer.edit.path.clone(), seconds: b.viewer.media.position, turns: b.viewer.edit.turns
+                } })
+                b.viewer.edit.freeze_request = id
+            }
+        }
+        .ApplyCrop => {
+            let .Some(crop) = b.viewer.edit.cropping.take() else { return }
+            b.viewer.edit.tool = .Move
+            let (iw, ih) = edit_dims(b)
+            let whole = crop.rect.x < 0.5 && crop.rect.y < 0.5 && crop.rect.width > iw.to_f64() - 1.0 && crop.rect.height > ih.to_f64() - 1.0
+            if b.viewer.edit.kind == .Video {
+                b.edit_remember_video()
+                b.viewer.edit.crop = if whole { .None } else { .Some(crop.rect) }
+            } else if !whole {
+                b.edit_push_step(.Crop { rect: crop.rect })
+            }
+        }
+        .CancelCrop => {
+            b.viewer.edit.cropping = .None
+            b.viewer.edit.tool = .Move
+        }
+        .StartTrim => {
+            b.viewer.edit.menu = .None
+            let length = b.viewer.media.duration ?? { return }
+            let _ = b.send(.Media { task: .Pause })
+            let s = b.viewer.edit.trim_start ?? 0.0
+            let e = b.viewer.edit.trim_end ?? length
+            b.viewer.edit.trimming = .Some(TrimState { start: s, end: e, length })
+            if b.viewer.media.position < s || b.viewer.media.position > e {
+                b.viewer.media.position = s
+                let _ = b.send(.Media { task: .Seek { seconds: s } })
+            }
+            if b.viewer.edit.kind == .Video && b.viewer.edit.strip.is_none() && b.viewer.edit.strip_request == 0 {
+                let id = b.send(.Edit { task: .Filmstrip { path: b.viewer.edit.path.clone(), count: 12, height: 80 } })
+                b.viewer.edit.strip_request = id
+            }
+        }
+        .ApplyTrim => {
+            let .Some(tr) = b.viewer.edit.trimming.take() else { return }
+            let s: Option<f64> = if tr.start > 0.01 { .Some(tr.start) } else { .None }
+            let e: Option<f64> = if (tr.end - tr.length).abs() > 0.01 { .Some(tr.end) } else { .None }
+            b.edit_remember_video()
+            b.viewer.edit.trim_start = s
+            b.viewer.edit.trim_end = e
+            let _ = b.send(.Media { task: .Pause })
+            let _ = b.send(.Media { task: .Seek { seconds: tr.start } })
+            b.viewer.media.position = tr.start
+        }
+        .CancelTrim => {
+            b.viewer.edit.trimming = .None
+            let _ = b.send(.Media { task: .Pause })
+        }
+        .ToggleRemoveSound => {
+            b.viewer.edit.menu = .None
+            if b.viewer.edit.kind == .Video {
+                b.edit_remember_video()
+                b.viewer.edit.muted = !b.viewer.edit.muted
+                let _ = b.send(.Media { task: .Silence { silenced: b.viewer.edit.muted } })
+            }
+        }
+        .SaveFrame => {
+            b.viewer.edit.menu = .None
+            if b.viewer.edit.kind == .Video && b.viewer.edit.opened != "" && b.viewer.edit.saving_request == 0 {
+                let id = b.send(.Edit { task: .SaveFrame {
+                    path: b.viewer.edit.path.clone(), opened: b.viewer.edit.opened.clone(), seconds: b.viewer.media.position
+                } })
+                b.viewer.edit.saving_request = id
+            }
+        }
+        .DeleteMark => {
+            let .Some(at) = b.viewer.edit.selected_mark.take() else { return }
+            if at >= b.viewer.edit.steps.len() { return }
+            b.viewer.edit.undo_steps.push(b.viewer.edit.steps.clone())
+            b.viewer.edit.redo_steps.clear()
+            let _ = b.viewer.edit.steps.remove(at) ?? { return }
+            b.edit_render_picture()
+        }
+        .Undo => b.edit_undo()
+        .Redo => b.edit_redo()
+        .ToggleMenu(menu) => b.viewer.edit.menu = if b.viewer.edit.menu == menu { .None } else { menu }
+        .CloseMenu => b.viewer.edit.menu = .None
+        .SaveCopy => b.edit_save(.Copy)
+        .SaveReplace => b.edit_save(.Replace)
+        .OpenSaveAs => {
+            b.viewer.edit.menu = .None
+            let name = std.path.file_name(b.viewer.edit.path) ?? "edited.png"
+            let field = ui.TextField {}
+            field.set(name)
+            let stem = name.len() - kept_extension(name).len()
+            field.select(0, if stem == 0 { name.len() } else { stem })
+            b.viewer.edit.save_as = .Some(move field)
+            b.viewer.edit.focus_save_as = true
+        }
+        .SaveAsChange(ch) => {
+            if b.viewer.edit.save_as.take() is .Some(f) {
+                let _ = f.apply_change(ch)
+                b.viewer.edit.save_as = .Some(move f)
+            }
+        }
+        .SaveAsCommit => {
+            let .Some(f) = b.viewer.edit.save_as.take() else { return }
+            let name = f.value.trim().clone()
+            if name == "" { b.focus_window = true; return }
+            let dir = std.path.parent(b.viewer.edit.path) ?? "/"
+            let dest = if name.starts_with("/") { name } else { std.path.join(dir, name) }
+            b.focus_window = true
+            b.edit_save(.As { path: move dest })
+        }
+        .SaveAsCancel => { b.viewer.edit.save_as = .None; b.focus_window = true }
+        .CancelSave => {
+            if b.viewer.edit.saving_request != 0 {
+                let _ = b.send(.Dismiss { token: b.viewer.edit.saving_request })
+            }
+        }
+        .KeepEditing => b.viewer.edit.confirming = false
+        .Discard => b.edit_leave()
+        .SurfaceDown { x, y, w, h, clicks } => {
+            if b.viewer.edit.saving_request != 0 { return }
+            if b.viewer.edit.menu != .None { b.viewer.edit.menu = .None; return }
+            let .Some(pt) = screen_to_pixel(b, x, y, w, h) else { return }
+            let (iw, ih) = edit_dims(b)
+            if b.viewer.edit.cropping.take() is .Some(crop) {
+                let (ox, oy, scale) = place_image(w, h, iw, ih, b.viewer.preview.zoom_level, b.viewer.preview.pan_x, b.viewer.preview.pan_y)
+                crop.grab = crop_grab_at(crop.rect, ox, oy, scale, x, y)
+                crop.start_x = pt.x
+                crop.start_y = pt.y
+                crop.orig = crop.rect
+                b.viewer.edit.cropping = .Some(move crop)
+                return
+            }
+            if b.viewer.edit.tool == .Text {
+                let field = ui.TextField {}
+                b.viewer.edit.note = .Some(NoteCard { at_x: pt.x, at_y: pt.y, field: move field })
+                b.viewer.edit.focus_note = true
+                return
+            }
+            if b.viewer.edit.tool == .Move {
+                let first = first_movable_step(b.viewer.edit.steps.view_of())
+                let hit: Option<u64> = .None
+                let idx = b.viewer.edit.steps.len()
+                while idx > first {
+                    idx -= 1
+                    if step_bounds(b.viewer.edit.steps[idx]) is .Some(r) {
+                        if pt.x >= r.x - 6.0 && pt.x <= r.x + r.width + 6.0 && pt.y >= r.y - 6.0 && pt.y <= r.y + r.height + 6.0 {
+                            hit = .Some(idx)
+                            break
+                        }
+                    }
+                }
+                b.viewer.edit.selected_mark = hit
+                if hit is .Some(at) {
+                    if clicks == 2 && b.viewer.edit.steps[at] is .Text { at: pos, text, .. } {
+                        let field = ui.TextField {}
+                        field.set(text)
+                        b.viewer.edit.note = .Some(NoteCard { at_x: pos.x, at_y: pos.y, field: move field, rewriting: .Some(at) })
+                        b.viewer.edit.focus_note = true
+                        return
+                    }
+                    b.viewer.edit.dragging_mark = true
+                    b.viewer.edit.mark_start_x = pt.x
+                    b.viewer.edit.mark_start_y = pt.y
+                    b.viewer.edit.mark_orig = .Some(b.viewer.edit.steps[at].clone())
+                }
+                return
+            }
+            b.viewer.edit.draft = [pt]
+        }
+        .SurfaceMove { x, y, w, h } => {
+            let .Some(pt) = screen_to_pixel(b, x, y, w, h) else { return }
+            let (iw, ih) = edit_dims(b)
+            if b.viewer.edit.cropping.take() is .Some(crop) {
+                if crop.grab != .None {
+                    crop.rect = reshape_crop(crop.orig, crop.grab, crop.start_x, crop.start_y, pt.x, pt.y, iw.to_f64(), ih.to_f64())
+                }
+                b.viewer.edit.cropping = .Some(move crop)
+                return
+            }
+            if b.viewer.edit.dragging_mark && b.viewer.edit.selected_mark is .Some(at) && b.viewer.edit.mark_orig is .Some(orig) {
+                if at < b.viewer.edit.steps.len() {
+                    b.viewer.edit.steps[at] = move_step(orig, pt.x - b.viewer.edit.mark_start_x, pt.y - b.viewer.edit.mark_start_y)
+                }
+                return
+            }
+            if b.viewer.edit.draft.is_empty() { return }
+            if b.viewer.edit.tool == .Pen || b.viewer.edit.tool == .Highlight {
+                b.viewer.edit.draft.push(pt)
+            } else {
+                let first = b.viewer.edit.draft[0]
+                b.viewer.edit.draft = [first, pt]
+            }
+        }
+        .SurfaceUp { .. } => {
+            if b.viewer.edit.cropping.take() is .Some(crop) {
+                crop.grab = .None
+                b.viewer.edit.cropping = .Some(move crop)
+                return
+            }
+            if b.viewer.edit.dragging_mark {
+                b.viewer.edit.dragging_mark = false
+                if b.viewer.edit.mark_orig.take() is .Some(orig) && b.viewer.edit.selected_mark is .Some(at) && at < b.viewer.edit.steps.len() {
+                    let prev = b.viewer.edit.steps.clone()
+                    prev[at] = move orig
+                    b.viewer.edit.undo_steps.push(move prev)
+                    b.viewer.edit.redo_steps.clear()
+                    b.edit_render_picture()
+                }
+                return
+            }
+            let draft = std.mem.take(mut b.viewer.edit.draft)
+            if draft.is_empty() { return }
+            let (iw, ih) = edit_dims(b)
+            let long = iw.max(ih).to_f64()
+            let stroke_w = (long / 300.0).max(2.0)
+            let first = draft[0]
+            let last = draft[draft.len() - 1]
+            let ink = EDIT_INKS[b.viewer.edit.ink_idx]
+            let rect = rect_from_corners(first, last, iw.to_f64(), ih.to_f64())
+            let tiny = rect.width < 2.0 || rect.height < 2.0
+            let made: Option<EditStep> = match b.viewer.edit.tool {
+                .Pen => .Some(.Pen { points: move draft, color: ink, width: stroke_w, rotation: 0.0 })
+                .Highlight => .Some(.Highlighter { points: move draft, color: EditColor { r: ink.r, g: ink.g, b: ink.b, a: 0.4 }, width: stroke_w * 4.0, rotation: 0.0 })
+                .Arrow => if first.x != last.x || first.y != last.y { .Some(.Arrow { from: first, to: last, color: ink, width: stroke_w }) } else { .None }
+                .Box => if !tiny { .Some(.Rectangle { rect, color: ink, width: stroke_w, rotation: 0.0 }) } else { .None }
+                .Circle => if !tiny { .Some(.Ellipse { rect, color: ink, width: stroke_w, rotation: 0.0 }) } else { .None }
+                .Redact => if !tiny { .Some(.Redact { rect, rotation: 0.0 }) } else { .None }
+                _ => .None
+            }
+            if move made is .Some(step) {
+                let stays = b.viewer.edit.tool == .Pen || b.viewer.edit.tool == .Highlight
+                let new_idx = b.viewer.edit.steps.len()
+                b.edit_push_step(move step)
+                if !stays {
+                    b.viewer.edit.tool = .Move
+                    b.viewer.edit.selected_mark = .Some(new_idx)
+                }
+            }
+        }
+        .NoteChange(ch) => {
+            if b.viewer.edit.note.take() is .Some(n) {
+                let _ = n.field.apply_change(ch)
+                b.viewer.edit.note = .Some(move n)
+            }
+        }
+        .NoteCommit => {
+            let .Some(n) = b.viewer.edit.note.take() else { return }
+            b.focus_window = true
+            let words = n.field.value.trim().clone()
+            if words == "" { return }
+            let (iw, ih) = edit_dims(b)
+            let size = (iw.max(ih).to_f64() / 30.0).max(14.0)
+            if n.rewriting is .Some(at) && at < b.viewer.edit.steps.len() {
+                b.viewer.edit.undo_steps.push(b.viewer.edit.steps.clone())
+                b.viewer.edit.redo_steps.clear()
+                b.viewer.edit.steps[at] = .Text {
+                    at: EditPt { x: n.at_x, y: n.at_y }, text: move words, size
+                    color: EDIT_INKS[b.viewer.edit.ink_idx], wrap: .None, rotation: 0.0
+                }
+                b.edit_render_picture()
+            } else {
+                let idx = b.viewer.edit.steps.len()
+                b.edit_push_step(.Text {
+                    at: EditPt { x: n.at_x, y: n.at_y }, text: move words, size
+                    color: EDIT_INKS[b.viewer.edit.ink_idx], wrap: .None, rotation: 0.0
+                })
+                b.viewer.edit.tool = .Move
+                b.viewer.edit.selected_mark = .Some(idx)
+            }
+        }
+        .NoteCancel => { b.viewer.edit.note = .None; b.focus_window = true }
+        .TrimDown { x, w } => {
+            let .Some(tr) = b.viewer.edit.trimming.take() else { return }
+            let at = if w > 0.0 { (x / w).clamp(0.0, 1.0).to_f64() * tr.length } else { 0.0 }
+            let pts = tr.length / w.max(1.0).to_f64()
+            let inner = (TRIM_HANDLE_W + 2.0).to_f64() * pts
+            let outer = 5.0 * pts
+            let on_start = at >= tr.start - outer && at <= tr.start + inner
+            let on_end = at <= tr.end + outer && at >= tr.end - inner
+            if on_start && (!on_end || at - tr.start <= tr.end - at) {
+                tr.grab = .Start
+                tr.offset = tr.start - at
+            } else if on_end {
+                tr.grab = .End
+                tr.offset = tr.end - at
+            } else {
+                tr.grab = .Playhead
+                tr.offset = 0.0
+            }
+            let _ = b.send(.Media { task: .Pause })
+            b.viewer.edit.trimming = .Some(move tr)
+            b.handle_edit(.TrimMove { x, w })
+        }
+        .TrimMove { x, w } => {
+            let .Some(tr) = b.viewer.edit.trimming.take() else { return }
+            if tr.grab == .None { b.viewer.edit.trimming = .Some(move tr); return }
+            let at = (if w > 0.0 { (x / w).clamp(0.0, 1.0).to_f64() * tr.length } else { 0.0 }) + tr.offset
+            let least = (tr.length * (TRIM_HANDLE_W * 2.0).to_f64() / w.max(1.0).to_f64()).min(tr.length)
+            let shown = match tr.grab {
+                .Start => { tr.start = at.clamp(0.0, (tr.end - least).max(0.0)); tr.start }
+                .End => { tr.end = at.clamp((tr.start + least).min(tr.length), tr.length); tr.end }
+                .Playhead => at.clamp(tr.start, tr.end)
+                .None => tr.start
+            }
+            b.viewer.media.position = shown
+            let _ = b.send(.Media { task: .Seek { seconds: shown } })
+            b.viewer.edit.trimming = .Some(move tr)
+        }
+        .TrimUp => {
+            if b.viewer.edit.trimming.take() is .Some(tr) {
+                let next = tr
+                next.grab = .None
+                b.viewer.edit.trimming = .Some(next)
+            }
+        }
+    }
+}
+
+priv fn edit_sep(mut v: ui.View<Intent>, t: Theme, key: str) {
+    v.rect(key, ui.Box { w: .Fixed(1.0), h: .Fixed(16.0), style: v.style(ui.Style { bg: .Some(t.outline) }) })
+}
+
+fn edit_bar(mut v: ui.View<Intent>, t: Theme, b: Browser, name: str, layout: Layout) {
+    let e = b.viewer.edit
+    let changed = e.changed()
+    let narrow = layout.width < (if e.kind == .Picture { 730.0f32 } else { 480.0f32 })
+    let very_narrow = layout.width < 330.0
+    v.row("editbar", ui.Box { h: .Fixed(TITLE_BAR - 1.0), align: .Center, gap: 6.0, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
+        if !very_narrow {
+            fitted(mut v, "name", name, t.ink, .Hug, TEXT_BODY)
+            edit_sep(mut v, t, "sep0")
+        }
+        if e.saving_request != 0 {
+            fitted(mut v, "status", "Saving…", t.muted, .Fill, TEXT_SMALL)
+            button(mut v, t, "cancel", "Cancel", .Viewer(.Edit(.CancelSave)), .Plain)
+        } else if e.confirming {
+            fitted(mut v, "status", "Discard these changes?", t.muted, .Fill, TEXT_SMALL)
+            button(mut v, t, "keep", "Keep Editing", .Viewer(.Edit(.KeepEditing)), .Ghost)
+            button(mut v, t, "discard", "Discard", .Viewer(.Edit(.Discard)), .Primary)
+        } else if e.trimming is .Some(tr) {
+            let txt = match tr.grab {
+                .Start => clock_tenths(tr.start)
+                .End => clock_tenths(tr.end)
+                _ => "${clock_tenths(tr.start)} – ${clock_tenths(tr.end)}"
+            }
+            fitted(mut v, "status", txt, t.muted, .Fill, TEXT_SMALL)
+            button(mut v, t, "cancel", "Cancel", .Viewer(.Edit(.CancelTrim)), .Ghost)
+            button(mut v, t, "apply", "Trim", .Viewer(.Edit(.ApplyTrim)), .Primary)
+        } else if e.cropping is .Some(crop) {
+            let cw = crop.rect.width.round().to_u64()
+            let ch = crop.rect.height.round().to_u64()
+            fitted(mut v, "status", "$cw × $ch · Drag the edges or the middle", t.muted, .Fill, TEXT_SMALL)
+            button(mut v, t, "cancel", "Cancel", .Viewer(.Edit(.CancelCrop)), .Ghost)
+            button(mut v, t, "apply", "Crop", .Viewer(.Edit(.ApplyCrop)), .Primary)
+        } else {
+            if narrow {
+                button(mut v, t, "tools-btn", "Tools", .Viewer(.Edit(.ToggleMenu(.Tools))), if e.menu == .Tools { .Plain } else { .Ghost })
+            } else {
+                edit_tool_buttons(mut v, t, e)
+            }
+            v.spacer("fill", .Fill, .Fixed(1.0))
+            if e.selected_mark.is_some() {
+                tool(mut v, t, "delete", .Trash, "Delete", .Viewer(.Edit(.DeleteMark)), .Normal, .Below)
+            }
+            let can_undo = if e.kind == .Picture { !e.undo_steps.is_empty() } else { !e.video_undo.is_empty() }
+            let can_redo = if e.kind == .Picture { !e.redo_steps.is_empty() } else { !e.video_redo.is_empty() }
+            tool(mut v, t, "undo", .ToolUndo, "Undo", .Viewer(.Edit(.Undo)), if can_undo { .Normal } else { .Disabled }, .Below)
+            if can_redo {
+                tool(mut v, t, "redo", .RotateCw, "Redo", .Viewer(.Edit(.Redo)), .Normal, .Below)
+            }
+            button(mut v, t, "save", "Save", .Viewer(.Edit(.SaveCopy)), if changed { .Primary } else { .Disabled })
+            tool(mut v, t, "save-more", .ChevronDown, "Save Options", .Viewer(.Edit(.ToggleMenu(.Save))), if changed { .Normal } else { .Disabled }, .Below)
+            button(mut v, t, "done", "Done", .Viewer(.Edit(.Toggle)), .Ghost)
+        }
+    }
+    line(mut v, t, "edit-rule")
+    if e.error != "" {
+        v.row("edit-err", ui.Box { h: .Fixed(PATH_BAR), align: .Center, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
+            fitted(mut v, "why", e.error, t.danger, .Fill, TEXT_SMALL)
+        }
+        line(mut v, t, "err-rule")
+    }
+}
+
+priv fn edit_tool_buttons(mut v: ui.View<Intent>, t: Theme, e: EditModeState) {
+    match e.kind {
+        .Picture => {
+            tool(mut v, t, "t-move", .ToolSelect, "Move", .Viewer(.Edit(.SelectTool(.Move))), if e.tool == .Move { .Selected } else { .Normal }, .Below)
+            tool(mut v, t, "t-crop", .ToolCrop, "Crop", .Viewer(.Edit(.SelectTool(.Crop))), if e.tool == .Crop { .Selected } else { .Normal }, .Below)
+            tool(mut v, t, "t-pen", .ToolPen, "Pen", .Viewer(.Edit(.SelectTool(.Pen))), if e.tool == .Pen { .Selected } else { .Normal }, .Below)
+            tool(mut v, t, "t-hi", .ToolHighlight, "Highlight", .Viewer(.Edit(.SelectTool(.Highlight))), if e.tool == .Highlight { .Selected } else { .Normal }, .Below)
+            tool(mut v, t, "t-arr", .ToolArrow, "Arrow", .Viewer(.Edit(.SelectTool(.Arrow))), if e.tool == .Arrow { .Selected } else { .Normal }, .Below)
+            tool(mut v, t, "t-box", .ToolBox, "Box", .Viewer(.Edit(.SelectTool(.Box))), if e.tool == .Box { .Selected } else { .Normal }, .Below)
+            tool(mut v, t, "t-cir", .ToolCircle, "Circle", .Viewer(.Edit(.SelectTool(.Circle))), if e.tool == .Circle { .Selected } else { .Normal }, .Below)
+            tool(mut v, t, "t-txt", .ToolText, "Text", .Viewer(.Edit(.SelectTool(.Text))), if e.tool == .Text { .Selected } else { .Normal }, .Below)
+            tool(mut v, t, "t-red", .ToolRedact, "Redact", .Viewer(.Edit(.SelectTool(.Redact))), if e.tool == .Redact { .Selected } else { .Normal }, .Below)
+            tool(mut v, t, "t-rot", .ToolRotate, "Rotate", .Viewer(.Edit(.Rotate)), .Normal, .Below)
+            tool(mut v, t, "t-flip", .ToolFlip, "Flip", .Viewer(.Edit(.Flip)), .Normal, .Below)
+            edit_sep(mut v, t, "sep1")
+            for idx in 0..4u64 {
+                let picked = e.ink_idx == idx
+                let sw = v.style(ui.Style {
+                    radius: 9.0, bg: .Some(rgb(EDIT_INK_RGB[idx]))
+                    border_w: if picked { 2.0 } else { 1.0 }
+                    border: .Some(if picked { t.ink } else { t.disabled })
+                })
+                v.rect("ink-$idx", ui.Box { w: .Fixed(18.0), h: .Fixed(18.0), style: sw })
+                v.on_click(.Viewer(.Edit(.PickInk(idx))))
+            }
+        }
+        .Video => {
+            let trimmed = e.trim_start.is_some() || e.trim_end.is_some()
+            tool(mut v, t, "t-trim", .ToolTrim, "Trim", .Viewer(.Edit(.StartTrim)), if trimmed { .Selected } else { .Normal }, .Below)
+            tool(mut v, t, "t-vcrop", .ToolCrop, "Crop", .Viewer(.Edit(.StartCrop)), if e.crop.is_some() || e.cropping.is_some() { .Selected } else { .Normal }, .Below)
+            tool(mut v, t, "t-vrot", .ToolRotate, "Rotate", .Viewer(.Edit(.Rotate)), if e.turns != 0 { .Selected } else { .Normal }, .Below)
+            tool(mut v, t, "t-vmute", .ToolMute, "Remove Sound", .Viewer(.Edit(.ToggleRemoveSound)), if e.muted { .Selected } else { .Normal }, .Below)
+            tool(mut v, t, "t-frame", .ToolFrame, "Save Frame", .Viewer(.Edit(.SaveFrame)), .Normal, .Below)
+        }
+        .Audio => {
+            let trimmed = e.trim_start.is_some() || e.trim_end.is_some()
+            tool(mut v, t, "t-trim", .ToolTrim, "Trim", .Viewer(.Edit(.StartTrim)), if trimmed { .Selected } else { .Normal }, .Below)
+        }
+    }
+}
+
+fn edit_surface(mut v: ui.View<Intent>, t: Theme, b: Browser, entry: Entry, layout: Layout) {
+    let e = b.viewer.edit
+    let pad = if e.cropping.is_some() { 16.0f32 } else { 0.0f32 }
+    let box_w = (layout.width - 2.0 * pad).max(40.0)
+    let box_h = (layout.height - (if e.error != "" { PATH_BAR } else { 0.0f32 }) - 2.0 * pad).max(40.0)
+    let (iw, ih) = edit_dims(b)
+    let img = if e.kind == .Video { e.frozen } else { e.image }
+    let (ox, oy, scale) = if iw > 0.0 && ih > 0.0 {
+        place_image(box_w, box_h, iw, ih, b.viewer.preview.zoom_level, b.viewer.preview.pan_x, b.viewer.preview.pan_y)
+    } else { (0.0f32, 0.0f32, 1.0f32) }
+
+    v.stack("edit-surface", ui.Box { h: .Fill, pad: ui.Insets.all(pad), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+        if !img.is_none() && iw > 0.0 && ih > 0.0 {
+            v.col("pic-pos", ui.Box { h: .Fill, pad: ui.Insets { left: ox, top: oy } }) { mut v =>
+                v.image("pic", ui.Size { w: iw * scale, h: ih * scale }, img)
+            }
+        } else {
+            v.col("fallback", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                artwork(mut v, entry, b.textures, 1536, box_w, box_h)
+            }
+        }
+        // Vector overlay for live draft mark, selected mark box, and crop frame.
+        if iw > 0.0 && ih > 0.0 && (!e.draft.is_empty() || e.cropping.is_some() || e.selected_mark.is_some()) {
+            let draft = e.draft.clone()
+            let tool = e.tool
+            let ink_col = rgb(EDIT_INK_RGB[e.ink_idx])
+            let accent = t.accent
+            let crop_opt: Option<EditRect> = if e.cropping is .Some(cr) { .Some(cr.rect) } else { .None }
+            let sel_box: Option<EditRect> = if e.selected_mark is .Some(at) && at < e.steps.len() { step_bounds(e.steps[at]) } else { .None }
+            v.canvas_static("overlay", ui.Size { w: box_w, h: box_h }) { mut c =>
+                if !draft.is_empty() {
+                    let st_w = ((iw.max(ih) / 300.0).max(2.0) * scale).max(1.5)
+                    let st = ui.canvas.StrokeStyle { width: st_w, ink: if tool == .Highlight { ink_col.with_alpha(0.4) } else if tool == .Redact { rgb(0x000000u32) } else { ink_col }, caps: ui.CAP_ROUND }
+                    let first = draft[0]
+                    let last = draft[draft.len() - 1]
+                    let sx0 = ox + first.x.to_f32() * scale
+                    let sy0 = oy + first.y.to_f32() * scale
+                    let sx1 = ox + last.x.to_f32() * scale
+                    let sy1 = oy + last.y.to_f32() * scale
+                    if tool == .Pen || tool == .Highlight {
+                        let hi_st = if tool == .Highlight { ui.canvas.StrokeStyle { width: st_w * 4.0, ink: ink_col.with_alpha(0.4), caps: ui.CAP_ROUND } } else { st }
+                        for i in 1..draft.len() {
+                            let a = ui.canvas.Pt.new(ox + draft[i - 1].x.to_f32() * scale, oy + draft[i - 1].y.to_f32() * scale)
+                            let d = ui.canvas.Pt.new(ox + draft[i].x.to_f32() * scale, oy + draft[i].y.to_f32() * scale)
+                            c.line(a, d, hi_st)
+                        }
+                    } else if tool == .Arrow {
+                        c.line(ui.canvas.Pt.new(sx0, sy0), ui.canvas.Pt.new(sx1, sy1), st)
+                    } else if tool == .Box || tool == .Redact {
+                        let rx0 = sx0.min(sx1)
+                        let ry0 = sy0.min(sy1)
+                        let rx1 = sx0.max(sx1)
+                        let ry1 = sy0.max(sy1)
+                        c.line(ui.canvas.Pt.new(rx0, ry0), ui.canvas.Pt.new(rx1, ry0), st)
+                        c.line(ui.canvas.Pt.new(rx1, ry0), ui.canvas.Pt.new(rx1, ry1), st)
+                        c.line(ui.canvas.Pt.new(rx1, ry1), ui.canvas.Pt.new(rx0, ry1), st)
+                        c.line(ui.canvas.Pt.new(rx0, ry1), ui.canvas.Pt.new(rx0, ry0), st)
+                    } else if tool == .Circle {
+                        let cx = (sx0 + sx1) * 0.5
+                        let cy = (sy0 + sy1) * 0.5
+                        let rx = (sx1 - sx0).abs() * 0.5
+                        let ry = (sy1 - sy0).abs() * 0.5
+                        c.arc(ui.canvas.Pt.new(cx, cy), rx.max(ry).max(1.0), 0.0, 6.2831855, st)
+                    }
+                }
+                if sel_box is .Some(r) {
+                    let rx0 = ox + r.x.to_f32() * scale
+                    let ry0 = oy + r.y.to_f32() * scale
+                    let rx1 = rx0 + r.width.to_f32() * scale
+                    let ry1 = ry0 + r.height.to_f32() * scale
+                    let box_st = ui.canvas.StrokeStyle { width: 1.5, ink: accent, caps: ui.CAP_ROUND }
+                    c.line(ui.canvas.Pt.new(rx0, ry0), ui.canvas.Pt.new(rx1, ry0), box_st)
+                    c.line(ui.canvas.Pt.new(rx1, ry0), ui.canvas.Pt.new(rx1, ry1), box_st)
+                    c.line(ui.canvas.Pt.new(rx1, ry1), ui.canvas.Pt.new(rx0, ry1), box_st)
+                    c.line(ui.canvas.Pt.new(rx0, ry1), ui.canvas.Pt.new(rx0, ry0), box_st)
+                }
+                if crop_opt is .Some(cr) {
+                    let rx0 = ox + cr.x.to_f32() * scale
+                    let ry0 = oy + cr.y.to_f32() * scale
+                    let rx1 = rx0 + cr.width.to_f32() * scale
+                    let ry1 = ry0 + cr.height.to_f32() * scale
+                    let cst = ui.canvas.StrokeStyle { width: 2.0, ink: accent, caps: ui.CAP_ROUND }
+                    c.line(ui.canvas.Pt.new(rx0, ry0), ui.canvas.Pt.new(rx1, ry0), cst)
+                    c.line(ui.canvas.Pt.new(rx1, ry0), ui.canvas.Pt.new(rx1, ry1), cst)
+                    c.line(ui.canvas.Pt.new(rx1, ry1), ui.canvas.Pt.new(rx0, ry1), cst)
+                    c.line(ui.canvas.Pt.new(rx0, ry1), ui.canvas.Pt.new(rx0, ry0), cst)
+                    let dot_st = ui.canvas.StrokeStyle { width: 8.0, ink: accent, caps: ui.CAP_ROUND }
+                    let mx = (rx0 + rx1) * 0.5
+                    let my = (ry0 + ry1) * 0.5
+                    for pt in [
+                        ui.canvas.Pt.new(rx0, ry0), ui.canvas.Pt.new(mx, ry0), ui.canvas.Pt.new(rx1, ry0),
+                        ui.canvas.Pt.new(rx0, my), ui.canvas.Pt.new(rx1, my),
+                        ui.canvas.Pt.new(rx0, ry1), ui.canvas.Pt.new(mx, ry1), ui.canvas.Pt.new(rx1, ry1)
+                    ] { c.line(pt, pt, dot_st) }
+                }
+            }
+        }
+        // Floating Text note card or Save As card.
+        if e.note is .Some(n) {
+            edit_note_card(mut v, t.on(t.sheet), n)
+        } else if e.save_as is .Some(f) {
+            edit_save_as_card(mut v, t.on(t.sheet), f)
+        }
+        // Floating Save or Tools dropdown menu.
+        if e.menu == .Save {
+            edit_save_menu(mut v, t.on(t.sheet))
+        } else if e.menu == .Tools {
+            edit_tools_menu(mut v, t.on(t.sheet), e)
+        }
+    }
+    v.on_input { move ev =>
+        match ev.kind {
+            .Down { button: .Left, clicks } => .Send(.Viewer(.Edit(.SurfaceDown { x: ev.x - pad, y: ev.y - pad, w: box_w, h: box_h, clicks })))
+            .Move => if ev.captured_over.is_some() { .Send(.Viewer(.Edit(.SurfaceMove { x: ev.x - pad, y: ev.y - pad, w: box_w, h: box_h }))) } else { .Pass }
+            .Up { button: .Left } => .Send(.Viewer(.Edit(.SurfaceUp { x: ev.x - pad, y: ev.y - pad, w: box_w, h: box_h })))
+            .Wheel { dx, dy, .. } => .Send(.Viewer(.Preview(.ImageWheel { dx, dy, x: ev.x - pad, y: ev.y - pad, w: box_w, h: box_h, cmd: ev.mods.cmd })))
+            _ => .Pass
+        }
+    }
+}
+
+priv fn edit_note_card(mut v: ui.View<Intent>, t: Theme, n: NoteCard) {
+    let card = floating(mut v, t)
+    v.col("note-wrap", ui.Box { h: .Fill, align: .Center, justify: .Center, style: v.style(ui.Style { overlay: true, blocks_input: true }) }) { mut v =>
+        v.col("note-card", ui.Box { w: .Fixed(320.0), gap: 8.0, pad: ui.Insets.all(12.0), style: card }) { mut v =>
+            label(mut v, "title", if n.rewriting.is_some() { "Change text" } else { "Add text" }, t.ink, TEXT_BODY, ui.FACE_MEDIUM)
+            let spec = field_spec(mut v, t, n.field.value)
+            v.text_field("field", "What should it say?", n.field, spec) { move ch => .Viewer(.Edit(.NoteChange(move ch))) }
+            v.key(.Enter, ui.Mods {}, .Viewer(.Edit(.NoteCommit)))
+            v.key(.Escape, ui.Mods {}, .Viewer(.Edit(.NoteCancel)))
+            v.row("actions", ui.Box { justify: .End, gap: 6.0 }) { mut v =>
+                button(mut v, t, "cancel", "Cancel", .Viewer(.Edit(.NoteCancel)), .Ghost)
+                let ok = n.field.value.trim() != ""
+                button(mut v, t, "add", if n.rewriting.is_some() { "Done" } else { "Add" }, .Viewer(.Edit(.NoteCommit)), if ok { .Primary } else { .Disabled })
+            }
+        }
+    }
+}
+
+priv fn edit_save_as_card(mut v: ui.View<Intent>, t: Theme, f: ui.TextField) {
+    let card = floating(mut v, t)
+    v.col("save-as-wrap", ui.Box { h: .Fill, align: .Center, justify: .Center, style: v.style(ui.Style { overlay: true, blocks_input: true }) }) { mut v =>
+        v.col("save-as-card", ui.Box { w: .Fixed(340.0), gap: 8.0, pad: ui.Insets.all(12.0), style: card }) { mut v =>
+            label(mut v, "title", "Save As…", t.ink, TEXT_BODY, ui.FACE_MEDIUM)
+            let spec = field_spec(mut v, t, f.value)
+            v.text_field("field", "File name", f, spec) { move ch => .Viewer(.Edit(.SaveAsChange(move ch))) }
+            v.key(.Enter, ui.Mods {}, .Viewer(.Edit(.SaveAsCommit)))
+            v.key(.Escape, ui.Mods {}, .Viewer(.Edit(.SaveAsCancel)))
+            v.row("actions", ui.Box { justify: .End, gap: 6.0 }) { mut v =>
+                button(mut v, t, "cancel", "Cancel", .Viewer(.Edit(.SaveAsCancel)), .Ghost)
+                button(mut v, t, "save", "Save", .Viewer(.Edit(.SaveAsCommit)), if f.value.trim() != "" { .Primary } else { .Disabled })
+            }
+        }
+    }
+}
+
+priv fn edit_save_menu(mut v: ui.View<Intent>, t: Theme) {
+    let card = floating(mut v, t)
+    v.col("save-menu-wrap", ui.Box { h: .Fill, align: .End, pad: ui.Insets { top: 4.0, right: 16.0 }, style: v.style(ui.Style { overlay: true, blocks_input: false }) }) { mut v =>
+        v.col("save-menu", ui.Box { w: .Fixed(200.0), gap: 2.0, pad: ui.Insets.all(CARD_PADDING), style: card }) { mut v =>
+            let r_style = v.style(ui.Style { radius: t.row_radius, hover_bg: .Some(t.accent), hover_color: .Some(t.on_accent), color: .Some(t.ink), font: ui.Font.sized(TEXT_BODY, ui.FACE_REGULAR), pad: ui.Insets.xy(8.0, 0.0) })
+            v.button_box("replace", "Replace Original", .Fill, .Fixed(28.0), r_style, .Viewer(.Edit(.SaveReplace)))
+            v.button_box("save-as", "Save As…", .Fill, .Fixed(28.0), r_style, .Viewer(.Edit(.OpenSaveAs)))
+        }
+    }
+}
+
+priv fn edit_tools_menu(mut v: ui.View<Intent>, t: Theme, e: EditModeState) {
+    let card = floating(mut v, t)
+    v.col("tools-menu-wrap", ui.Box { h: .Fill, align: .Start, pad: ui.Insets { top: 4.0, left: 16.0 }, style: v.style(ui.Style { overlay: true, blocks_input: false }) }) { mut v =>
+        v.row("tools-menu", ui.Box { w: .Hug, gap: 4.0, align: .Center, pad: ui.Insets.all(8.0), style: card }) { mut v =>
+            edit_tool_buttons(mut v, t, e)
+        }
+    }
+}
+
+fn trim_bar(mut v: ui.View<Intent>, t: Theme, b: Browser, layout: Layout) {
+    let .Some(tr) = b.viewer.edit.trimming else { return }
+    let m = b.viewer.media
+    let bar_w = (layout.width - 32.0 - FILMSTRIP_H - 12.0).max(80.0)
+    let len = tr.length.max(0.001)
+    let s_frac = (tr.start / len).clamp(0.0, 1.0).to_f32()
+    let e_frac = (tr.end / len).clamp(0.0, 1.0).to_f32()
+    let p_frac = (m.position.clamp(tr.start, tr.end) / len).clamp(0.0, 1.0).to_f32()
+    line(mut v, t, "trim-rule")
+    v.row("trim-bar", ui.Box { h: .Fixed(FILMSTRIP_H + 16.0), align: .Center, gap: 12.0, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
+        let play_style = v.style(ui.Style { radius: t.row_radius, bg: .Some(t.hover), hover_bg: .Some(t.selected), pressed_bg: .Some(t.pressed) })
+        v.stack("trim-play", ui.Box { w: .Fixed(FILMSTRIP_H), h: .Fixed(FILMSTRIP_H), style: play_style }) { mut v =>
+            v.on_click(.Viewer(.Media(.TogglePlay)))
+            v.row("c", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                icon(mut v, "ic", if m.playing { .Pause } else { .Play }, 16.0, t.ink)
+            }
+        }
+        v.stack("trim-strip", ui.Box { w: .Fixed(bar_w), h: .Fixed(FILMSTRIP_H), style: v.style(ui.Style { radius: t.row_radius, bg: .Some(t.line), clip_children: true }) }) { mut v =>
+            if !b.viewer.edit.strip.is_none() {
+                v.image("frames", ui.Size { w: bar_w, h: FILMSTRIP_H }, b.viewer.edit.strip)
+            }
+            let dim = rgb(0x000000u32).with_alpha(0.55)
+            let sx = s_frac * bar_w
+            let ex = e_frac * bar_w
+            let px = p_frac * bar_w
+            let accent = t.accent
+            let on_accent = t.on_accent
+            v.canvas_static("handles", ui.Size { w: bar_w, h: FILMSTRIP_H }) { mut c =>
+                if sx > 0.0 {
+                    c.line(ui.canvas.Pt.new(0.0, FILMSTRIP_H * 0.5), ui.canvas.Pt.new(sx, FILMSTRIP_H * 0.5), ui.canvas.StrokeStyle { width: FILMSTRIP_H, ink: dim, caps: 0u32 })
+                }
+                if ex < bar_w {
+                    c.line(ui.canvas.Pt.new(ex, FILMSTRIP_H * 0.5), ui.canvas.Pt.new(bar_w, FILMSTRIP_H * 0.5), ui.canvas.StrokeStyle { width: FILMSTRIP_H, ink: dim, caps: 0u32 })
+                }
+                let frame_st = ui.canvas.StrokeStyle { width: 3.0, ink: accent, caps: 0u32 }
+                c.line(ui.canvas.Pt.new(sx, 1.5), ui.canvas.Pt.new(ex, 1.5), frame_st)
+                c.line(ui.canvas.Pt.new(sx, FILMSTRIP_H - 1.5), ui.canvas.Pt.new(ex, FILMSTRIP_H - 1.5), frame_st)
+                let h_st = ui.canvas.StrokeStyle { width: TRIM_HANDLE_W, ink: accent, caps: 0u32 }
+                c.line(ui.canvas.Pt.new(sx + TRIM_HANDLE_W * 0.5, 0.0), ui.canvas.Pt.new(sx + TRIM_HANDLE_W * 0.5, FILMSTRIP_H), h_st)
+                c.line(ui.canvas.Pt.new(ex - TRIM_HANDLE_W * 0.5, 0.0), ui.canvas.Pt.new(ex - TRIM_HANDLE_W * 0.5, FILMSTRIP_H), h_st)
+                let grip_st = ui.canvas.StrokeStyle { width: 2.0, ink: on_accent, caps: ui.CAP_ROUND }
+                c.line(ui.canvas.Pt.new(sx + TRIM_HANDLE_W * 0.5, 13.0), ui.canvas.Pt.new(sx + TRIM_HANDLE_W * 0.5, FILMSTRIP_H - 13.0), grip_st)
+                c.line(ui.canvas.Pt.new(ex - TRIM_HANDLE_W * 0.5, 13.0), ui.canvas.Pt.new(ex - TRIM_HANDLE_W * 0.5, FILMSTRIP_H - 13.0), grip_st)
+                c.line(ui.canvas.Pt.new(px, 0.0), ui.canvas.Pt.new(px, FILMSTRIP_H), ui.canvas.StrokeStyle { width: 2.0, ink: white(), caps: ui.CAP_ROUND })
+            }
+        }
+        v.on_input { move ev =>
+            match ev.kind {
+                .Down { button: .Left, .. } => .Send(.Viewer(.Edit(.TrimDown { x: ev.x, w: bar_w })))
+                .Move => if ev.captured_over.is_some() { .Send(.Viewer(.Edit(.TrimMove { x: ev.x, w: bar_w }))) } else { .Pass }
+                .Up { button: .Left } => .Send(.Viewer(.Edit(.TrimUp)))
+                _ => .Pass
+            }
+        }
+    }
+}

@@ -6,6 +6,9 @@ mod changes;
 #[cfg(target_os = "linux")]
 pub mod chooser;
 mod details;
+mod edits;
+mod markdown;
+mod media;
 #[cfg(target_os = "linux")]
 mod omarchy;
 mod plans;
@@ -14,6 +17,7 @@ mod servers;
 mod service;
 mod settings;
 mod storage;
+mod syntax;
 mod transport;
 use monodrive_core::{mcp, ops};
 

@@ -1,0 +1,132 @@
+namespace monodrive
+
+test "kinds_summary sorts commonest kinds first and caps at three named kinds" {
+    let entries: Vec<Entry> = [
+        Entry { name: "a.png", path: "/d/a.png", kind: "file", label: "PNG file" }
+        Entry { name: "b.png", path: "/d/b.png", kind: "file", label: "PNG file" }
+        Entry { name: "c.png", path: "/d/c.png", kind: "file", label: "PNG file" }
+        Entry { name: "sub1", path: "/d/sub1", kind: "dir", label: "Folder" }
+        Entry { name: "sub2", path: "/d/sub2", kind: "dir", label: "Folder" }
+        Entry { name: "note.md", path: "/d/note.md", kind: "file", label: "Markdown Document" }
+        Entry { name: "data.json", path: "/d/data.json", kind: "file", label: "JSON file" }
+    ]
+    let summary = kinds_summary(entries.view_of())
+    assert summary == "3 PNG files, 2 folders, 1 JSON file, 1 more"
+}
+
+test "inspector waits 100ms before reading and keeps prior item until ready or patience expires" {
+    let b = browser(1, "/projects", "/", Settings {})
+    b.tabs[0].panes[0].accept(Listing { folder: "/projects", rows: [
+        Entry { name: "a.txt", path: "/projects/a.txt", kind: "file", bytes: 120, label: "Plain Text" }
+        Entry { name: "b.txt", path: "/projects/b.txt", kind: "file", bytes: 240, label: "Plain Text" }
+    ] })
+    b.choose(0, 0, ui.Mods {})
+    b.action(.ToggleInspector)
+    // Immediate read on ToggleInspector.
+    assert b.viewer.inspector.open
+    assert b.viewer.inspector.read_request != 0
+    let first_req = b.viewer.inspector.read_request
+    b.outbox.clear()
+    b.reply(first_req, .Details { details: Details { kind: "Plain Text", size_bytes: .Some(120) } })
+    assert b.viewer.inspector.subject is .One { entry, .. } && entry.name == "a.txt"
+    assert b.viewer.inspector.read is .Known(_)
+
+    // Move selection to b.txt: a.txt stays shown (stale-until-ready) and no Details sent before rest timer!
+    b.choose(0, 1, ui.Mods {})
+    assert b.viewer.inspector.subject is .One { entry, .. } && entry.name == "a.txt"
+    assert b.viewer.inspector.pending is .Some(pend) && pend.path == "/projects/b.txt"
+    let rest_tok = b.viewer.inspector.schedule_rest.take().get()?
+    let pat_tok = b.viewer.inspector.schedule_patience.take().get()?
+    let sent_details = false
+    for req in b.outbox { if req.task is .Details { .. } { sent_details = true } }
+    assert !sent_details
+
+    // Returning to a.txt before swap cancels pending cleanly.
+    b.choose(0, 0, ui.Mods {})
+    assert b.viewer.inspector.pending.is_none()
+    assert b.viewer.inspector.subject is .One { entry, .. } && entry.name == "a.txt"
+
+    // Move to b.txt again, fire rest timer, then patience timer -> swaps to b.txt waiting.
+    b.outbox.clear()
+    b.choose(0, 1, ui.Mods {})
+    let rest2 = b.viewer.inspector.schedule_rest.take().get()?
+    let pat2 = b.viewer.inspector.schedule_patience.take().get()?
+    b.inspector_start_read(rest2)
+    assert b.viewer.inspector.read_request != 0
+    assert b.viewer.inspector.subject is .One { entry, .. } && entry.name == "a.txt"
+    b.inspector_patience_expired(pat2)
+    assert b.viewer.inspector.subject is .One { entry, .. } && entry.name == "b.txt"
+    assert b.viewer.inspector.read is .Waiting
+    let _ = rest_tok
+    let _ = pat_tok
+}
+
+test "inspector measures folders after details land and cancels when selection moves" {
+    let b = browser(1, "/projects", "/", Settings {})
+    b.tabs[0].panes[0].accept(Listing { folder: "/projects", rows: [
+        Entry { name: "src", path: "/projects/src", kind: "dir", label: "Folder" }
+        Entry { name: "readme.md", path: "/projects/readme.md", kind: "file", bytes: 50, label: "Markdown" }
+    ] })
+    b.choose(0, 0, ui.Mods {})
+    b.action(.ToggleInspector)
+    let req = b.viewer.inspector.read_request
+    b.outbox.clear()
+    b.reply(req, .Details { details: Details { kind: "Folder" } })
+    assert b.viewer.inspector.measure_request != 0
+    assert b.viewer.inspector.total is .Unknown
+    let meas_id = b.viewer.inspector.measure_request
+    b.reply(meas_id, .FolderSize { size: FolderSizeDto { bytes: 8192, files: 12, folders: 2, unreadable: 0 } })
+    assert b.viewer.inspector.measure_request == 0
+    assert b.viewer.inspector.total is .Done(sz) && sz.bytes == 8192 && sz.files == 12
+}
+
+test "inspector hides on narrow windows and summarizes several items" {
+    let b = browser(1, "/projects", "/", Settings {})
+    b.tabs[0].panes[0].accept(Listing { folder: "/projects", rows: [
+        Entry { name: "a.png", path: "/projects/a.png", kind: "file", bytes: 100, label: "PNG file" }
+        Entry { name: "b.png", path: "/projects/b.png", kind: "file", bytes: 200, label: "PNG file" }
+    ] })
+    b.choose(0, 0, ui.Mods {})
+    b.choose(0, 1, ui.Mods { shift: true })
+    b.action(.ToggleInspector)
+    assert b.inspector_open()
+    assert b.viewer.inspector.subject is .Several { count, bytes, .. } && count == 2 && bytes == 300
+
+    // Narrow window (< sidebar + 260 + 200 + gaps) hides inspector.
+    b.width = 560.0
+    assert !b.inspector_open()
+}
+
+test "inspector inline rename selects stem, submits Rename, and Where navigates to parent" {
+    let b = browser(1, "/projects", "/", Settings {})
+    b.tabs[0].panes[0].accept(Listing { folder: "/projects", rows: [
+        Entry { name: "report.md", path: "/projects/report.md", kind: "file", bytes: 42, label: "Markdown" }
+    ] })
+    b.choose(0, 0, ui.Mods {})
+    b.action(.ToggleInspector)
+    b.outbox.clear()
+
+    b.handle_inspector(.StartRename { path: "/projects/report.md" })
+    assert b.viewer.inspector.rename is .Some(rn) && rn.field.value == "report.md"
+    assert b.viewer.inspector.focus_rename
+
+    // Update name and commit.
+    if b.viewer.inspector.rename.take() is .Some(rn) {
+        rn.field.set("notes.md")
+        b.viewer.inspector.rename = .Some(move rn)
+    }
+    b.handle_inspector(.CommitRename)
+    let sent = b.outbox.pop()?
+    assert sent.task is .Change { change: .Rename { path, name } } && path == "/projects/report.md" && name == "notes.md"
+
+    // Error keeps rename box open with message; Cancel closes it.
+    assert b.inspector_renamed(sent.id, "A file with that name already exists.")
+    assert b.viewer.inspector.rename is .Some(rn) && rn.error.contains("already exists")
+    b.handle_inspector(.CancelRename)
+    assert b.viewer.inspector.rename.is_none()
+
+    // Clicking Where navigates to parent and marks reveal.
+    b.handle_inspector(.NavigateWhere { path: "/other", select: "/other/item.txt" })
+    assert b.tabs[0].panes[0].history.here.path == "/other"
+    assert b.tabs[0].panes[0].reveal == ["/other/item.txt"]
+}

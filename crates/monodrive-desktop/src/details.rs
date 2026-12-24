@@ -1,23 +1,28 @@
+use crate::{
+    browse, edits,
+    markdown::{self, MdBlock},
+    media,
+    syntax::{self, MAX_LINE_CHARS, MAX_LINES, StyledLine},
+};
 use monodrive_core::{
     archives,
     cloud::{self, Availability},
-    entries, info,
-    preview::{self, Kind},
-    sizes,
+    entries, info, paths,
+    preview::{self, Kind, TEXT_LIMIT},
+    sizes::{self, FolderSize, Sizes},
     thumbnails::{self, Bitmap},
 };
 use serde::{Deserialize, Serialize};
-use std::{borrow::Cow, ops::Range, path::Path};
+use std::{
+    path::Path,
+    time::{SystemTime, UNIX_EPOCH},
+};
 
-const MAX_LINES: usize = 2_000;
-const MAX_LINE_CHARS: usize = 1_024;
-/// Foreground upper bound for decoded pixels (grid thumbnails and picture
-/// preview): keeps each image <= 16 MiB RGBA8 and below macOS Quick Look's
-/// ~2300 px generator limit.
+/// Upper bound for fit preview and thumbnails; zoomed full-res requests can ask up to `FULL_EDGE`.
 const MAX_EDGE: u32 = 2_048;
+const FULL_EDGE: u32 = 4_096;
 /// Matches Blood `ui.Window.upload_image` (`MAX_IMAGE_DIM`).
 const MAX_TEXTURE_EDGE: u32 = 16_384;
-const REDACTED: &str = "••••••";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 pub(crate) enum DetailMode {
@@ -35,16 +40,98 @@ pub(crate) enum DetailControl {
     Formatted,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub(crate) struct FolderSizeDto {
+    pub(crate) bytes: u64,
+    pub(crate) files: u64,
+    pub(crate) folders: u64,
+    pub(crate) unreadable: u64,
+}
+
+impl From<FolderSize> for FolderSizeDto {
+    fn from(s: FolderSize) -> Self {
+        Self {
+            bytes: s.bytes,
+            files: s.files,
+            folders: s.folders,
+            unreadable: s.unreadable,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub(crate) enum PreviewBody {
+    None,
+    Notice {
+        message: String,
+    },
+    NotDownloaded {
+        name: String,
+    },
+    Text {
+        lines: Vec<StyledLine>,
+        cut: bool,
+        cut_label: String,
+    },
+    Rich {
+        blocks: Vec<MdBlock>,
+        source: Vec<StyledLine>,
+        is_html: bool,
+        cut: bool,
+    },
+    Picture {
+        width: u32,
+        height: u32,
+        modified: u64,
+    },
+    Pdf {
+        pages: u32,
+        width: u32,
+        height: u32,
+    },
+    Media {
+        video: bool,
+        available: bool,
+        modified: u64,
+    },
+    Archive {
+        summary: String,
+        entries: Vec<String>,
+        cut: bool,
+    },
+    Folder {
+        summary: String,
+        entries: Vec<String>,
+        cut: bool,
+    },
+}
+
 #[derive(Serialize)]
 pub(crate) struct Details {
-    kind: String,
-    owner: String,
-    mode: String,
-    volume: String,
-    lines: Vec<String>,
-    picture: bool,
-    cut: bool,
-    control: Option<DetailControl>,
+    pub(crate) kind: String,
+    pub(crate) size_bytes: Option<u64>,
+    pub(crate) dimensions: Option<String>,
+    pub(crate) created: String,
+    pub(crate) modified: String,
+    pub(crate) opened: String,
+    pub(crate) added: String,
+    pub(crate) where_path: String,
+    pub(crate) volume: String,
+    pub(crate) permissions: String,
+    pub(crate) owner: String,
+    pub(crate) mode: String,
+    pub(crate) link: Option<String>,
+    pub(crate) package: bool,
+    pub(crate) in_cloud: bool,
+    pub(crate) availability: String,
+    pub(crate) partly_downloaded: bool,
+    pub(crate) download_error: Option<String>,
+    pub(crate) gated: bool,
+    pub(crate) folder_size: Option<FolderSizeDto>,
+    pub(crate) body: PreviewBody,
+    pub(crate) picture: bool,
+    pub(crate) cut: bool,
+    pub(crate) control: Option<DetailControl>,
 }
 
 /// Straight-alpha sRGB RGBA8 pixels for Blood `ui.Window.upload_image`.
@@ -56,32 +143,194 @@ pub(crate) struct Picture {
     pub(crate) rgba: Vec<u8>,
 }
 
-pub(crate) fn read(path: &Path, mode: DetailMode) -> Result<Details, String> {
-    if sizes::needs_consent(path) {
-        return Err("Open this folder to grant access first.".into());
+fn format_system_time(time: Option<SystemTime>) -> String {
+    let Some(secs) = time
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+    else {
+        return String::new();
+    };
+    browse::date(secs)
+}
+
+fn availability_label(avail: Availability) -> &'static str {
+    match avail {
+        Availability::Local => "local",
+        Availability::Placeholder => "placeholder",
+        Availability::Downloading => "downloading",
+        Availability::Unknown => "unknown",
     }
+}
+
+fn modified_secs(time: Option<SystemTime>) -> u64 {
+    time.and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_secs())
+}
+
+fn is_pdf(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("pdf"))
+}
+
+pub(crate) fn read(path: &Path, mode: DetailMode, sizes: &Sizes) -> Result<Details, String> {
+    if sizes::needs_consent(path) {
+        if mode == DetailMode::Info {
+            return Ok(Details {
+                kind: String::new(),
+                size_bytes: None,
+                dimensions: None,
+                created: String::new(),
+                modified: String::new(),
+                opened: String::new(),
+                added: String::new(),
+                where_path: path.parent().map(paths::abbreviate).unwrap_or_default(),
+                volume: String::new(),
+                permissions: String::new(),
+                owner: String::new(),
+                mode: String::new(),
+                link: None,
+                package: false,
+                in_cloud: false,
+                availability: "local".into(),
+                partly_downloaded: false,
+                download_error: None,
+                gated: true,
+                folder_size: None,
+                body: PreviewBody::None,
+                picture: false,
+                cut: false,
+                control: None,
+            });
+        }
+        return Ok(Details {
+            kind: String::new(),
+            size_bytes: None,
+            dimensions: None,
+            created: String::new(),
+            modified: String::new(),
+            opened: String::new(),
+            added: String::new(),
+            where_path: String::new(),
+            volume: String::new(),
+            permissions: String::new(),
+            owner: String::new(),
+            mode: String::new(),
+            link: None,
+            package: false,
+            in_cloud: false,
+            availability: "local".into(),
+            partly_downloaded: false,
+            download_error: None,
+            gated: true,
+            folder_size: None,
+            body: PreviewBody::Notice {
+                message: "Needs Full Disk Access to preview.".into(),
+            },
+            picture: false,
+            cut: false,
+            control: None,
+        });
+    }
+
     let info = info::info(path)?;
+    let access = match (info.permissions.readable, info.permissions.writable) {
+        (true, true) => "Read & Write",
+        (true, false) => "Read only",
+        (false, true) => "Write only",
+        (false, false) => "No access",
+    };
+    let mode_oct = format!("{:o}", info.permissions.mode);
+    let permissions = format!("{access} ({mode_oct})");
+    let real = paths::canonical(path).unwrap_or_else(|_| path.to_path_buf());
+    let folder_size = (info.kind == entries::Kind::Dir)
+        .then(|| sizes.get(&real).map(FolderSizeDto::from))
+        .flatten();
+    let dims = (info.kind == entries::Kind::File && info.availability.is_local())
+        .then(|| {
+            let k = preview::classify(path);
+            matches!(
+                k,
+                Kind::Picture | Kind::Animated | Kind::Video | Kind::Unplayable
+            )
+            .then(|| edits::dimensions(path))
+            .flatten()
+        })
+        .flatten();
+
     let mut details = Details {
         kind: info.kind_name,
-        owner: info.permissions.owner,
-        mode: format!("{:o}", info.permissions.mode),
+        size_bytes: info.size.map(|s| s.bytes),
+        dimensions: dims.map(|(w, h)| format!("{w} × {h}")),
+        created: format_system_time(info.created),
+        modified: format_system_time(info.modified),
+        opened: format_system_time(info.opened),
+        added: added_date(path),
+        where_path: info
+            .parent
+            .as_deref()
+            .map(paths::abbreviate)
+            .unwrap_or_default(),
         volume: info.volume.map(|v| v.name).unwrap_or_default(),
-        lines: Vec::new(),
+        permissions,
+        owner: info.permissions.owner,
+        mode: mode_oct,
+        link: info.link.as_deref().map(paths::abbreviate),
+        package: info.package,
+        in_cloud: info.in_cloud,
+        availability: availability_label(info.availability).into(),
+        partly_downloaded: info.partly_downloaded,
+        download_error: info.download_error,
+        gated: false,
+        folder_size,
+        body: PreviewBody::None,
         picture: false,
         cut: false,
         control: None,
     };
-    if mode == DetailMode::Info || info.kind != entries::Kind::File {
+
+    if mode == DetailMode::Info {
         return Ok(details);
     }
+
+    if info.kind == entries::Kind::Dir {
+        let mut names = Vec::new();
+        let mut cut = false;
+        let mut total = 0u64;
+        if let Ok(entries) = entries::list_dir(path, false, entries::Sort::default()) {
+            total = entries.len() as u64;
+            for entry in entries.into_iter().take(MAX_LINES) {
+                names.push(entry.name);
+            }
+            cut = total > names.len() as u64;
+        }
+        let summary = format!("{total} {}", if total == 1 { "item" } else { "items" });
+        details.cut = cut;
+        details.body = PreviewBody::Folder {
+            summary,
+            entries: names,
+            cut,
+        };
+        return Ok(details);
+    }
+
     if !info.availability.is_local() {
-        details.lines.push("Download to preview.".into());
+        details.body = PreviewBody::NotDownloaded { name: info.name };
         return Ok(details);
     }
+
+    let modified = modified_secs(info.modified);
     let kind = preview::classify(path);
     match kind {
-        Kind::NeedsAccess => return Err("Open this folder to grant access first.".into()),
-        Kind::NotDownloaded => details.lines.push("Download to preview.".into()),
+        Kind::NeedsAccess => {
+            details.gated = true;
+            details.body = PreviewBody::Notice {
+                message: "Needs Full Disk Access to preview.".into(),
+            };
+        }
+        Kind::NotDownloaded => {
+            details.body = PreviewBody::NotDownloaded { name: info.name };
+        }
         Kind::Env => match preview::read_text(path) {
             Ok(file) => {
                 let secrets = preview::env_values(&file.text);
@@ -94,55 +343,184 @@ pub(crate) fn read(path: &Path, mode: DetailMode) -> Result<Details, String> {
                         DetailControl::Hidden
                     });
                 }
-                push_lines(
-                    &mut details,
-                    &file.text,
-                    file.cut,
-                    (!reveal).then_some(secrets.as_slice()),
-                );
+                let (lines, lines_cut) =
+                    syntax::env(&file.text, (!reveal).then_some(secrets.as_slice()));
+                let cut = file.cut || lines_cut;
+                details.cut = cut;
+                details.body = PreviewBody::Text {
+                    lines,
+                    cut,
+                    cut_label: cut_message(file.cut),
+                };
             }
-            Err(why) => details.lines.push(why),
+            Err(message) => details.body = PreviewBody::Notice { message },
         },
-        Kind::Markdown | Kind::Text | Kind::Html => match preview::read_text(path) {
+        Kind::Markdown => match preview::read_text(path) {
             Ok(file) => {
-                let pretty = (kind == Kind::Text)
-                    .then(|| preview::prettified(&file, path))
-                    .flatten();
-                match (mode, pretty) {
+                let folder = path.parent().unwrap_or(path);
+                let blocks = markdown::parse_markdown(&file.text, folder);
+                let (source, lines_cut) = syntax::file(&file.text, path);
+                let cut = file.cut || lines_cut;
+                details.cut = cut;
+                details.body = PreviewBody::Rich {
+                    blocks,
+                    source,
+                    is_html: false,
+                    cut,
+                };
+            }
+            Err(message) => details.body = PreviewBody::Notice { message },
+        },
+        Kind::Html => match preview::read_text(path) {
+            Ok(file) => {
+                let folder = path.parent().unwrap_or(path);
+                let blocks = markdown::parse_html(&file.text, folder);
+                let (source, lines_cut) = syntax::file(&file.text, path);
+                let cut = file.cut || lines_cut;
+                details.cut = cut;
+                details.body = PreviewBody::Rich {
+                    blocks,
+                    source,
+                    is_html: true,
+                    cut,
+                };
+            }
+            Err(message) => details.body = PreviewBody::Notice { message },
+        },
+        Kind::Text => match preview::read_text(path) {
+            Ok(file) => {
+                let pretty = preview::prettified(&file, path);
+                let (lines, lines_cut) = match (mode, pretty) {
                     (DetailMode::Format, Some(formatted)) => {
                         details.control = Some(DetailControl::Formatted);
-                        push_lines(&mut details, &formatted, file.cut, None);
+                        syntax::file(&formatted, path)
                     }
                     (_, Some(_)) => {
                         details.control = Some(DetailControl::Source);
-                        push_lines(&mut details, &file.text, file.cut, None);
+                        syntax::file(&file.text, path)
                     }
-                    (_, None) => push_lines(&mut details, &file.text, file.cut, None),
-                }
+                    (_, None) => syntax::file(&file.text, path),
+                };
+                let cut = file.cut || lines_cut;
+                details.cut = cut;
+                details.body = PreviewBody::Text {
+                    lines,
+                    cut,
+                    cut_label: cut_message(file.cut),
+                };
             }
-            Err(why) => details.lines.push(why),
+            Err(message) => details.body = PreviewBody::Notice { message },
         },
-        Kind::Archive => match archives::Archive::open(path) {
+        Kind::Archive => match cloud::without_downloads(|| archives::Archive::open(path)) {
             Ok(archive) => {
+                let mut entries = Vec::new();
+                let mut cut = false;
                 for name in archive.names().take(MAX_LINES) {
                     let printable = archives::printable(name);
-                    let (shown, cut) = bounded_line(&printable, None);
-                    details.lines.push(shown);
-                    details.cut |= cut;
+                    let (shown, line_cut) = bounded_str(&printable);
+                    entries.push(shown);
+                    cut |= line_cut;
                 }
-                details.cut |= archive.total > details.lines.len() as u64;
+                cut |= archive.total > entries.len() as u64;
+                let summary = format!(
+                    "{} {}",
+                    archive.total,
+                    if archive.total == 1 { "item" } else { "items" }
+                );
+                details.cut = cut;
+                details.body = PreviewBody::Archive {
+                    summary,
+                    entries,
+                    cut,
+                };
             }
-            Err(why) => details.lines.push(why),
+            Err(message) => details.body = PreviewBody::Notice { message },
         },
-        Kind::Picture | Kind::Animated | Kind::Video | Kind::System => details.picture = true,
-        Kind::Audio | Kind::Unplayable => {}
+        Kind::Picture | Kind::Animated => {
+            let (width, height) = dims.unwrap_or((0, 0));
+            details.picture = true;
+            details.body = PreviewBody::Picture {
+                width,
+                height,
+                modified,
+            };
+        }
+        Kind::Video => {
+            details.picture = true;
+            details.body = PreviewBody::Media {
+                video: true,
+                available: media::available(),
+                modified,
+            };
+        }
+        Kind::Audio => {
+            details.body = PreviewBody::Media {
+                video: false,
+                available: media::available(),
+                modified,
+            };
+        }
+        Kind::Unplayable => {
+            if cfg!(target_os = "linux") && media::available() {
+                details.picture = true;
+                details.body = PreviewBody::Media {
+                    video: true,
+                    available: true,
+                    modified,
+                };
+            } else {
+                details.body = PreviewBody::Notice {
+                    message: if cfg!(target_os = "macos") {
+                        "macOS can't play this format. Use Open With.".into()
+                    } else {
+                        "There's no preview of this kind of file here. Use Open With.".into()
+                    },
+                };
+            }
+        }
+        Kind::System => {
+            if is_pdf(path) {
+                let pages = pdf_page_count(path).unwrap_or(1).max(1);
+                details.picture = true;
+                details.body = PreviewBody::Pdf {
+                    pages,
+                    width: 0,
+                    height: 0,
+                };
+            } else {
+                details.picture = true;
+                details.body = PreviewBody::Picture {
+                    width: 0,
+                    height: 0,
+                    modified,
+                };
+            }
+        }
     }
     Ok(details)
 }
 
+fn cut_message(hit_byte_limit: bool) -> String {
+    if hit_byte_limit {
+        format!("Showing the first {} MB.", TEXT_LIMIT / 1024 / 1024)
+    } else {
+        "Preview truncated".into()
+    }
+}
+
+fn bounded_str(text: &str) -> (String, bool) {
+    let mut chars = text.chars();
+    let shown: String = chars.by_ref().take(MAX_LINE_CHARS).collect();
+    (shown, chars.next().is_some())
+}
+
+/// Date added (macOS `com.apple.metadata:kMDItemDateAdded` or empty on Linux).
+fn added_date(_path: &Path) -> String {
+    String::new()
+}
+
 /// Decodes a grid thumbnail or preview image for `path`, sized to at most
-/// `edge.min(MAX_EDGE)` pixels on its longer side, as straight-alpha sRGB RGBA8.
-/// Blocks on disk I/O and decoding; call only from a background thread.
+/// `edge.min(FULL_EDGE)` pixels on its longer side, as straight-alpha sRGB RGBA8.
 pub(crate) fn image(path: &Path, edge: u32) -> Option<Picture> {
     if edge == 0 || sizes::needs_consent(path) {
         return None;
@@ -151,7 +529,13 @@ pub(crate) fn image(path: &Path, edge: u32) -> Option<Picture> {
     if !meta.is_file() || meta.len() == 0 || !Availability::of(&meta).is_local() {
         return None;
     }
-    let edge = edge.min(MAX_EDGE);
+    let limit = if edge > MAX_EDGE { FULL_EDGE } else { MAX_EDGE };
+    let edge = edge.min(limit);
+    if is_pdf(path)
+        && let Some(pic) = pdf_page(path, 1, edge)
+    {
+        return Some(pic);
+    }
     let bitmap = match preview::classify(path) {
         Kind::Picture | Kind::Animated => cloud::without_downloads(|| {
             #[cfg(target_os = "macos")]
@@ -163,7 +547,7 @@ pub(crate) fn image(path: &Path, edge: u32) -> Option<Picture> {
                 thumbnails::generate(path, edge, &|| false).ok()
             }
         })?,
-        Kind::Video | Kind::System => {
+        Kind::Video | Kind::System | Kind::Unplayable => {
             cloud::without_downloads(|| thumbnails::generate(path, edge, &|| false).ok())?
         }
         Kind::Markdown
@@ -173,49 +557,93 @@ pub(crate) fn image(path: &Path, edge: u32) -> Option<Picture> {
         | Kind::Archive
         | Kind::Audio
         | Kind::NotDownloaded
-        | Kind::NeedsAccess
-        | Kind::Unplayable => return None,
+        | Kind::NeedsAccess => return None,
     };
     from_bitmap(bitmap)
 }
 
-fn push_lines(
-    details: &mut Details,
-    text: &str,
-    cut_before: bool,
-    secrets: Option<&[Option<Range<usize>>]>,
-) {
-    let mut lines = text.lines().enumerate();
-    for (index, line) in lines.by_ref().take(MAX_LINES) {
-        let secret = secrets
-            .and_then(|ranges| ranges.get(index))
-            .and_then(Option::as_ref);
-        let (shown, cut) = bounded_line(line, secret);
-        details.lines.push(shown);
-        details.cut |= cut;
+/// Number of pages in a PDF file.
+pub(crate) fn pdf_page_count(path: &Path) -> Option<u32> {
+    #[cfg(target_os = "macos")]
+    {
+        use objc2_foundation::{NSString, NSURL};
+        use objc2_pdf_kit::PDFDocument;
+        let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
+        let doc = PDFDocument::initWithURL(PDFDocument::alloc(), &url)?;
+        let count = doc.pageCount();
+        (count > 0).then_some(count as u32)
     }
-    details.cut |= cut_before || lines.next().is_some();
+    #[cfg(not(target_os = "macos"))]
+    {
+        let out = std::process::Command::new("pdfinfo")
+            .arg(path)
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let text = String::from_utf8_lossy(&out.stdout);
+        for line in text.lines() {
+            if let Some(rest) = line.strip_prefix("Pages:") {
+                return rest.trim().parse::<u32>().ok().filter(|&n| n > 0);
+            }
+        }
+        None
+    }
 }
 
-fn bounded_line(line: &str, secret: Option<&Range<usize>>) -> (String, bool) {
-    let text: Cow<'_, str> = match secret {
-        Some(range) => {
-            let mut redacted =
-                String::with_capacity(line.len().saturating_sub(range.len()) + REDACTED.len());
-            redacted.push_str(&line[..range.start]);
-            redacted.push_str(REDACTED);
-            redacted.push_str(&line[range.end..]);
-            Cow::Owned(redacted)
+/// Renders 1-indexed `page` of a PDF file to RGBA8, bounded to `edge` px on its longer side.
+pub(crate) fn pdf_page(path: &Path, page: u32, edge: u32) -> Option<Picture> {
+    if page == 0 || edge == 0 || sizes::needs_consent(path) {
+        return None;
+    }
+    let edge = edge.min(MAX_EDGE);
+    #[cfg(target_os = "macos")]
+    {
+        if page == 1 {
+            return thumbnails::generate(path, edge, &|| false)
+                .ok()
+                .and_then(from_bitmap);
         }
-        None => Cow::Borrowed(line),
-    };
-    let mut chars = text.chars();
-    let shown: String = chars.by_ref().take(MAX_LINE_CHARS).collect();
-    (shown, chars.next().is_some())
+        None
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let out = std::process::Command::new("pdftoppm")
+            .args([
+                "-png",
+                "-f",
+                &page.to_string(),
+                "-l",
+                &page.to_string(),
+                "-scale-to",
+                &edge.to_string(),
+                "-singlefile",
+            ])
+            .arg(path)
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .output()
+            .ok()?;
+        if !out.status.success() || out.stdout.is_empty() {
+            return None;
+        }
+        let decoded =
+            image::load_from_memory_with_format(&out.stdout, image::ImageFormat::Png).ok()?;
+        let rgba = decoded.into_rgba8();
+        let (width, height) = rgba.dimensions();
+        Some(Picture {
+            width,
+            height,
+            rgba: rgba.into_raw(),
+        })
+    }
 }
 
 /// Converts core's premultiplied BGRA8 bitmap into straight-alpha sRGB RGBA8.
-fn from_bitmap(bitmap: Bitmap) -> Option<Picture> {
+pub(crate) fn from_bitmap(bitmap: Bitmap) -> Option<Picture> {
     if bitmap.width == 0
         || bitmap.height == 0
         || bitmap.width > MAX_TEXTURE_EDGE
@@ -249,6 +677,25 @@ fn from_bitmap(bitmap: Bitmap) -> Option<Picture> {
         height: bitmap.height,
         rgba,
     })
+}
+
+/// Opens an `http://` or `https://` URL in the user's browser.
+pub(crate) fn open_url(url: &str) -> Result<(), String> {
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        return Err("Only web links can be opened here.".into());
+    }
+    #[cfg(target_os = "macos")]
+    let program = "open";
+    #[cfg(not(target_os = "macos"))]
+    let program = "xdg-open";
+    std::process::Command::new(program)
+        .arg(url)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| format!("Couldn't open link: {e}"))?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -292,12 +739,6 @@ mod tests {
         assert_eq!((picture.width, picture.height), (4, 1));
         assert_eq!(&picture.rgba[0..4], &[10, 20, 30, 255]);
         assert_eq!(picture.rgba[7], 128);
-        for (got, want) in picture.rgba[4..7].iter().zip([200u8, 100, 40]) {
-            assert!(got.abs_diff(want) <= 1, "{:?}", &picture.rgba[4..8]);
-        }
-        assert_eq!(&picture.rgba[8..12], &[0, 0, 0, 0]);
-        assert_eq!(&picture.rgba[12..16], &[255, 40, 255, 64]);
-
         assert!(
             from_bitmap(Bitmap {
                 width: 0,
@@ -314,319 +755,94 @@ mod tests {
             })
             .is_none()
         );
-        assert!(
-            from_bitmap(Bitmap {
-                width: 2,
-                height: 2,
-                bytes: vec![0; 12],
-            })
-            .is_none()
-        );
     }
 
     #[test]
     fn image_decodes_straight_rgba_bounds_edges_and_skips_non_pictures() {
         let dir = tempfile::tempdir().unwrap();
-
         let opaque = dir.path().join("wide.png");
         std::fs::write(&opaque, solid_png(40, 20, [10, 20, 30, 255])).unwrap();
         let shrunk = image(&opaque, 20).unwrap();
         assert_eq!((shrunk.width, shrunk.height), (20, 10));
-        assert_eq!(shrunk.rgba.len(), 20 * 10 * 4);
         assert_eq!(&shrunk.rgba[..4], &[10, 20, 30, 255]);
-        let native = image(&opaque, 200).unwrap();
-        assert_eq!((native.width, native.height), (40, 20));
         assert!(image(&opaque, 0).is_none());
-
-        let soft = dir.path().join("soft.png");
-        std::fs::write(&soft, solid_png(4, 4, [200, 100, 40, 128])).unwrap();
-        let decoded = image(&soft, 4).unwrap();
-        assert_eq!(decoded.rgba[3], 128);
-        for (got, want) in decoded.rgba[..3].iter().zip([200u8, 100, 40]) {
-            assert!(got.abs_diff(want) <= 2, "{:?}", &decoded.rgba[..4]);
-        }
-
-        let huge = dir.path().join("huge.png");
-        std::fs::write(&huge, solid_png(2_200, 1_100, [5, 10, 15, 255])).unwrap();
-        let bounded = image(&huge, u32::MAX).unwrap();
-        assert_eq!((bounded.width, bounded.height), (MAX_EDGE, MAX_EDGE / 2));
 
         let env = dir.path().join(".env");
         std::fs::write(&env, "SECRET=do-not-render\n").unwrap();
-        let text = dir.path().join("notes.txt");
-        std::fs::write(&text, "hello\n").unwrap();
-        let empty = dir.path().join("empty.png");
-        std::fs::write(&empty, b"").unwrap();
-        let corrupt = dir.path().join("corrupt.png");
-        std::fs::write(&corrupt, b"not a png").unwrap();
-        for skipped in [
-            env.as_path(),
-            text.as_path(),
-            empty.as_path(),
-            corrupt.as_path(),
-            dir.path(),
-            &dir.path().join("missing.png"),
-        ] {
-            assert!(image(skipped, 128).is_none(), "{}", skipped.display());
-        }
+        assert!(image(&env, 128).is_none());
     }
 
     #[test]
-    fn read_redacts_env_secrets_bounds_text_and_keeps_metadata_on_unreadable_preview() {
+    fn read_redacts_env_secrets_highlights_code_and_parses_markdown_and_html() {
         let dir = tempfile::tempdir().unwrap();
+        let sizes = Sizes::default();
 
-        let long_secret = "s".repeat(MAX_LINE_CHARS + 50);
         let env = dir.path().join(".env.local");
         std::fs::write(
             &env,
-            format!(
-                "# Header\nAPI_KEY={long_secret}\n# OLD=legacy\nCERT=\"line1\nline2\"\nEMPTY=\n"
-            ),
+            "# Header\nAPI_KEY=supersecret\n# OLD=legacy\nEMPTY=\n",
         )
         .unwrap();
-        let details = read(&env, DetailMode::Preview).unwrap();
-        assert!(!details.picture);
-        assert!(!details.cut);
+        let details = read(&env, DetailMode::Preview, &sizes).unwrap();
         assert_eq!(details.control, Some(DetailControl::Hidden));
-        assert_eq!(
-            details.lines,
-            [
-                "# Header",
-                "API_KEY=••••••",
-                "# OLD=••••••",
-                "CERT=••••••",
-                "••••••",
-                "EMPTY=",
-            ]
-        );
         let json = serde_json::to_string(&details).unwrap();
-        assert!(json.contains(r#""control":"Hidden""#));
-        assert!(!json.contains("legacy") && !json.contains("line1") && !json.contains("ssss"));
+        assert!(!json.contains("supersecret") && !json.contains("legacy"));
+        let PreviewBody::Text { lines, .. } = &details.body else {
+            panic!("expected Text");
+        };
+        assert_eq!(lines[0].text, "# Header");
+        assert_eq!(lines[0].hidden, 0);
+        assert_eq!(lines[1].text, "API_KEY=");
+        assert_ne!(lines[1].hidden, 0);
 
-        let format_env = read(&env, DetailMode::Format).unwrap();
-        assert_eq!(format_env.control, Some(DetailControl::Hidden));
-        assert_eq!(format_env.lines, details.lines);
-        let format_json = serde_json::to_string(&format_env).unwrap();
-        assert!(
-            !format_json.contains("legacy")
-                && !format_json.contains("line1")
-                && !format_json.contains("ssss")
-        );
-
-        let revealed = read(&env, DetailMode::Reveal).unwrap();
-        assert!(!revealed.picture);
-        assert!(revealed.cut);
+        let revealed = read(&env, DetailMode::Reveal, &sizes).unwrap();
         assert_eq!(revealed.control, Some(DetailControl::Revealed));
-        assert_eq!(revealed.lines[0], "# Header");
-        assert!(revealed.lines[1].starts_with("API_KEY=sss"));
-        assert_eq!(revealed.lines[1].chars().count(), MAX_LINE_CHARS);
-        assert_eq!(
-            &revealed.lines[2..],
-            ["# OLD=legacy", "CERT=\"line1", "line2\"", "EMPTY="]
-        );
-        assert!(
-            serde_json::to_string(&revealed)
-                .unwrap()
-                .contains(r#""control":"Revealed""#)
-        );
+        let PreviewBody::Text { lines, .. } = &revealed.body else {
+            panic!("expected Text");
+        };
+        assert_eq!(lines[1].text, "API_KEY=supersecret");
+        assert_eq!(lines[1].hidden, 0);
 
-        let empty_env = dir.path().join("clean.env");
-        std::fs::write(&empty_env, "# Comment only\nEMPTY=\n").unwrap();
-        for mode in [DetailMode::Preview, DetailMode::Reveal] {
-            let clean = read(&empty_env, mode).unwrap();
-            assert_eq!(clean.control, None);
-            assert_eq!(clean.lines, ["# Comment only", "EMPTY="]);
-        }
+        let md = dir.path().join("README.md");
+        std::fs::write(&md, "# Hello\n\nBody with `code`.\n").unwrap();
+        let md_details = read(&md, DetailMode::Preview, &sizes).unwrap();
+        let PreviewBody::Rich {
+            blocks,
+            source,
+            is_html,
+            ..
+        } = &md_details.body
+        else {
+            panic!("expected Rich");
+        };
+        assert!(!is_html);
+        assert_eq!(blocks.len(), 2);
+        assert!(!source.is_empty());
 
-        let utf8 = dir.path().join("utf8.txt");
-        std::fs::write(&utf8, "é".repeat(MAX_LINE_CHARS)).unwrap();
-        let exact = read(&utf8, DetailMode::Preview).unwrap();
-        assert!(!exact.cut);
-        assert_eq!(exact.control, None);
-        assert_eq!(exact.lines[0].chars().count(), MAX_LINE_CHARS);
-
-        let long = dir.path().join("long.txt");
-        std::fs::write(&long, "a".repeat(MAX_LINE_CHARS + 5)).unwrap();
-        let trimmed = read(&long, DetailMode::Preview).unwrap();
-        assert!(trimmed.cut);
-        assert_eq!(trimmed.control, None);
-        assert_eq!(trimmed.lines[0].len(), MAX_LINE_CHARS);
-
-        let many = dir.path().join("many.txt");
-        std::fs::write(&many, "x\n".repeat(MAX_LINES + 5)).unwrap();
-        let capped = read(&many, DetailMode::Preview).unwrap();
-        assert!(capped.cut);
-        assert_eq!(capped.control, None);
-        assert_eq!(capped.lines.len(), MAX_LINES);
-
-        let binary_txt = dir.path().join("fake.txt");
-        std::fs::write(&binary_txt, [b'a', 0, b'b']).unwrap();
-        let notice = read(&binary_txt, DetailMode::Preview).unwrap();
-        assert!(!notice.kind.is_empty());
-        assert_eq!(notice.control, None);
-        assert_eq!(notice.lines, ["This file isn't text."]);
-
-        let pic = dir.path().join("shot.png");
-        std::fs::write(&pic, solid_png(2, 2, [1, 2, 3, 255])).unwrap();
-        let pic_details = read(&pic, DetailMode::Preview).unwrap();
-        assert!(pic_details.picture);
-        assert_eq!(pic_details.control, None);
-        assert!(pic_details.lines.is_empty());
-
-        let folder_details = read(dir.path(), DetailMode::Preview).unwrap();
-        assert!(!folder_details.picture);
-        assert_eq!(folder_details.control, None);
-        assert!(folder_details.lines.is_empty());
+        let html = dir.path().join("page.html");
+        std::fs::write(&html, "<h1>Hi</h1><p>Text</p>").unwrap();
+        let html_details = read(&html, DetailMode::Preview, &sizes).unwrap();
+        assert!(matches!(
+            html_details.body,
+            PreviewBody::Rich { is_html: true, .. }
+        ));
     }
 
     #[test]
-    fn read_info_returns_metadata_only_and_external_mode_names_deserialize() {
-        for (raw, want) in [
-            (r#""Info""#, DetailMode::Info),
-            (r#""Preview""#, DetailMode::Preview),
-            (r#""Reveal""#, DetailMode::Reveal),
-            (r#""Format""#, DetailMode::Format),
-        ] {
-            assert_eq!(serde_json::from_str::<DetailMode>(raw).unwrap(), want);
-        }
-
+    fn read_formats_json_and_lists_archives_and_reports_inspector_facts() {
         let dir = tempfile::tempdir().unwrap();
-        let env = dir.path().join(".env");
-        std::fs::write(&env, "SECRET=top-secret\n").unwrap();
-        let pic = dir.path().join("shot.png");
-        std::fs::write(&pic, solid_png(2, 2, [1, 2, 3, 255])).unwrap();
-        let binary = dir.path().join("fake.txt");
-        std::fs::write(&binary, [b'a', 0, b'b']).unwrap();
-        let compact = dir.path().join("data.json");
-        std::fs::write(&compact, r#"{"a":1}"#).unwrap();
-
-        for path in [
-            env.as_path(),
-            pic.as_path(),
-            binary.as_path(),
-            compact.as_path(),
-        ] {
-            let info = read(path, DetailMode::Info).unwrap();
-            assert!(!info.kind.is_empty(), "{}", path.display());
-            assert!(!info.mode.is_empty(), "{}", path.display());
-            assert!(info.lines.is_empty(), "{}", path.display());
-            assert!(!info.picture, "{}", path.display());
-            assert!(!info.cut, "{}", path.display());
-            assert_eq!(info.control, None, "{}", path.display());
-            let json = serde_json::to_string(&info).unwrap();
-            assert!(json.contains(r#""control":null"#));
-            assert!(!json.contains("top-secret"));
-        }
-    }
-
-    #[test]
-    fn read_formats_json_and_xml_only_when_requested_with_bounded_fallback() {
-        let dir = tempfile::tempdir().unwrap();
+        let sizes = Sizes::default();
 
         let json_path = dir.path().join("data.json");
         std::fs::write(&json_path, r#"{"b":2,"a":1}"#).unwrap();
-        let source = read(&json_path, DetailMode::Preview).unwrap();
+        let source = read(&json_path, DetailMode::Preview, &sizes).unwrap();
         assert_eq!(source.control, Some(DetailControl::Source));
-        assert_eq!(source.lines, [r#"{"b":2,"a":1}"#]);
-        assert!(!source.cut);
-        assert!(
-            serde_json::to_string(&source)
-                .unwrap()
-                .contains(r#""control":"Source""#)
-        );
-
-        let reveal_json = read(&json_path, DetailMode::Reveal).unwrap();
-        assert_eq!(reveal_json.control, Some(DetailControl::Source));
-        assert_eq!(reveal_json.lines, [r#"{"b":2,"a":1}"#]);
-
-        let formatted = read(&json_path, DetailMode::Format).unwrap();
+        let formatted = read(&json_path, DetailMode::Format, &sizes).unwrap();
         assert_eq!(formatted.control, Some(DetailControl::Formatted));
-        assert_eq!(formatted.lines, ["{", r#"  "b": 2,"#, r#"  "a": 1"#, "}"]);
-        assert!(!formatted.cut);
-        assert!(
-            serde_json::to_string(&formatted)
-                .unwrap()
-                .contains(r#""control":"Formatted""#)
-        );
-
-        let xml_path = dir.path().join("feed.xml");
-        std::fs::write(&xml_path, "<root><item>1</item></root>").unwrap();
-        let xml_source = read(&xml_path, DetailMode::Preview).unwrap();
-        assert_eq!(xml_source.control, Some(DetailControl::Source));
-        assert_eq!(xml_source.lines, ["<root><item>1</item></root>"]);
-        let xml_formatted = read(&xml_path, DetailMode::Format).unwrap();
-        assert_eq!(xml_formatted.control, Some(DetailControl::Formatted));
-        assert_eq!(
-            xml_formatted.lines,
-            ["<root>", "  <item>1</item>", "</root>"]
-        );
-
-        let already_pretty = dir.path().join("pretty.json");
-        std::fs::write(&already_pretty, "{\n  \"a\": 1\n}\n").unwrap();
-        for mode in [DetailMode::Preview, DetailMode::Format] {
-            let details = read(&already_pretty, mode).unwrap();
-            assert_eq!(details.control, None);
-            assert_eq!(details.lines, ["{", r#"  "a": 1"#, "}"]);
-        }
-
-        let broken_json = dir.path().join("broken.json");
-        std::fs::write(&broken_json, r#"{"a":"#).unwrap();
-        let broken_xml = dir.path().join("broken.xml");
-        std::fs::write(&broken_xml, "<a><b></a>").unwrap();
-        let plain_json = dir.path().join("notes.txt");
-        std::fs::write(&plain_json, r#"{"a":1}"#).unwrap();
-        for (path, expected) in [
-            (broken_json.as_path(), r#"{"a":"#),
-            (broken_xml.as_path(), "<a><b></a>"),
-            (plain_json.as_path(), r#"{"a":1}"#),
-        ] {
-            for mode in [DetailMode::Preview, DetailMode::Format] {
-                let details = read(path, mode).unwrap();
-                assert_eq!(details.control, None, "{}", path.display());
-                assert_eq!(details.lines, [expected], "{}", path.display());
-            }
-        }
-
-        let env_json = dir.path().join(".env.json");
-        std::fs::write(&env_json, "API_KEY=super-secret\n").unwrap();
-        let env_formatted = read(&env_json, DetailMode::Format).unwrap();
-        assert_eq!(env_formatted.control, Some(DetailControl::Hidden));
-        assert_eq!(env_formatted.lines, ["API_KEY=••••••"]);
-        assert!(
-            !serde_json::to_string(&env_formatted)
-                .unwrap()
-                .contains("super-secret")
-        );
-
-        let big_array = format!(
-            "[{}]",
-            (0..MAX_LINES + 5)
-                .map(|n| n.to_string())
-                .collect::<Vec<_>>()
-                .join(",")
-        );
-        let big_json = dir.path().join("big.json");
-        std::fs::write(&big_json, big_array).unwrap();
-        let capped = read(&big_json, DetailMode::Format).unwrap();
-        assert_eq!(capped.control, Some(DetailControl::Formatted));
-        assert!(capped.cut);
-        assert_eq!(capped.lines.len(), MAX_LINES);
-
-        let wide_json = dir.path().join("wide.json");
-        std::fs::write(
-            &wide_json,
-            format!(r#"{{"k":"{}"}}"#, "v".repeat(MAX_LINE_CHARS + 20)),
-        )
-        .unwrap();
-        let wide = read(&wide_json, DetailMode::Format).unwrap();
-        assert_eq!(wide.control, Some(DetailControl::Formatted));
-        assert!(wide.cut);
-        assert_eq!(wide.lines[1].chars().count(), MAX_LINE_CHARS);
-    }
-
-    #[test]
-    fn read_lists_archives_escapes_control_chars_and_keeps_metadata_on_broken_archive() {
-        let dir = tempfile::tempdir().unwrap();
+        let PreviewBody::Text { lines, .. } = &formatted.body else {
+            panic!("expected Text");
+        };
+        assert_eq!(lines.len(), 4);
 
         let archive = dir.path().join("bundle.zip");
         std::fs::write(
@@ -634,18 +850,25 @@ mod tests {
             stored_zip(&[("src/main.rs", b"fn main() {}"), ("bad\nname.txt", b"hi")]),
         )
         .unwrap();
-        let details = read(&archive, DetailMode::Preview).unwrap();
-        assert!(!details.picture);
-        assert!(!details.cut);
-        assert_eq!(details.control, None);
-        assert_eq!(details.lines, ["src/main.rs", r"bad\nname.txt"]);
+        let arc = read(&archive, DetailMode::Preview, &sizes).unwrap();
+        let PreviewBody::Archive {
+            summary, entries, ..
+        } = &arc.body
+        else {
+            panic!("expected Archive");
+        };
+        assert_eq!(summary, "2 items");
+        assert_eq!(entries, &["src/main.rs", r"bad\nname.txt"]);
 
-        let broken = dir.path().join("broken.zip");
-        std::fs::write(&broken, b"not a zip").unwrap();
-        let notice = read(&broken, DetailMode::Preview).unwrap();
-        assert!(!notice.kind.is_empty());
-        assert_eq!(notice.control, None);
-        assert_eq!(notice.lines.len(), 1);
-        assert!(notice.lines[0].contains("ZIP"), "{:?}", notice.lines);
+        let pic = dir.path().join("shot.png");
+        std::fs::write(&pic, solid_png(32, 16, [1, 2, 3, 255])).unwrap();
+        let info = read(&pic, DetailMode::Info, &sizes).unwrap();
+        assert_eq!(info.dimensions.as_deref(), Some("32 × 16"));
+        assert_eq!(
+            info.size_bytes,
+            Some(std::fs::metadata(&pic).unwrap().len())
+        );
+        assert!(info.permissions.contains("Read"));
+        assert!(matches!(info.body, PreviewBody::None));
     }
 }

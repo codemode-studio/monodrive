@@ -281,22 +281,23 @@ test "preview scroll keys leave the file selected until Escape returns to the li
     route(mut scene, mut a, .Key { key: .Down })
     route(mut scene, mut a, .Key { key: .Space })
     assert a.windows[0].tabs[0].panes[0].preview
-    let lines: Vec<str> = []
-    for _ in 0..100 { lines.push("line") }
-    let request = a.windows[0].tabs[0].panes[0].detail_request
+    let lines: Vec<StyledLine> = []
+    for _ in 0..100 { lines.push(StyledLine { text: "line" }) }
+    let request = a.windows[0].viewer.preview.request
     a.windows[0].reply(request, .Details { details: Details {
-        kind: "Text", owner: "", mode: "", volume: "", lines: move lines, picture: false, cut: false
+        kind: "Text", body: .Text { lines: move lines, cut: false, cut_label: "" }
     } })
     scene.invalidate()
     route(mut scene, mut a, .Key { key: .PageDown })
     assert a.windows[0].tabs[0].panes[0].selection.cursor == .Some(0)
-    assert a.windows[0].tabs[0].panes[0].detail_scroll > 0.0
+    assert a.windows[0].viewer.preview.scroll > 0.0
     route(mut scene, mut a, .Key { key: .Home })
-    assert a.windows[0].tabs[0].panes[0].detail_scroll == 0.0
+    assert a.windows[0].viewer.preview.scroll == 0.0
     route(mut scene, mut a, .Key { key: .Down })
-    assert a.windows[0].tabs[0].panes[0].detail_scroll > 0.0
+    assert a.windows[0].viewer.preview.scroll > 0.0
     route(mut scene, mut a, .Key { key: .Char { ch: 'a' }, mods: ui.Mods { cmd: true } })
     assert a.windows[0].tabs[0].panes[0].paths() == ["/projects/First.md"]
+    assert a.windows[0].preview_selected_text().is_some()
     route(mut scene, mut a, .Key { key: .Escape })
     route(mut scene, mut a, .Key { key: .Down })
     assert a.windows[0].tabs[0].panes[0].selection.cursor == .Some(1)

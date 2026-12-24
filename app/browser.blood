@@ -109,6 +109,7 @@ struct Browser {
     /// Where the keys go once the next frame is drawn.
     focus_edit: bool = false
     focus_window: bool = false
+    viewer: ViewerState = ViewerState {}
 }
 
 fn browser(id: u64, path: str, home: str, settings: Settings) -> Browser {
@@ -218,7 +219,7 @@ fn Browser.send(mut b: Browser, move task: Task) -> u64 {
     match task {
         .List { .. } | .PickList { .. } | .Search { .. } | .Remote { .. } | .Overview { .. }
         | .OpenRemote { .. } | .Connect { .. } | .Handlers { .. } | .ReadArchive { .. }
-        | .Device { .. } | .Restorable { .. } | .Resolve { .. } | .Worktrees | .Register { .. } | .ForgetRepo { .. } | .Details { .. } => { let _ = b.reads.insert(id) }
+        | .Device { .. } | .Restorable { .. } | .Resolve { .. } | .Worktrees | .Register { .. } | .ForgetRepo { .. } | .Details { .. } | .MeasureFolder { .. } | .PdfPage { .. } => { let _ = b.reads.insert(id) }
         _ => {}
     }
     b.outbox.push(Request { id, task: move task })
@@ -263,6 +264,7 @@ fn Browser.reload(mut b: Browser, include_remote: bool = false) {
 
 fn Browser.visit(mut b: Browser, move there: Location, select: str = "") {
     let (t, k) = b.focused()
+    if b.tabs[t].panes[k].preview { b.preview_close(k) }
     b.tabs[t].panes[k].history.visit(move there)
     b.arrive(t, k)
     b.tabs[t].panes[k].reset()
@@ -287,6 +289,7 @@ fn Browser.traverse(mut b: Browser, back: bool) {
         return
     }
     if !b.tabs[t].panes[k].history.traverse(back) { return }
+    if b.tabs[t].panes[k].preview { b.preview_close(k) }
     b.arrive(t, k)
     b.tabs[t].panes[k].reset()
     b.searching = false
@@ -345,8 +348,8 @@ fn Browser.inspect(mut b: Browser) {
         b.tabs[t].panes[k].selection.checking = request
         b.tabs[t].panes[k].selection.restorable.clear()
     }
-    let mode: DetailMode = if b.tabs[t].panes[k].preview { .Preview } else { .Info }
-    b.read_details(k, mode)
+    b.sync_inspector(false)
+    b.preview_follow()
 }
 
 fn Browser.dismiss(mut b: Browser) {

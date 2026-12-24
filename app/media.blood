@@ -1,0 +1,215 @@
+namespace monodrive
+
+const VIDEO_EXTERNAL_SLOT: u32 = 1u32
+
+struct MediaState {
+    path: str = ""
+    active: bool = false
+    video: bool = false
+    available: bool = false
+    playing: bool = false
+    muted: bool = false
+    frame_ready: bool = false
+    position: f64 = 0.0
+    duration: Option<f64> = .None
+    frame_image: ui.ImageId = ui.ImageId.none()
+    frame_external: bool = false
+    frame_w: u64 = 0
+    frame_h: u64 = 0
+    loading_ticks: u64 = 0
+}
+
+@derive(Copy)
+enum MediaIntent {
+    TogglePlay
+    SeekFraction(f32)
+    ToggleMute
+}
+
+/// `1:05`, or `1:02:05` past an hour.
+fn clock(seconds: f64) -> str {
+    let clamped = if seconds < 0.0 { 0.0 } else { seconds }
+    let whole = clamped.floor().to_u64()
+    let hours = whole / 3600
+    let mins = (whole / 60) % 60
+    let secs = whole % 60
+    let ss = if secs < 10 { "0$secs" } else { "$secs" }
+    if hours > 0 {
+        let mm = if mins < 10 { "0$mins" } else { "$mins" }
+        "$hours:$mm:$ss"
+    } else {
+        "$mins:$ss"
+    }
+}
+
+/// `1:05.4`, to a tenth of a second, for trimming.
+fn clock_tenths(seconds: f64) -> str {
+    let clamped = if seconds < 0.0 { 0.0 } else { seconds }
+    let tenths = (clamped * 10.0 + 0.5).floor().to_u64()
+    let whole_secs = tenths / 10
+    let frac = tenths % 10
+    "${clock(whole_secs.to_f64())}.$frac"
+}
+
+fn Browser.media_open(mut b: Browser, path: str, video: bool, layout: Layout) {
+    if b.viewer.media.active && b.viewer.media.path == path { return }
+    let prev_img = b.viewer.media.frame_image
+    let prev_ext = b.viewer.media.frame_external
+    b.viewer.media = MediaState {
+        path: path.clone(), active: true, video, available: true
+        frame_image: prev_img, frame_external: prev_ext, loading_ticks: 40
+    }
+    let max_w = (layout.width.max(320.0) * 2.0).min(2048.0).to_u64()
+    let max_h = ((layout.height - TITLE_BAR).max(200.0) * 2.0).min(2048.0).to_u64()
+    let _ = b.send(.Media { task: .Open { window: b.id, path: path.clone(), video, max_w, max_h } })
+}
+
+fn Browser.media_close(mut b: Browser) {
+    if !b.viewer.media.active { return }
+    let _ = b.send(.Media { task: .Close })
+    b.viewer.media.active = false
+    b.viewer.media.playing = false
+    b.viewer.media.frame_ready = false
+    b.viewer.media.path = ""
+    b.viewer.media.loading_ticks = 0
+}
+
+fn Browser.media_needs_tick(b: Browser) -> bool {
+    let m = b.viewer.media
+    m.active && (m.playing || (m.loading_ticks > 0 && (m.duration.is_none() || (m.video && !m.frame_ready))))
+}
+
+fn Browser.media_tick(mut b: Browser) {
+    if !b.viewer.media.active { return }
+    if b.viewer.media.loading_ticks > 0 { b.viewer.media.loading_ticks -= 1 }
+    let _ = b.send(.Media { task: .Poll })
+}
+
+fn Browser.media_reply(mut b: Browser, state: MediaStateDto) {
+    if !b.viewer.media.active { return }
+    b.viewer.media.available = state.available
+    b.viewer.media.playing = state.playing
+    b.viewer.media.muted = state.muted
+    b.viewer.media.frame_ready = state.frame_ready || b.viewer.media.frame_ready
+    b.viewer.media.position = state.position
+    b.viewer.media.duration = state.duration
+    if state.width > 0 && state.height > 0 && b.viewer.media.frame_w == 0 {
+        b.viewer.media.frame_w = state.width
+        b.viewer.media.frame_h = state.height
+    }
+}
+
+/// Uploads a live video frame into the external image slot (using `upload_external`
+/// when the host supports `CAP_EXTERNAL_TEX`, falling back to in-place image replacement
+/// on Linux where `upload_external` returns 0).
+fn Browser.upload_video_frame(mut b: Browser, host: u64, w: u64, h: u64, rgba: [u8]) needs { ui.WindowHost } {
+    if host == 0 || w == 0 || h == 0 || !b.viewer.media.active { return }
+    let slot = ui.ExternalSlot.new(VIDEO_EXTERNAL_SLOT)
+    if slot is .Some(s) && ui.WindowHost.upload_external(host, s.raw.to_u64(), rgba, w, h, w * 4, 0) == 1u64 {
+        b.viewer.media.frame_image = ui.ImageId.external(s)
+        b.viewer.media.frame_external = true
+    } else {
+        let reuse = if b.viewer.media.frame_external { 0u64 } else { b.viewer.media.frame_image.raw.to_u64() }
+        let raw = ui.WindowHost.image(host, reuse, rgba, w, h)
+        b.viewer.media.frame_image = ui.ImageId { raw: raw.to_u32() }
+        b.viewer.media.frame_external = false
+    }
+    b.viewer.media.frame_w = w
+    b.viewer.media.frame_h = h
+    b.viewer.media.frame_ready = true
+}
+
+fn Browser.handle_media(mut b: Browser, move intent: MediaIntent) {
+    if !b.viewer.media.active { return }
+    let (trim_s, trim_e) = b.edit_trimmed_range(b.viewer.media.duration)
+    match move intent {
+        .TogglePlay => {
+            let _ = b.send(.Media { task: .Toggle { start: trim_s, end: trim_e } })
+            b.viewer.media.playing = !b.viewer.media.playing
+        }
+        .SeekFraction(frac) => {
+            let total = b.viewer.media.duration ?? { return }
+            let from = trim_s ?? 0.0
+            let to = trim_e ?? total
+            let span = (to - from).max(0.0)
+            let target = from + frac.clamp(0.0, 1.0).to_f64() * span
+            b.viewer.media.position = target
+            let _ = b.send(.Media { task: .Seek { seconds: target } })
+        }
+        .ToggleMute => {
+            if b.viewer.edit.active && b.viewer.edit.muted { return }
+            let next = !b.viewer.media.muted
+            b.viewer.media.muted = next
+            let _ = b.send(.Media { task: .SetMuted { muted: next } })
+        }
+    }
+}
+
+fn media_view(mut v: ui.View<Intent>, t: Theme, b: Browser, entry: Entry, layout: Layout) {
+    let m = b.viewer.media
+    let area_h = (layout.height - TITLE_BAR).max(40.0)
+    let area_w = layout.width.max(40.0)
+    v.col("media", ui.Box { h: .Fill }) { mut v =>
+        v.col("stage", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            if m.video && m.frame_ready && !m.frame_image.is_none() && m.frame_w > 0 && m.frame_h > 0 {
+                let scale = (area_w / m.frame_w.to_f32()).min(area_h / m.frame_h.to_f32()).min(1.0)
+                v.image("frame", ui.Size { w: m.frame_w.to_f32() * scale, h: m.frame_h.to_f32() * scale }, m.frame_image)
+            } else {
+                artwork(mut v, entry, b.textures, 1536, area_w - 32.0, (area_h - 24.0).max(32.0))
+            }
+        }
+        if b.viewer.edit.active && b.viewer.edit.trimming.is_some() {
+            trim_bar(mut v, t, b, layout)
+        } else {
+            media_strip(mut v, t, b, layout)
+        }
+    }
+}
+
+priv fn media_strip(mut v: ui.View<Intent>, t: Theme, b: Browser, layout: Layout) {
+    let m = b.viewer.media
+    let silenced = b.viewer.edit.active && b.viewer.edit.muted
+    let muted = silenced || m.muted
+    let (trim_s, trim_e) = b.edit_trimmed_range(m.duration)
+    let from = trim_s ?? 0.0
+    let span: Option<f64> = match (trim_e, m.duration) {
+        (.Some(to), _) => .Some((to - from).max(0.001))
+        (.None, .Some(total)) => .Some((total - from).max(0.001))
+        _ => .None
+    }
+    let pos = (m.position - from).max(0.0)
+    let frac = if span is .Some(s) { (pos / s).clamp(0.0, 1.0).to_f32() } else { 0.0f32 }
+    let time_text = if span is .Some(s) { "${clock(pos)} / ${clock(s)}" } else { clock(pos) }
+    line(mut v, t, "strip-rule")
+    v.row("strip", ui.Box { h: .Fixed(TITLE_BAR - 1.0), align: .Center, gap: 12.0, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
+        tool(mut v, t, "play", if m.playing { .Pause } else { .Play }, if m.playing { "Pause" } else { "Play" }, .Viewer(.Media(.TogglePlay)), if m.available { .Normal } else { .Disabled }, .Above, "Space")
+        let track_w = (layout.width - 32.0 - 24.0 - 24.0 - 80.0 - 36.0).max(60.0)
+        v.col("scrub", ui.Box { h: .Fixed(24.0), justify: .Center }) { mut v =>
+            let track = v.style(ui.Style { radius: t.pill(4.0), bg: .Some(t.selected), clip_children: true })
+            let fill = v.style(ui.Style { radius: t.pill(4.0), bg: .Some(t.accent) })
+            v.row("track", ui.Box { h: .Fixed(4.0), style: track }) { mut v =>
+                let pct = frac.clamp(0.0, 1.0)
+                let done_w = (track_w * pct).clamp(0.0, track_w)
+                if done_w > 0.0 {
+                    v.rect("done", ui.Box { w: .Fixed(done_w), h: .Fixed(4.0), style: fill })
+                }
+            }
+        }
+        v.on_input { move e =>
+            match e.kind {
+                .Down { button: .Left, .. } => {
+                    let f = if e.rect.w > 0.0 { (e.x / e.rect.w).clamp(0.0, 1.0) } else { 0.0 }
+                    .Send(.Viewer(.Media(.SeekFraction(f))))
+                }
+                .Move => if e.captured_over.is_some() && e.rect.w > 0.0 {
+                    .Send(.Viewer(.Media(.SeekFraction((e.x / e.rect.w).clamp(0.0, 1.0)))))
+                } else { .Pass }
+                .Up { button: .Left } => .Take
+                _ => .Pass
+            }
+        }
+        label(mut v, "time", time_text, t.muted, TEXT_SMALL)
+        let mute_state: ToolState = if !m.available || silenced { .Disabled } else { .Normal }
+        tool(mut v, t, "mute", if muted { .ToolMute } else { .Volume }, if muted { "Unmute" } else { "Mute" }, .Viewer(.Media(.ToggleMute)), mute_state, .Above)
+    }
+}

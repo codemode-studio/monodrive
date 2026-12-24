@@ -29,11 +29,12 @@ fn enabled(action: Action, b: Browser, p: Pane) -> bool {
         .NewFolder => writable || p.writable_remote()
         .Terminal | .NewFile | .Organize | .FindDuplicates => writable
         .NewFolderWithSelection => writable && selected
-        .SelectAll => !p.preview && !p.listing.is_empty() && (b.picker is .None || (b.picker is .Some(d) && d.multiple))
+        .SelectAll => (b.preview_has_text() || (!p.preview && !p.listing.is_empty())) && (b.picker is .None || (b.picker is .Some(d) && d.multiple))
         .Rename => selected && !trash && (local || (one && p.writable_remote()))
         .Compress | .Compress7z | .CompressTarZst => selected && writable
         .Duplicate | .Cut | .MoveToTrash => selected && local && !trash
-        .Copy | .CopyPath => selected
+        .Copy => selected || b.preview_selected_text().is_some()
+        .CopyPath => selected
         .Extract => one && local && !trash && p.listing.row(p.selection.cursor.unwrap_or(0)).archive
         .AddFavorite => local && !trash && (dir || writable)
         .RemoveFavorite => local && b.pinned(p.history.here.path)
@@ -202,9 +203,10 @@ fn Browser.action(mut b: Browser, action: Action) {
             b.active = if action == .NextTab { (t + 1) % n } else { (t + n - 1) % n }
             b.reveal_active_tab()
             b.save_window = true
+            b.inspect()
         }
         .ToggleSplit => b.split()
-        .SwitchPane => { b.tabs[t].active = 1 - k; b.save_window = true }
+        .SwitchPane => { b.tabs[t].active = 1 - k; b.save_window = true; b.inspect() }
         .Goto | .EditPath => {
             b.dialog.sheet = .Path
             b.dialog.text = if action == .EditPath { here.path.clone() } else { "" }
@@ -216,15 +218,21 @@ fn Browser.action(mut b: Browser, action: Action) {
         .TogglePathBar => { b.prefs.show_path_bar = !b.prefs.show_path_bar; b.save_prefs = true }
         .ToggleHidden => b.toggle(.Hidden)
         .ToggleInspector => {
+            if b.prefs.show_inspector { b.inspector_commit_rename() }
             b.prefs.show_inspector = !b.prefs.show_inspector
             b.save_prefs = true
-            b.inspect()
+            b.sync_inspector(true)
         }
         .Disconnect => { let _ = b.send(.Disconnect { source: here.source.clone() }) }
         .QuickLook => {
-            if b.tabs[t].panes[k].remote() && !b.tabs[t].panes[k].preview { b.fetch_remote(.Preview); return }
-            b.tabs[t].panes[k].preview = !b.tabs[t].panes[k].preview
-            b.inspect()
+            if b.tabs[t].panes[k].preview {
+                if b.viewer.media.active { b.handle_media(.TogglePlay); return }
+                if b.viewer.edit.active { let _ = b.edit_ask_leave(); return }
+                b.preview_close(k)
+                return
+            }
+            if b.tabs[t].panes[k].remote() { b.fetch_remote(.Preview); return }
+            b.preview_open(k)
         }
         .List | .Grid | .Columns => {
             let view = match action { .List => "list", .Grid => "grid", _ => "columns" }
@@ -251,6 +259,10 @@ fn Browser.action(mut b: Browser, action: Action) {
         .SortSize | .GroupSize => b.sort("size", action == .GroupSize)
         .SortModified | .GroupModified => b.sort("modified", action == .GroupModified)
         .SelectAll => {
+            if b.preview_has_text() {
+                b.preview_select_all()
+                return
+            }
             let n = b.tabs[t].panes[k].listing.len()
             b.tabs[t].panes[k].selection.pick(0, ui.Mods {})
             b.tabs[t].panes[k].pick(n - 1, ui.Mods { shift: true })
@@ -281,6 +293,10 @@ fn Browser.action(mut b: Browser, action: Action) {
             let _ = b.send(.Pin { path: move mut_path, add: action == .AddFavorite })
         }
         .Copy | .Cut | .CopyToOther | .MoveToOther | .CopyToTab | .MoveToTab => {
+            if action == .Copy && b.tabs[t].panes[k].preview && b.preview_selected_text() is .Some(txt) {
+                b.clipboard_write = .Some(move txt)
+                return
+            }
             let clip = Clipboard {
                 paths: b.tabs[t].panes[k].paths(), source: if b.tabs[t].panes[k].remote() { here.source.clone() } else { "" }
                 cut: action == .Cut || action == .MoveToOther || action == .MoveToTab
@@ -316,8 +332,8 @@ fn Browser.action(mut b: Browser, action: Action) {
         .Extract => {
             b.extract(b.tabs[t].panes[k].paths()[0].clone())
         }
-        .Undo => b.change(.Undo)
-        .Redo => b.change(.Redo)
+        .Undo => if b.viewer.edit.active { b.handle_edit(.Undo) } else { b.change(.Undo) }
+        .Redo => if b.viewer.edit.active { b.handle_edit(.Redo) } else { b.change(.Redo) }
         .EmptyTrash => b.plan(.EmptyTrash)
         .Organize => b.plan(.Organize { folder: here.path.clone() })
         .FindDuplicates => {

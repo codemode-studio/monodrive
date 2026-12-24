@@ -208,10 +208,28 @@ fn Browser.prepare_images(mut b: Browser, host: u64) needs { ui.WindowHost } {
     for j in 0..b.tabs[t].panes.len() {
         let layout = b.layout(j)
         let p = b.tabs[t].panes[j]
-        if (p.preview || (k == j && b.inspector_open())) && p.details is .Some(d) && p.selection.cursor is .Some(i) {
+        if p.preview && p.selection.cursor is .Some(i) && i < p.listing.len() {
             let entry = p.inspect_entry(i)
-            if d.picture || (!p.preview && b.prefs.thumbnails && entry.thumbnail()) {
-                want(mut b.textures, entry, if p.preview { 1536 } else { 384 })
+            if b.viewer.preview.details is .Some(d) {
+                match d.body {
+                    .Picture { .. } => {
+                        want(mut b.textures, entry, 1536)
+                        if b.viewer.preview.zoom_level > 1.05 { want(mut b.textures, entry, 4096) }
+                    }
+                    .Rich { blocks, .. } => {
+                        for blk in blocks {
+                            if blk is .Image { path } {
+                                want(mut b.textures, Entry { name: std.path.file_name(path) ?? "", path: path.clone(), kind: "file" }, 1536)
+                            }
+                        }
+                    }
+                    .Media { video: true, .. } => {
+                        if !b.viewer.media.frame_ready { want(mut b.textures, entry, 1536) }
+                    }
+                    _ => {}
+                }
+            } else if entry.thumbnail() {
+                want(mut b.textures, entry, 1536)
             }
         }
         if b.prefs.thumbnails && !p.preview && !p.remote() && p.grid() {
@@ -224,6 +242,20 @@ fn Browser.prepare_images(mut b: Browser, host: u64) needs { ui.WindowHost } {
                     if entry.thumbnail() { want(mut b.textures, entry, 192) }
                 }
             }
+        }
+    }
+    if b.inspector_open() && b.prefs.thumbnails {
+        if b.viewer.inspector.subject is .One { entry, .. } && entry.thumbnail() {
+            want(mut b.textures, entry, 384)
+        }
+        if b.viewer.inspector.pending is .Some(pend) && pend.subject is .One { entry, .. } && entry.thumbnail() {
+            want(mut b.textures, entry, 384)
+        }
+    }
+    if b.tabs[t].panes[k].columns() && b.prefs.thumbnails && b.tabs[t].panes[k].selection.indices.len() == 1 {
+        if b.tabs[t].panes[k].selection.cursor is .Some(ci) && ci < b.tabs[t].panes[k].listing.len() {
+            let entry = b.tabs[t].panes[k].listing.row(ci)
+            if entry.thumbnail() { want(mut b.textures, entry, 384) }
         }
     }
     let i = 0u64

@@ -1,0 +1,688 @@
+namespace monodrive
+
+const INSPECTOR_WIDTH: f32 = 260.0
+const INSPECTOR_ICON_SIDE: f32 = 96.0
+const INSPECTOR_LABEL_W: f32 = 84.0
+const INSPECTOR_LEAST_LIST: f32 = 200.0
+const INSPECTOR_KINDS_NAMED: u64 = 3
+
+enum InspectorSubject {
+    Nothing
+    One { entry: Entry, selected: bool }
+    Several {
+        count: u64
+        bytes: u64
+        first: Entry
+        kinds: str
+        folders: u64
+        parent: Option<str>
+    }
+}
+
+enum InspectorRead {
+    Waiting
+    Gated
+    Failed(str)
+    Known(Details)
+}
+
+enum InspectorTotal {
+    Unknown
+    Done(FolderSizeDto)
+    Failed(str)
+}
+
+struct InspectorPending {
+    path: str
+    subject: InspectorSubject
+    token: u64
+    request: u64 = 0
+    read: Option<InspectorRead> = .None
+    late: bool = false
+}
+
+struct InspectorRename {
+    path: str
+    field: ui.TextField
+    error: str = ""
+    sending: u64 = 0
+}
+
+struct InspectorState {
+    open: bool = false
+    pane: u64 = 0
+    folder: str = ""
+    selection_paths: Vec<str> = []
+    subject: InspectorSubject = .Nothing
+    read: InspectorRead = .Waiting
+    total: InspectorTotal = .Unknown
+    read_request: u64 = 0
+    measure_request: u64 = 0
+    rest_token: u64 = 0
+    patience_token: u64 = 0
+    pending: Option<InspectorPending> = .None
+    schedule_rest: Option<u64> = .None
+    schedule_patience: Option<u64> = .None
+    rename: Option<InspectorRename> = .None
+    focus_rename: bool = false
+}
+
+enum InspectorIntent {
+    Close
+    NavigateWhere { path: str, select: str }
+    CloudAction { path: str, download: bool }
+    StartRename { path: str }
+    EditName(ui.FieldChange)
+    CommitRename
+    CancelRename
+}
+
+/// `2 folders, 3 PNG files, 1 more`: the commonest kinds first.
+fn kinds_summary(entries: [Entry]) -> str {
+    let counts = Map.new<str, u64>()
+    for entry in entries {
+        let k = if entry.label != "" { entry.label.clone() }
+            else if entry.kind == "dir" { "Folder" }
+            else if entry.kind == "link" { "Alias" }
+            else { "--" }
+        let cur = counts.lookup(k) ?? 0u64
+        counts.insert(move k, cur + 1)
+    }
+    let pairs: Vec<(str, u64)> = []
+    for k in counts.keys_view() {
+        let n = counts.lookup(k) ?? 0u64
+        pairs.push((k.clone(), n))
+    }
+    // Sort descending by count, then ascending by kind name for stability.
+    let i = 0u64
+    while i < pairs.len() {
+        let best = i
+        let j = i + 1
+        while j < pairs.len() {
+            let better = pairs[j].1 > pairs[best].1 || (pairs[j].1 == pairs[best].1 && pairs[j].0 < pairs[best].0)
+            if better { best = j }
+            j += 1
+        }
+        if best != i {
+            let tmp = pairs[i].clone()
+            pairs[i] = pairs[best].clone()
+            pairs[best] = move tmp
+        }
+        i += 1
+    }
+    let named: Vec<str> = []
+    let others = 0u64
+    for idx in 0..pairs.len() {
+        let (kind, count) = pairs[idx]
+        if idx < INSPECTOR_KINDS_NAMED {
+            let word = match kind {
+                "Folder" => "folder"
+                "Alias" => "alias"
+                "--" => "item"
+                other => other.clone()
+            }
+            let plural = if count == 1 { "" } else if word == "alias" { "es" } else { "s" }
+            named.push("$count $word$plural")
+        } else {
+            others += count
+        }
+    }
+    if others > 0 { named.push("$others more") }
+    std.text.join(named, ", ")
+}
+
+/// Room check matching GPUI's `inspector::room`: hides when the list would
+/// keep under 200 pt (or two panes under 2 * 240 pt + gap).
+fn Browser.inspector_open(b: Browser) -> bool {
+    let (t, k) = b.focused()
+    let p = b.tabs[t].panes[k]
+    if !b.prefs.show_inspector || b.picker.is_some() || p.preview || p.remote() { return false }
+    let gap = b.gap()
+    let room = b.width - b.sidebar_width() - gap - (if b.prefs.show_sidebar { 0.0 } else { gap })
+    let taken = INSPECTOR_WIDTH + gap
+    let split = b.tabs[t].panes.len() > 1
+    let least = if split { 2.0 * DIVIDER_STOP + gap } else { INSPECTOR_LEAST_LIST }
+    room - taken >= least
+}
+
+priv fn subject_of_pane(p: Pane) -> InspectorSubject {
+    if !p.folder() && p.selection.indices.is_empty() { return .Nothing }
+    let n = p.selection.indices.len()
+    if n == 0 {
+        return .One {
+            entry: Entry {
+                name: p.history.here.title()
+                path: p.history.here.path.clone()
+                kind: "dir"
+                label: "Folder"
+            }
+            selected: false
+        }
+    }
+    if n == 1 {
+        let i = p.selection.cursor.get() ?? { return .Nothing }
+        if i >= p.listing.len() { return .Nothing }
+        return .One { entry: p.inspect_entry(i), selected: true }
+    }
+    let items: Vec<Entry> = []
+    let bytes = 0u64
+    let folders = 0u64
+    for i in p.selection.indices.items_view() {
+        if i >= p.listing.len() { continue }
+        let e = p.listing.row(i)
+        if e.kind == "dir" { folders += 1 } else { bytes += e.bytes }
+        items.push(move e)
+    }
+    if items.is_empty() { return .Nothing }
+    let first_parent = std.path.parent(items[0].path) ?? ""
+    let shared = first_parent != ""
+    if shared {
+        for item in items {
+            if (std.path.parent(item.path) ?? "") != first_parent { shared = false; break }
+        }
+    }
+    .Several {
+        count: items.len()
+        bytes
+        first: items[0].clone()
+        kinds: kinds_summary(items.view_of())
+        folders
+        parent: if shared { .Some(move first_parent) } else { .None }
+    }
+}
+
+priv fn Browser.cancel_inspector_measure(mut b: Browser) {
+    let req = b.viewer.inspector.measure_request
+    if req != 0 {
+        b.viewer.inspector.measure_request = 0
+        let _ = b.send(.Dismiss { token: req })
+    }
+}
+
+/// Synchronizes inspector state with the active pane's selection.
+/// Implements GPUI's 100 ms rest delay and stale-until-ready swap (250 ms patience).
+fn Browser.sync_inspector(mut b: Browser, immediate: bool = false) {
+    if !b.inspector_open() {
+        if b.viewer.inspector.open {
+            b.cancel_inspector_measure()
+            b.viewer.inspector = InspectorState {}
+        }
+        return
+    }
+    let (t, k) = b.focused()
+    let p = b.tabs[t].panes[k]
+    let paths = p.paths()
+    let folder = p.history.here.path.clone()
+    let same = b.viewer.inspector.open
+        && b.viewer.inspector.pane == k
+        && b.viewer.inspector.folder == folder
+        && b.viewer.inspector.selection_paths == paths
+    if same {
+        // Selection returned to what's already shown before pending swapped.
+        if b.viewer.inspector.pending.is_some() {
+            b.viewer.inspector.pending = .None
+            b.viewer.inspector.read_request = 0
+        }
+        return
+    }
+    if b.viewer.inspector.pending is .Some(pend) && paths.len() == 1 && pend.path == paths[0] {
+        return
+    }
+
+    let opening = !b.viewer.inspector.open
+    if opening {
+        let _ = b.send(.ForgetSizes)
+    }
+    let next_subject = subject_of_pane(p)
+    // Check if the previously shown item was removed/renamed from this folder.
+    let gone = b.viewer.inspector.open && b.viewer.inspector.folder == folder && match b.viewer.inspector.subject {
+        .One { entry, selected: true } => p.listing.find_path(entry.path).is_none()
+        _ => false
+    }
+    let holds = !opening && !gone && !immediate && (next_subject is .One { selected: true, .. }) && (b.viewer.inspector.subject is .One { .. })
+
+    b.viewer.inspector.rename = .None
+    b.viewer.inspector.rest_token += 1
+    let rest_tok = b.viewer.inspector.rest_token
+
+    if !holds {
+        b.cancel_inspector_measure()
+        b.viewer.inspector.open = true
+        b.viewer.inspector.pane = k
+        b.viewer.inspector.folder = move folder
+        b.viewer.inspector.selection_paths = move paths
+        b.viewer.inspector.pending = .None
+        b.viewer.inspector.subject = move next_subject
+        b.viewer.inspector.read = .Waiting
+        b.viewer.inspector.total = .Unknown
+        b.viewer.inspector.read_request = 0
+        if b.viewer.inspector.subject is .One { .. } {
+            if immediate {
+                b.inspector_start_read(rest_tok)
+            } else {
+                b.viewer.inspector.schedule_rest = .Some(rest_tok)
+            }
+        }
+        return
+    }
+
+    // Hold what's currently shown until the new single item's read lands (or 250 ms patience).
+    b.cancel_inspector_measure()
+    b.viewer.inspector.read_request = 0
+    b.viewer.inspector.patience_token += 1
+    let pat_tok = b.viewer.inspector.patience_token
+    let target_path = if paths.len() == 1 { paths[0].clone() } else { "" }
+    b.viewer.inspector.pending = .Some(InspectorPending {
+        path: move target_path
+        subject: move next_subject
+        token: rest_tok
+    })
+    b.viewer.inspector.schedule_rest = .Some(rest_tok)
+    b.viewer.inspector.schedule_patience = .Some(pat_tok)
+}
+
+fn Browser.inspector_start_read(mut b: Browser, token: u64) {
+    if !b.viewer.inspector.open || b.viewer.inspector.rest_token != token { return }
+    let path = match b.viewer.inspector.pending {
+        .Some(pend) => pend.path.clone()
+        .None => match b.viewer.inspector.subject {
+            .One { entry, .. } => entry.path.clone()
+            _ => ""
+        }
+    }
+    if path == "" { return }
+    let id = b.send(.Details { path: move path, mode: .Info })
+    b.viewer.inspector.read_request = id
+    if b.viewer.inspector.pending.take() is .Some(pend) {
+        pend.request = id
+        b.viewer.inspector.pending = .Some(move pend)
+    }
+}
+
+fn Browser.inspector_patience_expired(mut b: Browser, token: u64) {
+    if !b.viewer.inspector.open || b.viewer.inspector.patience_token != token { return }
+    let .Some(pend) = b.viewer.inspector.pending.take() else { return }
+    b.inspector_commit_swap(move pend)
+}
+
+priv fn Browser.inspector_commit_swap(mut b: Browser, move pend: InspectorPending) {
+    let (t, k) = b.focused()
+    let p = b.tabs[t].panes[k]
+    b.viewer.inspector.pane = k
+    b.viewer.inspector.folder = p.history.here.path.clone()
+    b.viewer.inspector.selection_paths = p.paths()
+    b.viewer.inspector.subject = move pend.subject
+    b.viewer.inspector.read = .Waiting
+    b.viewer.inspector.total = .Unknown
+    if move pend.read is .Some(read) {
+        b.inspector_apply_read(move read)
+    }
+}
+
+priv fn Browser.inspector_apply_read(mut b: Browser, move read: InspectorRead) {
+    b.cancel_inspector_measure()
+    match read {
+        .Known(d) => {
+            let is_dir = b.viewer.inspector.subject is .One { entry, .. } && entry.kind == "dir"
+            if is_dir {
+                if d.folder_size is .Some(sz) {
+                    b.viewer.inspector.total = .Done(sz)
+                } else if b.viewer.inspector.subject is .One { entry, .. } {
+                    b.viewer.inspector.total = .Unknown
+                    let id = b.send(.MeasureFolder { path: entry.path.clone() })
+                    b.viewer.inspector.measure_request = id
+                }
+            }
+            b.viewer.inspector.read = .Known(move d)
+        }
+        .Gated => {
+            if b.viewer.inspector.subject is .One { entry, .. } && entry.kind == "dir" {
+                b.viewer.inspector.total = .Failed("Needs Full Disk Access")
+            }
+            b.viewer.inspector.read = .Gated
+        }
+        .Failed(why) => b.viewer.inspector.read = .Failed(move why)
+        .Waiting => b.viewer.inspector.read = .Waiting
+    }
+}
+
+fn Browser.inspector_land_details(mut b: Browser, id: u64, move details: Details) -> bool {
+    if id == 0 || id != b.viewer.inspector.read_request { return false }
+    b.viewer.inspector.read_request = 0
+    let read: InspectorRead = if details.gated { .Gated } else { .Known(move details) }
+    if b.viewer.inspector.pending.take() is .Some(pend) {
+        pend.read = .Some(move read)
+        b.inspector_commit_swap(move pend)
+    } else {
+        b.inspector_apply_read(move read)
+    }
+    true
+}
+
+fn Browser.inspector_land_failed(mut b: Browser, id: u64, move error: str) -> bool {
+    if id == 0 { return false }
+    if id == b.viewer.inspector.read_request {
+        b.viewer.inspector.read_request = 0
+        if b.viewer.inspector.pending.take() is .Some(pend) {
+            pend.read = .Some(.Failed(move error))
+            b.inspector_commit_swap(move pend)
+        } else {
+            b.inspector_apply_read(.Failed(move error))
+        }
+        return true
+    }
+    if id == b.viewer.inspector.measure_request {
+        b.viewer.inspector.measure_request = 0
+        b.viewer.inspector.total = .Failed(move error)
+        return true
+    }
+    if b.viewer.inspector.rename.take() is .Some(rn) {
+        if rn.sending == id {
+            rn.sending = 0
+            rn.error = std.text.lines(error)[0].clone()
+            b.viewer.inspector.rename = .Some(move rn)
+            b.viewer.inspector.focus_rename = true
+            return true
+        }
+        b.viewer.inspector.rename = .Some(move rn)
+    }
+    false
+}
+
+fn Browser.inspector_land_folder_size(mut b: Browser, id: u64, size: FolderSizeDto) -> bool {
+    if id == 0 || id != b.viewer.inspector.measure_request { return false }
+    b.viewer.inspector.measure_request = 0
+    b.viewer.inspector.total = .Done(size)
+    true
+}
+
+fn Browser.inspector_renamed(mut b: Browser, id: u64, error: str) -> bool {
+    let .Some(rn) = b.viewer.inspector.rename.take() else { return false }
+    if rn.sending != id || id == 0 {
+        b.viewer.inspector.rename = .Some(move rn)
+        return false
+    }
+    if error == "" {
+        b.focus_window = true
+        return false
+    }
+    rn.sending = 0
+    rn.error = std.text.lines(error)[0].clone()
+    b.viewer.inspector.rename = .Some(move rn)
+    b.viewer.inspector.focus_rename = true
+    true
+}
+
+fn Browser.inspector_commit_rename(mut b: Browser) {
+    let .Some(rn) = b.viewer.inspector.rename.take() else { return }
+    if rn.sending != 0 {
+        b.viewer.inspector.rename = .Some(move rn)
+        return
+    }
+    let name = rn.field.value.clone()
+    if name == (std.path.file_name(rn.path) ?? "") {
+        b.focus_window = true
+        return
+    }
+    let id = b.send(.Change { change: .Rename { path: rn.path.clone(), name: move name } })
+    rn.sending = id
+    rn.error = ""
+    b.viewer.inspector.rename = .Some(move rn)
+}
+
+fn Browser.inspector_rename_id() -> ui.Id {
+    ui.key("browser").child("window").child("workspace").child("main").child("panes")
+        .child("inspector").child("scroll").child("identity").child("rename").child("field")
+}
+
+fn Browser.handle_inspector(mut b: Browser, move intent: InspectorIntent) {
+    match move intent {
+        .Close => {
+            b.inspector_commit_rename()
+            b.action(.ToggleInspector)
+        }
+        .NavigateWhere { path, select } => b.visit(Location { path: move path }, select)
+        .CloudAction { path, download } => {
+            let _ = b.send(.Cloud { path: move path, download })
+            b.message = if download { "Requested download" } else { "Requested removal of download" }
+        }
+        .StartRename { path } => {
+            let name = std.path.file_name(path) ?? { return }
+            let is_dir = b.viewer.inspector.subject is .One { entry, .. } && entry.kind == "dir"
+            let field = ui.TextField {}
+            field.set(name)
+            let stem = if is_dir { name.len() } else { name.len() - kept_extension(name).len() }
+            field.select(0, if stem == 0 { name.len() } else { stem })
+            b.viewer.inspector.rename = .Some(InspectorRename { path: move path, field: move field })
+            b.viewer.inspector.focus_rename = true
+        }
+        .EditName(change) => {
+            if b.viewer.inspector.rename.take() is .Some(rn) {
+                let _ = rn.field.apply_change(change)
+                rn.error = ""
+                b.viewer.inspector.rename = .Some(move rn)
+            }
+        }
+        .CommitRename => b.inspector_commit_rename()
+        .CancelRename => {
+            b.viewer.inspector.rename = .None
+            b.focus_window = true
+        }
+    }
+}
+
+priv fn inspector_size_text(st: InspectorState, entry: Entry) -> str {
+    if st.read is .Known(d) && d.size_bytes is .Some(sz) {
+        return size_text(sz)
+    }
+    if entry.kind != "dir" { return size_text(entry.bytes) }
+    match st.total {
+        .Done(total) => size_text(total.bytes)
+        .Failed(why) => why.clone()
+        .Unknown => if st.read is .Failed(_) { "--" } else { "Calculating…" }
+    }
+}
+
+priv fn inspector_section(mut v: ui.View<Intent>, t: Theme, glyph: Glyph, title: str) {
+    v.col("sec-$title", ui.Box { pad: ui.Insets { top: 14.0, bottom: 2.0 } }) { mut v =>
+        v.row("head", ui.Box { h: .Fixed(22.0), align: .Center, gap: 8.0 }) { mut v =>
+            icon(mut v, "icon", glyph, 14.0, t.glyph)
+            label(mut v, "title", title, t.muted, TEXT_SMALL, ui.FACE_MEDIUM)
+        }
+    }
+}
+
+priv fn inspector_fact(mut v: ui.View<Intent>, t: Theme, name: str, value: str, ink: ui.Color) {
+    if value == "" { return }
+    v.row("fact-$name", ui.Box { h: .Fixed(24.0), gap: 8.0, align: .Center }) { mut v =>
+        fitted(mut v, "label", name, t.muted, .Fixed(INSPECTOR_LABEL_W), TEXT_BODY)
+        fitted(mut v, "value", value, ink, .Fill, TEXT_BODY, .Right)
+    }
+}
+
+priv fn inspector_where(mut v: ui.View<Intent>, t: Theme, shown: str, parent: str, select: str) {
+    if shown == "" { return }
+    let pill = v.style(ui.Style {
+        radius: t.pill(22.0), hover_bg: .Some(t.hover), clip_children: true
+    })
+    v.row("fact-Where", ui.Box { h: .Fixed(24.0), gap: 8.0, align: .Center }) { mut v =>
+        fitted(mut v, "label", "Where", t.muted, .Fixed(INSPECTOR_LABEL_W), TEXT_BODY)
+        v.row("link", ui.Box { h: .Fixed(22.0), align: .Center, pad: ui.Insets.xy(4.0, 0.0), style: pill }) { mut v =>
+            v.on_click(.Viewer(.Inspector(.NavigateWhere { path: parent.clone(), select: select.clone() })))
+            v.describe(0u8, shown)
+            fitted(mut v, "path", shown, t.muted, .Fill, TEXT_BODY, .Right)
+        }
+    }
+}
+
+priv fn inspector_cloud_chip(mut v: ui.View<Intent>, t: Theme, path: str, d: Details) {
+    if !d.in_cloud && d.availability == "local" { return }
+    let (glyph, said, look, action): (Glyph, str, Button, Option<bool>) = if d.availability == "downloading" {
+        (.CloudDownloading, "Downloading…", .Disabled, .None)
+    } else if d.download_error.is_some() {
+        (.CloudAlert, "Couldn’t download", .Caution, .Some(true))
+    } else if d.availability == "placeholder" {
+        (.CloudDownload, "In the cloud", .Plain, .Some(true))
+    } else if d.partly_downloaded {
+        (.CloudDownload, "Partly in the cloud", .Plain, .Some(true))
+    } else {
+        (.Cloud, "Downloaded", .Plain, .Some(false))
+    }
+    let look_style = t.look(look)
+    let chip_style = v.style(ui.Style {
+        radius: t.pill(24.0), bg: .Some(look_style.fill ?? ui.Color.clear())
+        hover_bg: look_style.over, pressed_bg: look_style.press
+    })
+    v.row("cloud", ui.Box { w: .Hug, h: .Fixed(24.0), align: .Center, gap: 6.0, pad: ui.Insets.xy(10.0, 0.0), style: chip_style }) { mut v =>
+        if action is .Some(download) {
+            v.on_click(.Viewer(.Inspector(.CloudAction { path: path.clone(), download })))
+        }
+        icon(mut v, "glyph", glyph, 12.0, if look == .Caution { t.danger } else if look == .Disabled { t.disabled } else { t.glyph })
+        label(mut v, "said", said, look_style.ink, TEXT_SMALL)
+    }
+}
+
+priv fn inspector_rename_box(mut v: ui.View<Intent>, t: Theme, rn: InspectorRename) {
+    let bad = rn.error != ""
+    let style = v.style(ui.Style {
+        font: ui.Font.sized(TEXT_TITLE, ui.FACE_MEDIUM), color: .Some(t.ink), caret_ink: .Some(t.accent)
+        radius: t.pill(26.0), bg: .Some(t.pane), border_w: 1.0
+        border: .Some(if bad { t.danger } else { t.accent })
+        pressed_border: .Some(if bad { t.danger } else { t.accent })
+        pad: ui.Insets.xy(8.0, 3.0)
+    })
+    v.col("rename", ui.Box { gap: 4.0, align: .Center }) { mut v =>
+        v.text_field("field", "Name", rn.field, ui.FieldSpec { h: .Fixed(26.0), style }) { move ch =>
+            .Viewer(.Inspector(.EditName(move ch)))
+        }
+        v.key(.Enter, ui.Mods {}, .Viewer(.Inspector(.CommitRename)))
+        v.key(.Escape, ui.Mods {}, .Viewer(.Inspector(.CancelRename)))
+        if bad { label(mut v, "err", rn.error, t.danger, TEXT_CAPTION) }
+    }
+}
+
+fn inspector(mut v: ui.View<Intent>, b: Browser, t: Theme, p: Pane) {
+    let st = b.viewer.inspector
+    let boxy = b.boxy()
+    let border_style = v.style(ui.Style {
+        border: .Some(t.line), border_w: 1.0
+        radius: if boxy { 0.0 } else { t.card_radius }
+        clip_children: true, bg: .Some(t.pane)
+    })
+    v.stack("inspector", ui.Box { w: .Fixed(INSPECTOR_WIDTH), h: .Fill, style: border_style }) { mut v =>
+        // Press inside the panel leaves keyboard selection untouched.
+        v.scroll("scroll", ui.Box { h: .Fill, pad: ui.Insets { left: 16.0, right: 16.0, bottom: 16.0 } }) { mut v =>
+            match st.subject {
+                .Nothing => {
+                    v.col("empty", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { top: 48.0 } }) { mut v =>
+                        label(mut v, "none", "Nothing selected.", t.muted, TEXT_BODY)
+                    }
+                }
+                .Several { count, bytes, first, kinds, folders, parent } => {
+                    v.col("identity", ui.Box { align: .Center, gap: 6.0, pad: ui.Insets { top: 24.0, bottom: 8.0 } }) { mut v =>
+                        file_icon(mut v, "icon", file_glyph(first), INSPECTOR_ICON_SIDE)
+                        v.spacer("sp", .Fixed(1.0), .Fixed(4.0))
+                        fitted(mut v, "name", "$count items", t.ink, .Fill, TEXT_TITLE, .Center)
+                        fitted(mut v, "kind", kinds, t.muted, .Fill, TEXT_SMALL, .Center)
+                    }
+                    let sz = if folders == count { "--" }
+                        else if folders > 0 { "${size_text(bytes)} in files" }
+                        else { size_text(bytes) }
+                    inspector_section(mut v, t, .File, "Details")
+                    inspector_fact(mut v, t, "Size", sz, t.ink)
+                    inspector_fact(mut v, t, "Kind", kinds, t.ink)
+                    if parent is .Some(dir) {
+                        inspector_section(mut v, t, .HardDrive, "Storage")
+                        let shown = abbreviate_home(dir, b.home)
+                        inspector_where(mut v, t, shown, dir, "")
+                    }
+                }
+                .One { entry, selected } => {
+                    let known: Option<Details> = if st.read is .Known(d) { .Some(d.clone()) } else { .None }
+                    let kind = if known is .Some(d) && d.kind != "" { d.kind.clone() }
+                        else if entry.label != "" { entry.label.clone() }
+                        else if entry.kind == "dir" { "Folder" } else { "Document" }
+                    v.col("identity", ui.Box { align: .Center, gap: 6.0, pad: ui.Insets { top: 24.0, bottom: 8.0 } }) { mut v =>
+                        artwork(mut v, entry, b.textures, 384, INSPECTOR_ICON_SIDE, INSPECTOR_ICON_SIDE)
+                        v.spacer("sp", .Fixed(1.0), .Fixed(4.0))
+                        if st.rename is .Some(rn) && rn.path == entry.path {
+                            inspector_rename_box(mut v, t, rn)
+                        } else {
+                            let name_style = v.style(ui.Style {
+                                radius: t.row_radius, hover_bg: if selected { .Some(t.hover) } else { .None }
+                            })
+                            v.row("name", ui.Box { w: .Hug, max_w: INSPECTOR_WIDTH - 32.0, h: .Fixed(24.0), align: .Center, justify: .Center, pad: ui.Insets.xy(6.0, 0.0), style: name_style }) { mut v =>
+                                if selected {
+                                    v.on_click(.Viewer(.Inspector(.StartRename { path: entry.path.clone() })))
+                                    v.describe(0u8, "Rename ${entry.name}")
+                                }
+                                label(mut v, "text", entry.name, t.ink, TEXT_TITLE, ui.FACE_MEDIUM)
+                            }
+                        }
+                        fitted(mut v, "kind", kind, t.muted, .Fill, TEXT_SMALL, .Center)
+                        if known is .Some(d) { inspector_cloud_chip(mut v, t, entry.path, d) }
+                    }
+                    inspector_section(mut v, t, .File, "Details")
+                    inspector_fact(mut v, t, "Size", inspector_size_text(st, entry), t.ink)
+                    inspector_fact(mut v, t, "Kind", kind, t.ink)
+                    if known is .Some(d) && d.dimensions is .Some(dim) {
+                        inspector_fact(mut v, t, "Dimensions", dim, t.ink)
+                    }
+                    if st.total is .Done(total) && total.unreadable > 0 {
+                        inspector_fact(mut v, t, "Unreadable", "${total.unreadable} folders", t.danger)
+                    }
+                    let created = if known is .Some(d) { d.created.clone() } else { "" }
+                    let modified = if known is .Some(d) && d.modified != "" { d.modified.clone() } else { entry.date.clone() }
+                    let opened = if known is .Some(d) { d.opened.clone() } else { "" }
+                    let added = if known is .Some(d) { d.added.clone() } else { "" }
+                    if created != "" || modified != "" || opened != "" || added != "" {
+                        inspector_section(mut v, t, .Clock, "Dates")
+                        inspector_fact(mut v, t, "Created", created, t.ink)
+                        inspector_fact(mut v, t, "Modified", modified, t.ink)
+                        inspector_fact(mut v, t, "Opened", opened, t.ink)
+                        inspector_fact(mut v, t, "Added", added, t.ink)
+                    }
+                    inspector_section(mut v, t, .HardDrive, "Storage")
+                    let parent_dir = std.path.parent(entry.path) ?? ""
+                    let where_shown = if known is .Some(d) && d.where_path != "" { d.where_path.clone() }
+                        else { abbreviate_home(parent_dir, b.home) }
+                    if parent_dir != "" {
+                        inspector_where(mut v, t, where_shown, parent_dir, entry.path)
+                    }
+                    if known is .Some(d) {
+                        inspector_fact(mut v, t, "Volume", d.volume, t.ink)
+                        let perms = if d.permissions != "" { d.permissions.clone() } else { d.mode.clone() }
+                        inspector_fact(mut v, t, "Permissions", perms, t.ink)
+                        inspector_fact(mut v, t, "Owner", d.owner, t.ink)
+                        if d.link is .Some(target) { inspector_fact(mut v, t, "Link to", target, t.ink) }
+                        if d.package { inspector_fact(mut v, t, "Package", "Yes", t.ink) }
+                        if d.download_error is .Some(why) {
+                            v.col("dl-err", ui.Box { pad: ui.Insets { top: 8.0 } }) { mut v =>
+                                label(mut v, "note", why, t.danger, TEXT_SMALL)
+                            }
+                        }
+                    }
+                    match st.read {
+                        .Gated => v.col("gated", ui.Box { pad: ui.Insets { top: 8.0 } }) { mut v =>
+                            label(mut v, "note", "Needs Full Disk Access to read more.", t.muted, TEXT_SMALL)
+                        }
+                        .Failed(why) => v.col("err", ui.Box { pad: ui.Insets { top: 8.0 } }) { mut v =>
+                            label(mut v, "note", why, t.danger, TEXT_SMALL)
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        v.row("close-bar", ui.Box { h: .Fixed(38.0), align: .Center, justify: .End, pad: ui.Insets { right: 15.0 }, style: v.style(ui.Style { overlay: true, blocks_input: false }) }) { mut v =>
+            tool(mut v, t, "close", .Cancel, "Hide Inspector", .Viewer(.Inspector(.Close)), .Normal, .Below)
+        }
+    }
+    let _ = p
+}
+
+fn abbreviate_home(path: str, home: str) -> str {
+    if home != "" && path == home { return "~" }
+    if home != "" && path.starts_with("$home/") { return "~${path[home.len()..path.len()]}" }
+    path.clone()
+}

@@ -2,20 +2,32 @@ namespace monodrive
 
 priv fn settle(mut b: Browser, mut desktop: Desktop, host: u64) -> bool needs { ui.WindowHost, Native } {
     loop {
+        if b.viewer.inspector.schedule_rest.take() is .Some(tok) {
+            b.inspector_start_read(tok)
+        }
         b.prepare_images(host)
         if b.outbox.is_empty() { return true }
         let work = std.mem.take(mut b.outbox)
+        let pending = 0u64
         for req in work {
             match req.task {
-                .List { .. } | .Details { .. } | .Picture { .. } => {}
+                .List { .. } | .Details { .. } | .Picture { .. } | .MeasureFolder { .. }
+                | .ForgetSizes | .PdfPage { .. } | .Edit { .. } | .Dismiss { .. } => {}
                 _ => return false
             }
             if !submit(req) { return false }
+            pending += 1
         }
-        for _ in 0..work.len() {
+        for _ in 0..pending {
             let reply = receive(mut desktop, true).get() ?? { return false }
+            if reply.event is .Done { continue }
             if reply.event is .Picture { width, height } {
-                b.picture(host, reply.id, width, height, desktop.buffer.view_range(17, 17 + width * height * 4))
+                let pixels = desktop.buffer.view_range(17, 17 + width * height * 4)
+                if !b.edit_picture_reply(host, reply.id, width, height, pixels)
+                    && !b.preview_picture_reply(host, reply.id, width, height, pixels)
+                {
+                    b.picture(host, reply.id, width, height, pixels)
+                }
             } else { b.reply(reply.id, reply.event) }
         }
     }
@@ -32,6 +44,9 @@ priv fn render_frame(mut b: Browser, mut desktop: Desktop, out: str, name: str) 
     let _ = host.present(mut scene, kind, true)
     b.textures.clear()
     b.sidebar_art = SidebarArt {}
+    b.viewer.preview.pdf_image = ui.ImageId.none()
+    b.viewer.preview.pdf_loaded_path = ""
+    b.viewer.edit.image = ui.ImageId.none()
     host.screenshot(std.path.join(out, "$name.png"))
 }
 
@@ -91,17 +106,59 @@ pub fn snapshot() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, ui.Windo
     if !render_frame(mut b, mut desktop, out, "settings-blood") { return 1 }
     b.escape()
     b.update(.Palette("default"))
+    if sample(mut b, .Document, "DESIGN.md") {
+        b.action(.ToggleInspector)
+        if !render_frame(mut b, mut desktop, out, "inspector-file") { return 1 }
+        b.prefs.workspace_style = "boxy"
+        if !render_frame(mut b, mut desktop, out, "inspector-boxy") { return 1 }
+        b.prefs.workspace_style = "rounded"
+        b.update(.Theme("light"))
+        if !render_frame(mut b, mut desktop, out, "light-inspector-file") { return 1 }
+        b.update(.Theme("dark"))
+        if sample(mut b, .Folder, "app") {
+            if !render_frame(mut b, mut desktop, out, "inspector-folder") { return 1 }
+        }
+        if b.tabs[0].panes[0].listing.len() >= 4 {
+            b.choose(0, 0, ui.Mods {})
+            b.choose(0, 3, ui.Mods { shift: true })
+            if !render_frame(mut b, mut desktop, out, "inspector-several") { return 1 }
+        }
+        b.action(.ToggleInspector)
+        b.action(.Columns)
+        if b.tabs[0].panes[0].listing.len() >= 4 {
+            b.choose(0, 0, ui.Mods {})
+            b.choose(0, 3, ui.Mods { shift: true })
+            if !render_frame(mut b, mut desktop, out, "columns-several") { return 1 }
+        }
+        if sample(mut b, .Document, "DESIGN.md") {
+            if !render_frame(mut b, mut desktop, out, "columns-preview") { return 1 }
+        }
+        b.action(.List)
+    }
     if sample(mut b, .Image, "Monodrive.png") {
         b.action(.ToggleInspector)
         if !render_frame(mut b, mut desktop, out, "inspector") { return 1 }
         b.action(.ToggleInspector)
         b.action(.QuickLook)
         if !render_frame(mut b, mut desktop, out, "image") { return 1 }
+        b.handle_edit(.Toggle)
+        if !render_frame(mut b, mut desktop, out, "preview-edit") { return 1 }
+        b.escape()
         b.escape()
     }
-    if sample(mut b, .Document, "notes.md") {
+    if sample(mut b, .Document, "README.md") {
         b.action(.QuickLook)
         if !render_frame(mut b, mut desktop, out, "preview") { return 1 }
+        b.update(.Theme("light"))
+        if !render_frame(mut b, mut desktop, out, "light-preview") { return 1 }
+        b.update(.Theme("dark"))
+        b.handle_preview(.ToggleRichSource)
+        if !render_frame(mut b, mut desktop, out, "preview-source") { return 1 }
+        b.escape()
+    }
+    if sample(mut b, .Code, "Cargo.toml") {
+        b.action(.QuickLook)
+        if !render_frame(mut b, mut desktop, out, "preview-code") { return 1 }
         b.escape()
     }
     b.action(.GroupKind)
