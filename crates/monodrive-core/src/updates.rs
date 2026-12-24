@@ -81,7 +81,7 @@ pub struct Release {
 }
 
 /// A release as GitHub lists it.
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct Listed {
     tag_name: String,
     draft: bool,
@@ -94,7 +94,7 @@ struct Listed {
     assets: Vec<Asset>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct Asset {
     name: String,
     browser_download_url: String,
@@ -129,6 +129,11 @@ fn newer(listed: Vec<Listed>, channel: Channel, current: &Version) -> Vec<Releas
         .filter(|release| !release.draft && (channel == Channel::Nightly || !release.prerelease))
         .filter_map(|release| {
             let version = Version::parse(release.tag_name.strip_prefix('v')?).ok()?;
+            // Blood Alpha is a separate desktop build, never an in-place
+            // Stable or Nightly update.
+            if version.pre.as_str().starts_with("blood") {
+                return None;
+            }
             if version <= *current {
                 return None;
             }
@@ -351,6 +356,21 @@ mod tests {
             versions(Channel::Nightly, "0.1.0"),
             ["0.1.1-nightly.20261102.11", "0.1.1-nightly.20261101.10"]
         );
+    }
+
+    #[test]
+    fn blood_prereleases_are_never_offered_to_stable_or_nightly() {
+        let list = vec![
+            listed("v0.2.1-blood.1", true),
+            listed("v0.2.1-nightly.20261224.1", true),
+        ];
+        let current = Version::parse("0.2.0").unwrap();
+        assert!(newer(list.clone(), Channel::Stable, &current).is_empty());
+        let nightly: Vec<String> = newer(list, Channel::Nightly, &current)
+            .into_iter()
+            .map(|r| r.version.to_string())
+            .collect();
+        assert_eq!(nightly, ["0.2.1-nightly.20261224.1"]);
     }
 
     #[test]

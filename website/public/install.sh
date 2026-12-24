@@ -63,6 +63,13 @@ uninstall_copy() {
   env ${1:+PREFIX="$1"} bash "$tmp/install" --uninstall
 }
 
+asset_prefix() {
+  case $version in
+    *-blood*) echo Monodrive-Blood ;;
+    *) echo Monodrive ;;
+  esac
+}
+
 install_tarball() {
   bin=$user_bin
   installed=$("$bin" --version 2>/dev/null || true)
@@ -70,10 +77,11 @@ install_tarball() {
     echo "Monodrive $version is already installed at $bin."
     exit 0
   fi
-  name=Monodrive-$version-$arch-linux
+  name=$(asset_prefix)-$version-$arch-linux
   fetch "$name.tar.gz" || fail "couldn't download the checksum of $name.tar.gz."
   tar -xzf "$tmp/$name.tar.gz" -C "$tmp"
-  bash "$tmp/$name/install" || exit 1
+  top=$(tar -tzf "$tmp/$name.tar.gz" | head -n 1 | cut -d / -f 1)
+  bash "$tmp/$top/install" || exit 1
   # Older releases' install reports success even when the binary can't start.
   "$bin" --version >/dev/null 2>&1 ||
     fail "Monodrive is installed at $bin but can't start: install the library named above with your package manager."
@@ -188,7 +196,7 @@ main() {
   if [ -n "$dnf" ] && rpm -q monodrive >/dev/null 2>&1; then
     packaged=true
   fi
-  rpm=Monodrive-$version-$arch.rpm
+  rpm=$(asset_prefix)-$version-$arch.rpm
   if [ -n "$dnf" ] && fetch "$rpm"; then
     if [ "$dnf" = dnf ] || sudo -v; then
       install_rpm

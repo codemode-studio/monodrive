@@ -4,11 +4,13 @@ import AppIcon from "../components/AppIcon.astro";
 import WindowDemo from "../components/WindowDemo.astro";
 import WindowHints from "../components/WindowHints.astro";
 import AgentsSection from "../components/AgentsSection.astro";
-import { REPO_URL as REPO, latestRelease } from "../lib/github";
+import { REPO_URL as REPO, trackReleases } from "../lib/github";
 import { GITHUB } from "../lib/logos";
 
-const release = await latestRelease();
+const releases = await trackReleases();
+const release = releases.stable ?? releases.nightly;
 const mac = release?.downloads.macos?.url ?? "/download";
+const bloodMac = releases.blood?.downloads.macos?.url ?? "/download?channel=blood";
 const linuxArch = release?.downloads.debArm64 || release?.downloads.linuxArm64 ? "x86_64 & ARM64" : "x86_64";
 ---
 
@@ -49,15 +51,14 @@ const linuxArch = release?.downloads.debArm64 || release?.downloads.linuxArm64 ?
             millisecond, and your coding agents search the same index.
           </p>
           <div class="cta" data-rise style="--i:4">
-            <a class="btn btn-primary cta-gpui" href={mac} data-for="macos">Download for macOS</a>
-            <a class="btn btn-primary cta-gpui" href="/download#linux" data-for="linux">Download for Linux</a>
-            <a class="btn btn-primary cta-gpui" href="/download" data-for="other">Download</a>
-            <a class="btn btn-primary cta-blood" href="/download?channel=blood">Download Blood Alpha</a>
+            <a class="btn btn-primary" href={mac} data-for="macos" data-dl-gpui={mac} data-dl-blood={bloodMac}>Download for macOS</a>
+            <a class="btn btn-primary" href="/download#linux" data-for="linux" data-dl-gpui="/download#linux" data-dl-blood="/download?channel=blood#linux">Download for Linux</a>
+            <a class="btn btn-primary" href="/download" data-for="other" data-dl-gpui="/download" data-dl-blood="/download?channel=blood">Download</a>
             <a class="btn btn-ghost" href={REPO} data-hero-source data-repo-url={REPO}>
               <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
                 <path d={GITHUB} fill="currentColor" />
               </svg>
-              <span data-hero-source-label>View source</span>
+              View source
             </a>
           </div>
           <p class="meta meta-gpui" data-rise style="--i:5">
@@ -90,21 +91,19 @@ const linuxArch = release?.downloads.debArm64 || release?.downloads.linuxArm64 ?
   const headline = document.querySelector<HTMLElement>("[data-hero-headline]");
   const lede = document.querySelector<HTMLElement>("[data-hero-lede]");
   const sourceLink = document.querySelector<HTMLAnchorElement>("[data-hero-source]");
-  const sourceLabel = document.querySelector<HTMLElement>("[data-hero-source-label]");
+  const downloadLinks = [...document.querySelectorAll<HTMLAnchorElement>("[data-dl-gpui]")];
   const baseRepo = sourceLink?.dataset.repoUrl ?? "https://github.com/donnes/monodrive";
 
-  const HERO_COPY: Record<Arch, { headline: string; lede: string; sourceHref: string; sourceLabel: string }> = {
+  const HERO_COPY: Record<Arch, { headline: string; lede: string; sourceHref: string }> = {
     gpui: {
       headline: "Finder, minus<br />the waiting.",
       lede: "A native file manager for macOS and Linux, written in Rust. It finds any file on your disk by name in about a millisecond, and your coding agents search the same index.",
       sourceHref: baseRepo,
-      sourceLabel: "View source",
     },
     blood: {
       headline: "Built in Blood.<br />Zero waiting.",
       lede: "Monodrive’s next-generation UI rewritten in Blood over the same Rust engine. Sub-millisecond search, shared MCP tools, and native macOS & Linux builds.",
       sourceHref: `${baseRepo}/tree/blood`,
-      sourceLabel: "Blood branch",
     },
   };
 
@@ -119,7 +118,10 @@ const linuxArch = release?.downloads.debArm64 || release?.downloads.linuxArm64 ?
       if (headline) headline.innerHTML = next.headline;
       if (lede) lede.textContent = next.lede;
       if (sourceLink) sourceLink.href = next.sourceHref;
-      if (sourceLabel) sourceLabel.textContent = next.sourceLabel;
+      for (const link of downloadLinks) {
+        const target = blood ? link.dataset.dlBlood : link.dataset.dlGpui;
+        if (target) link.href = target;
+      }
     };
 
     clearTimeout(copyTimer);
@@ -428,16 +430,11 @@ const linuxArch = release?.downloads.debArm64 || release?.downloads.linuxArm64 ?
     gap: 12px;
     margin-top: 6px;
   }
-  .cta-blood,
   .meta-blood {
     display: none;
   }
-  :root[data-arch="blood"] .cta-gpui,
   :root[data-arch="blood"] .meta-gpui {
     display: none !important;
-  }
-  :root[data-arch="blood"] .cta-blood {
-    display: inline-flex;
   }
   :root[data-arch="blood"] .meta-blood {
     display: block;
