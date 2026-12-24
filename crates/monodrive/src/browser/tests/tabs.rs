@@ -175,6 +175,55 @@ fn the_tab_strip_keeps_the_name_in_place_and_reorders(cx: &mut TestAppContext) {
     assert!(pill.size.width >= px(96.), "{pill:?}");
 }
 
+#[gpui::test]
+fn a_lone_tab_shows_as_one_with_a_new_tab_button_and_a_close(cx: &mut TestAppContext) {
+    let (_dir, project) = folder();
+    let (browser, cx) = browse(&project, cx);
+    click(cx, "new-tab");
+    assert_eq!(tabs(&browser, cx), (2, 1));
+    press(cx, "cmd-w");
+    let tab = cx.debug_bounds("tab-0").unwrap().center();
+    cx.simulate_mouse_move(tab, None, with(""));
+    click(cx, "tab-close-0");
+    assert!(cx.windows().is_empty());
+}
+
+#[gpui::test]
+fn the_view_buttons_change_the_view_and_split_the_pane(cx: &mut TestAppContext) {
+    let (_dir, project) = folder();
+    let (browser, cx) = browse(&project, cx);
+    let layout = |cx: &mut VisualTestContext| in_pane(&browser, cx, |pane, _| pane.layout());
+    for (button, view) in [
+        ("view-grid", View::Grid),
+        ("view-columns", View::Columns),
+        ("view-list", View::List),
+    ] {
+        click(cx, button);
+        assert_eq!(layout(cx), view);
+    }
+    // The keys are still on the list.
+    press(cx, "down");
+    assert_eq!(shown(&browser, cx).1, ["docs"]);
+    click(cx, "split-view");
+    assert_eq!(split(&browser, cx).0.len(), 2);
+    // The buttons are for the pane commands act on.
+    click(cx, "view-grid");
+    let views = browser.read_with(cx, |b, cx| {
+        b.tabs[b.active]
+            .panes()
+            .map(|pane| pane.read(cx).view)
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(views, [View::List, View::Grid]);
+    click(cx, "split-view");
+    assert_eq!(split(&browser, cx).0.len(), 1);
+    // A page has no view to change.
+    click(cx, "view-list");
+    press(cx, "cmd-alt-o");
+    click(cx, "view-grid");
+    assert_eq!(in_pane(&browser, cx, |pane, _| pane.view), View::List);
+}
+
 /// Both panes' folders, and which the commands act on.
 fn split(browser: &Entity<Browser>, cx: &mut VisualTestContext) -> (Vec<PathBuf>, bool) {
     browser.read_with(cx, |b, cx| {
