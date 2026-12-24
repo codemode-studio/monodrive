@@ -242,7 +242,10 @@ impl Desktop {
                     | crate::notify::Task::Status,
             }
             | Task::LocalSend {
-                task: localsend::Task::ChooseFiles { .. } | localsend::Task::ChooseFolder,
+                task:
+                    localsend::Task::ChooseFiles { .. }
+                    | localsend::Task::ChooseFolder
+                    | localsend::Task::ReadPicture { .. },
             } => &self.launcher,
             Task::SettingsOp { op } if op.is_picture() => &self.pictures,
             Task::SettingsOp { .. } => &self.launcher,

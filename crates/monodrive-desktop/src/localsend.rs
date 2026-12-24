@@ -173,17 +173,17 @@ impl From<CoreMessage> for Message {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum Outgoing {
-    Files { paths: Vec<PathBuf> },
-    Text { text: String },
-}
-
-impl From<Outgoing> for CoreOutgoing {
-    fn from(outgoing: Outgoing) -> Self {
-        match outgoing {
-            Outgoing::Files { paths } => CoreOutgoing::Files(paths),
-            Outgoing::Text { text } => CoreOutgoing::Text(text),
-        }
-    }
+    Files {
+        paths: Vec<PathBuf>,
+    },
+    Text {
+        text: String,
+    },
+    /// The copied picture last read, which stays here until another is.
+    Picture {
+        name: String,
+        bytes: u64,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -232,6 +232,10 @@ pub(crate) enum Task {
     },
     ChooseFolder,
     NewPin,
+    /// Reads the clipboard's picture, for a device's menu or to hold on the page.
+    ReadPicture {
+        hold: bool,
+    },
 }
 
 #[derive(Serialize)]
@@ -255,6 +259,10 @@ pub(crate) enum Event {
     },
     PinGenerated {
         pin: String,
+    },
+    PictureRead {
+        picture: Option<Outgoing>,
+        hold: bool,
     },
 }
 
@@ -303,6 +311,7 @@ struct Inner {
     scanning: bool,
     messages: Vec<CoreMessage>,
     messages_read: bool,
+    picture: Option<(String, Vec<u8>)>,
 }
 
 pub(crate) struct Service {
@@ -340,6 +349,7 @@ impl Service {
                 scanning: false,
                 messages: Vec::new(),
                 messages_read: false,
+                picture: None,
             }),
             load_identity,
             messages_store,
@@ -530,6 +540,23 @@ impl Service {
             Task::NewPin => Ok(DesktopEvent::LocalSend {
                 event: Event::PinGenerated { pin: new_pin() },
             }),
+            Task::ReadPicture { hold } => {
+                let picture = crate::clipboard_picture::read().map(|(extension, bytes)| {
+                    let name = chrono::Local::now().format("Clipboard %Y-%m-%d at %H.%M.%S");
+                    (format!("{name}.{extension}"), bytes)
+                });
+                let said = picture.as_ref().map(|(name, bytes)| Outgoing::Picture {
+                    name: name.clone(),
+                    bytes: bytes.len() as u64,
+                });
+                self.lock().picture = picture;
+                Ok(DesktopEvent::LocalSend {
+                    event: Event::PictureRead {
+                        picture: said,
+                        hold,
+                    },
+                })
+            }
         }
     }
 
@@ -789,11 +816,21 @@ impl Service {
         pin: Option<String>,
         tx: &Sender,
     ) {
-        let (key, cancel) = {
+        let (key, cancel, core_outgoing) = {
             let mut inner = self.lock();
             if !inner.enabled {
                 return;
             }
+            let core_outgoing = match outgoing.clone() {
+                Outgoing::Files { paths } => CoreOutgoing::Files(paths),
+                Outgoing::Text { text } => CoreOutgoing::Text(text),
+                Outgoing::Picture { .. } => {
+                    let Some((name, bytes)) = inner.picture.clone() else {
+                        return;
+                    };
+                    CoreOutgoing::Bytes { name, bytes }
+                }
+            };
             inner.next_key += 1;
             let key = inner.next_key;
             let cancel = Cancel::new();
@@ -808,11 +845,10 @@ impl Service {
                 },
                 stop: Stop::Send(cancel.clone()),
             });
-            (key, cancel)
+            (key, cancel, core_outgoing)
         };
         self.post_state(tx);
         let core_device: CoreDevice = device.clone().into();
-        let core_outgoing: CoreOutgoing = outgoing.clone().into();
         let gave_pin = pin.is_some();
         self.with_identity(tx.clone(), move |this, identity, tx| {
             let service = Arc::clone(this);
@@ -1105,6 +1141,7 @@ pub(crate) fn described(outgoing: &Outgoing) -> String {
             items => count(items.len(), "item"),
         },
         Outgoing::Text { .. } => "the text".into(),
+        Outgoing::Picture { name, .. } => format!("\"{name}\""),
     }
 }
 

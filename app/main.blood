@@ -8,6 +8,7 @@ pub extern service Native {
     fn desktop_blurs() -> u64 = "monodrive_desktop_blurs"
     fn window_glass(host: u64, on: u64) = "monodrive_window_glass"
     fn window_act(host: u64, act: u64) = "monodrive_window_act"
+    fn screen_size() -> u64 = "monodrive_screen_size"
     fn attach() -> u8 = "monodrive_attach"
     fn detach() = "monodrive_detach"
     fn send(bytes: [u8]) -> u8 = "monodrive_send"

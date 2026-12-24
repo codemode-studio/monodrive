@@ -202,7 +202,7 @@
 +                        if (!handled && !over_overlay) {
                              end_shell_borrow(dst);
                              dst = NULL;
-@@ -3615,4 +3732,81 @@
+@@ -3615,4 +3732,87 @@
      }
  }
 +
@@ -216,6 +216,12 @@
 +// Every Mac blurs what shows through a window, which the framework's own glass asks AppKit for.
 +uint64_t monodrive_desktop_blurs(void) { return 1uLL; }
 +void monodrive_window_glass(uint64_t host, uint64_t on) { (void)host; (void)on; }
++
++// The main screen's usable width and height in points, packed in one word.
++uint64_t monodrive_screen_size(void) {
++    NSRect room = NSScreen.mainScreen.visibleFrame;
++    return ((uint64_t)room.size.width << 32) | (uint64_t)room.size.height;
++}
 +
 +// Minimizes the window, or hides this app, hides the others or shows them all.
 +void monodrive_window_act(uint64_t host, uint64_t act) {

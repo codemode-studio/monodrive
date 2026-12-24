@@ -189,3 +189,18 @@ test "LocalSend settings toggles update prefs, request PIN generation, and apply
     b.reply(0, .LocalSend { event: .FolderChosen { path: "/home/u/Inbox" } })
     assert b.prefs.localsend_folder == .Some("/home/u/Inbox")
 }
+
+test "a copied picture is offered to a device, or held on the page, once it's read" {
+    let b = browser(1, "/work", "/home/u", Settings { localsend: true })
+    let phone = sample_device("Pixel 8", "p8")
+    b.localsend.devices = [phone.clone()]
+    b.update(.LocalSend(.ClickDevice { tile: 0, rect: ui.Rect { x: 0.0, y: 0.0, w: 100.0, h: 100.0 } }))
+    b.reply(0, .LocalSend { event: .PictureRead { picture: .Some(.Picture { name: "Clipboard.png", bytes: 2048 }), hold: false } })
+    b.outbox.clear()
+    b.update(.LocalSend(.RunMenu(1)))
+    assert b.outbox.pop()?.task is .LocalSend { task: .Send { outgoing: .Picture { bytes, .. }, .. } } && bytes == 2048
+    b.reply(0, .LocalSend { event: .PictureRead { picture: .Some(.Picture { name: "Clipboard.png", bytes: 2048 }), hold: true } })
+    assert b.localsend.sending is .Some(.Picture { .. })
+    b.reply(0, .LocalSend { event: .PictureRead { picture: .None, hold: true } })
+    assert b.message == "The clipboard is empty."
+}

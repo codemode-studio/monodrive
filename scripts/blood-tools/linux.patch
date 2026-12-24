@@ -284,7 +284,7 @@
 +    if (s->access) monodrive_access_focus(s->access, on);
      push(s, (HostEvent){ .kind = on ? EV_FOCUS : EV_BLUR, .t_ns = mono_ns() });
  }
-@@ -385,8 +394,72 @@
+@@ -385,8 +394,75 @@
  }
  
 +UI_LINUX_INTERNAL void push_drag(LinuxShell *s, uint32_t kind, double x_pt, double y_pt, uint32_t mods, const uint8_t *uris, size_t len);
@@ -342,6 +342,9 @@
 +UI_LINUX_INTERNAL void wayland_minimize(LinuxShell *s);
 +UI_LINUX_INTERNAL void x11_minimize(LinuxShell *s);
 +
++// Wayland says nothing of the screens before a window opens.
++uint64_t monodrive_screen_size(void) { return 0uLL; }
++
 +// Minimizes the window. Hiding an app and showing it again are macOS's alone.
 +void monodrive_window_act(uint64_t host, uint64_t act) {
 +    BORROW_SHELL(s, host);
@@ -357,7 +360,7 @@
 +
  UI_LINUX_INTERNAL float ui_scale_of(const LinuxShell *s) {
      return (s && s->ui_scale > 0.0f) ? s->ui_scale : 1.0f;
-@@ -662,10 +735,5 @@
+@@ -662,10 +738,5 @@
      if (compose_key(s, sym, mods, is_repeat, ts)) return;
      int32_t named = named_key_code(sym);
 -    // The chords the shell owns, as the Mac's menu bar owns Quit and Enter Full Screen, run here
@@ -369,13 +372,13 @@
 +    if ((sym == XKB_KEY_F11 && mods == 0u) || ((mods & (MOD_PRIMARY | MOD_SUPER)) == (MOD_PRIMARY | MOD_SUPER) && (sym == XKB_KEY_f || sym == XKB_KEY_F))) {
          (void)toggle_fullscreen(s);
      } else if (named != 0) {
-@@ -675,4 +743,5 @@
+@@ -675,4 +746,5 @@
          uint32_t ch = xkb_keysym_to_utf32(sym);
          if (ch >= 'A' && ch <= 'Z') ch += 32u;
 +        if (ch == '>' && (mods & MOD_SHIFT)) ch = '.';
          if (ch >= 32u && ch < 0xF700u) push(s, (HostEvent){ .kind = EV_KEY, .mods = ev_mods, .a = (int32_t)ch, .t_ns = ts });
      } else {
-@@ -1844,4 +1913,8 @@
+@@ -1844,4 +1916,8 @@
      pthread_mutex_unlock(&g_linux_a11y_mu);
  #endif
 +    if (s->access) {
@@ -384,14 +387,14 @@
 +    }
      ui_gpu_destroy(s->gpu);
      teardown_wayland(s);
-@@ -1882,5 +1955,5 @@
+@@ -1882,5 +1958,5 @@
  #endif
  #if UI_LINUX_HAS_WGPU
 -    uint64_t caps = UI_CAP_UI_SCALE;
 +    uint64_t caps = UI_CAP_UI_SCALE | UI_CAP_A11Y;
      // Before open, only an X11-only session guarantees positioning. Window.open
      // also probes the selected backend in case Wayland falls back to X11.
-@@ -1888,9 +1961,4 @@
+@@ -1888,9 +1964,4 @@
      const char *x = getenv("DISPLAY");
      if (x && *x && !(wl && *wl)) caps |= UI_CAP_PANEL_ORIGIN;
 -    // UI_CAP_A11Y stays gated off until a real org.a11y.Bus AT-SPI2 adapter with object
@@ -401,7 +404,7 @@
 -#endif
  #if UI_LINUX_HAS_TEXT_INPUT
      caps |= UI_CAP_IME;
-@@ -2299,25 +2367,10 @@
+@@ -2299,25 +2370,10 @@
      uint64_t focus_id, uint64_t focus_changed
  ) {
 -#if UI_LINUX_HAS_ATSPI && UI_LINUX_A11Y_ENABLED
@@ -432,7 +435,7 @@
 +    return 1u;
  }
  uint64_t blood_ui_a11y_announce(uint64_t host, const uint8_t *text, uint64_t text_len, uint64_t polite) {
-@@ -2403,10 +2456,40 @@
+@@ -2403,10 +2459,40 @@
  
  #ifndef UI_LINUX_SHELL_UNITY
 -UI_LINUX_INTERNAL uint64_t wayland_clipboard_read(LinuxShell *s, uint8_t *out, uint64_t cap);
@@ -477,7 +480,7 @@
 +
  // Windowed hosts delegate to Wayland wl_data_device or X11 CLIPBOARD (with a per-window local
  // buffer while owning the selection or when the protocol is unavailable). Headless shells return 0
-@@ -2415,6 +2498,6 @@
+@@ -2415,6 +2501,6 @@
      BORROW_SHELL(s, host);
      if (!s || s->dead) return 0uLL;
 -    if (s->kind == UI_SURFACE_WAYLAND) return wayland_clipboard_read(s, out, cap);
@@ -486,7 +489,7 @@
 +    if (s->kind == UI_SURFACE_XCB) return x11_clipboard_read(s, out, cap, false);
      return 0uLL;
  }
-@@ -2424,6 +2507,6 @@
+@@ -2424,6 +2510,6 @@
      if (!s || s->dead || (len > 0uLL && !text) || len > (4uLL * 1024uLL * 1024uLL)) return 0uLL;
      if (len > 0uLL && ui_utf8_clamp(text, (size_t)len, (size_t)len) != (size_t)len) return 0uLL;
 -    if (s->kind == UI_SURFACE_WAYLAND) return wayland_clipboard_write(s, text, (size_t)len);

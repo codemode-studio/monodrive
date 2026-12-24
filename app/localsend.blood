@@ -65,6 +65,7 @@ struct LocalSendMessage {
 enum LocalSendOutgoing {
     Files { paths: Vec<str> }
     Text { text: str }
+    Picture { name: str, bytes: u64 }
 }
 
 @derive(std.Json, Eq)
@@ -98,6 +99,7 @@ enum LocalSendTask {
     ChooseFiles { device: LocalSendDevice }
     ChooseFolder
     NewPin
+    ReadPicture { hold: bool }
 }
 
 @derive(std.Json)
@@ -108,6 +110,7 @@ enum LocalSendEvent {
     CopyText { text: str }
     FolderChosen { path: str }
     PinGenerated { pin: str }
+    PictureRead { picture: Option<LocalSendOutgoing>, hold: bool }
 }
 
 @derive(Copy, Eq)
@@ -190,6 +193,7 @@ fn localsend_described(outgoing: LocalSendOutgoing) -> str {
             "\"$name\""
         } else { count_word(paths.len(), "item") }
         .Text { .. } => "the text"
+        .Picture { name, .. } => "\"$name\""
     }
 }
 
@@ -398,12 +402,22 @@ fn Browser.localsend_reply(mut b: Browser, move event: LocalSendEvent) {
             b.prefs.localsend_pin = .Some(move pin)
             b.save_prefs = true
         }
+        .PictureRead { picture, hold } => b.localsend_clipped(move picture, if hold { .HoldOnPage } else { .DeviceMenu })
     }
 }
 
 fn Browser.localsend_read_clipboard(mut b: Browser, host: u64, owner: u64) needs { Native, ui.WindowHost } {
     let .Some(purpose) = b.localsend.want_clipboard.take() else { return }
     let clipped = read_localsend_clipboard(b, host, owner)
+    if clipped.is_none() {
+        let _ = b.send(.LocalSend { task: .ReadPicture { hold: purpose == .HoldOnPage } })
+        return
+    }
+    b.localsend_clipped(move clipped, purpose)
+}
+
+/// Offers what the clipboard holds where it was asked for.
+fn Browser.localsend_clipped(mut b: Browser, move clipped: Option<LocalSendOutgoing>, purpose: ClipboardRead) {
     match purpose {
         .DeviceMenu => {
             if b.localsend.menu.take() is .Some(m) {
@@ -691,6 +705,7 @@ priv fn localsend_header(mut v: ui.View<Intent>, b: Browser, t: Theme) {
             std.path.file_name(paths[0]) ?? paths[0].clone()
         } else { count_word(paths.len(), "item") }
         .Some(.Text { text }) => one_line(text)
+        .Some(.Picture { .. }) => "Picture"
     }
     let subtitle = if holding { "Click a device to send it" } else { "Others see ${this_computer()} as" }
     v.row("localsend-header", ui.Box { pad: ui.Insets.xy(16.0, 16.0), gap: 12.0, align: .Center }) { mut v =>
@@ -832,6 +847,7 @@ priv fn clipped_line(clipped: Option<LocalSendOutgoing>) -> str {
     match clipped {
         .None => "The clipboard is empty"
         .Some(.Text { text }) => one_line(text)
+        .Some(.Picture { bytes, .. }) => "Picture, ${size_text(bytes)}"
         .Some(out) => localsend_described(out)
     }
 }

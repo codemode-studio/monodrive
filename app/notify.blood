@@ -110,7 +110,37 @@ fn Browser.sync_quick_look(mut b: Browser) {
     }
 }
 
-fn App.handle_notification(mut app: App, tag: str) {
+const OFFER_TAG: str = "localsend-offer:"
+
+/// Gets a person to each new offer, and takes back what was said of one that's
+/// gone: macOS may keep another app in front.
+fn App.notify_offers(mut app: App, offers: Vec<LocalSendOffer>) {
+    if !(std.os.target() is .MacOs) || app.windows.is_empty() { return }
+    let shown: Vec<str> = []
+    for offer in offers {
+        shown.push(offer.id.clone())
+        if app.offers.contains(offer.id) { continue }
+        let prefs = app.windows[0].prefs
+        if prefs.notifications && prefs.notify_localsend_offers { app.windows[0].sound(.Invite) }
+        let what = if offer.text.is_some() { "text" } else if offer.files.len() == 1 { "1 file" } else { "${offer.files.len()} files" }
+        let _ = app.windows[0].send(.Notify { task: .Post {
+            kind: .LocalSendOffer, tag: "$OFFER_TAG${offer.id}", body: "${offer.from} wants to send you $what"
+            actions: [NotifyAction { id: "decline", label: "Decline" }, NotifyAction { id: "accept", label: if offer.text.is_some() { "Copy to Clipboard" } else { "Accept" } }]
+        } })
+    }
+    for id in app.offers {
+        if !shown.contains(id) { let _ = app.windows[0].send(.Notify { task: .Dismiss { tag: "$OFFER_TAG$id" } }) }
+    }
+    app.offers = move shown
+}
+
+/// Says how a send or a receive ended, while another app is in front.
+fn App.notify_ended(mut app: App, text: str) {
+    if !(std.os.target() is .MacOs) || app.windows.is_empty() { return }
+    let _ = app.windows[0].send(.Notify { task: .Post { kind: .LocalSendEnded, tag: "localsend", body: text.clone() } })
+}
+
+fn App.handle_notification(mut app: App, tag: str, action: Option<str>) {
     if app.windows.is_empty() { return }
     let target = 0u64
     for i in 0..app.windows.len() {
@@ -123,5 +153,7 @@ fn App.handle_notification(mut app: App, tag: str) {
         app.windows[target].action(.Overview)
     } else if tag == "worktrees" {
         app.windows[target].action(.Worktrees)
+    } else if tag.starts_with(OFFER_TAG) && action is .Some(answer) {
+        app.windows[target].localsend_update(.AnswerOffer { id: tag[OFFER_TAG.len()..].clone(), accept: answer == "accept" })
     }
 }

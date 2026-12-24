@@ -5,6 +5,7 @@ mod browse;
 mod changes;
 #[cfg(target_os = "linux")]
 pub mod chooser;
+mod clipboard_picture;
 mod details;
 mod drag;
 mod edits;

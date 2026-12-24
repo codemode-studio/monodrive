@@ -36,7 +36,7 @@ The development desktop uses [stable Rust](https://rustup.rs) and [Blood](https:
    scripts/blood snapshot "$PWD" target/blood/screens
    ```
 
-The Blood app starts the index on its first valid search. Opening the GPUI app starts the index. On a Mac without one, that crawls the whole disk, which takes a few minutes and several hundred MB of disk and memory. On a Mac with one, your build can become the process that owns the index, so quit it when you're done. Never delete or edit `~/Library/Application Support/FSearch`.
+Opening either app starts the index. `MONODRIVE_NO_INDEX=1` keeps a Blood dev build from it. On a Mac without one, that crawls the whole disk, which takes a few minutes and several hundred MB of disk and memory. On a Mac with one, your build can become the process that owns the index, so quit it when you're done. Never delete or edit `~/Library/Application Support/FSearch`.
 
 ## Where things live
 

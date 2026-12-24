@@ -45,6 +45,11 @@ struct App {
     early: Vec<Reply> = []
     quit: bool = false
     blurs: bool = false
+    /// LocalSend's offers a notification has told of.
+    offers: Vec<str> = []
+    /// The part of the screen windows may take, or nothing where the desktop
+    /// doesn't say before one opens.
+    screen: Option<ui.Size> = .None
     clock_ns: u64 = 0
 }
 
@@ -211,7 +216,7 @@ fn App.apply(mut app: App, move reply: Reply) {
                     app.onboarding.open_at(if granted { .Checklist } else { .Welcome }, true)
                 }
             }
-            .Notify { event: .Activated { tag, .. } } => app.handle_notification(tag)
+            .Notify { event: .Activated { tag, action } } => app.handle_notification(tag, action)
             .Updates { event: ev } => {
                 for w in mut app.windows { w.updates_reply(ev.clone()) }
                 if !app.windows.is_empty() && app.windows[0].updates.restarting { app.quit = true }
@@ -244,7 +249,11 @@ fn App.apply(mut app: App, move reply: Reply) {
                             app.windows[0].reply(0, .LocalSend { event: move event })
                         }
                     }
-                    _ => for w in mut app.windows { w.reply(0, .LocalSend { event: event.clone() }) }
+                    _ => {
+                        if event is .State { state } { app.notify_offers(state.offers) }
+                        if event is .Said { text, .. } { app.notify_ended(text) }
+                        for w in mut app.windows { w.reply(0, .LocalSend { event: event.clone() }) }
+                    }
                 }
             }
             .Share { event } => {
@@ -353,10 +362,12 @@ fn window_shell(app: App, mut sh: ui.app.Shell<u64, Msg>) {
             }
             let init_size = if w.prefs.window_size == "last-used" && w.prefs.window_frame is .Some(f) {
                 ui.app.Size.new(f.width.clamp(720.0, 3840.0), f.height.clamp(440.0, 2160.0))
-            } else if w.prefs.window_size == "almost-full" {
-                ui.app.Size.new(1440.0, 900.0)
             } else {
-                ui.app.Size.new(1100.0, 700.0)
+                let full = w.prefs.window_size == "almost-full"
+                if app.screen is .Some(room) {
+                    let part = if full { 0.9f32 } else { 0.7f32 }
+                    ui.app.Size.new((room.w * part).max(540.0).min(room.w), (room.h * part).max(340.0).min(room.h))
+                } else if full { ui.app.Size.new(1440.0, 900.0) } else { ui.app.Size.new(1100.0, 700.0) }
             }
             sh.window_with(id, title, ui.app.WindowSpec {
                 kind: .Standard {
@@ -933,6 +944,8 @@ fn run_window(move folder: str, chooser: bool) -> u8 needs { Native, ui.WindowHo
         if app.quit { return 0 }
     }
     app.blurs = Native.desktop_blurs() == 1
+    let room = Native.screen_size()
+    if room != 0 { app.screen = .Some(ui.Size { w: (room >> 32u64).to_f32(), h: (room & 0xffffffffu64).to_f32() }) }
     for w in mut app.windows { w.blurs = app.blurs }
     let r = ui.app.Runner.open<u64, Msg>()
     defer r.close()
