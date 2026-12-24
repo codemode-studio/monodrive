@@ -153,7 +153,7 @@ fn activity(mut v: ui.View<Intent>, b: Browser, t: Theme) {
                     fitted(mut v, "title", j.title, t.ink)
                     label(mut v, "state", j.state, t.muted, 12.0)
                     if j.state == "running" || j.state == "queued" || j.state == "waiting" {
-                        tool(mut v, t, "cancel", .Close, "Cancel", .Job(.Cancel { job: j.id }))
+                        tool(mut v, t, "cancel", .Cancel, "Cancel", .Job(.Cancel { job: j.id }))
                     }
                 }
                 if j.total != 0 {
@@ -186,7 +186,7 @@ fn favorites(mut v: ui.View<Intent>, b: Browser, t: Theme) {
                 icon(mut v, "folder", .Folder, 16.0, t.glyph)
                 fitted(mut v, "name", place.title(b.home), t.ink)
                 fitted(mut v, "path", std.path.parent(place.path) ?? "", t.muted, .Fill, 12.0, .Right)
-                tool(mut v, t, "remove", .Close, "Remove from Sidebar", .Unpin(place.path.clone()))
+                tool(mut v, t, "remove", .Cancel, "Remove from Sidebar", .Unpin(place.path.clone()))
             }
         }
         for i in 0..b.side.searches.len() {
@@ -195,7 +195,7 @@ fn favorites(mut v: ui.View<Intent>, b: Browser, t: Theme) {
                 icon(mut v, "search", .Search, 16.0, t.glyph)
                 fitted(mut v, "name", s.name, t.ink)
                 button(mut v, t, "rename", "Rename", .RenameSearch(s.name.clone()))
-                tool(mut v, t, "forget", .Close, "Remove Saved Search", .ForgetSearch(s.name.clone()))
+                tool(mut v, t, "forget", .Cancel, "Remove Saved Search", .ForgetSearch(s.name.clone()))
             }
         }
     }

@@ -1,0 +1,118 @@
+namespace monodrive
+
+/// What a piece of code is, for its color, in the order of `Swatch.syntax`.
+@derive(Copy, Eq)
+enum Syntax { Keyword, Callable, String, Type, Tag, Number, Comment, Property, Meta, Invalid, Heading }
+
+@derive(Copy)
+struct Swatch {
+    surface: u32
+    content: u32
+    accent: u32
+    syntax: [u32; 11]
+}
+
+/// The presets by id and name, in the order Settings lists them.
+const PRESETS: [(str, str); 12] = [
+    ("default", "Default"),
+    ("blood", "Blood"),
+    ("harbor", "Harbor"),
+    ("moss", "Moss"),
+    ("ember", "Ember"),
+    ("orchid", "Orchid"),
+    ("tidepool", "Tidepool"),
+    ("dune", "Dune"),
+    ("rosewood", "Rosewood"),
+    ("glacier", "Glacier"),
+    ("arcade", "Arcade"),
+    ("ink", "Ink")
+]
+
+fn preset(id: str, light: bool) -> Swatch {
+    match id {
+        "blood" => if light { Swatch {
+            surface: 0xfaf0f2u32, content: 0x2b1116u32, accent: 0xc8001bu32
+            syntax: [0xb8001au32, 0x8c3a2bu32, 0x9e2a3bu32, 0x7a3444u32, 0xc8001bu32, 0xa63d1fu32, 0x8a6a70u32, 0x732030u32, 0x6e4e55u32, 0xd40020u32, 0x9e1128u32]
+        } } else { Swatch {
+            surface: 0x170a0du32, content: 0xf5eceeu32, accent: 0xe70020u32
+            syntax: [0xff5c72u32, 0xf5c2a8u32, 0xf2a39bu32, 0xe8b4bcu32, 0xe70020u32, 0xff9a76u32, 0x8f6b72u32, 0xf7b2bdu32, 0xc29aa1u32, 0xff4d63u32, 0xff8ea0u32]
+        } }
+        "harbor" => if light { Swatch {
+            surface: 0xeef2f7u32, content: 0x1b2533u32, accent: 0x2f6fd0u32
+            syntax: [0x7847bdu32, 0x2e7de9u32, 0x587539u32, 0x007197u32, 0xc64343u32, 0xb15c00u32, 0x6c7594u32, 0x387068u32, 0x006a83u32, 0xc64343u32, 0x3b4fb8u32]
+        } } else { Swatch {
+            surface: 0x0b1018u32, content: 0xdbe4f0u32, accent: 0x5b9cf2u32
+            syntax: [0xbb9af7u32, 0x7aa2f7u32, 0x9ece6au32, 0x2ac3deu32, 0xf7768eu32, 0xff9e64u32, 0x6b7599u32, 0x73dacau32, 0x89ddffu32, 0xff7a93u32, 0xa3b6ffu32]
+        } }
+        "moss" => if light { Swatch {
+            surface: 0xf1f4eeu32, content: 0x1f2a20u32, accent: 0x3d8a45u32
+            syntax: [0xe0444au32, 0x5f7a00u32, 0x9a7400u32, 0x2b8a65u32, 0xc4621au32, 0xa3529bu32, 0x7a8778u32, 0x2f7faeu32, 0x6e7a70u32, 0xd0353bu32, 0x5d7a1cu32]
+        } } else { Swatch {
+            surface: 0x0d110eu32, content: 0xdde5dcu32, accent: 0x6fbf73u32
+            syntax: [0xe67e80u32, 0xa7c080u32, 0xdbbc7fu32, 0x83c092u32, 0xe69875u32, 0xd699b6u32, 0x859289u32, 0x7fbbb3u32, 0x9da9a0u32, 0xf85552u32, 0xc3d98au32]
+        } }
+        "ember" => if light { Swatch {
+            surface: 0xf7f2eeu32, content: 0x2d211bu32, accent: 0xc75c1eu32
+            syntax: [0xaf3a03u32, 0x427b58u32, 0x79740eu32, 0xb57614u32, 0x9d0006u32, 0x8f3f71u32, 0x7c6f64u32, 0x076678u32, 0x665c54u32, 0xcc241du32, 0xa8461fu32]
+        } } else { Swatch {
+            surface: 0x120e0cu32, content: 0xecdfd6u32, accent: 0xf08a4bu32
+            syntax: [0xfe8019u32, 0x8ec07cu32, 0xb8bb26u32, 0xfabd2fu32, 0xfb4934u32, 0xd3869bu32, 0x928374u32, 0x83a598u32, 0xa89984u32, 0xff6b5bu32, 0xf3a37au32]
+        } }
+        "orchid" => if light { Swatch {
+            surface: 0xf4f0f8u32, content: 0x261e33u32, accent: 0x8048c8u32
+            syntax: [0x8839efu32, 0x1e66f5u32, 0x2f7d1eu32, 0xb06a00u32, 0xd20f39u32, 0xc94f05u32, 0x7c7f93u32, 0x5a65d6u32, 0x137a85u32, 0xd20f39u32, 0xa83a85u32]
+        } } else { Swatch {
+            surface: 0x110d16u32, content: 0xe6def0u32, accent: 0xb57cf0u32
+            syntax: [0xcba6f7u32, 0x89b4fau32, 0xa6e3a1u32, 0xf9e2afu32, 0xf38ba8u32, 0xfab387u32, 0x7f849cu32, 0xb4befeu32, 0x94e2d5u32, 0xff8fabu32, 0xf2a2d6u32]
+        } }
+        "tidepool" => if light { Swatch {
+            surface: 0xedf5f5u32, content: 0x162a2bu32, accent: 0x138a80u32
+            syntax: [0xc2502bu32, 0x0b7a8au32, 0x3c7d2au32, 0x8a6500u32, 0x0f7a71u32, 0x6b4fc4u32, 0x6b8285u32, 0x1d6f8fu32, 0x5b7072u32, 0xc82828u32, 0x1d6f8fu32]
+        } } else { Swatch {
+            surface: 0x0a1213u32, content: 0xd8e8e8u32, accent: 0x3fc1b5u32
+            syntax: [0xf28f6bu32, 0x5fd4e0u32, 0xa8e6a1u32, 0xffd580u32, 0x7fdcd3u32, 0xc4a7ffu32, 0x6f8d8fu32, 0x8ad0e8u32, 0x8aa3a4u32, 0xff7a7au32, 0x8ad0e8u32]
+        } }
+        "dune" => if light { Swatch {
+            surface: 0xf6f1e7u32, content: 0x2e2819u32, accent: 0xa57d1eu32
+            syntax: [0x624c83u32, 0x4d699bu32, 0x6f894eu32, 0x597b75u32, 0xc84053u32, 0xb35b79u32, 0x7d7465u32, 0x8c6914u32, 0x716e61u32, 0xe82424u32, 0x9c5a1cu32]
+        } } else { Swatch {
+            surface: 0x13110du32, content: 0xebe3d2u32, accent: 0xd9b25cu32
+            syntax: [0x957fb8u32, 0x7e9cd8u32, 0x98bb6cu32, 0x7aa89fu32, 0xe46876u32, 0xd27e99u32, 0x8a8170u32, 0xe6c384u32, 0xa6a69cu32, 0xff5d62u32, 0xe5a86cu32]
+        } }
+        "rosewood" => if light { Swatch {
+            surface: 0xf8f0f2u32, content: 0x2f1f24u32, accent: 0xc0405cu32
+            syntax: [0xb4637au32, 0xb0605cu32, 0xa86a0fu32, 0x286983u32, 0xc0405cu32, 0x9a4d2au32, 0x797593u32, 0x7a5f9bu32, 0x6e6a86u32, 0xb4233cu32, 0xa3502au32]
+        } } else { Swatch {
+            surface: 0x140e10u32, content: 0xefdfe3u32, accent: 0xe7798fu32
+            syntax: [0xeb6f92u32, 0xebbcbau32, 0xf6c177u32, 0x9ccfd8u32, 0xe7798fu32, 0xea9a97u32, 0x7d7891u32, 0xc4a7e7u32, 0x908caau32, 0xff5c7au32, 0xf0b38au32]
+        } }
+        "glacier" => if light { Swatch {
+            surface: 0xf2f5f8u32, content: 0x20262du32, accent: 0x3a7aa8u32
+            syntax: [0x3a6d9fu32, 0x2b7a8cu32, 0x4f7a34u32, 0x2a7a76u32, 0xb25a2eu32, 0x7b4f8au32, 0x6b7689u32, 0x44598fu32, 0x5a6a80u32, 0xb0353fu32, 0x44598fu32]
+        } } else { Swatch {
+            surface: 0x0e1114u32, content: 0xe1e7ecu32, accent: 0x7fb4d9u32
+            syntax: [0x81a1c1u32, 0x88c0d0u32, 0xa3be8cu32, 0x8fbcbbu32, 0xd08770u32, 0xb48eadu32, 0x7b88a1u32, 0xa7c2dcu32, 0x7f97b8u32, 0xbf616au32, 0xb9c8e8u32]
+        } }
+        "arcade" => if light { Swatch {
+            surface: 0xf5f2fcu32, content: 0x231a3au32, accent: 0xc2189au32
+            syntax: [0xc2189au32, 0x0a7f90u32, 0x8a5a00u32, 0x6a3fd1u32, 0xc2410cu32, 0xc2304au32, 0x7a6f99u32, 0x0f7a55u32, 0x6b6390u32, 0xc81e3au32, 0x9a6608u32]
+        } } else { Swatch {
+            surface: 0x0f0b1au32, content: 0xece6ffu32, accent: 0xff5fd2u32
+            syntax: [0xff5fd2u32, 0x5ff2ffu32, 0xffd35fu32, 0xb38cffu32, 0xff8f5fu32, 0xf97e72u32, 0x7d71a8u32, 0x72f1b8u32, 0x8d86c9u32, 0xff4f6du32, 0xffd35fu32]
+        } }
+        "ink" => if light { Swatch {
+            surface: 0xffffffu32, content: 0x000000u32, accent: 0x0050d8u32
+            syntax: [0x0050d8u32, 0x000000u32, 0x5a5a5au32, 0x333333u32, 0x0050d8u32, 0x0040b0u32, 0x767676u32, 0x2a2a2au32, 0x6a6a6au32, 0xc00000u32, 0x000000u32]
+        } } else { Swatch {
+            surface: 0x000000u32, content: 0xf5f5f5u32, accent: 0x7aa7ffu32
+            syntax: [0x7aa7ffu32, 0xffffffu32, 0xa8a8a8u32, 0xd6d6d6u32, 0x7aa7ffu32, 0x9cc0ffu32, 0x7a7a7au32, 0xd6d6d6u32, 0x8f8f8fu32, 0xff6b6bu32, 0xffffffu32]
+        } }
+        _ => if light { Swatch {
+            surface: 0xf5f5f5u32, content: 0x2e2e2eu32, accent: 0x4da3f5u32
+            syntax: [0x0000ffu32, 0x795e26u32, 0xa31515u32, 0x267f99u32, 0x800000u32, 0x098658u32, 0x008000u32, 0x001080u32, 0x795e26u32, 0xcd3131u32, 0xbe185du32]
+        } } else { Swatch {
+            surface: 0x0d0d0du32, content: 0xebebebu32, accent: 0x4da3f5u32
+            syntax: [0x569cd6u32, 0xdcdcaau32, 0xce9178u32, 0x4ec9b0u32, 0x569cd6u32, 0xb5cea8u32, 0x6a9955u32, 0x9cdcfeu32, 0xdcdcaau32, 0xf44747u32, 0xf9a8c9u32]
+        } }
+    }
+}

@@ -1,3 +1,5 @@
+#[cfg(target_os = "linux")]
+use crate::omarchy;
 use crate::{
     browse::{self, Browse, Listing, Query, Sidebar, store},
     changes::{self, Change, Changed, Job},
@@ -311,6 +313,10 @@ pub(crate) enum OpenKind {
 
 #[derive(Serialize)]
 pub(crate) enum Event {
+    #[cfg(target_os = "linux")]
+    Omarchy {
+        theme: Option<omarchy::Theme>,
+    },
     Appearance {
         light: bool,
     },
@@ -437,6 +443,8 @@ pub(crate) struct Worker {
     instance: Option<platform::Instance>,
     appearance: Option<platform::appearance::Watch>,
     #[cfg(target_os = "linux")]
+    omarchy: Option<monodrive_core::omarchy::Watching>,
+    #[cfg(target_os = "linux")]
     dialogs: Option<platform::Dialogs>,
     scans: std::collections::HashMap<u64, plans::DuplicateScan>,
     client: Option<ops::Client>,
@@ -468,6 +476,18 @@ impl Worker {
             appearance.post(0, Event::Appearance { light });
         })
         .ok();
+        #[cfg(target_os = "linux")]
+        {
+            let desktop = tx.clone();
+            self.omarchy = omarchy::watch(move |theme| desktop.post(0, Event::Omarchy { theme }));
+            if self.omarchy.is_some() {
+                let desktop = tx.clone();
+                std::thread::spawn(move || {
+                    let theme = omarchy::read();
+                    desktop.post(0, Event::Omarchy { theme });
+                });
+            }
+        }
         let jobs = tx.clone();
         self.journal = self.client().ok().and_then(|client| {
             client

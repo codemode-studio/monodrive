@@ -84,8 +84,13 @@ impl Change {
                 file,
                 items,
             } => {
-                disk::check_name(&name)?;
-                let path = folder.join(name);
+                let path = if name.is_empty() {
+                    // Its name is typed once it's there, as in Finder.
+                    disk::free_name(&folder.join(if file { "untitled" } else { "untitled folder" }))
+                } else {
+                    disk::check_name(&name)?;
+                    folder.join(name)
+                };
                 if file {
                     Request::NewFile { path }
                 } else if items.is_empty() {

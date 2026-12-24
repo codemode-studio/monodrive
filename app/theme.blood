@@ -1,102 +1,198 @@
 namespace monodrive
 
+const TEXT_CAPTION: f32 = 11.0
+const TEXT_SMALL: f32 = 12.0
+const TEXT_BODY: f32 = 13.0
+const TEXT_TITLE: f32 = 14.0
+
+/// What Omarchy applied to the desktop, for the preset that wears it.
+@derive(std.Json)
+struct Omarchy {
+    light: bool
+    surface: u32
+    content: u32
+    accent: u32
+    selection: u32
+    corners: Option<u32> = .None
+    font: Option<str> = .None
+    syntax: Vec<u32> = []
+}
+
+/// The window's colors and shapes. Inks and fills are the content color at
+/// the alphas DESIGN.md sets, blended over `base`, the surface being drawn on:
+/// the renderer blends in linear light, where a real alpha comes out too
+/// bright. Take `on` a card or a sheet before drawing in it.
 struct Theme {
     drop_target: ui.Id = ui.Id.none()
+    /// The control whose name shows, so moving over it says nothing new.
+    hint: ui.Id = ui.Id.none()
+    light: bool
+    omarchy: bool = false
+    base: ui.Color
+    content: ui.Color
     bg: ui.Color
     pane: ui.Color
+    sheet: ui.Color
+    card: ui.Color
     ink: ui.Color
     muted: ui.Color
     glyph: ui.Color
     disabled: ui.Color
     stripe: ui.Color
     line: ui.Color
+    outline: ui.Color
     hover: ui.Color
     selected: ui.Color
+    pressed: ui.Color
     side_hover: ui.Color
     side_selected: ui.Color
     search_bg: Option<ui.Color> = .None
     accent: ui.Color
     on_accent: ui.Color
+    selection: ui.Color
+    on_selection: ui.Color
     danger: ui.Color
-    sheet: ui.Color
+    danger_fill: ui.Color
+    success: ui.Color
+    row_radius: f32 = 8.0
+    card_radius: f32 = 14.0
+    thumb_radius: f32 = 4.0
+    window_radius: f32 = 14.0
+    pill_radius: f32 = 99.0
 }
 
-fn theme(light: bool, palette: str = "default") -> Theme {
-    if palette == "blood" {
-        if light {
-            let bg = ui.Color.from_rgb(0xfaf0f2u32, 1.0)
-            let pane = ui.Color.from_rgb(0xfff7f8u32, 1.0)
-            let ink = ui.Color.from_rgb(0x2b1116u32, 1.0)
-            let accent = ui.Color.from_rgb(0xc8001bu32, 1.0)
-            return Theme {
-                bg, pane, ink
-                muted: ui.Color.over_srgb(bg, ink, 0.65)
-                glyph: ui.Color.over_srgb(bg, ink, 0.55)
-                disabled: ui.Color.over_srgb(bg, ink, 0.30)
-                stripe: ui.Color.over_srgb(pane, accent, 0.03)
-                line: ui.Color.over_srgb(bg, ui.Color.from_rgb(0x7a1222u32, 1.0), 0.14)
-                hover: ui.Color.over_srgb(pane, accent, 0.07)
-                selected: ui.Color.over_srgb(pane, accent, 0.16)
-                side_hover: ui.Color.from_rgb(0xc8001bu32, 0.09)
-                side_selected: ui.Color.from_rgb(0xc8001bu32, 0.18)
-                search_bg: .Some(ui.Color.from_rgb(0xfff7f8u32, 0.72))
-                accent
-                on_accent: ui.Color.from_rgb(0xffffffu32, 1.0)
-                danger: ui.Color.from_rgb(0xc93428u32, 1.0)
-                sheet: ui.Color.from_rgb(0xffffffu32, 1.0)
-            }
-        }
-        let bg = ui.Color.from_rgb(0x170a0du32, 1.0)
-        let pane = ui.Color.from_rgb(0x1c1013u32, 1.0)
-        let ink = ui.Color.from_rgb(0xf5eceeu32, 1.0)
-        let accent = ui.Color.from_rgb(0xe70020u32, 1.0)
-        let ruby = ui.Color.from_rgb(0xff6e82u32, 1.0)
-        return Theme {
-            bg, pane, ink
-            muted: ui.Color.over_srgb(bg, ink, 0.68)
-            glyph: ui.Color.over_srgb(bg, ink, 0.56)
-            disabled: ui.Color.over_srgb(bg, ink, 0.32)
-            stripe: ui.Color.over_srgb(pane, ruby, 0.035)
-            line: ui.Color.over_srgb(bg, ruby, 0.16)
-            hover: ui.Color.over_srgb(pane, ruby, 0.09)
-            selected: ui.Color.over_srgb(pane, accent, 0.28)
-            side_hover: ui.Color.from_rgb(0xff6e82u32, 0.11)
-            side_selected: ui.Color.from_rgb(0xe70020u32, 0.28)
-            search_bg: .Some(ui.Color.from_rgb(0x170a0du32, 0.55))
-            accent
-            on_accent: ui.Color.from_rgb(0xffffffu32, 1.0)
-            danger: ui.Color.from_rgb(0xff6b7au32, 1.0)
-            sheet: ui.Color.from_rgb(0x2a1216u32, 1.0)
-        }
+fn rgb(value: u32) -> ui.Color {
+    ui.Color.from_rgb(value, 1.0)
+}
+
+fn white() -> ui.Color { rgb(0xffffffu32) }
+
+/// The content color at `alpha` over the surface being drawn on.
+fn Theme.at(t: Theme, alpha: f32) -> ui.Color {
+    ui.Color.over_srgb(t.base, t.content, alpha)
+}
+
+/// The same theme, drawing on `base`.
+fn Theme.on(t: Theme, base: ui.Color) -> Theme {
+    let next = Theme { base, ..t }
+    next.ink = t.content
+    next.muted = next.at(0.65)
+    next.glyph = next.at(0.55)
+    next.disabled = next.at(0.3)
+    next.stripe = next.at(0.03)
+    next.line = next.at(0.06)
+    next.outline = next.at(0.12)
+    next.hover = next.at(0.08)
+    next.selected = next.at(0.14)
+    next.pressed = next.at(0.2)
+    next
+}
+
+fn Theme.pill(t: Theme, height: f32) -> f32 {
+    (height / 2.0).min(t.pill_radius)
+}
+
+fn luminance(c: ui.Color) -> f32 {
+    0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b
+}
+
+/// An sRGB color from a hue in degrees and a saturation and lightness in 0 to 1.
+fn hsl(hue: f32, saturation: f32, lightness: f32) -> ui.Color {
+    let chroma = (1.0 - (2.0 * lightness - 1.0).abs()) * saturation
+    let sector = (hue / 60.0) % 6.0
+    let x = chroma * (1.0 - (sector % 2.0 - 1.0).abs())
+    let (r, g, b) = if sector < 1.0 { (chroma, x, 0.0f32) } else if sector < 2.0 { (x, chroma, 0.0f32) }
+        else if sector < 3.0 { (0.0f32, chroma, x) } else if sector < 4.0 { (0.0f32, x, chroma) }
+        else if sector < 5.0 { (x, 0.0f32, chroma) } else { (chroma, 0.0f32, x) }
+    let base = lightness - chroma / 2.0
+    ui.Color.srgb(channel(r + base), channel(g + base), channel(b + base), 1.0)
+}
+
+priv fn channel(value: f32) -> u8 { (value.clamp(0.0, 1.0) * 255.0 + 0.5).to_u8() }
+
+/// The hue, saturation and lightness the sliders show for `color`.
+fn tint_of(color: u32) -> (u64, u64, u64) {
+    let bytes = ui.rgb_bytes(color)
+    let (r, g, b) = (bytes[0].to_f32() / 255.0, bytes[1].to_f32() / 255.0, bytes[2].to_f32() / 255.0)
+    let top = r.max(g).max(b)
+    let low = r.min(g).min(b)
+    let light = (top + low) / 2.0
+    let spread = top - low
+    if spread == 0.0 { return (0, 0, (light * 100.0).round().to_u64()) }
+    let saturation = if light > 0.5 { spread / (2.0 - top - low) } else { spread / (top + low) }
+    let turn = if top == r { (g - b) / spread + (if g < b { 6.0f32 } else { 0.0f32 }) }
+        else if top == g { (b - r) / spread + 2.0 } else { (r - g) / spread + 4.0 }
+    ((turn * 60.0).round().to_u64(), (saturation * 100.0).round().to_u64(), (light * 100.0).round().to_u64())
+}
+
+/// The colors `prefs` ask for. Off the Omarchy preset the tint is the sliders',
+/// or the preset's own until one is moved.
+fn theme(light: bool, prefs: Settings = Settings {}, omarchy: Option<Omarchy> = .None) -> Theme {
+    let swatch = preset(prefs.palette, light)
+    let content = rgb(swatch.content)
+    let accent = rgb(prefs.accent ?? swatch.accent)
+    // The plain look sits a little lighter than its preset's surface.
+    let (own_hue, own_saturation, own_light) = if prefs.palette == "default" { (240u64, 0u64, 9u64) } else { tint_of(preset(prefs.palette, false).surface) }
+    let hue = (prefs.hue ?? own_hue).to_f32()
+    let saturation = (prefs.saturation ?? own_saturation).to_f32() / 100.0
+    let dark = (prefs.dark_lightness ?? own_light).to_f32() / 100.0
+    let blood = prefs.palette == "blood"
+    let shell = hsl(hue, saturation, if light { if blood { 0.961 } else { 0.97 } } else { dark })
+    let ruby = rgb(0xff6e82u32)
+    let pane = if blood { if light { rgb(0xfff7f8u32) } else { ui.Color.over_srgb(shell, white(), 0.024) } }
+        else if light { white() } else { hsl(hue, saturation, dark * 0.45) }
+    let sheet = if light { white() } else if blood { ui.Color.over_srgb(shell, ruby, 0.05) } else { shell }
+    let base = Theme {
+        light, base: pane, content, bg: shell, pane, sheet
+        card: if light { white() } else { hsl(hue, saturation, dark + 0.03) }
+        ink: content, muted: content, glyph: content, disabled: content, stripe: content, line: content
+        outline: content, hover: content, selected: content, pressed: content, side_hover: content, side_selected: content
+        accent, on_accent: if luminance(accent) > 0.179 { ui.Color.srgb(0, 0, 0, 1.0) } else { white() }
+        selection: accent, on_selection: content
+        danger: rgb(if light { 0xdc2626u32 } else { 0xff453au32 })
+        danger_fill: rgb(0xdc2626u32), success: rgb(if light { 0x059669u32 } else { 0x10b981u32 })
     }
-    let bg = ui.Color.from_rgb(if light { 0xf5f5f5u32 } else { 0x131313u32 }, 1.0)
-    let ink = ui.Color.from_rgb(if light { 0x2e2e2eu32 } else { 0xebebebu32 }, 1.0)
-    Theme {
-        bg, pane: bg, ink
-        muted: ui.Color.over_srgb(bg, ink, 0.65)
-        glyph: ui.Color.over_srgb(bg, ink, 0.55)
-        disabled: ui.Color.over_srgb(bg, ink, 0.30)
-        stripe: ui.Color.over_srgb(bg, ink, 0.03)
-        line: ui.Color.over_srgb(bg, ink, 0.065)
-        hover: ui.Color.over_srgb(bg, ink, 0.08)
-        selected: ui.Color.over_srgb(bg, ink, 0.14)
-        side_hover: ui.Color.over_srgb(bg, ink, 0.08)
-        side_selected: ui.Color.over_srgb(bg, ink, 0.14)
-        accent: ui.Color.from_rgb(if light { 0x1477ccu32 } else { 0x4da3f5u32 }, 1.0)
-        on_accent: if light { ui.Color.from_rgb(0xffffffu32, 1.0) } else { bg }
-        danger: ui.Color.from_rgb(if light { 0xc93428u32 } else { 0xff706bu32 }, 1.0)
-        sheet: ui.Color.from_rgb(if light { 0xffffffu32 } else { 0x222222u32 }, 1.0)
+    base.on_selection = base.on_accent
+    if prefs.palette == "omarchy" && omarchy is .Some(desktop) && desktop.light == light {
+        let surface = rgb(desktop.surface)
+        base.omarchy = true
+        base.content = rgb(desktop.content)
+        base.bg = surface
+        base.pane = surface
+        base.sheet = surface
+        base.card = ui.Color.over_srgb(surface, base.content, 0.04)
+        base.accent = rgb(prefs.accent ?? desktop.accent)
+        base.on_accent = if luminance(base.accent) > 0.179 { ui.Color.srgb(0, 0, 0, 1.0) } else { white() }
+        base.selection = rgb(desktop.selection)
+        base.on_selection = base.content
+        let corners = (desktop.corners ?? 14u32).to_f32()
+        base.window_radius = corners
+        base.card_radius = corners.min(4.0)
+        base.row_radius = corners.min(4.0)
+        base.thumb_radius = corners.min(2.0)
+        base.pill_radius = corners.min(4.0)
     }
+    let t = base.on(base.pane)
+    let side = base.on(base.bg)
+    t.side_hover = side.hover
+    t.side_selected = side.selected
+    if blood {
+        // The crimson art runs behind the sidebar, so its fills stay see-through.
+        t.side_hover = if light { accent.with_alpha(0.09) } else { ruby.with_alpha(0.11) }
+        t.side_selected = accent.with_alpha(if light { 0.18 } else { 0.28 })
+        t.search_bg = .Some(if light { pane.with_alpha(0.72) } else { shell.with_alpha(0.55) })
+    }
+    t
 }
 
 fn field_spec(mut v: ui.View<Intent>, t: Theme, value: str, in_search: bool = false) -> ui.FieldSpec {
     let height = if in_search { 26.0f32 } else { 28.0f32 }
     let style = v.style(ui.Style {
-        font: ui.Font.sized(13.0, ui.FACE_REGULAR)
+        font: ui.Font.sized(if in_search { TEXT_TITLE } else { TEXT_BODY }, ui.FACE_REGULAR)
         color: .Some(if value == "" { t.muted } else { t.ink }), caret_ink: .Some(t.accent)
-        pad: ui.Insets.xy(if in_search { 0.0 } else { 11.0 }, (height - 18.0) / 2.0)
-        bg: if in_search { .Some(ui.Color.from_rgb(0u32, 0.0)) } else { .Some(t.bg) }, radius: if in_search { 0.0 } else { height / 2.0 }
-        border_w: if in_search { 0.0 } else { 1.0 }, border: .Some(t.selected), pressed_border: .Some(t.accent)
+        pad: ui.Insets.xy(if in_search { 0.0 } else { 12.0 }, (height - 18.0) / 2.0)
+        bg: .Some(ui.Color.clear()), radius: if in_search { 0.0 } else { t.pill(height) }
+        border_w: if in_search { 0.0 } else { 1.0 }, border: .Some(t.outline), pressed_border: .Some(t.accent)
     })
     ui.FieldSpec { h: .Fixed(height), style }
 }
@@ -123,42 +219,6 @@ fn line(mut v: ui.View<Intent>, t: Theme, key: str = "rule") {
     v.rect(key, ui.Box { h: .Fixed(1.0), style })
 }
 
-@derive(Copy, Eq)
-enum ToolState { Normal, Selected, Disabled }
-
-fn tool(mut v: ui.View<Intent>, t: Theme, key: str, name: Icon, title: str, move intent: Intent, state: ToolState = .Normal) {
-    let active = state != .Disabled
-    let chosen = state == .Selected
-    let color = if !active { t.disabled } else if chosen { t.ink } else { t.glyph }
-    let style = v.style(ui.Style {
-        radius: 12.0
-        bg: if chosen { .Some(t.selected) } else { .None }
-        hover_bg: if active { .Some(t.hover) } else { .None }
-        pressed_bg: .Some(t.selected)
-    })
-    v.row(key, ui.Box { w: .Fixed(24.0), h: .Fixed(24.0), align: .Center, justify: .Center, style }) { mut v =>
-        if active { v.on_click(intent.clone()) }
-        v.describe(if chosen { ui.SELECTABLE | ui.SELECTED } else if active { 0u8 } else { ui.DISABLED }, title)
-        icon(mut v, "glyph", name, 14.0, color)
-    }
-}
-
-@derive(Eq, Copy)
-enum Button { Plain, Primary, Danger, Disabled }
-
-fn button(mut v: ui.View<Intent>, t: Theme, key: str, title: str, move intent: Intent, kind: Button = .Plain) {
-    let fill = match kind { .Danger => t.danger, .Primary => t.accent, _ => t.hover }
-    let ink = match kind { .Primary => t.on_accent, .Danger => t.bg, .Disabled => t.disabled, .Plain => t.ink }
-    let style = v.style(ui.Style {
-        font: ui.Font.sized(13.0, ui.FACE_MEDIUM), radius: 14.0
-        pad: ui.Insets.xy(12.0, 0.0), bg: .Some(fill)
-        hover_bg: if kind == .Disabled { .None } else { .Some(ui.Color.over_srgb(fill, t.ink, 0.08)) }
-        pressed_bg: if kind == .Disabled { .None } else { .Some(t.selected) }, color: .Some(ink)
-    })
-    v.button_box(key, title, .Hug, .Fixed(28.0), style, if kind == .Disabled { .None } else { move intent })
-    if kind == .Disabled { v.describe(ui.DISABLED, "") }
-}
-
 fn file_glyph(entry: Entry) -> Icon {
     if entry.kind == "dir" { return .Folder }
     let ext = std.path.extension(entry.name) ?? ""
@@ -174,32 +234,22 @@ fn file_glyph(entry: Entry) -> Icon {
     }
 }
 
-fn place_glyph(name: str) -> Icon {
+fn place_glyph(name: str) -> Glyph {
     match name {
-        "Home" => .Home
-        "Desktop" => .Desktop
-        "Downloads" => .Download
-        "Pictures" => .Pictures
-        "Movies" | "Videos" => .Movies
-        "Music" => .Music
+        "Downloads" => .ArrowDownCircle
         "iCloud Drive" | "Google Drive" | "Dropbox" => .Cloud
         _ => .Folder
     }
 }
 
+/// Finder's decimal units.
 fn size_text(bytes: u64) -> str {
     if bytes < 1000 { return if bytes == 1 { "1 byte" } else { "$bytes bytes" } }
-    let units: [str; 6] = ["KB", "MB", "GB", "TB", "PB", "EB"]
-    let i = 0u64
-    let div = 1000u64
-    while i < 5 && bytes / div >= 1000 {
-        div *= 1000
-        i += 1
+    if bytes < 1000000 { return "${(bytes + 500) / 1000} KB" }
+    if bytes < 1000000000 {
+        let tenths = (bytes + 50000) / 100000
+        return "${tenths / 10}.${tenths % 10} MB"
     }
-    let unit = units[i]
-    let rounded = (bytes + div / 200) / (div / 100)
-    let whole = rounded / 100
-    let tens = rounded / 10 % 10
-    let ones = rounded % 10
-    if i == 0 { "$whole $unit" } else { "$whole.$tens$ones $unit" }
+    let cents = (bytes + 5000000) / 10000000
+    "${cents / 100}.${cents / 10 % 10}${cents % 10} GB"
 }

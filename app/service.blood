@@ -18,6 +18,7 @@ struct Browse {
     sort: Order = Order {}
     consent: bool = false
     group: Option<str> = .None
+    expanded: Vec<str> = []
 }
 
 @derive(std.Json, Eq)
@@ -27,6 +28,8 @@ struct Query {
     folder: Option<str> = .None
 }
 
+/// The preferences both desktops keep in settings.json, by the names GPUI's
+/// `Preferences` gives them. What isn't here stays in the file as it is.
 @derive(std.Json)
 struct Settings {
     show_hidden: bool = false
@@ -36,14 +39,67 @@ struct Settings {
     show_worktrees: bool = false
     show_inspector: bool = false
     sidebar_width: f32 = 240.0
+    collapsed: Collapsed = Collapsed {}
     theme: str = "system"
     palette: str = "blood"
+    accent: Option<u32> = .None
+    hue: Option<u64> = .None
+    saturation: Option<u64> = .None
+    dark_lightness: Option<u64> = .None
+    colored_sidebar_icons: bool = true
+    sidebar_art: Option<str> = .None
+    workspace_style: str = "rounded"
+    ui_scale: u64 = 100
+    background: Option<str> = .None
+    background_effect: str = "none"
+    background_scope: str = "all"
+    background_empty: u64 = 24
+    background_folder: u64 = 24
+    sidebar_opacity: u64 = 85
+    main_pane_glass: bool = true
     view: str = "list"
     folder_views: Map<str, str> = Map.new<str, str>()
     group: Option<str> = .None
+    row_size: str = "medium"
     grid_icon: u64 = 72
+    grid_label: str = "medium"
     thumbnails: bool = true
     sort: Order = Order {}
+    sentence_case_names: bool = false
+    open_folders_while_dragging: bool = true
+    terminal: Option<str> = .None
+    shortcuts: Map<str, Option<str>> = Map.new<str, Option<str>>()
+    window_size: str = "reasonable"
+    window_placement: str = "tiled"
+    agents_change_files: bool = true
+    agents_all_tools: bool = false
+    onboarding_version: u64 = 0
+    localsend: bool = false
+    localsend_receive: bool = false
+    localsend_folder: Option<str> = .None
+    localsend_pin: Option<str> = .None
+    notifications: bool = true
+    notify_localsend_offers: bool = true
+    notify_localsend_ended: bool = true
+    notify_low_disk: bool = true
+    notify_worktrees: bool = true
+    notify_worktrees_over: u64 = 20
+    share_usage: bool = false
+}
+
+@derive(Copy, std.Json)
+struct Collapsed { favorites: bool = false, locations: bool = false }
+
+/// A list row's height, icon and text size, in points.
+@derive(Copy)
+struct RowMetrics { height: f32, icon: f32, text: f32 }
+
+fn row_metrics(size: str) -> RowMetrics {
+    match size {
+        "small" => RowMetrics { height: 24.0, icon: 14.0, text: 12.0 }
+        "large" => RowMetrics { height: 34.0, icon: 20.0, text: 14.0 }
+        _ => RowMetrics { height: 28.0, icon: 16.0, text: 13.0 }
+    }
 }
 
 @derive(std.Json)
@@ -59,10 +115,12 @@ struct Entry {
     archive: bool = false
     bundle: bool = false
     detail: str = ""
+    depth: u64 = 0
 }
 
 @derive(std.Json)
 struct Listing {
+    folded: Vec<str> = []
     rows: Vec<Entry> = []
     heads: Vec<Heading> = []
     folder: str = ""
@@ -221,6 +279,7 @@ enum Task {
 @derive(std.Json)
 enum Event {
     Appearance { light: bool }
+    Omarchy { theme: Option<Omarchy> }
     Handlers { handlers: Handlers }
     Notice { message: str }
     Agents { agents: Vec<Agent> }

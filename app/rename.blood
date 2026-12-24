@@ -107,7 +107,7 @@ fn rename_row(mut v: ui.View<Intent>, t: Theme, row: RenameRow, i: u64) {
             fitted(mut v, "folder", std.path.parent(row.path) ?? "", t.muted, .Fill, 11.0)
         }
         if row.skipped { label(mut v, "skipped", "Skipped", t.muted, 12.0) }
-        else { icon(mut v, "to", .Right, 14.0, t.muted) }
+        else { icon(mut v, "to", .ChevronRight, 14.0, t.muted) }
         fitted(mut v, "result", row.result, if row.skipped { t.danger } else { t.ink })
     }
 }

@@ -6,6 +6,8 @@ enum Msg {
     RememberSearch(u64)
     UpdateJobs
     Scan(u64)
+    Focus(u64)
+    HideToast { id: u64, text: str }
     Update { id: u64, intent: Intent }
     Changed { id: u64, width: f32, height: f32, focused: bool }
     Close(u64)
@@ -181,6 +183,13 @@ fn window_shell(app: App, mut sh: ui.app.Shell<u64, Msg>) {
         sh.on_change { info => .Changed { id, width: info.w, height: info.h, focused: info.focused } }
     }
     for w in app.windows {
+        let id = w.id
+        if w.focus_edit || w.focus_window { sh.every("focus-$id", std.time.millis(1), .Focus(id)) }
+        if w.edge_step() != 0.0 { sh.every("edge-$id", std.time.millis(16), .Update { id, intent: .EdgeScroll }) }
+        let said = if w.error != "" { w.error.clone() } else { w.message.clone() }
+        if said != "" { sh.every("toast-$id-$said", std.time.seconds(5), .HideToast { id, text: said }) }
+    }
+    for w in app.windows {
         if w.busy() {
             sh.every("activity", std.time.millis(250), .UpdateJobs)
             break
@@ -212,7 +221,7 @@ fn render(id: u64, app: App, mut v: ui.View<Msg>) {
 fn window_update(mut app: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     let id = match msg {
         .Quit => { app.quit = true; return }
-        .Update { id, .. } | .Changed { id, .. } | .Close(id) => id
+        .Update { id, .. } | .Changed { id, .. } | .Close(id) | .Focus(id) | .HideToast { id, .. } => id
         .Save(revision) => {
             if app.revision == revision && app.dirty { app.store() }
             return
@@ -264,6 +273,17 @@ fn window_update(mut app: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         if app.windows[i].id != id { continue }
         match move msg {
             .Close(_) => app.close(i)
+            .Focus(_) => {
+                let root = ui.key("browser").child("window")
+                if app.windows[i].focus_edit { if app.windows[i].edit_id() is .Some(field) { cmds.focus(field) } }
+                else if app.windows[i].focus_window { cmds.focus(root) }
+                app.windows[i].focus_edit = false
+                app.windows[i].focus_window = false
+            }
+            .HideToast { text, .. } => {
+                if app.windows[i].error == text { app.windows[i].error = "" }
+                if app.windows[i].message == text { app.windows[i].message = ""; app.windows[i].undo = .None }
+            }
             .Changed { width, height, focused, .. } => {
                 if focused && app.windows[i].picker.is_none() { app.front = id }
                 if !app.windows[i].initialized {
@@ -338,6 +358,8 @@ fn App.watched_folders(app: App) -> Vec<str> {
         for tab in w.tabs {
             for pane in tab.panes {
                 if pane.listing.folder != "" && !folders.contains(pane.listing.folder) { folders.push(pane.listing.folder.clone()) }
+                for open in pane.expanded { if pane.tree() && !folders.contains(open) { folders.push(open.clone()) } }
+                for column in pane.trail { if column.path != "" && !folders.contains(column.path) { folders.push(column.path.clone()) } }
                 if pane.child.listing.folder != "" && !folders.contains(pane.child.listing.folder) { folders.push(pane.child.listing.folder.clone()) }
             }
         }

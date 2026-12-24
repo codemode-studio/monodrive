@@ -117,7 +117,7 @@ fn server_form(mut v: ui.View<Intent>, t: Theme, b: Browser) {
                 if remote {
                     button(mut v, t, "connect", "Connect", .Visit(Location { page: .Remote, source: name.clone(), path: "" }))
                 } else { button(mut v, t, "connect", "Connect", .Mount(name.clone())) }
-                tool(mut v, t, "remove", .Close, "Forget Server", .ForgetServer(name.clone()))
+                tool(mut v, t, "remove", .Cancel, "Forget Server", .ForgetServer(name.clone()))
             }
         }
     }

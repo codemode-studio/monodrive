@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Write the platform patches again from edits made under app/pkg/ui.
+set -euo pipefail
+cd "$(dirname "$0")"
+pkg=../../app/pkg/ui
+hash=$(awk -F'"' '/hash: /{h=substr($2,8)} /path: /{if($2=="pkg/ui")print h}' package.lock)
+for pair in linux:linux macos:mac; do
+  name=${pair%%:*} dir=${pair##*:}
+  src=.blood/pkgs/$hash/$dir
+  : > "$name.patch"
+  while read -r file; do
+    if [[ -e "$src/$file" ]]; then old=$src/$file; else old=/dev/null; fi
+    diff -U2 "$old" "$pkg/$dir/$file" | sed "1s#.*#--- $file#;2s#.*#+++ $file#" >> "$name.patch" || true
+  done < <(cd "$pkg/$dir" && find . -maxdepth 1 -type f ! -name '*.orig' ! -name '*.rej' | sed 's#^\./##' | sort)
+done
+stamp=$(cat package.lock *.patch prepare | cksum)
+echo "$stamp" > ../../app/pkg/.monodrive

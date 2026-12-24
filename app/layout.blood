@@ -1,0 +1,180 @@
+namespace monodrive
+
+const TITLE_BAR: f32 = 40.0
+const PATH_BAR: f32 = 28.0
+/// From a card's border to the rows in it.
+const CARD_PADDING: f32 = 5.0
+const DIVIDER_STOP: f32 = 240.0
+const COLUMN_WIDTH: f32 = 220.0
+
+/// How a pane's files are laid out: a grid's `cell` is as wide as its share
+/// of the row, and a list has none.
+@derive(Copy)
+struct Layout {
+    width: f32
+    height: f32
+    row: f32
+    icon: f32
+    text: f32
+    head: f32
+    cell: f32
+    across: u64
+    max_scroll: f32
+}
+
+fn Browser.boxy(b: Browser) -> bool { b.prefs.workspace_style == "boxy" }
+
+fn Browser.gap(b: Browser) -> f32 { if b.boxy() { 0.0 } else { 8.0 } }
+
+fn Browser.sidebar_width(b: Browser) -> f32 {
+    if b.prefs.show_sidebar { b.prefs.sidebar_width.clamp(160.0, 400.0).min((b.width - 300.0).max(160.0)) } else { 0.0 }
+}
+
+/// What the panes share: the window without the sidebar and the inspector.
+fn Browser.panes_width(b: Browser) -> f32 {
+    let inspector = if b.inspector_open() { INSPECTOR_WIDTH + b.gap() } else { 0.0f32 }
+    (b.width - b.sidebar_width() - b.gap() - (if b.prefs.show_sidebar { 0.0 } else { b.gap() }) - inspector).max(100.0)
+}
+
+/// Pane `k`'s width, border included.
+fn Browser.pane_width(b: Browser, k: u64) -> f32 {
+    let all = b.panes_width()
+    if b.tabs[b.active].panes.len() == 1 { return all }
+    let room = all - b.gap()
+    let least = DIVIDER_STOP.min(room / 2.0)
+    let first = (room * b.tabs[b.active].split).clamp(least, room - least)
+    if k == 0 { first } else { room - first }
+}
+
+fn Browser.layout(b: Browser, k: u64) -> Layout {
+    let p = b.tabs[b.active].panes[k]
+    let width = b.pane_width(k) - 2.0
+    let sizes = row_metrics(b.prefs.row_size)
+    let grid = p.grid()
+    let side = b.prefs.grid_icon.to_f32().clamp(48.0, 160.0)
+    let room = (width - 16.0).max(0.0)
+    let across = if grid { (room / (side + 48.0)).floor().max(1.0).to_u64() } else { 1u64 }
+    let view = Layout {
+        width, height: 0.0, across, max_scroll: 0.0
+        row: if grid { side + 60.0 } else if p.content_results() { 60.0 } else { sizes.height }
+        icon: if grid { side } else { sizes.icon }
+        text: if grid { TEXT_BODY } else { sizes.text }
+        head: if grid { 36.0 } else { sizes.height }
+        cell: if grid { room / across.to_f32() } else { 0.0 }
+    }
+    let tray = if b.picker is .Some(d) { if d.save && !d.directory { 84.0f32 } else { 47.0f32 } } else { 0.0f32 }
+    let bars = if p.preview { 40.0f32 } else {
+        (if grid || p.columns() { 0.0f32 } else { PATH_BAR })
+            + (if p.trash() || p.history.here.page == .Recents { 40.0f32 } else { 0.0f32 })
+            + 2.0 * CARD_PADDING
+    }
+    let foot = if b.prefs.show_path_bar { PATH_BAR } else { 0.0f32 }
+    view.height = (b.height - TITLE_BAR - b.gap() - 2.0 - tray - bars - foot).max(28.0)
+    let total = p.listing.offset(p.listing.len(), view)
+    Layout { max_scroll: (total - view.height).max(0.0), ..view }
+}
+
+/// A rectangle dragged over a listing. It starts where the pointer went down
+/// in the listing, so scrolling moves the start with the rows.
+struct Marquee {
+    pane: u64
+    /// Where it began: across the pane, and down the listing.
+    x: f32
+    y: f32
+    /// What turns a point of the window into one of the listing as scrolled.
+    from_x: f32
+    from_y: f32
+    /// The pointer, in the window.
+    at_x: f32
+    at_y: f32
+    additive: bool
+    before: Set<u64>
+    dragging: bool = false
+}
+
+/// A press at `x`, `y` of the window, which is `left` across the pane's files
+/// and `down` from the top of what's on screen of them.
+fn Browser.press_space(mut b: Browser, k: u64, x: f32, y: f32, left: f32, down: f32, mods: ui.Mods) {
+    let t = b.active
+    if k >= b.tabs[t].panes.len() { return }
+    b.tabs[t].active = k
+    b.searching = false
+    let scroll = b.tabs[t].panes[k].scroll.clamp(0.0, b.layout(k).max_scroll)
+    b.marquee = .Some(Marquee {
+        pane: k, x: left, y: down + scroll, from_x: left - x, from_y: down - y, at_x: x, at_y: y
+        additive: mods.cmd || mods.shift, before: b.tabs[t].panes[k].selection.indices.clone()
+    })
+}
+
+fn Browser.sweep(mut b: Browser, x: f32, y: f32, release: bool) {
+    let .Some(m) = b.marquee.take() else { return }
+    let t = b.active
+    if m.pane >= b.tabs[t].panes.len() { return }
+    let far = (x - (m.x - m.from_x)).abs().max((y - m.at_y).abs())
+    if !m.dragging && far > 3.0 {
+        m.dragging = true
+        if !m.additive { m.before.clear() }
+    }
+    m.at_x = x
+    if m.dragging { m.at_y = y }
+    if m.dragging { b.sweep_rows(m) }
+    if !release { b.marquee = .Some(move m); return }
+    if !m.dragging && !m.additive { b.tabs[t].panes[m.pane].selection = Selection {} }
+    b.message = ""
+    b.inspect()
+}
+
+fn Browser.sweep_rows(mut b: Browser, m: Marquee) {
+    let t = b.active
+    let view = b.layout(m.pane)
+    let scroll = b.tabs[t].panes[m.pane].scroll.clamp(0.0, view.max_scroll)
+    let x = m.at_x + m.from_x
+    let y = m.at_y + m.from_y + scroll
+    let hit = b.tabs[t].panes[m.pane].listing.touched(view, m.x.min(x), m.x.max(x), m.y.min(y), m.y.max(y))
+    let next = Selection { indices: m.before.clone() }
+    for i in hit { let _ = next.indices.insert(i) }
+    if !hit.is_empty() {
+        next.anchor = .Some(hit[0])
+        next.cursor = .Some(hit[hit.len() - 1])
+    }
+    b.tabs[t].panes[m.pane].selection = move next
+    b.tabs[t].panes[m.pane].check_selection()
+}
+
+/// How far a drag past the listing's edge scrolls it each frame.
+fn Browser.edge_step(b: Browser) -> f32 {
+    let .Some(m) = b.marquee else { return 0.0 }
+    if !m.dragging { return 0.0 }
+    let view = b.layout(m.pane)
+    let y = m.at_y + m.from_y
+    let over = if y < 0.0 { y } else if y > view.height { y - view.height } else { return 0.0 }
+    let scroll = b.tabs[b.active].panes[m.pane].scroll
+    if (over < 0.0 && scroll <= 0.0) || (over > 0.0 && scroll >= view.max_scroll) { return 0.0 }
+    (over / 4.0).clamp(-40.0, 40.0)
+}
+
+fn Browser.edge_scroll(mut b: Browser) {
+    let step = b.edge_step()
+    if step == 0.0 { return }
+    let .Some(m) = b.marquee.take() else { return }
+    let limit = b.layout(m.pane).max_scroll
+    let t = b.active
+    b.tabs[t].panes[m.pane].scroll = (b.tabs[t].panes[m.pane].scroll + step).clamp(0.0, limit)
+    b.sweep_rows(m)
+    b.marquee = .Some(move m)
+}
+
+fn marquee_box(mut v: ui.View<Intent>, b: Browser, p: Pane, k: u64, t: Theme, view: Layout) {
+    let .Some(m) = b.marquee else { return }
+    if m.pane != k || !m.dragging { return }
+    let scroll = p.scroll.clamp(0.0, view.max_scroll)
+    let bottom = view.height + 2.0 * CARD_PADDING
+    let x = (m.at_x + m.from_x).clamp(-CARD_PADDING, view.width - CARD_PADDING)
+    let y = (m.at_y + m.from_y).clamp(-CARD_PADDING, bottom - CARD_PADDING)
+    let start = (m.y - scroll).clamp(-CARD_PADDING, bottom - CARD_PADDING)
+    let style = v.style(ui.Style { bg: .Some(t.accent.with_alpha(0.12)), border: .Some(t.accent.with_alpha(0.6)), border_w: 1.0 })
+    v.col("marquee", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: false, clip_children: true }), pad: ui.Insets { left: x.min(m.x) + CARD_PADDING, top: y.min(start) + CARD_PADDING } }) { mut v =>
+        v.decorative()
+        v.rect("box", ui.Box { w: .Fixed((x - m.x).abs().max(1.0)), h: .Fixed((y - start).abs().max(1.0)), style })
+    }
+}

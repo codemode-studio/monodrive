@@ -59,7 +59,7 @@ pub fn snapshot() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, ui.Windo
     let desktop = Desktop.open()
     defer desktop.close()
     if !desktop.attached { return 1 }
-    let b = browser(1, folder, std.path.parent(folder) ?? "/", Settings {})
+    let b = browser(1, folder, std.path.parent(folder) ?? "/", Settings { palette: "default", theme: "dark" })
     b.side.locations.push(Place { name: "File System", path: "/" })
     for name in ["Home", "Documents", "Downloads", "Pictures", "Videos", "Music"] {
         let path = if name == "Home" { b.home.clone() } else { std.path.join(b.home, name) }

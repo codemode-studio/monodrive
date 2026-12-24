@@ -48,9 +48,12 @@ fn bindings(mut v: ui.View<Intent>, b: Browser, p: Pane, k: u64) {
             v.key(.Left, m, .Step { distance: -1, extend })
         }
     }
-    if !p.grid() {
-        v.key(.Right, mods, .Run(.Open))
-        v.key(.Left, mods, .Run(.Up))
+    if p.columns() {
+        v.key(.Right, mods, .StepColumn(true))
+        v.key(.Left, mods, .StepColumn(false))
+    } else if !p.grid() {
+        v.key(.Right, mods, .StepTree(true))
+        v.key(.Left, mods, .StepTree(false))
     }
     if b.tabs[b.active].panes.len() == 2 { v.key(.Tab, mods, .Run(.SwitchPane)) }
     v.key(.F { n: 5 }, mods, .Run(.Refresh))
@@ -59,7 +62,7 @@ fn bindings(mut v: ui.View<Intent>, b: Browser, p: Pane, k: u64) {
 fn empty(mut v: ui.View<Intent>, t: Theme, p: Pane, k: u64) {
     v.col("empty", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 12.0, pad: ui.Insets.all(20.0) }) { mut v =>
         if p.error != "" {
-            icon(mut v, "warning", .Warning, 26.0, t.glyph)
+            icon(mut v, "warning", .CloudAlert, 26.0, t.glyph)
             fitted(mut v, "error", p.error, t.muted, .Fill, 13.0, .Center)
             button(mut v, t, "retry", "Try Again", .Run(.Refresh))
         } else if p.access {
@@ -80,6 +83,7 @@ fn empty(mut v: ui.View<Intent>, t: Theme, p: Pane, k: u64) {
             .Text { text } => .Send(.TypeSearch(text.clone()))
             .Down { button: .Right, .. } => .Send(.Menu { pane: k, index: .None, x: event.rect.x + event.x, y: event.rect.y + event.y })
             .Down { button: .Left, .. } => .Send(.Pane(k))
+            .Wheel { .. } => .Take
             _ => .Pass
         }
     }
@@ -91,11 +95,12 @@ fn pane_view(mut v: ui.View<Intent>, b: Browser, p: Pane, k: u64, t: Theme) {
     let focused = b.tabs[b.active].active == k
     let base = v.scope_id().index(k)
     let target = t.drop_target == base.child("body") || t.drop_target == base.child("empty")
+    let edge = if split { t.at(0.06) } else { t.line }
     let style = v.style(ui.Style {
-        border: .Some(if target || (split && focused) { t.accent } else { t.line })
-        border_w: if target { 2.0 } else { 1.0 }, radius: 14.0, clip_children: true, bg: .Some(t.pane)
+        border: .Some(if target || (split && focused) { t.accent } else { edge })
+        border_w: if target { 2.0 } else { 1.0 }, radius: if b.boxy() { 0.0 } else { t.card_radius }, clip_children: true, bg: .Some(t.pane)
     })
-    v.col_ix(k, ui.Box { h: .Fill, pad: ui.Insets.all(1.0), style }) { mut v =>
+    v.col_ix(k, ui.Box { w: .Fixed(b.pane_width(k)), h: .Fill, pad: ui.Insets.all(1.0), style }) { mut v =>
         if p.preview && p.selection.cursor.is_some() {
             preview_page(mut v, t, p, k, layout, b.textures)
             return
@@ -111,49 +116,95 @@ fn pane_view(mut v: ui.View<Intent>, b: Browser, p: Pane, k: u64, t: Theme) {
             }
         }
         if p.trash() { trash_bar(mut v, t, p, k, layout.width) }
-        if !p.grid() && !p.columns() { header(mut v, t, p, layout.width, k) }
-        if p.listing.is_empty() { empty(mut v, t, p, k) }
-        else if p.columns() { columns_view(mut v, t, p, k, layout) }
-        else { files(mut v, t, p, k, layout, b.textures) }
-        footer(mut v, t, p, layout.width, b.prefs.show_path_bar, k)
+        if !p.grid() && !p.columns() && !p.listing.is_empty() { header(mut v, t, p, layout.width, k) }
+        if p.columns() && (!p.listing.is_empty() || !p.trail.is_empty()) { columns_view(mut v, b, t, p, k, layout) }
+        else if p.listing.is_empty() { empty(mut v, t, p, k) }
+        else { files(mut v, b, t, p, k, layout) }
+        if b.prefs.show_path_bar { footer(mut v, t, p, layout, k) }
+    }
+}
+
+/// What just happened, at the foot of the files, with a way to follow it up.
+fn toast(mut v: ui.View<Intent>, b: Browser, window: Theme) {
+    let failed = b.error != ""
+    let alert = !failed && b.job_alert != ""
+    let text = if failed { b.error.clone() } else if alert { b.job_alert.clone() } else { b.message.clone() }
+    if text == "" || b.dialog.sheet != .Closed { return }
+    let t = window.on(if failed { ui.Color.over_srgb(window.sheet, window.danger, 0.12) } else { window.sheet })
+    let foot = 16.0 + b.gap() + (if b.prefs.show_path_bar { PATH_BAR } else { 0.0f32 }) + (if b.picker.is_some() { 52.0f32 } else { 0.0f32 })
+    let place = v.style(ui.Style { overlay: true, blocks_input: false })
+    let card = v.style(ui.Style {
+        radius: t.card_radius, bg: .Some(t.base), border: .Some(t.outline), border_w: 1.0, clip_children: true
+        shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: 0.25
+        fade_enter: true, enter_dy: 8.0, transition: .Curve(RISE)
+    })
+    v.col("toast", ui.Box { h: .Fill, justify: .End, align: .Center, style: place, pad: ui.Insets { bottom: foot, left: b.sidebar_width() + 16.0, right: 16.0 } }) { mut v =>
+        v.row("card", ui.Box { w: .Hug, h: .Fixed(36.0), max_w: 520.0, align: .Center, gap: 8.0, style: card, pad: ui.Insets { left: 12.0, right: 6.0 } }) { mut v =>
+            let font = ui.Font.sized(TEXT_BODY, ui.FACE_REGULAR)
+            let wide = (v.measure_text(text, font) + 2.0).min(420.0)
+            fitted(mut v, "text", text, if failed { t.danger } else { t.ink }, .Fixed(wide))
+            if alert { button(mut v, t, "offer", "Show Activity", .Run(.Activity), .Ghost) }
+            else if !failed && b.undo is .Some(op) { button(mut v, t, "offer", "Undo", .Job(.UndoOf { op }), .Ghost) }
+            tool(mut v, t, "clear", .Cancel, "Dismiss", .ClearMessage, .Normal, .Above, "", 20.0)
+        }
+    }
+}
+
+const RISE: ui.motion.Spring = ui.motion.Spring { duration: 0.2, bounce: 0.0 }
+
+/// Between two regions, where a drag resizes them.
+fn grip(mut v: ui.View<Intent>, key: str, width: f32, sidebar: bool) {
+    v.stack(key, ui.Box { w: .Fixed(width), h: .Fill }) { mut v => v.rect("area", ui.Box { w: .Fixed(width), h: .Fill }) }
+    v.on_input { move e =>
+        match e.kind {
+            .Down { button: .Left, clicks } => if !sidebar && clicks == 2 { .Send(.Divide { x: 0.0, reset: true }) } else { .Take }
+            .Move | .Up { button: .Left } => if e.captured_over.is_none() { .Pass }
+                else if sidebar { .Send(.WidenSidebar { x: e.rect.x + e.x, release: e.kind is .Up { .. } }) }
+                else if e.kind is .Move { .Send(.Divide { x: e.rect.x + e.x, reset: false }) } else { .Take }
+            _ => .Pass
+        }
     }
 }
 
 fn draw(b: Browser, mut v: ui.View<Intent>) {
-    let t = theme(b.light(), b.prefs.palette)
+    let t = b.theme()
     if b.drag is .Some(d) && d.target is .Some(target) { t.drop_target = target.spot }
+    if b.hint is .Some(hint) { t.hint = hint.id }
     let (at, k) = b.focused()
     let base = v.style(ui.Style { bg: .Some(t.bg), clip_children: true })
+    let gap = b.gap()
     v.stack("window", ui.Box { h: .Fill, style: base }) { mut v =>
         bindings(mut v, b, b.tabs[at].panes[k], k)
         v.row("workspace", ui.Box.fill()) { mut v =>
             if b.prefs.show_sidebar { sidebar(mut v, b, b.tabs[at].panes[k], t) }
-            v.col("main", ui.Box { h: .Fill, pad: ui.Insets { right: 8.0, bottom: 8.0 } }) { mut v =>
-                title_bar(mut v, b, b.tabs[at].panes[k], t)
-                v.row("panes", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
+            v.col("main", ui.Box { h: .Fill, pad: ui.Insets { left: if b.prefs.show_sidebar { 0.0 } else { gap }, right: gap, bottom: gap } }) { mut v =>
+                title_bar(mut v, b, b.tabs[at].panes[k], t.on(t.bg))
+                v.row("panes", ui.Box { h: .Fill }) { mut v =>
                     for i in 0..b.tabs[at].panes.len() {
+                        if i > 0 { grip(mut v, "divider", gap.max(1.0), false) }
                         pane_view(mut v, b, b.tabs[at].panes[i], i, t)
                     }
-                    if b.inspector_open() { inspector(mut v, t, b.tabs[at].panes[k], b.textures) }
-                }
-                if b.picker is .Some(picker) { chooser_bar(mut v, b, b.tabs[at].panes[k], picker, t) }
-                if b.error != "" || b.message != "" || b.job_alert != "" {
-                    v.row("notice", ui.Box { h: .Fixed(32.0), pad: ui.Insets.xy(12.0, 0.0), align: .Center }) { mut v =>
-                        let error = b.error != ""
-                        if !error && b.job_alert != "" {
-                            fitted(mut v, "text", b.job_alert, t.ink)
-                            button(mut v, t, "review", "View Activity", .Run(.Activity))
-                        } else {
-                            fitted(mut v, "text", if error { b.error.clone() } else { b.message.clone() }, if error { t.danger } else { t.muted })
-                            if b.undo is .Some(op) { button(mut v, t, "undo", "Undo", .Job(.UndoOf { op })) }
-                        }
-                        tool(mut v, t, "clear", .Close, "Dismiss", .ClearMessage)
+                    if b.inspector_open() {
+                        v.spacer("inspector-gap", .Fixed(gap), .Fill)
+                        inspector(mut v, t, b.tabs[at].panes[k], b.textures)
                     }
                 }
+                if b.picker is .Some(picker) { chooser_bar(mut v, b, b.tabs[at].panes[k], picker, t) }
             }
         }
-        dialog(mut v, b, b.tabs[at].panes[k], t)
-        if b.drag.is_some() { drag_label(mut v, b, t) }
+        if b.prefs.show_sidebar {
+            v.row("edge", ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: false }), pad: ui.Insets { left: b.sidebar_width() - 3.0, top: TITLE_BAR } }) { mut v =>
+                grip(mut v, "grip", 5.0, true)
+            }
+        }
+        toast(mut v, b, t)
+        tip(mut v, b, t.on(t.sheet))
+        dialog(mut v, b, b.tabs[at].panes[k], t.on(t.sheet))
+        if b.drag.is_some() { drag_label(mut v, b, t.on(t.sheet)) }
+        if b.tab_drag is .Some(d) && d.moved && d.from < b.tabs.len() {
+            let tab = b.tabs[d.from]
+            pointer_card(mut v, b, t.on(t.sheet), tab.panes[tab.active].history.here.title(), d.x, d.y)
+        }
     }
     if b.dialog.sheet == .Closed && b.picker is .None {
         v.on_input { move event =>
@@ -161,6 +212,25 @@ fn draw(b: Browser, mut v: ui.View<Intent>) {
                 .Text { text } => .Send(.TypeSearch(text.clone()))
                 _ => .Pass
             }
+        }
+    }
+}
+
+/// A 28 pt card by the pointer.
+fn pointer_card(mut v: ui.View<Intent>, b: Browser, t: Theme, text: str, x: f32, y: f32) {
+    let font = ui.Font.sized(TEXT_SMALL, ui.FACE_REGULAR)
+    let wide = (v.measure_text(text, font) + 26.0).min(380.0)
+    let left = if x + 14.0 + wide > b.width - 6.0 { x - wide - 8.0 } else { x + 14.0 }
+    let top = (y + 16.0).min(b.height - 34.0)
+    let place = v.style(ui.Style { overlay: true, blocks_input: false })
+    let card = v.style(ui.Style {
+        radius: t.pill(28.0), bg: .Some(t.sheet), border: .Some(t.outline), border_w: 1.0
+        shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: 0.25
+    })
+    v.col("pointer", ui.Box { style: place, pad: ui.Insets { left: left.max(6.0), top: top.max(6.0) } }) { mut v =>
+        v.decorative()
+        v.row("card", ui.Box { w: .Fixed(wide), h: .Fixed(28.0), align: .Center, style: card, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+            fitted(mut v, "text", text, t.ink, .Fill, TEXT_SMALL)
         }
     }
 }

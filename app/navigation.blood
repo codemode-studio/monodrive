@@ -103,6 +103,8 @@ struct Pane {
     resolving: u64 = 0
     detail_scroll: f32 = 0.0
     child: Column = Column {}
+    trail: Vec<Column> = []
+    expanded: Vec<str> = []
     storage: Option<Storage> = .None
     section: u64 = 0
     trees: Vec<Tree> = []
@@ -123,6 +125,12 @@ fn Settings.view_for(prefs: Settings, location: Location) -> str {
 fn Pane.pick(mut p: Pane, row: u64, mods: ui.Mods) {
     if p.remote() && p.selection.cursor != .Some(row) { p.preview = false; p.fetched = "" }
     p.selection.pick(row, mods)
+    p.check_selection()
+}
+
+/// Whether what's selected can be named to the services: a file whose name
+/// isn't text can't.
+fn Pane.check_selection(mut p: Pane) {
     p.selection.valid = true
     for i in p.selection.indices.items_view() {
         if !p.listing.has_path(i) { p.selection.valid = false; break }
@@ -153,8 +161,9 @@ fn Pane.grid(p: Pane) -> bool {
     p.history.view == "grid" && !p.content_results()
 }
 
-fn Pane.row_height(p: Pane) -> f32 {
-    if p.content_results() { 60.0 } else if p.query.text != "" || p.history.here.page == .Recents { 44.0 } else { 28.0 }
+/// Whether folders open in place, under their row.
+fn Pane.tree(p: Pane) -> bool {
+    p.folder() && p.history.view == "list"
 }
 
 fn Pane.remote(p: Pane) -> bool {
@@ -192,6 +201,8 @@ fn Pane.reset(mut p: Pane) {
     p.storage = .None
     p.section = 0
     p.child = Column {}
+    p.trail.clear()
+    p.expanded.clear()
 }
 
 fn Pane.load(mut p: Pane, settings: Settings, id: u64, consent: bool = false) -> Task {
@@ -209,6 +220,7 @@ fn Pane.load(mut p: Pane, settings: Settings, id: u64, consent: bool = false) ->
     .List { browse: Browse {
         page: here.page, path: here.path.clone(), hidden, sort: p.history.sort.clone(), consent
         group: if p.columns() { .None } else { p.history.group.clone() }
+        expanded: if p.tree() { p.expanded.clone() } else { [] }
     } }
 }
 
@@ -221,6 +233,9 @@ fn Pane.same_selection(p: Pane, listing: Listing) -> bool {
 }
 
 fn Pane.accept(mut p: Pane, move listing: Listing) {
+    for head in listing.heads {
+        if p.listing.folded.contains(head.title) { listing.folded.push(head.title.clone()) }
+    }
     p.request = 0
     p.indexing = ""
     if p.same_selection(listing) {
@@ -253,6 +268,8 @@ fn Pane.accept(mut p: Pane, move listing: Listing) {
 struct Tab {
     panes: Vec<Pane>
     active: u64 = 0
+    /// The first pane's share of two.
+    split: f32 = 0.5
 }
 
 fn single(move p: Pane) -> Tab {
@@ -263,6 +280,7 @@ fn single(move p: Pane) -> Tab {
 struct SavedTab {
     panes: Vec<History>
     active: u64
+    split: f32 = 0.5
 }
 
 @derive(std.Json)

@@ -48,6 +48,13 @@ fn Listing.same_path(a: Listing, b: Listing, i: u64) -> bool {
     std.bytes.eq(a.block.view_range(x + 21, x + 21 + len), b.block.view_range(y + 21, y + 21 + len))
 }
 
+/// The path of row `i` under the listed folder: longer than a name inside a
+/// folder open in place.
+priv fn Listing.under(listing: Listing, path: str) -> Option<str> {
+    let root = if listing.folder.ends_with("/") { listing.folder.clone() } else { "${listing.folder}/" }
+    if path.starts_with(root) { .Some(path[root.len()..].clone()) } else { .None }
+}
+
 fn Listing.find_path(listing: Listing, path: str) -> Option<u64> {
     if listing.block.is_empty() {
         for i in 0..listing.rows.len() {
@@ -55,8 +62,7 @@ fn Listing.find_path(listing: Listing, path: str) -> Option<u64> {
         }
         return .None
     }
-    if (std.path.parent(path) ?? "") != listing.folder { return .None }
-    let name = std.bytes.of_str(std.path.file_name(path) ?? { return .None })
+    let name = std.bytes.of_str(listing.under(path) ?? { return .None })
     let block = listing.block.view_of()
     for i in 0..listing.count {
         let start = listing.record(i)
@@ -69,6 +75,21 @@ fn Listing.find_path(listing: Listing, path: str) -> Option<u64> {
     .None
 }
 
+/// The bytes the files at `rows` take; folders count none.
+fn Listing.size_of(listing: Listing, rows: [u64]) -> u64 {
+    let total = 0u64
+    for i in rows {
+        if i >= listing.len() { continue }
+        if listing.block.is_empty() {
+            if listing.rows[i].kind == "file" { total += listing.rows[i].bytes }
+            continue
+        }
+        let at = listing.record(i)
+        if listing.block[at] & 3u8 == 0u8 { total += std.bytes.load_u64_le(listing.block.view_of(), at + 1) }
+    }
+    total
+}
+
 fn Listing.row(listing: Listing, i: u64) -> Entry {
     if listing.block.is_empty() { return listing.rows[i].clone() }
     let r = std.bytes.Reader.new(listing.block.view_of())
@@ -79,8 +100,12 @@ fn Listing.row(listing: Listing, i: u64) -> Entry {
     let name = read_string(mut r)
     let kind = match flags & 3u8 { 0u8 => "file", 1u8 => "dir", 2u8 => "link", _ => "other" }
     let path = if flags & 8u8 == 0u8 && name != "" { std.path.join(listing.folder, name) } else { "" }
+    let depth = 0u64
+    for b in std.bytes.of_str(name).view_of() { if b == 47u8 { depth += 1 } }
+    if depth != 0 { name = std.path.file_name(name) ?? name.clone() }
     Entry {
-        path: move path, name: move name, kind: move kind, bytes, modified, cloud: (flags & 4u8) != 0u8, archive: (flags & 16u8) != 0u8, bundle: (flags & 32u8) != 0u8
+        path: move path, name: move name, kind: move kind, bytes, modified, depth
+        cloud: (flags & 4u8) != 0u8, archive: (flags & 16u8) != 0u8, bundle: (flags & 32u8) != 0u8
         label: read_string(mut r), date: read_string(mut r)
     }
 }

@@ -1,96 +1,237 @@
 namespace monodrive
 
+/// A folder in column view other than the one the keys are in: one it was
+/// reached through, with the item that leads on `chosen`, or the one its
+/// selected folder holds.
 struct Column {
     path: str = ""
     request: u64 = 0
     listing: Listing = Listing {}
     scroll: f32 = 0.0
     error: str = ""
+    chosen: Option<u64> = .None
 }
 
 fn Pane.columns(p: Pane) -> bool {
     p.history.view == "columns" && p.folder()
 }
 
+/// A row and the gap under it.
+fn column_pitch(view: Layout) -> f32 { view.row + 2.0 }
+
 fn Browser.load_column(mut b: Browser, t: u64, k: u64) {
-    b.tabs[t].panes[k].child = Column {}
+    let keep = std.mem.replace(mut b.tabs[t].panes[k].child, Column {})
     if !b.tabs[t].panes[k].columns() || b.tabs[t].panes[k].selection.indices.len() != 1 { return }
     let i = b.tabs[t].panes[k].selection.cursor.get() ?? { return }
+    if i >= b.tabs[t].panes[k].listing.len() { return }
     let entry = b.tabs[t].panes[k].listing.row(i)
-    if entry.kind != "dir" || entry.path == "" { return }
-    let browse = Browse {
-        path: entry.path.clone(), hidden: b.prefs.show_hidden
-        sort: b.tabs[t].panes[k].history.sort.clone()
-    }
-    let path = entry.path.clone()
-    let id = if b.picker is .Some(d) {
-        b.send(.PickList { browse: move browse, picker: d.id, filter: d.filter })
-    } else { b.send(.List { browse: move browse }) }
-    b.tabs[t].panes[k].child = Column { path: move path, request: id }
+    if entry.kind != "dir" || entry.path == "" || entry.bundle { return }
+    let id = b.list_folder(entry.path, b.tabs[t].panes[k].history.sort)
+    if keep.path == entry.path {
+        // What it showed stays until the new listing lands.
+        keep.request = id
+        b.tabs[t].panes[k].child = move keep
+    } else { b.tabs[t].panes[k].child = Column { path: entry.path, request: id } }
 }
 
+priv fn Browser.list_folder(mut b: Browser, path: str, sort: Order) -> u64 {
+    let browse = Browse { path: path.clone(), hidden: b.prefs.show_hidden, sort: sort.clone() }
+    if b.picker is .Some(d) { b.send(.PickList { browse: move browse, picker: d.id, filter: d.filter }) }
+    else { b.send(.List { browse: move browse }) }
+}
+
+/// Moves the keys into the column to the right, onto `row` of it.
 fn Browser.enter_column(mut b: Browser, k: u64, row: u64, clicks: u32) {
     let t = b.active
     if row >= b.tabs[t].panes[k].child.listing.len() { return }
     b.tabs[t].active = k
     let child = std.mem.replace(mut b.tabs[t].panes[k].child, Column {})
+    let trail = std.mem.take(mut b.tabs[t].panes[k].trail)
+    trail.push(Column {
+        path: b.tabs[t].panes[k].history.here.path.clone(), scroll: b.tabs[t].panes[k].scroll
+        chosen: b.tabs[t].panes[k].selection.cursor, listing: std.mem.replace(mut b.tabs[t].panes[k].listing, Listing {})
+    })
     b.tabs[t].panes[k].history.visit(Location { path: child.path })
     b.tabs[t].panes[k].reset()
+    b.tabs[t].panes[k].trail = move trail
     b.tabs[t].panes[k].accept(child.listing)
     b.tabs[t].panes[k].scroll = child.scroll
     b.save_window = true
     b.choose(k, row, ui.Mods {})
+    b.reveal_cursor()
     if clicks == 2 { b.action(.Open) }
 }
 
-fn column_rows(mut v: ui.View<Intent>, t: Theme, p: Pane, k: u64, listing: Listing, offset: f32, height: f32, child: bool) {
-    let at = visible(listing.len(), offset, height, 28.0)
-    v.list("entries", ui.Box.fill(), at) { mut v =>
-        for i in at.first..at.end {
+/// Moves the keys back to column `at` of the chain, onto `row` or the folder
+/// just left.
+fn Browser.leave_column(mut b: Browser, k: u64, at: u64, row: Option<u64>, clicks: u32 = 1) {
+    let t = b.active
+    if at >= b.tabs[t].panes[k].trail.len() { return }
+    b.tabs[t].active = k
+    let trail = std.mem.take(mut b.tabs[t].panes[k].trail)
+    while trail.len() > at + 1 { let _ = trail.pop() ?? { break } }
+    let last = trail.pop() ?? { return }
+    b.tabs[t].panes[k].history.visit(Location { path: last.path })
+    b.tabs[t].panes[k].reset()
+    b.tabs[t].panes[k].trail = move trail
+    b.tabs[t].panes[k].accept(last.listing)
+    b.tabs[t].panes[k].scroll = last.scroll
+    b.save_window = true
+    let onto = if row.is_some() { row } else { last.chosen }
+    if onto is .Some(i) { b.choose(k, i, ui.Mods {}) }
+    b.reveal_cursor()
+    if clicks == 2 { b.action(.Open) }
+}
+
+/// ← and → between columns.
+fn Browser.step_column(mut b: Browser, right: bool) {
+    let (t, k) = b.focused()
+    if right { b.enter_column(k, 0, 1); return }
+    let depth = b.tabs[t].panes[k].trail.len()
+    if depth > 0 { b.leave_column(k, depth - 1, .None) }
+    else {
+        let left = b.tabs[t].panes[k].history.here.path.clone()
+        let parent = std.path.parent(left) ?? { return }
+        b.visit(Location { path: parent.clone() }, left)
+    }
+}
+
+fn Column.max_scroll(c: Column, view: Layout) -> f32 {
+    (c.listing.len().to_f32() * column_pitch(view) - view.height).max(0.0)
+}
+
+/// Which column rows are in: one passed through, the keys', or the next.
+@derive(Copy, Eq)
+priv enum Chain { Before, Keys, Next }
+
+priv fn column_rows(mut v: ui.View<Intent>, r: Rows, listing: Listing, offset: f32, at: Option<u64>, p: Pane, editing: Option<Edit>, place: Chain) {
+    let t = r.t
+    let view = r.view
+    let keys = place == .Keys
+    let shown = visible(listing.len(), offset, view.height, column_pitch(view))
+    let top = shown.top
+    v.list("entries", ui.Box.fill(), shown) { mut v =>
+        for i in shown.first..shown.end {
             let entry = listing.row(i)
-            let selected = !child && p.selection.indices.contains(i)
-            let style = row_style(mut v, t, i, selected)
-            v.row_ix(i, ui.Box { h: .Fixed(28.0), align: .Center, gap: 8.0, pad: ui.Insets.xy(9.0, 0.0), style }) { mut v =>
-                if child { v.on_click(.Column { pane: k, row: i, clicks: 1 }) }
-                else { v.on_click(.Select { pane: k, index: i }) }
+            let selected = if keys { p.selection.indices.contains(i) } else { at == .Some(i) }
+            let hot = selected && keys && r.active
+            let ink = if hot { t.on_selection } else if entry.path == "" { t.disabled } else { t.ink }
+            let dir = entry.kind == "dir" && !entry.bundle
+            let target = !t.drop_target.is_none() && t.drop_target == v.scope_id().index(i)
+            let fill = if hot { t.selection } else if selected { t.selected } else if i % 2 == 1 { t.stripe } else { t.base }
+            let style = v.style(ui.Style {
+                radius: t.row_radius, bg: .Some(fill), hover_bg: .Some(if selected { fill } else { t.hover }), clip_children: true
+                border: .Some(t.accent), border_w: if target { 2.0 } else { 0.0 }
+            })
+            let gap = v.style(ui.Style { pad: ui.Insets { bottom: 2.0 } })
+            let renaming = keys && editing is .Some(edit) && edit.path == entry.path
+            let room = COLUMN_WIDTH - 64.0
+            v.row_ix(i, ui.Box { h: .Fixed(column_pitch(view)), style: gap }) { mut v =>
+                if keys && !renaming { v.on_click(.Select { pane: r.k, index: i }) }
                 v.describe(if selected { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, entry.name)
-                file_icon(mut v, "file", file_glyph(entry), 16.0)
-                fitted(mut v, "name", entry.name, if entry.path == "" { t.disabled } else { t.ink })
-                if entry.kind == "dir" { icon(mut v, "disclose", .Right, 11.0, t.glyph) }
+                v.row("name", ui.Box { h: .Fixed(view.row), align: .Center, gap: 8.0, pad: ui.Insets.xy(11.0, 0.0), style }) { mut v =>
+                    file_icon(mut v, "file", file_glyph(entry), view.icon)
+                    if renaming && editing is .Some(edit) { rename_field(mut v, t, edit, room, view) }
+                    else { fitted(mut v, "label", entry.name, ink, .Fill, view.text) }
+                    if dir { icon(mut v, "disclose", .ChevronRight, 12.0, if hot { ink } else { t.glyph }) }
+                }
             }
-            if child {
+            if keys { if !renaming { row_input(mut v, r.k, i, view.width, 0.0, top) } }
+            else {
+                let k = r.k
                 v.on_input { move e =>
                     match e.kind {
-                        .Down { button: .Left, clicks } => .Send(.Column { pane: k, row: i, clicks })
-                        .Wheel { dy, .. } => .Send(.ScrollColumn { pane: k, delta: dy })
+                        .Down { button: .Left, clicks } => if place == .Before { .Pass } else { .Send(.Column { pane: k, row: i, clicks }) }
+                        .Wheel { dy, .. } => if place == .Before { .Pass } else { .Send(.ScrollColumn { pane: k, delta: dy }) }
                         _ => .Pass
                     }
                 }
-            } else { row_input(mut v, k, i) }
+            }
+            top += column_pitch(view)
         }
     }
 }
 
-fn columns_view(mut v: ui.View<Intent>, t: Theme, p: Pane, k: u64, layout: Layout) {
-    let show = layout.width >= 340.0 && p.child.path != ""
-    let first: ui.Sizing = if show { .Fixed((layout.width * 0.45).min(224.0)) } else { .Fill }
-    let pad = ui.Insets.xy(6.0, 4.0)
-    v.row("columns", ui.Box { h: .Fill }) { mut v =>
-        v.col("current", ui.Box { h: .Fill, w: first, pad }) { mut v =>
-            column_rows(mut v, t, p, k, p.listing, p.scroll.clamp(0.0, layout.max_scroll), layout.height, false)
+/// The chain of folders, 220 pt each, with the keys' last but one; then what
+/// its selection holds, or says about itself.
+fn columns_view(mut v: ui.View<Intent>, b: Browser, t: Theme, p: Pane, k: u64, view: Layout) {
+    let rows = Rows { t: t.clone(), active: b.tabs[b.active].active == k, ink: t.ink, k, view }
+    let last = view.width - COLUMN_WIDTH
+    let shows = last >= 120.0
+    let room = view.width - (if shows { 280.0f32.min(last) } else { 0.0f32 })
+    // The last columns that fit; the keys' own always does.
+    let fit = (room / (COLUMN_WIDTH + 1.0)).floor().max(1.0).to_u64()
+    let depth = p.trail.len()
+    let first = if depth + 1 > fit { depth + 1 - fit } else { 0u64 }
+    let width: ui.Sizing = if shows { .Fixed(COLUMN_WIDTH) } else { .Fill }
+    let pad = ui.Insets.all(CARD_PADDING)
+    let clip = v.style(ui.Style { clip_children: true })
+    v.row("columns", ui.Box { h: .Fill, style: clip }) { mut v =>
+        v.row("chain", ui.Box { w: .Hug, h: .Fill }) { mut v =>
+            for i in first..depth {
+                let c = p.trail[i]
+                v.col_ix(i, ui.Box { w: .Fixed(COLUMN_WIDTH), h: .Fill, pad }) { mut v =>
+                    column_rows(mut v, rows, c.listing, c.scroll, c.chosen, p, .None, .Before)
+                }
+                let scroll = c.scroll
+                let pitch = column_pitch(view)
+                let count = c.listing.len()
+                v.on_input { move e =>
+                    match e.kind {
+                        .Down { button: .Left, clicks } => {
+                            let at = (e.y - CARD_PADDING + scroll) / pitch
+                            if at >= 0.0 && at < count.to_f32() { .Send(.TrailColumn { pane: k, column: i, row: at.to_u64(), clicks }) } else { .Pass }
+                        }
+                        .Wheel { dy, .. } => .Send(.ScrollTrail { pane: k, column: i, delta: dy })
+                        _ => .Pass
+                    }
+                }
+                divider(mut v, t, "rule-$i")
+            }
+            v.stack("keys", ui.Box { h: .Fill, w: width, style: clip }) { mut v =>
+                v.col("pad", ui.Box { h: .Fill, pad }) { mut v =>
+                    column_rows(mut v, rows, p.listing, p.scroll.clamp(0.0, view.max_scroll), .None, p, b.edit, .Keys)
+                }
+                marquee_box(mut v, b, p, k, t, view)
+            }
+            space_input(mut v, k, CARD_PADDING)
         }
-        if !show { return }
+        if !shows { return }
         divider(mut v, t, "rule")
         v.col("child", ui.Box { h: .Fill, pad }) { mut v =>
-            if !p.child.listing.is_empty() {
-                column_rows(mut v, t, p, k, p.child.listing, p.child.scroll, layout.height, true)
-            } else {
-                v.col("blank", ui.Box { h: .Fill, justify: .Center, align: .Center }) { mut v =>
-                    v.on_click(.RunIn { pane: k, action: .Open })
-                    let message = if p.child.error != "" { p.child.error.clone() }
-                        else if p.child.request != 0 { "Loading…" } else { "This folder is empty" }
-                    fitted(mut v, "message", message, t.muted, .Fill, 13.0, .Center)
+            if p.child.path != "" {
+                if !p.child.listing.is_empty() { column_rows(mut v, rows, p.child.listing, p.child.scroll, .None, p, .None, .Next) }
+                else {
+                    let message = if p.child.error != "" { p.child.error.clone() } else if p.child.request != 0 { "" } else { "Empty folder" }
+                    v.col("blank", ui.Box { h: .Fill, justify: .Center, align: .Center }) { mut v =>
+                        fitted(mut v, "message", message, t.muted, .Fill, TEXT_BODY, .Center)
+                    }
                 }
+            } else { column_facts(mut v, t, b, p) }
+        }
+    }
+}
+
+/// What the last column says about a file, or about several items.
+priv fn column_facts(mut v: ui.View<Intent>, t: Theme, b: Browser, p: Pane) {
+    let n = p.selection.indices.len()
+    if n == 0 { return }
+    v.col("facts", ui.Box { h: .Fill, justify: .Center, align: .Center, gap: 8.0, pad: ui.Insets.all(12.0) }) { mut v =>
+        if n > 1 {
+            label(mut v, "count", "${grouped(n)} items", t.ink, TEXT_TITLE, ui.FACE_MEDIUM)
+            let size = p.listing.size_of(p.selection.indices.items_view())
+            if size > 0 { label(mut v, "size", size_text(size), t.muted) }
+            return
+        }
+        let entry = p.listing.row(p.selection.cursor ?? 0)
+        artwork(mut v, entry, b.textures, 384, 128.0, 128.0)
+        fitted(mut v, "name", entry.name, t.ink, .Fill, TEXT_TITLE, .Center)
+        label(mut v, "kind", entry.label, t.muted)
+        for (title, value) in [("Size", if entry.kind == "file" { size_text(entry.bytes) } else { "" }), ("Modified", entry.date.clone())] {
+            if value == "" { continue }
+            v.row(title, ui.Box { w: .Fill, max_w: 260.0, h: .Fixed(24.0), align: .Center }) { mut v =>
+                label(mut v, "title", title, t.muted)
+                fitted(mut v, "value", value, t.ink, .Fill, TEXT_BODY, .Right)
             }
         }
     }

@@ -67,6 +67,11 @@ fn Browser.reply(mut b: Browser, id: u64, move event: Event) {
                     if t == b.active && k == b.tabs[t].active {
                         if reveal { b.reveal_cursor() }
                         b.inspect()
+                        if b.name_next != "" && b.tabs[t].panes[k].listing.find_path(b.name_next) is .Some(row) {
+                            let path = std.mem.take(mut b.name_next)
+                            let folder = b.tabs[t].panes[k].listing.row(row).kind == "dir"
+                            b.start_edit(k, path, folder)
+                        }
                     }
                     return
                 }
@@ -138,13 +143,15 @@ fn Browser.reply(mut b: Browser, id: u64, move event: Event) {
         }
         .Overwrite { path } => b.dialog = Dialog { sheet: .Overwrite, text: move path }
         .Appearance { light } => b.system_light = light
+        .Omarchy { theme } => b.omarchy = move theme
         .Sidebar { sidebar } => b.places_changed(move sidebar)
         .FolderChanged { path } => {
             for t in 0..b.tabs.len() {
                 for k in 0..b.tabs[t].panes.len() {
-                    if b.tabs[t].panes[k].listing.folder == path {
+                    if b.tabs[t].panes[k].listing.folder == path || (b.tabs[t].panes[k].tree() && b.tabs[t].panes[k].expanded.contains(path)) {
                         b.refresh(t, k)
-                    } else if b.tabs[t].panes[k].child.path == path { b.load_column(t, k) }
+                    }
+                    if b.tabs[t].panes[k].child.path == path { b.load_column(t, k) }
                 }
             }
         }
@@ -181,12 +188,18 @@ fn Browser.reply(mut b: Browser, id: u64, move event: Event) {
             }
         }
         .Suggested { name } => {
-            if b.dialog.request == id {
-                b.dialog.text = move name
-                b.dialog.sheet = .Edit(.Rename)
+            if b.suggesting == id && b.edit.take() is .Some(edit) {
+                edit.field.set(name)
+                edit.field.select(0, name.len() - kept_extension(name).len())
+                b.edit = .Some(move edit)
             }
+            b.suggesting = 0
         }
         .Changed { changed } => {
+            if b.edited(id, changed.error) { return }
+            let made = id == b.naming && id != 0
+            if made { b.naming = 0 }
+            if made && changed.error == "" && changed.paths.len() == 1 { b.name_next = changed.paths[0].clone() }
             b.error = changed.error
             b.message = if changed.job { "" } else { changed.title }
             b.undo = changed.undo
@@ -205,6 +218,7 @@ fn Browser.reply(mut b: Browser, id: u64, move event: Event) {
         .OpenedRemote { opened } => if b.dialog.request == id { b.opened_remote(move opened) }
         .Disconnected { source } => b.disconnect(source)
         .RemoteChanged { source, path } => {
+            let _ = b.edited(id, "")
             if b.dialog.request == id { b.dialog = Dialog {} }
             b.remote_changed(source, path)
         }
@@ -214,6 +228,7 @@ fn Browser.reply(mut b: Browser, id: u64, move event: Event) {
         }
         .Jobs { jobs } => b.receive_jobs(move jobs)
         .Failed { error } => {
+            if b.edited(id, error) { return }
             if b.dialog.request == id {
                 if b.dialog.sheet == .Preparing && b.dialog.paths.len() > 1 {
                     b.dialog.sheet = .Edit(.Rename)
@@ -268,7 +283,7 @@ fn Browser.reveal_cursor(mut b: Browser) {
     let (t, k) = b.focused()
     let index = b.tabs[t].panes[k].selection.cursor.get() ?? { return }
     let layout = b.layout(k)
-    let start = b.tabs[t].panes[k].listing.offset(index, layout.row, layout.across)
+    let start = b.tabs[t].panes[k].listing.offset(index, layout)
     let end = start + layout.row
     let offset = b.tabs[t].panes[k].scroll
     if start < offset {
@@ -276,37 +291,6 @@ fn Browser.reveal_cursor(mut b: Browser) {
     } else if end > offset + layout.height {
         b.tabs[t].panes[k].scroll = (end - layout.height).max(0.0)
     }
-}
-
-@derive(Copy)
-struct Layout {
-    width: f32
-    height: f32
-    row: f32
-    across: u64
-    max_scroll: f32
-}
-
-fn Browser.sidebar_width(b: Browser) -> f32 {
-    if b.prefs.show_sidebar { b.prefs.sidebar_width.clamp(172.0, (b.width * 0.43).max(172.0)) } else { 0.0 }
-}
-
-fn Browser.layout(b: Browser, k: u64) -> Layout {
-    let columns = b.tabs[b.active].panes.len().to_f32()
-    let space = b.width - b.sidebar_width() - 8.0 * columns
-    let inspector = if b.inspector_open() { 236.0 } else { 0.0 }
-    let width = ((space - inspector) / columns).max(100.0)
-    let grid = b.tabs[b.active].panes[k].grid()
-    let row = if grid { b.prefs.grid_icon.to_f32() + 48.0 } else { b.tabs[b.active].panes[k].row_height() }
-    let across = if grid { ((width - 12.0) / (b.prefs.grid_icon.to_f32() + 44.0)).max(1.0).to_u64() } else { 1u64 }
-    let count = b.tabs[b.active].panes[k].listing.len()
-    let total = b.tabs[b.active].panes[k].listing.offset(count, row, across)
-    let extra = if b.picker is .Some(d) { if d.save && !d.directory { 84.0f32 } else { 47.0f32 } } else { 0.0f32 }
-    let notice = if b.error != "" || b.message != "" || b.job_alert != "" { 32.0f32 } else { 0.0f32 }
-    let chrome = if b.tabs[b.active].panes[k].preview { 108.0f32 } else if grid || b.tabs[b.active].panes[k].columns() { 86.0f32 } else { 114.0f32 }
-    let bar = if b.tabs[b.active].panes[k].trash() { 40.0f32 } else { 0.0f32 }
-    let height = (b.height - chrome - extra - notice - bar).max(28.0)
-    Layout { width, height, row, across, max_scroll: (total - height).max(0.0) }
 }
 
 fn Browser.busy(b: Browser) -> bool {

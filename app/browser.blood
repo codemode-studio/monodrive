@@ -61,11 +61,13 @@ struct Browser {
     home: str = ""
     prefs: Settings = Settings {}
     system_light: bool = false
+    omarchy: Option<Omarchy> = .None
+    tab_drag: Option<TabDrag> = .None
+    tab_scroll: f32 = 0.0
     side: Sidebar = Sidebar {}
     commands: Vec<Command> = []
     tabs: Vec<Tab>
     active: u64 = 0
-    tab_offset: u64 = 0
     dialog: Dialog = Dialog {}
     searching: bool = false
     initialized: bool = false
@@ -95,6 +97,18 @@ struct Browser {
     new_window: bool = false
     close_window: bool = false
     drag: Option<Drag> = .None
+    marquee: Option<Marquee> = .None
+    edit: Option<Edit> = .None
+    /// A request that makes an item whose name is typed once it's there.
+    naming: u64 = 0
+    /// A read of the edited file, for a name to put in the field.
+    suggesting: u64 = 0
+    /// What was just made, whose name is typed once it's listed.
+    name_next: str = ""
+    hint: Option<Hint> = .None
+    /// Where the keys go once the next frame is drawn.
+    focus_edit: bool = false
+    focus_window: bool = false
 }
 
 fn browser(id: u64, path: str, home: str, settings: Settings) -> Browser {
@@ -114,7 +128,7 @@ fn Browser.saved(b: Browser) -> SavedWindow {
     for tab in b.tabs {
         let panes: Vec<History> = []
         for pane in tab.panes { panes.push(pane.history.clone()) }
-        tabs.push(SavedTab { panes: move panes, active: tab.active })
+        tabs.push(SavedTab { panes: move panes, active: tab.active, split: tab.split })
     }
     SavedWindow { tabs: move tabs, active: b.active }
 }
@@ -130,7 +144,7 @@ fn Browser.restore(mut b: Browser, saved: SavedWindow) {
         }
         if !panes.is_empty() {
             let active = if tab.active < panes.len() { tab.active } else { 0u64 }
-            tabs.push(Tab { panes: move panes, active })
+            tabs.push(Tab { panes: move panes, active, split: tab.split })
         }
     }
     if !tabs.is_empty() {
@@ -140,22 +154,55 @@ fn Browser.restore(mut b: Browser, saved: SavedWindow) {
     }
 }
 
-fn Browser.tab_window(b: Browser) -> (u64, u64, bool) {
-    let count = b.tabs.len()
-    let room = b.width - b.sidebar_width() - 280.0
-    let plain = (room / 100.0).max(1.0).to_u64()
-    let overflow = count > plain
-    let shown = if overflow { ((room - 56.0) / 100.0).max(1.0).to_u64() } else { plain }
-    let max_start = if count > shown { count - shown } else { 0u64 }
-    let start = if b.tab_offset > max_start { max_start } else { b.tab_offset }
-    (start, shown, overflow)
+/// The tabs' strip: how wide each tab is and how much of the strip shows.
+@derive(Copy)
+struct Strip { tab: f32, room: f32, over: f32 }
+
+const TAB_WIDEST: f32 = 180.0
+const TAB_NARROWEST: f32 = 96.0
+/// The narrowest title bar with room for the view buttons beside a tab.
+const VIEWS_FIT: f32 = 440.0
+
+fn Browser.strip(b: Browser) -> Strip {
+    let bar = b.width - b.sidebar_width()
+    // Four buttons on the left, New Tab, room to drag the window by, then the right's.
+    let buttons = 4.0 * 28.0 + 28.0 + 24.0 + 16.0 + (if bar >= VIEWS_FIT { 4.0 * 28.0 } else { 0.0f32 }) + (if b.jobs.is_empty() { 0.0f32 } else { 28.0f32 })
+    let inset = if !b.prefs.show_sidebar && std.os.target() is .MacOs { 82.0f32 } else { 0.0f32 }
+    let room = (bar - buttons - inset).max(TAB_NARROWEST)
+    let count = b.tabs.len().to_f32()
+    let tab = (room / count - 4.0).clamp(TAB_NARROWEST, TAB_WIDEST)
+    let all = count * (tab + 4.0) - 4.0
+    Strip { tab, room: room.min(all), over: (all - room).max(0.0) }
 }
 
 fn Browser.reveal_active_tab(mut b: Browser) {
-    let (start, shown, _) = b.tab_window()
-    if b.active < start { b.tab_offset = b.active }
-    else if b.active >= start + shown { b.tab_offset = b.active + 1 - shown }
-    else { b.tab_offset = start }
+    let strip = b.strip()
+    let left = b.active.to_f32() * (strip.tab + 4.0)
+    b.tab_scroll = b.tab_scroll.min(left).max(left + strip.tab - strip.room).clamp(0.0, strip.over)
+}
+
+fn Browser.move_tab(mut b: Browser, from: u64, to: u64) {
+    if from == to || from >= b.tabs.len() || to >= b.tabs.len() { return }
+    let tab = b.tabs.remove(from) ?? { return }
+    try { b.tabs.insert(to, move tab)? } catch { std.NotFound { .. } => return }
+    b.active = if b.active == from { to }
+        else if from < b.active && to >= b.active { b.active - 1 }
+        else if from > b.active && to <= b.active { b.active + 1 }
+        else { b.active }
+    b.reveal_active_tab()
+    b.save_window = true
+}
+
+/// The shortcut `action` answers to now, as this platform writes it.
+fn Browser.keys(b: Browser, action: Action) -> str {
+    for c in b.commands {
+        if c.action == action { return if c.shortcuts.is_empty() { "" } else { shortcut_label(c.shortcuts[0]) } }
+    }
+    ""
+}
+
+fn Browser.theme(b: Browser) -> Theme {
+    theme(b.light(), b.prefs, b.omarchy)
 }
 
 const REQUESTS_PER_WINDOW: u64 = 4294967296u64
@@ -268,7 +315,7 @@ fn Browser.close_tab(mut b: Browser, index: u64) {
     let _ = b.tabs.remove(index) ?? { return }
     if b.active > index || b.active >= b.tabs.len() { b.active -= 1 }
     if closing_active { b.reveal_active_tab() }
-    else { let (start, _, _) = b.tab_window(); b.tab_offset = start }
+    else { b.tab_scroll = b.tab_scroll.min(b.strip().over) }
     b.searching = false
     b.save_window = true
 }

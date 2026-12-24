@@ -30,11 +30,25 @@ fn Drag.moving(d: Drag, to: DropFolder) -> bool {
     d.mods.cmd || (d.from_device.is_some() && d.from_device == d.to_device)
 }
 
-fn Browser.press_row(mut b: Browser, pane: u64, index: u64, x: f32, y: f32, mods: ui.Mods, clicks: u32) {
+fn Browser.press_row(mut b: Browser, pane: u64, index: u64, x: f32, y: f32, mods: ui.Mods, clicks: u32, left: f32, down: f32, grab: bool) {
     b.drag = .None
+    b.marquee = .None
     let t = b.active
     if pane >= b.tabs[t].panes.len() || index >= b.tabs[t].panes[pane].listing.len() { return }
     let selected = b.tabs[t].panes[pane].selection.indices
+    // As in Finder, a row past its name starts a rectangle.
+    if !grab && !selected.contains(index) && clicks == 1 && b.picker.is_none() {
+        let was = selected.clone()
+        b.choose(pane, index, mods)
+        b.press_space(pane, x, y, left, down, mods)
+        if b.marquee.take() is .Some(m) {
+            m.before = move was
+            m.additive = true
+            if !mods.cmd && !mods.shift { m.before.clear() }
+            b.marquee = .Some(move m)
+        }
+        return
+    }
     let keep = clicks == 1 && !mods.cmd && !mods.shift && selected.len() > 1 && selected.contains(index)
     if keep { b.tabs[t].active = pane } else { b.choose(pane, index, mods) }
     if clicks == 2 && !mods.shift && !mods.cmd { b.action(.Open); return }
@@ -86,6 +100,15 @@ fn Browser.drop_folder(b: Browser, over: ui.Id) -> Option<DropFolder> {
             return .Some(DropFolder { spot: over, path: b.side.locations[i].path.clone() })
         }
     }
+    let tabs = area.child("main").child("titlebar").child("tabs").child("tab")
+    for i in 0..b.tabs.len() {
+        if over != tabs.index(i) { continue }
+        let p = b.tabs[i].panes[b.tabs[i].active]
+        if !p.folder() && !p.remote() { return .None }
+        return .Some(DropFolder {
+            spot: over, path: p.history.here.path.clone(), source: if p.remote() { p.history.here.source.clone() } else { "" }
+        })
+    }
     let panes = area.child("main").child("panes")
     for k in 0..b.tabs[b.active].panes.len() {
         let p = b.tabs[b.active].panes[k]
@@ -98,24 +121,38 @@ fn Browser.drop_folder(b: Browser, over: ui.Id) -> Option<DropFolder> {
             return .Some(DropFolder { spot: over, path: move here, source: move source })
         }
         let layout = b.layout(k)
+        if here != "" && b.prefs.show_path_bar {
+            let crumbs = root.child("foot").child("crumbs").child("crumb")
+            let parts = std.text.split(here, "/")
+            let path = "/"
+            for i in 0..parts.len() {
+                if parts[i] != "" { path = std.path.join(path, parts[i]) }
+                if over == crumbs.index(i) { return .Some(DropFolder { spot: over, path: move path, source: source.clone() }) }
+            }
+        }
         if p.columns() {
             let cols = root.child("columns")
-            for child in [false, true] {
-                let base = cols.child(if child { "child" } else { "current" })
-                if child && p.child.path != "" && p.child.error == "" && p.child.request == 0 && base.child("blank") == over {
-                    return .Some(DropFolder { spot: over, path: p.child.path.clone() })
-                }
-                let at = if child { visible(p.child.listing.len(), p.child.scroll, layout.height, 28.0) }
-                    else { visible(p.listing.len(), p.scroll.clamp(0.0, layout.max_scroll), layout.height, 28.0) }
+            let chain = cols.child("chain")
+            for i in 0..p.trail.len() {
+                if over == chain.index(i) { return .Some(DropFolder { spot: over, path: p.trail[i].path.clone() }) }
+            }
+            if over == cols.child("child") && p.child.path != "" && p.child.error == "" {
+                return .Some(DropFolder { spot: over, path: p.child.path.clone() })
+            }
+            if over == chain.child("keys") { return .Some(DropFolder { spot: over, path: here.clone() }) }
+            for next in [false, true] {
+                let rows = if next { cols.child("child").child("entries") } else { chain.child("keys").child("pad").child("entries") }
+                let at = if next { visible(p.child.listing.len(), p.child.scroll, layout.height, column_pitch(layout)) }
+                    else { visible(p.listing.len(), p.scroll.clamp(0.0, layout.max_scroll), layout.height, column_pitch(layout)) }
                 for i in at.first..at.end {
-                    if base.child("entries").index(i) != over { continue }
-                    if child { return folder_for(over, p.child.path, p.child.listing.row(i), "") }
+                    if rows.index(i) != over { continue }
+                    if next { return folder_for(over, p.child.path, p.child.listing.row(i), "") }
                     return folder_for(over, here, p.listing.row(i), "")
                 }
             }
             continue
         }
-        let items = body.child("files")
+        let items = body.child("pad").child("files")
         let bands = p.listing.bands(layout, p.scroll)
         for band in bands.rows {
             if band.heading.is_some() { continue }
@@ -143,6 +180,7 @@ fn Drag.allows(d: Drag, to: DropFolder) -> bool {
 }
 
 fn Browser.drag_row(mut b: Browser, x: f32, y: f32, over: ui.Id, mods: ui.Mods, release: bool) {
+    if b.marquee.is_some() { b.sweep(x, y, release); return }
     let .Some(d) = b.drag.take() else { return }
     if d.paths.is_empty() {
         let dx = x - d.x
@@ -202,18 +240,5 @@ fn drag_label(mut v: ui.View<Intent>, b: Browser, t: Theme) {
         }
         .None => name.clone()
     }
-    let w = (b.width - 16.0).min(380.0)
-    let x = (d.x + 14.0).clamp(6.0, (b.width - w - 6.0).max(6.0))
-    let y = (d.y + 17.0).clamp(6.0, (b.height - 42.0).max(6.0))
-    let overlay = v.style(ui.Style { overlay: true, blocks_input: false })
-    let style = v.style(ui.Style {
-        radius: 14.0, bg: .Some(t.sheet), border: .Some(t.selected), border_w: 1.0
-        shadow_blur: 14.0, shadow_dy: 4.0, shadow_alpha: 0.28
-    })
-    v.col("drag", ui.Box { style: overlay, pad: ui.Insets { left: x, top: y } }) { mut v =>
-        v.decorative()
-        v.row("label", ui.Box { h: .Fixed(30.0), w: .Hug, max_w: w, align: .Center, style, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
-            fitted(mut v, "text", text, t.ink, .Hug)
-        }
-    }
+    pointer_card(mut v, b, t, text, d.x, d.y)
 }

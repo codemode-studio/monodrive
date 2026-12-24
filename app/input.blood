@@ -15,9 +15,30 @@ enum Intent {
     SearchFocus(bool)
     Tab(u64)
     CloseTab(u64)
-    ScrollTabs(i64)
+    ScrollTabs(f32)
+    PressTab { index: u64, x: f32, y: f32 }
+    DragTab { x: f32, y: f32, release: bool }
     Select { pane: u64, index: u64 }
-    Press { pane: u64, index: u64, x: f32, y: f32, mods: ui.Mods, clicks: u32 }
+    Press { pane: u64, index: u64, x: f32, y: f32, mods: ui.Mods, clicks: u32, left: f32, down: f32, grab: bool }
+    PressSpace { pane: u64, x: f32, y: f32, left: f32, down: f32, mods: ui.Mods }
+    Sweep { x: f32, y: f32, release: bool }
+    EdgeScroll
+    Fold { pane: u64, title: str }
+    Unfold { pane: u64, path: str }
+    StepTree(bool)
+    StepColumn(bool)
+    TrailColumn { pane: u64, column: u64, row: u64, clicks: u32 }
+    ScrollTrail { pane: u64, column: u64, delta: f32 }
+    OpenRowTab { pane: u64, index: u64 }
+    DownloadRow { pane: u64, index: u64 }
+    CrumbIn { pane: u64, path: str }
+    EditName(ui.FieldChange)
+    CommitEdit
+    Hover(Hint)
+    Unhover
+    CancelEdit
+    Divide { x: f32, reset: bool }
+    WidenSidebar { x: f32, release: bool }
     DragRow { over: ui.Id, x: f32, y: f32, mods: ui.Mods, release: bool }
     DragKeys(ui.Mods)
     CancelDrag
@@ -105,6 +126,11 @@ fn Browser.step(mut b: Browser, distance: i64, extend: bool) {
         .None => if distance < 0 { count.to_i64() - 1 } else { 0i64 }
     }
     let row = if at < 0 { 0u64 } else if at >= count.to_i64() { count - 1 } else { at.to_u64() }
+    // The keys pass over what a collapsed heading hides.
+    while b.tabs[t].panes[k].listing.hides(row) {
+        if distance < 0 { if row == 0 { return }; row -= 1 }
+        else { if row + 1 >= count { return }; row += 1 }
+    }
     b.choose(k, row, ui.Mods { shift: extend })
     b.reveal_cursor()
 }
@@ -276,6 +302,8 @@ fn Browser.update(mut b: Browser, move intent: Intent) {
             _ => b.drag = .None
         }
     }
+    if !(intent is .Hover(_)) && !(intent is .EdgeScroll) { b.hint = .None }
+    if b.edit.is_some() && !b.dragging_or_editing(intent) { b.commit_edit() }
     match move intent {
         .Run(action) => b.action(action)
         .RunIn { pane, action } => {
@@ -329,18 +357,12 @@ fn Browser.update(mut b: Browser, move intent: Intent) {
             }
         }
         .CloseTab(tab) => b.close_tab(tab)
-        .ScrollTabs(delta) => {
-            let (start, shown, _) = b.tab_window()
-            let max_start = if b.tabs.len() > shown { b.tabs.len() - shown } else { 0u64 }
-            if delta < 0 {
-                let step = (-delta).to_u64()
-                b.tab_offset = if start > step { start - step } else { 0u64 }
-            } else if delta > 0 {
-                let step = delta.to_u64()
-                let next = start + step
-                b.tab_offset = if next > max_start { max_start } else { next }
-            }
+        .ScrollTabs(delta) => b.tab_scroll = (b.tab_scroll + delta).clamp(0.0, b.strip().over)
+        .PressTab { index, x, y } => {
+            b.update(.Tab(index))
+            b.tab_drag = .Some(TabDrag { from: index, x, y })
         }
+        .DragTab { x, y, release } => b.drag_tab(x, y, release)
         .Pane(pane) => {
             if pane >= b.tabs[t].panes.len() { return }
             b.tabs[t].active = pane
@@ -349,10 +371,66 @@ fn Browser.update(mut b: Browser, move intent: Intent) {
             b.inspect()
         }
         .Select { pane, index } => b.choose(pane, index, ui.Mods {})
-        .Press { pane, index, x, y, mods, clicks } => b.press_row(pane, index, x, y, mods, clicks)
+        .Press { pane, index, x, y, mods, clicks, left, down, grab } => b.press_row(pane, index, x, y, mods, clicks, left, down, grab)
+        .PressSpace { pane, x, y, left, down, mods } => b.press_space(pane, x, y, left, down, mods)
+        .Sweep { x, y, release } => b.sweep(x, y, release)
+        .EdgeScroll => b.edge_scroll()
+        .Fold { pane, title } => {
+            b.tabs[t].active = pane
+            let folded = std.mem.take(mut b.tabs[t].panes[pane].listing.folded)
+            let at: Option<u64> = .None
+            for i in 0..folded.len() { if folded[i] == title { at = .Some(i) } }
+            if at is .Some(i) { let _ = folded.remove(i) ?? "" } else { folded.push(move title) }
+            b.tabs[t].panes[pane].listing.folded = move folded
+        }
+        .Unfold { pane, path } => { b.tabs[t].active = pane; b.toggle_folder(pane, path) }
+        .StepTree(right) => b.step_tree(right)
+        .StepColumn(right) => b.step_column(right)
+        .TrailColumn { pane, column, row, clicks } => b.leave_column(pane, column, .Some(row), clicks)
+        .ScrollTrail { pane, column, delta } => {
+            let view = b.layout(pane)
+            if column < b.tabs[t].panes[pane].trail.len() {
+                let limit = b.tabs[t].panes[pane].trail[column].max_scroll(view)
+                b.tabs[t].panes[pane].trail[column].scroll = (b.tabs[t].panes[pane].trail[column].scroll + delta).clamp(0.0, limit)
+            }
+        }
+        .OpenRowTab { pane, index } => {
+            if index >= b.tabs[t].panes[pane].listing.len() { return }
+            let entry = b.tabs[t].panes[pane].listing.row(index)
+            if entry.kind == "dir" && !entry.bundle && entry.path != "" && b.picker.is_none() {
+                b.tab(Location { path: entry.path })
+            }
+        }
+        .DownloadRow { pane, index } => { b.choose(pane, index, ui.Mods {}); b.action(.Download) }
+        .CrumbIn { pane, path } => {
+            b.tabs[t].active = pane
+            let here = b.tabs[t].panes[pane].history.here.clone()
+            here.path = move path
+            b.visit(move here)
+        }
+        .EditName(change) => if b.edit.take() is .Some(edit) {
+            let _ = edit.field.apply_change(change)
+            edit.error = ""
+            b.edit = .Some(move edit)
+        }
+        .CommitEdit => b.commit_edit()
+        .Hover(hint) => b.hint = .Some(move hint)
+        .Unhover => b.hint = .None
+        .CancelEdit => { b.edit = .None; b.focus_window = true }
+        .Divide { x, reset } => {
+            let start = b.sidebar_width() + (if b.prefs.show_sidebar { 0.0 } else { b.gap() })
+            let room = b.panes_width() - b.gap()
+            b.tabs[t].split = if reset { 0.5 } else { ((x - start - b.gap() / 2.0) / room).clamp(0.0, 1.0) }
+            b.save_window = true
+        }
+        .WidenSidebar { x, release } => {
+            b.prefs.sidebar_width = x.clamp(160.0, 400.0)
+            if release { b.save_prefs = true }
+            b.reveal_active_tab()
+        }
         .DragRow { over, x, y, mods, release } => b.drag_row(x, y, over, mods, release)
         .DragKeys(mods) => if b.drag.take() is .Some(d) { d.mods = mods; b.drag = .Some(move d) }
-        .CancelDrag => b.drag = .None
+        .CancelDrag => { b.drag = .None; b.tab_drag = .None; b.marquee = .None }
         .Menu { pane, index, x, y } => {
             if pane >= b.tabs[t].panes.len() { return }
             b.tabs[t].active = pane
@@ -372,8 +450,7 @@ fn Browser.update(mut b: Browser, move intent: Intent) {
         }
         .Column { pane, row, clicks } => b.enter_column(pane, row, clicks)
         .ScrollColumn { pane, delta } => {
-            let height = b.layout(pane).height
-            let limit = (b.tabs[t].panes[pane].child.listing.len().to_f32() * 28.0 - height).max(0.0)
+            let limit = b.tabs[t].panes[pane].child.max_scroll(b.layout(pane))
             b.tabs[t].panes[pane].child.scroll = (b.tabs[t].panes[pane].child.scroll + delta).clamp(0.0, limit)
         }
         .ShowPreview { pane, mode } => {
@@ -514,5 +591,66 @@ fn Browser.update(mut b: Browser, move intent: Intent) {
             }
         }
         .None => {}
+    }
+}
+
+fn Browser.drag_tab(mut b: Browser, x: f32, y: f32, release: bool) {
+    let .Some(d) = b.tab_drag.take() else { return }
+    if (x - d.x).abs() >= 4.0 { d.moved = true }
+    if !d.moved {
+        if !release { b.tab_drag = .Some(move d) }
+        return
+    }
+    let strip = b.strip()
+    let inset = if !b.prefs.show_sidebar && std.os.target() is .MacOs { 82.0f32 } else { 8.0f32 }
+    let start = b.sidebar_width() + inset + 4.0 * 28.0
+    let at = (x - start + b.tab_scroll) / (strip.tab + 4.0)
+    d.over = if y < 0.0 || y > 48.0 || at < 0.0 || at >= b.tabs.len().to_f32() { .None } else { .Some(at.to_u64()) }
+    if !release { b.tab_drag = .Some(move d); return }
+    if d.over is .Some(to) { b.move_tab(d.from, to) }
+}
+
+/// Whether `intent` leaves a name being typed alone.
+priv fn Browser.dragging_or_editing(b: Browser, intent: Intent) -> bool {
+    match intent {
+        .EditName(_) | .CommitEdit | .CancelEdit | .Dismiss | .Hover(_) | .Unhover | .Wheel { .. } | .SearchFocus(_) | .EdgeScroll | .None => true
+        _ => false
+    }
+}
+
+/// Opens or closes a folder under its row. What was selected inside a folder
+/// that closes gives way to the folder.
+fn Browser.toggle_folder(mut b: Browser, k: u64, path: str) {
+    let t = b.active
+    let open = std.mem.take(mut b.tabs[t].panes[k].expanded)
+    if open.contains(path) {
+        let kept: Vec<str> = []
+        for p in open { if p != path { kept.push(p.clone()) } }
+        open = move kept
+        let inside = for p in b.tabs[t].panes[k].paths() { if p.starts_with("$path/") { break true } } else { false }
+        if inside { b.tabs[t].panes[k].reveal = [path.clone()] }
+    } else { open.push(path.clone()) }
+    b.tabs[t].panes[k].expanded = move open
+    b.load(t, k)
+}
+
+/// ← and → in a list: they open and close folders in place, and walk in and out.
+fn Browser.step_tree(mut b: Browser, right: bool) {
+    let (t, k) = b.focused()
+    let i = b.tabs[t].panes[k].selection.cursor.get() ?? { if !right { b.action(.Up) }; return }
+    if i >= b.tabs[t].panes[k].listing.len() { return }
+    let entry = b.tabs[t].panes[k].listing.row(i)
+    let folder = entry.kind == "dir" && !entry.bundle && b.tabs[t].panes[k].tree()
+    let open = folder && b.tabs[t].panes[k].expanded.contains(entry.path)
+    if folder && open != right { b.toggle_folder(k, entry.path); return }
+    if right {
+        if open && i + 1 < b.tabs[t].panes[k].listing.len() && b.tabs[t].panes[k].listing.row(i + 1).depth > entry.depth { b.step(1, false) }
+        return
+    }
+    if entry.depth == 0 { b.action(.Up); return }
+    let at = i
+    while at > 0 {
+        at -= 1
+        if b.tabs[t].panes[k].listing.row(at).depth + 1 == entry.depth { b.choose(k, at, ui.Mods {}); b.reveal_cursor(); return }
     }
 }

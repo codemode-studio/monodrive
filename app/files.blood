@@ -3,15 +3,39 @@ namespace monodrive
 @derive(Copy, Eq)
 enum RowFill { Alternating, Plain }
 
+/// A highlightable row's style, in a dialog or a page.
 fn row_style(mut v: ui.View<Intent>, t: Theme, index: u64, selected: bool, fill: RowFill = .Alternating) -> ui.StyleId {
-    let target = !t.drop_target.is_none() && t.drop_target == v.scope_id().index(index)
-    let bg = if selected { t.selected } else if fill == .Alternating && index % 2 == 1 { t.stripe } else { t.pane }
+    let bg = if selected { t.selected } else if fill == .Alternating && index % 2 == 1 { t.stripe } else { t.base }
     v.style(ui.Style {
-        border: .Some(t.accent), border_w: if target { 2.0 } else { 0.0 }
         bg: .Some(bg), hover_bg: .Some(if selected { t.selected } else { t.hover })
-        radius: 8.0, clip_children: true
+        radius: t.row_radius, clip_children: true
     })
 }
+
+/// What a pane's rows are drawn with.
+struct Rows {
+    t: Theme
+    /// Whether the keys go to this pane: its selection takes the accent.
+    active: bool
+    ink: ui.Color
+    k: u64
+    view: Layout
+    /// The files a dialog of another app can't take.
+    dims: bool = false
+}
+
+@derive(Copy)
+struct Shown { date: bool, size: bool, kind: bool }
+
+/// The columns a list `width` wide has room for. Names keep 160 pt: Kind goes
+/// first, then the date, then the size.
+fn shown_columns(width: f32) -> Shown {
+    Shown { size: width >= 284.0, date: width >= 476.0, kind: width >= 598.0 }
+}
+
+priv const DATE_WIDTH: f32 = 180.0
+priv const SIZE_WIDTH: f32 = 80.0
+priv const KIND_WIDTH: f32 = 110.0
 
 fn header_cell(mut v: ui.View<Intent>, t: Theme, title: str, key: str, action: Action, sort: Order, w: ui.Sizing, pane: u64) {
     let chosen = sort.by == key
@@ -19,91 +43,237 @@ fn header_cell(mut v: ui.View<Intent>, t: Theme, title: str, key: str, action: A
     v.row(key, ui.Box { w, h: .Fill, gap: 4.0, align: .Center, justify: align }) { mut v =>
         if sort.by != "" { v.on_click(.RunIn { pane, action }) }
         v.describe(0, title)
-        label(mut v, "label", title, if chosen { t.ink } else { t.muted }, 12.0)
-        if chosen { icon(mut v, "direction", if sort.descending { .Down } else { .Up }, 10.0, t.glyph) }
+        label(mut v, "label", title, if chosen { t.ink } else { t.muted }, TEXT_SMALL, if chosen { ui.FACE_MEDIUM } else { ui.FACE_REGULAR })
+        if chosen { icon(mut v, "direction", if sort.descending { .ChevronDown } else { .ChevronUp }, 12.0, t.glyph) }
     }
 }
 
 fn header(mut v: ui.View<Intent>, t: Theme, p: Pane, width: f32, k: u64) {
-    let order = if p.query.text == "" { p.history.sort.clone() } else { Order { by: "" } }
-    v.row("head", ui.Box { h: .Fixed(27.0), align: .Center, gap: 12.0, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
+    let order = if p.query.text == "" && p.history.here.page != .Recents { p.history.sort.clone() } else { Order { by: "" } }
+    let shown = shown_columns(width)
+    v.row("head", ui.Box { h: .Fixed(PATH_BAR - 1.0), align: .Center, gap: 12.0, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
         header_cell(mut v, t, "Name", "name", .SortName, order, .Fill, k)
-        if width >= 500.0 { header_cell(mut v, t, "Date Modified", "modified", .SortModified, order, .Fixed(160.0), k) }
-        if width >= 320.0 { header_cell(mut v, t, "Size", "size", .SortSize, order, .Fixed(98.0), k) }
-        if width >= 660.0 { header_cell(mut v, t, "Kind", "kind", .SortKind, order, .Fixed(110.0), k) }
+        if shown.date { header_cell(mut v, t, "Date Modified", "modified", .SortModified, order, .Fixed(DATE_WIDTH), k) }
+        if shown.size { header_cell(mut v, t, "Size", "size", .SortSize, order, .Fixed(SIZE_WIDTH), k) }
+        if shown.kind { header_cell(mut v, t, "Kind", "kind", .SortKind, order, .Fixed(KIND_WIDTH), k) }
     }
     line(mut v, t, "head-rule")
 }
 
-fn row_input(mut v: ui.View<Intent>, pane: u64, index: u64) {
+fn Order.starts(order: Order) -> bool { order.by != "" }
+
+/// The extension a cut name still shows, or nothing: past 16 characters, or
+/// with a space, what follows the last dot is just more name.
+fn kept_extension(name: str) -> str {
+    let ext = std.path.extension(name) ?? ""
+    if ext == "" || ext.len() > 15 || ext.contains(" ") { "" } else { ".$ext" }
+}
+
+/// The last boundary of `text` at or before `at` that splits no character.
+fn snap(text: str, at: u64) -> u64 {
+    let bytes = std.bytes.of_str(text)
+    ui.snap_utf8_cluster(bytes.view_of(), 0, bytes.len(), at)
+}
+
+/// `name` as it fits in `room` points, cut before its extension, and how wide
+/// that is.
+fn cut_name(mut v: ui.View<Intent>, name: str, room: f32, font: ui.Font) -> (str, f32) {
+    let full = v.measure_text(name, font)
+    if full <= room { return (name.clone(), full) }
+    let tail = "…${kept_extension(name)}"
+    let left = room - v.measure_text(tail, font)
+    let end = (left / full * name.len().to_f32()).max(1.0).to_u64()
+    let stem = name.len() - (tail.len() - 3)
+    if end > stem { end = stem }
+    loop {
+        end = snap(name, end)
+        let text = "${name[0..end]}$tail"
+        let width = v.measure_text(text, font)
+        if width <= room || end == 0 { return (move text, width) }
+        end -= 1
+    }
+}
+
+fn row_input(mut v: ui.View<Intent>, pane: u64, index: u64, grab: f32, corner_x: f32, corner_y: f32) {
     v.on_input { move e =>
         match e.kind {
             .Text { text } => .Send(.TypeSearch(text.clone()))
-            .Down { button: .Left, clicks } => .Send(.Press { pane, index, x: e.rect.x + e.x, y: e.rect.y + e.y, mods: e.mods, clicks })
+            .Down { button: .Left, clicks } => .Send(.Press {
+                pane, index, x: e.rect.x + e.x, y: e.rect.y + e.y, mods: e.mods, clicks
+                left: corner_x + e.x, down: corner_y + e.y, grab: e.x < grab
+            })
             .Move | .Up { button: .Left } => if e.captured_over is .Some(over) {
                 .Send(.DragRow { over, x: e.rect.x + e.x, y: e.rect.y + e.y, mods: e.mods, release: e.kind is .Up { .. } })
             } else { .Pass }
             .Cancel => .Send(.CancelDrag)
             .Mods => .Send(.DragKeys(e.mods))
             .Down { button: .Right, .. } => .Send(.Menu { pane, index: .Some(index), x: e.rect.x + e.x, y: e.rect.y + e.y })
+            .Down { button: .Middle, .. } => .Send(.OpenRowTab { pane, index })
             .Wheel { dy, .. } => .Send(.Wheel { pane, delta: dy })
             _ => .Pass
         }
     }
 }
 
-fn file_row(mut v: ui.View<Intent>, t: Theme, p: Pane, pane: u64, i: u64, width: f32) {
-    let selected = p.selection.indices.contains(i)
-    let style = row_style(mut v, t, i, selected)
+/// How far across a row its icon and name reach: a press there drags the
+/// file, and one past it starts a rectangle.
+struct Name { text: str, reach: f32 }
+
+fn file_row(mut v: ui.View<Intent>, r: Rows, p: Pane, i: u64, top: f32, editing: Option<Edit>) {
+    let t = r.t
+    let view = r.view
     let entry = p.listing.row(i)
-    let dir = entry.kind == "dir"
-    v.row_ix(i, ui.Box { h: .Fixed(p.row_height()), align: .Center, pad: ui.Insets.xy(10.0, 0.0), gap: 12.0, style }) { mut v =>
-        v.on_click(.Select { pane, index: i })
+    let selected = p.selection.indices.contains(i)
+    let dir = entry.kind == "dir" && !entry.bundle
+    let shown = shown_columns(view.width)
+    let found = p.query.text != "" || p.history.here.page == .Recents
+    let tree = p.tree()
+    let ink = if selected && r.active { t.on_selection } else if entry.path == "" { t.disabled } else { t.ink }
+    let muted = if selected { ink } else { t.muted }
+    let above = !selected || i == 0 || !p.selection.indices.contains(i - 1) || p.listing.starts_group(i)
+    let below = !selected || !p.selection.indices.contains(i + 1) || p.listing.starts_group(i + 1)
+    let radius = t.row_radius
+    let target = !t.drop_target.is_none() && t.drop_target == v.scope_id().index(i)
+    let fill = if selected { if r.active { t.selection } else { t.selected } } else if i % 2 == 1 { t.stripe } else { t.base }
+    let style = v.style(ui.Style {
+        border: .Some(t.accent), border_w: if target { 2.0 } else { 0.0 }
+        bg: .Some(fill), hover_bg: .Some(if selected { fill } else { t.hover }), clip_children: true
+        radii: .Some(ui.CornerRadii {
+            tl: if above { radius } else { 0.0 }, tr: if above { radius } else { 0.0 }
+            br: if below { radius } else { 0.0 }, bl: if below { radius } else { 0.0 }
+        })
+        opacity: if r.dims && !dir { 0.5 } else { 1.0 }
+    })
+    let lead = if tree { entry.depth.to_f32() * 16.0 + 14.0 + 8.0 } else { 0.0f32 }
+    let taken = 22.0 + lead + view.icon + 8.0
+        + (if shown.date { DATE_WIDTH + 12.0 } else { 0.0f32 }) + (if shown.size { SIZE_WIDTH + 12.0 } else { 0.0f32 })
+        + (if shown.kind { KIND_WIDTH + 12.0 } else { 0.0f32 }) + (if entry.cloud { 18.0f32 } else { 0.0f32 })
+    let room = (view.width - 2.0 * CARD_PADDING - taken).max(24.0).min(360.0)
+    let (text, wide) = cut_name(mut v, entry.name, room, ui.Font.sized(view.text, ui.FACE_REGULAR))
+    let grab = if selected { view.width } else { 11.0 + lead + view.icon + 8.0 + wide + 4.0 }
+    let renaming = editing is .Some(edit) && edit.path == entry.path
+    v.row_ix(i, ui.Box { h: .Fixed(view.row), align: .Center, pad: ui.Insets.xy(11.0, 0.0), gap: 12.0, style }) { mut v =>
+        if !renaming { v.on_click(.Select { pane: r.k, index: i }) }
         v.describe(if selected { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, entry.name)
         v.row("name", ui.Box { h: .Fill, align: .Center, gap: 8.0 }) { mut v =>
-            file_icon(mut v, "file", file_glyph(entry), 16.0)
-            let ink = if entry.path == "" { t.disabled } else { t.ink }
-            if p.query.text != "" || p.history.here.page == .Recents {
-                v.col("result", ui.Box { gap: 1.0, justify: .Center }) { mut v =>
-                    fitted(mut v, "label", entry.name, ink)
-                    if entry.detail != "" { fitted(mut v, "match", entry.detail, ink, .Fill, 12.0) }
-                    fitted(mut v, "parent", std.path.parent(entry.path) ?? "", t.muted, .Fill, 11.0)
+            if tree {
+                if entry.depth > 0 { v.spacer("indent", .Fixed(entry.depth.to_f32() * 16.0 - 8.0), .Fixed(1.0)) }
+                v.row("arrow", ui.Box { w: .Fixed(14.0), h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                    if dir && entry.path != "" {
+                        let open = p.expanded.contains(entry.path)
+                        v.on_click(.Unfold { pane: r.k, path: entry.path.clone() })
+                        v.describe(if open { ui.EXPANDED } else { 0u8 }, if open { "Close Folder" } else { "Open Folder in Place" })
+                        icon(mut v, "mark", if open { .ChevronDown } else { .ChevronRight }, 12.0, muted)
+                    }
                 }
-            } else { fitted(mut v, "label", entry.name, ink) }
-            if entry.cloud { icon(mut v, "cloud", .Cloud, 14.0, t.glyph) }
+            }
+            file_icon(mut v, "file", file_glyph(entry), view.icon)
+            if renaming && editing is .Some(edit) { rename_field(mut v, t, edit, room, view) }
+            else if entry.detail != "" {
+                v.col("result", ui.Box { gap: 1.0, justify: .Center }) { mut v =>
+                    fitted(mut v, "label", entry.name, ink, .Fill, view.text)
+                    fitted(mut v, "match", entry.detail, muted, .Fill, TEXT_SMALL)
+                    fitted(mut v, "parent", std.path.parent(entry.path) ?? "", muted, .Fill, TEXT_CAPTION)
+                }
+            } else {
+                fitted(mut v, "label", text, ink, .Fixed(wide.ceil() + 1.0), view.text)
+                if entry.cloud { cloud_mark(mut v, t, entry, r.k, i, 14.0, if selected { ink } else { t.glyph }) }
+                if found { fitted(mut v, "parent", std.path.parent(entry.path) ?? "", muted, .Fill, view.text) }
+            }
         }
-        if width >= 500.0 {
-            fitted(mut v, "date", entry.date, t.muted, .Fixed(160.0), 12.0)
+        if shown.date { fitted(mut v, "date", if entry.path == "" { "--" } else { entry.date.clone() }, muted, .Fixed(DATE_WIDTH), view.text) }
+        if shown.size {
+            let size = if entry.kind == "file" { size_text(entry.bytes) } else { "--" }
+            fitted(mut v, "size", size, muted, .Fixed(SIZE_WIDTH), view.text, .Right)
         }
-        if width >= 320.0 {
-            let size = if dir { "--" } else { size_text(entry.bytes) }
-            fitted(mut v, "size", size, t.muted, .Fixed(98.0), 12.0, .Right)
-        }
-        if width >= 660.0 {
-            fitted(mut v, "kind", entry.label, t.muted, .Fixed(110.0), 12.0)
-        }
+        if shown.kind { fitted(mut v, "kind", entry.label, muted, .Fixed(KIND_WIDTH), view.text) }
     }
-    row_input(mut v, pane, i)
+    if !renaming { row_input(mut v, r.k, i, grab, 0.0, top) }
 }
 
-fn grid_row(mut v: ui.View<Intent>, t: Theme, p: Pane, pane: u64, band: Band, layout: Layout, textures: Vec<Texture>) {
-    v.row_ix(band.first, ui.Box { h: .Fixed(layout.row), align: .Center, gap: 4.0 }) { mut v =>
-        for col in 0..layout.across {
+/// The badge after the name of a file that's still in the cloud, which a press downloads.
+fn cloud_mark(mut v: ui.View<Intent>, t: Theme, entry: Entry, k: u64, index: u64, side: f32, ink: ui.Color) {
+    v.row("cloud", ui.Box { w: .Fixed(side), h: .Fixed(side + 4.0), align: .Center }) { mut v =>
+        v.on_click(.DownloadRow { pane: k, index })
+        v.describe(0, "Download ${entry.name}")
+        icon(mut v, "mark", .CloudDownload, side, ink)
+    }
+}
+
+/// A grid cell's name in at most two lines: the first breaks where it would
+/// wrap, at a word when it can, and the second is cut in the middle.
+priv fn grid_name(mut v: ui.View<Intent>, name: str, room: f32, font: ui.Font) -> (str, str, f32) {
+    let full = v.measure_text(name, font)
+    if full <= room { return (name.clone(), "", full) }
+    let end = (room / full * name.len().to_f32()).to_u64()
+    if end >= name.len() { end = name.len() - 1 }
+    loop {
+        end = snap(name, end)
+        if end <= 1 || v.measure_text(name[0..end], font) <= room { break }
+        end -= 1
+    }
+    let bytes = std.bytes.of_str(name)
+    let word = end
+    while word > 0 && bytes[word - 1] != 32u8 && bytes[word - 1] != 45u8 { word -= 1 }
+    if word > 0 { end = word }
+    if end == 0 { end = name.len() }
+    let first = name[0..end].trim().clone()
+    let (rest, wide) = cut_middle(mut v, name[end..].clone(), room, font)
+    (move first, move rest, v.measure_text(name[0..end], font).max(wide))
+}
+
+priv fn cut_middle(mut v: ui.View<Intent>, name: str, room: f32, font: ui.Font) -> (str, f32) {
+    let full = v.measure_text(name, font)
+    if full <= room { return (name.clone(), full) }
+    let keep = ((room / full) * name.len().to_f32() / 2.0).to_u64()
+    loop {
+        let head = snap(name, keep)
+        let tail = snap(name, name.len() - keep)
+        let text = "${name[0..head]}…${name[tail..]}"
+        let width = v.measure_text(text, font)
+        if width <= room || keep == 0 { return (move text, width) }
+        keep -= 1
+    }
+}
+
+fn grid_row(mut v: ui.View<Intent>, r: Rows, p: Pane, band: Band, top: f32, textures: Vec<Texture>, label_size: f32, editing: Option<Edit>) {
+    let t = r.t
+    let view = r.view
+    v.row_ix(band.first, ui.Box { h: .Fixed(view.row), pad: ui.Insets.xy(3.0, 0.0) }) { mut v =>
+        for col in 0..view.across {
             let i = band.first + col
-            if i >= band.end {
-                v.space()
-                continue
-            }
+            if i >= band.end { break }
             let entry = p.listing.row(i)
             let selected = p.selection.indices.contains(i)
-            let style = row_style(mut v, t, i, selected, .Plain)
-            v.col_ix(i, ui.Box { h: .Fixed(layout.row - 4.0), align: .Center, justify: .Center, gap: 6.0, style }) { mut v =>
-                v.on_click(.Select { pane, index: i })
+            let target = !t.drop_target.is_none() && t.drop_target == v.scope_id().index(i)
+            let style = v.style(ui.Style {
+                border: .Some(t.accent), border_w: if target { 2.0 } else { 0.0 }, radius: t.row_radius
+                opacity: if r.dims && entry.kind != "dir" { 0.5 } else { 1.0 }
+            })
+            let renaming = editing is .Some(edit) && edit.path == entry.path
+            let font = ui.Font.sized(label_size, ui.FACE_REGULAR)
+            v.col_ix(i, ui.Box { w: .Fixed(view.cell), h: .Fixed(view.row), align: .Center, gap: 6.0, pad: ui.Insets { top: 8.0 }, style }) { mut v =>
+                if !renaming { v.on_click(.Select { pane: r.k, index: i }) }
                 v.describe(if selected { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, entry.name)
-                artwork(mut v, entry, textures, 192, layout.row - 48.0, layout.row - 48.0)
-                fitted(mut v, "name", entry.name, t.ink, .Fill, 12.0, .Center)
+                let plate = v.style(ui.Style { radius: t.row_radius, bg: if selected { .Some(t.selected) } else { .None } })
+                v.col("art", ui.Box { w: .Fixed(view.icon + 8.0), h: .Fixed(view.icon + 8.0), align: .Center, justify: .Center, style: plate }) { mut v =>
+                    artwork(mut v, entry, textures, 192, view.icon, view.icon)
+                }
+                if renaming && editing is .Some(edit) { rename_field(mut v, t, edit, view.cell - 8.0, view); return }
+                let badge = if entry.cloud { 16.0f32 } else { 0.0f32 }
+                let (first, second, wide) = grid_name(mut v, entry.name, view.cell - 20.0 - badge, font)
+                let hot = selected && r.active
+                let tag = v.style(ui.Style { radius: t.row_radius, bg: if hot { .Some(t.selection) } else if selected { .Some(t.selected) } else { .None } })
+                let ink = if hot { t.on_selection } else if entry.path == "" { t.disabled } else { t.ink }
+                v.row("label", ui.Box { w: .Fixed((wide + 13.0 + badge).ceil().min(view.cell - 4.0)), align: .Center, justify: .Center, gap: 4.0, style: tag }) { mut v =>
+                    v.col("lines", ui.Box { w: .Fixed(wide.ceil() + 1.0), align: .Center }) { mut v =>
+                        fitted(mut v, "first", first, ink, .Fill, label_size, .Center)
+                        if second != "" { fitted(mut v, "second", second, ink, .Fill, label_size, .Center) }
+                    }
+                    if entry.cloud { cloud_mark(mut v, t, entry, r.k, i, 12.0, if selected { ink } else { t.glyph }) }
+                }
             }
-            row_input(mut v, pane, i)
+            if !renaming { row_input(mut v, r.k, i, view.cell, col.to_f32() * view.cell, top) }
         }
     }
 }
@@ -117,21 +287,16 @@ fn visible(count: u64, scroll: f32, height: f32, row: f32) -> ui.ListAt {
     }
 }
 
-fn files(mut v: ui.View<Intent>, t: Theme, p: Pane, k: u64, layout: Layout, textures: Vec<Texture>) {
-    let bands = p.listing.bands(layout, p.scroll)
-    v.col("body", ui.Box { h: .Fill, pad: ui.Insets.xy(6.0, 4.0) }) { mut v =>
-        v.list("files", ui.Box.fill(), bands.at) { mut v =>
-            for band in bands.rows {
-                if band.heading is .Some(i) { file_heading(mut v, t, p.listing.heads[i], band.end - band.first) }
-                else if p.grid() { grid_row(mut v, t, p, k, band, layout, textures) }
-                else { file_row(mut v, t, p, k, band.first, layout.width) }
-            }
-        }
-    }
+/// What a press, a drag or a key does on the listing where there's no file.
+fn space_input(mut v: ui.View<Intent>, k: u64, pad: f32) {
     v.on_input { move e =>
         match e.kind {
             .Text { text } => .Send(.TypeSearch(text.clone()))
-            .Down { button: .Left, .. } => .Send(.Pane(k))
+            .Down { button: .Left, .. } => .Send(.PressSpace { pane: k, x: e.rect.x + e.x, y: e.rect.y + e.y, left: e.x - pad, down: e.y - pad, mods: e.mods })
+            .Move | .Up { button: .Left } => if e.captured_over.is_some() {
+                .Send(.Sweep { x: e.rect.x + e.x, y: e.rect.y + e.y, release: e.kind is .Up { .. } })
+            } else { .Pass }
+            .Cancel => .Send(.CancelDrag)
             .Down { button: .Right, .. } => .Send(.Menu { pane: k, index: .None, x: e.rect.x + e.x, y: e.rect.y + e.y })
             .Wheel { dy, .. } => .Send(.Wheel { pane: k, delta: dy })
             _ => .Pass
@@ -139,48 +304,142 @@ fn files(mut v: ui.View<Intent>, t: Theme, p: Pane, k: u64, layout: Layout, text
     }
 }
 
-fn summary(p: Pane) -> str {
-    let count = p.listing.len()
-    let n = p.selection.indices.len()
-    if n > 0 { return "$n of $count selected" }
-    let amount = if count == 1 { "1 item" } else if !p.listing.complete { "$count+ items" } else { "$count items" }
-    if p.listing.free is .Some(bytes) { "$amount · ${size_text(bytes)} free" } else { amount }
-}
-
-fn footer(mut v: ui.View<Intent>, t: Theme, p: Pane, width: f32, show_path: bool, k: u64) {
-    line(mut v, t, "foot-rule")
-    v.row("foot", ui.Box { h: .Fixed(27.0), align: .Center, gap: 6.0, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
-        if show_path && p.folder() && width >= 360.0 {
-            let path = p.history.here.path
-            let parts = std.text.split(path, "/")
-            let visible = ((width - 210.0) / 110.0).to_u64()
-            let more = parts.len() > visible
-            if more {
-                v.row("more", ui.Box { w: .Fixed(16.0), h: .Fill, align: .Center }) { mut v =>
-                    v.on_click(.RunIn { pane: k, action: .EditPath })
-                    icon(mut v, "icon", .More, 13.0, t.glyph)
-                }
-            }
-            let prefix = "/"
-            for i in 0..parts.len() {
-                if parts[i] != "" { prefix = std.path.join(prefix, parts[i]) }
-                if i + visible < parts.len() { continue }
-                if i > 0 { icon(mut v, "sep-$i", .Right, 10.0, t.disabled) }
-                let name = if i == 0 { "/" } else { parts[i].clone() }
-                v.row_ix(i, ui.Box { w: .Hug, max_w: 120.0, h: .Fill, align: .Center }) { mut v =>
-                    v.on_click(.GoIn { pane: k, path: prefix.clone() })
-                    fitted(mut v, "name", name, if i + 1 == parts.len() { t.ink } else { t.muted }, .Hug, 12.0)
+fn files(mut v: ui.View<Intent>, b: Browser, t: Theme, p: Pane, k: u64, view: Layout) {
+    let bands = p.listing.bands(view, p.scroll)
+    let focused = b.tabs[b.active].active == k
+    let rows = Rows { t: t.clone(), active: focused, ink: t.ink, k, view, dims: b.picker is .Some(d) && d.directory }
+    v.stack("body", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+        v.col("pad", ui.Box { h: .Fill, pad: ui.Insets.all(CARD_PADDING) }) { mut v =>
+            v.list("files", ui.Box.fill(), bands.at) { mut v =>
+                let top = bands.at.top
+                for band in bands.rows {
+                    if band.heading is .Some(i) {
+                        file_heading(mut v, t, p.listing, i, k, view)
+                        top += view.head
+                        continue
+                    }
+                    if p.grid() { grid_row(mut v, rows, p, band, top, b.textures, row_metrics(b.prefs.grid_label).text, b.edit) }
+                    else { file_row(mut v, rows, p, band.first, top, b.edit) }
+                    top += view.row
                 }
             }
         }
+        marquee_box(mut v, b, p, k, t, view)
+    }
+    space_input(mut v, k, CARD_PADDING)
+}
+
+/// A count and what of, as Finder writes them.
+fn counted(n: u64, what: str) -> str { if n == 1 { "1 $what" } else { "${grouped(n)} ${what}s" } }
+
+/// `n` with its thousands apart.
+fn grouped(n: u64) -> str {
+    let digits = "$n"
+    let out = ""
+    for i in 0..digits.len() {
+        if i > 0 && (digits.len() - i) % 3 == 0 { out.push(",") }
+        out.push(digits[i..i + 1])
+    }
+    out
+}
+
+fn summary(p: Pane) -> str {
+    let count = p.listing.len()
+    let n = p.selection.indices.len()
+    let text = if n > 0 {
+        let size = p.listing.size_of(p.selection.indices.items_view())
+        "${grouped(n)} of ${grouped(count)} selected${if size > 0 { ", ${size_text(size)}" } else { "" }}"
+    } else { counted(count, "item") }
+    if !p.listing.complete { text.push(", more not shown") }
+    if p.remote() { text.push(" · on ${p.history.here.source}") }
+    else if p.listing.free is .Some(bytes) { text.push(" · ${size_text(bytes)} free") }
+    text
+}
+
+fn footer(mut v: ui.View<Intent>, t: Theme, p: Pane, view: Layout, k: u64) {
+    line(mut v, t, "foot-rule")
+    let status = summary(p)
+    v.row("foot", ui.Box { h: .Fixed(PATH_BAR - 1.0), align: .Center, gap: 12.0, pad: ui.Insets { left: 12.0, right: 16.0 } }) { mut v =>
+        let font = ui.Font.sized(TEXT_SMALL, ui.FACE_REGULAR)
+        let taken = v.measure_text(status, font)
+        crumbs(mut v, t, p, k, view.width - 40.0 - taken)
         if p.query.text != "" && !p.content_results() && !p.listing.complete && p.limit < 2000 {
             v.row("more-results", ui.Box { w: .Hug, h: .Fill, align: .Center }) { mut v =>
                 v.on_click(.MoreResults(k))
                 v.describe(0, "Show More Results")
-                label(mut v, "title", "Show More Results", t.accent, 12.0)
+                label(mut v, "title", "Show More Results", t.accent, TEXT_SMALL)
             }
         }
-        v.space()
-        label(mut v, "count", summary(p), t.muted, 12.0)
+        label(mut v, "count", status, t.muted, TEXT_SMALL)
+    }
+}
+
+/// The folder's path as steps to click: the folder and as many above it as
+/// fit whole, the rest in one "…".
+priv fn crumbs(mut v: ui.View<Intent>, t: Theme, p: Pane, k: u64, room: f32) {
+    let steps: Vec<(str, str)> = []
+    if p.remote() || p.folder() {
+        let here = p.history.here
+        let path = here.path.clone()
+        while path != "/" && path != "" && path != "." {
+            steps.push((std.path.file_name(path) ?? path.clone(), path.clone()))
+            path = std.path.parent(path) ?? ""
+        }
+        if p.remote() { steps.push((here.source.clone(), "")) }
+        else { steps.push((if std.os.target() is .MacOs { "Macintosh HD" } else { "File System" }, "/")) }
+        steps.reverse()
+    }
+    let regular = ui.Font.sized(TEXT_SMALL, ui.FACE_REGULAR)
+    let semibold = ui.Font.sized(TEXT_SMALL, ui.FACE_SEMIBOLD)
+    let widths: Vec<f32> = []
+    let all = 0.0f32
+    for i in 0..steps.len() {
+        let last = i + 1 == steps.len()
+        let w = v.measure_text(steps[i].0, if last { semibold } else { regular }).ceil() + 9.0 + (if last { 0.0 } else { 14.0 })
+        widths.push(w)
+        all += w
+    }
+    let start = 0u64
+    if all > room {
+        let used = 34.0f32
+        start = steps.len()
+        while start > 0 {
+            if start < steps.len() && used + widths[start - 1] > room { break }
+            used += widths[start - 1]
+            start -= 1
+        }
+    }
+    v.row("crumbs", ui.Box { h: .Fill, align: .Center }) { mut v =>
+        if start > 0 {
+            v.row("more", ui.Box { w: .Hug, h: .Fill, align: .Center, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
+                label(mut v, "icon", "…", t.muted, TEXT_SMALL)
+            }
+            crumb_gap(mut v, t, 999)
+        }
+        for i in start..steps.len() {
+            let last = i + 1 == steps.len()
+            let (name, path) = steps[i].clone()
+            let id = v.id_at("crumb", i)
+            let target = !t.drop_target.is_none() && t.drop_target == id
+            let style = v.style(ui.Style {
+                radius: t.row_radius.min(6.0), hover_bg: if last { .None } else { .Some(t.hover) }
+                border: .Some(t.accent), border_w: if target { 2.0 } else { 0.0 }, clip_children: true
+            })
+            let width = widths[i] - (if last { 0.0 } else { 14.0 })
+            v.row_at("crumb", i, ui.Box { w: .Fixed(width.min(room.max(40.0))), h: .Fixed(20.0), align: .Center, pad: ui.Insets.xy(4.0, 0.0), style }) { mut v =>
+                v.on_click(.CrumbIn { pane: k, path: path.clone() })
+                v.describe(0, name)
+                let words = text_style(mut v, if last { t.ink } else { t.muted }, TEXT_SMALL, if last { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR })
+                v.text_box("name", name, .Fill, .Fixed(17.0), words)
+            }
+            if !last { crumb_gap(mut v, t, i) }
+        }
+        v.stack("rest", ui.Box { h: .Fill }) { mut v => v.on_click(.RunIn { pane: k, action: .EditPath }) }
+    }
+}
+
+priv fn crumb_gap(mut v: ui.View<Intent>, t: Theme, i: u64) {
+    v.row("gap-$i", ui.Box { w: .Fixed(14.0), h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        icon(mut v, "mark", .ChevronRight, 12.0, t.disabled)
     }
 }

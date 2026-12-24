@@ -60,7 +60,7 @@ fn settings_view(mut v: ui.View<Intent>, b: Browser, t: Theme) {
         label(mut v, "name", "Settings", t.ink, 16.0, ui.FACE_SEMIBOLD)
         v.space()
         button(mut v, t, "agents", "Agents", .Agents)
-        tool(mut v, t, "close", .Close, "Close Settings", .Dismiss)
+        tool(mut v, t, "close", .Cancel, "Close Settings", .Dismiss)
     }
     line(mut v, t)
     let h = (b.height - 200.0).clamp(120.0, 420.0)
@@ -121,9 +121,9 @@ struct Agent {
 
 fn agents_view(mut v: ui.View<Intent>, b: Browser, t: Theme) {
     v.row("heading", ui.Box { h: .Fixed(30.0), align: .Center, gap: 8.0 }) { mut v =>
-        tool(mut v, t, "back", .Back, "Settings", .Run(.Settings))
+        tool(mut v, t, "back", .ChevronLeft, "Settings", .Run(.Settings))
         fitted(mut v, "name", "Agents", t.ink, .Fill, 16.0)
-        tool(mut v, t, "close", .Close, "Close Settings", .Dismiss)
+        tool(mut v, t, "close", .Cancel, "Close Settings", .Dismiss)
     }
     line(mut v, t)
     if b.dialog.agents.is_empty() { label(mut v, "wait", "Checking agents…", t.muted); return }

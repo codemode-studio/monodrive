@@ -163,6 +163,93 @@
 +    struct AccessWindow *access;
      UiSurfaceKind kind;
      UiGpu        *gpu;
+--- text_linux.c
++++ text_linux.c
+@@ -15,4 +15,5 @@
+ #include <stdio.h>
+ #include <stdlib.h>
++#include <stdatomic.h>
+ #include <string.h>
+ #include <strings.h>
+@@ -115,4 +116,5 @@
+     Shaped       shaped[SHAPE_CAP];
+     ShapeEntry   shapes[SHAPE_CACHE_CAP];
++    uint32_t     family_rev;
+ };
+ 
+@@ -165,4 +167,37 @@
+ }
+ 
++// The families the app asked for, or empty for the desktop's own. The render thread and the
++// measurer each load them again when the count moves.
++static char g_named_family[128];
++static _Atomic uint32_t g_family_rev;
++
++void monodrive_ui_font(const char *family) {
++    snprintf(g_named_family, sizeof(g_named_family), "%s", family ? family : "");
++    atomic_fetch_add(&g_family_rev, 1u);
++}
++
++uint32_t ui_linux_family_rev(void) { return atomic_load(&g_family_rev); }
++
++// The interface's font: the one asked for, then the desktop's as GPUI's fallbacks name them, then
++// whatever Fontconfig calls sans-serif, which is often a stand-in for Helvetica.
++const char *ui_linux_family(uint32_t at) {
++    static const char *const named[] = { g_named_family, "IBM Plex Sans", "Ubuntu", "Adwaita Sans", "Cantarell", "Noto Sans" };
++    return at < sizeof(named) / sizeof(named[0]) ? named[at] : NULL;
++}
++
++static void system_face(int weight, FaceFile *out) {
++    const char *name;
++    for (uint32_t i = 0; (name = ui_linux_family(i)); i++) {
++        if (*name && fc_find(FC_FAMILY, name, weight, true, out)) return;
++    }
++    fc_find(FC_FAMILY, "sans-serif", weight, false, out);
++}
++
++static void system_faces(UiText *t) {
++    t->family_rev = ui_linux_family_rev();
++    for (uint32_t w = 0; w < 4; w++) system_face(fc_weight(w), &t->faces[w]);
++    system_face(FC_WEIGHT_LIGHT, &t->faces[UI_FACE_LIGHT]);
++}
++
+ static void forget_glyphs(UiText *t) {
+     memset(t->glyphs, 0, sizeof(t->glyphs));
+@@ -196,7 +231,6 @@
+     }
+     t->scale = (isfinite(scale) && scale >= 0.25f) ? scale : 1.0f;
+-    for (uint32_t w = 0; w < 4; w++) fc_find(FC_FAMILY, "sans-serif", fc_weight(w), false, &t->faces[w]);
++    system_faces(t);
+     fc_find(FC_FAMILY, "monospace", FC_WEIGHT_REGULAR, false, &t->faces[UI_FACE_MONO]);
+-    fc_find(FC_FAMILY, "sans-serif", FC_WEIGHT_LIGHT, false, &t->faces[UI_FACE_LIGHT]);
+     fc_find(FC_FAMILY, "monospace", FC_WEIGHT_REGULAR, false, &t->faces[UI_FACE_TABULAR_MONO]);
+     if (!fc_find(FC_FAMILY, "DejaVu Sans", FC_WEIGHT_REGULAR, true, &t->fallback) &&
+@@ -237,4 +271,12 @@
+ 
+ bool ui_text_begin_frame(UiText *t) {
++    if (t && t->family_rev != ui_linux_family_rev()) {
++        system_faces(t);
++        for (uint32_t i = 0; i < FONT_CACHE; i++) {
++            if (t->fonts[i].used) drop_font(&t->fonts[i]);
++        }
++        t->atlas_full = true;
++        forget_shapes(t);
++    }
+     if (!t || !t->atlas_full) return false;
+     forget_glyphs(t);
+@@ -798,4 +840,12 @@
+ 
+ bool ui_text_begin_frame(UiText *t) {
++    if (t && t->family_rev != ui_linux_family_rev()) {
++        system_faces(t);
++        for (uint32_t i = 0; i < FONT_CACHE; i++) {
++            if (t->fonts[i].used) drop_font(&t->fonts[i]);
++        }
++        t->atlas_full = true;
++        forget_shapes(t);
++    }
+     (void)t;
+     return false;
 --- wayland_linux.c
 +++ wayland_linux.c
 @@ -67,4 +67,5 @@
@@ -287,6 +374,51 @@
 +    wl_data_offer_receive(cs->sel_offer, files ? "text/uri-list" : cs->sel_mime, fds[1]);
      close(fds[1]);
      if (wl_display_flush(s->wl_dpy) < 0 && errno != EAGAIN) {
+--- wgpu_linux.c
++++ wgpu_linux.c
+@@ -2300,4 +2300,22 @@
+ }
+ 
++extern uint32_t ui_linux_family_rev(void);
++extern const char *ui_linux_family(uint32_t at);
++static uint32_t g_measure_family_rev;
++
++static void ui_measure_system_face(int weight, MeasureFaceFile *out) {
++    const char *name;
++    for (uint32_t i = 0; (name = ui_linux_family(i)); i++) {
++        if (*name && ui_measure_fc_find(FC_FAMILY, name, weight, true, out)) return;
++    }
++    ui_measure_fc_find(FC_FAMILY, "sans-serif", weight, false, out);
++}
++
++static void ui_measure_system_faces(void) {
++    g_measure_family_rev = ui_linux_family_rev();
++    for (uint32_t w = 0; w < 4u; w++) ui_measure_system_face(ui_measure_fc_weight(w), &g_measure.sys_faces[w]);
++    ui_measure_system_face(FC_WEIGHT_LIGHT, &g_measure.sys_faces[UI_FACE_LIGHT]);
++}
++
+ static bool ui_measure_ensure_init_locked(void) {
+     if (g_measure.inited) return !g_measure.failed;
+@@ -2310,9 +2328,6 @@
+         return false;
+     }
+-    for (uint32_t w = 0; w < 4u; w++) {
+-        ui_measure_fc_find(FC_FAMILY, "sans-serif", ui_measure_fc_weight(w), false, &g_measure.sys_faces[w]);
+-    }
++    ui_measure_system_faces();
+     ui_measure_fc_find(FC_FAMILY, "monospace", FC_WEIGHT_REGULAR, false, &g_measure.sys_faces[UI_FACE_MONO]);
+-    ui_measure_fc_find(FC_FAMILY, "sans-serif", FC_WEIGHT_LIGHT, false, &g_measure.sys_faces[UI_FACE_LIGHT]);
+     ui_measure_fc_find(FC_FAMILY, "monospace", FC_WEIGHT_REGULAR, false, &g_measure.sys_faces[UI_FACE_TABULAR_MONO]);
+     if (!ui_measure_fc_find(FC_FAMILY, "DejaVu Sans", FC_WEIGHT_REGULAR, true, &g_measure.fallback) &&
+@@ -2486,4 +2501,8 @@
+ 
+     pthread_mutex_lock(&g_measure_mu);
++    if (g_measure.inited && g_measure_family_rev != ui_linux_family_rev()) {
++        ui_measure_system_faces();
++        for (uint32_t i = 0; i < MEASURE_WIDTH_CAP; i++) g_measure.widths[i].used = false;
++    }
+     const MeasureRegFace *reg = (!custom_family && face >= UI_FACE_USER)
+         ? ui_measure_find_reg_locked(t, face) : NULL;
 --- x11_linux.c
 +++ x11_linux.c
 @@ -163,4 +163,6 @@

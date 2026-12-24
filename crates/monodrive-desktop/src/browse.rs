@@ -25,6 +25,9 @@ pub(crate) struct Browse {
     pub(crate) sort: Sort,
     pub(crate) consent: bool,
     pub(crate) group: Option<entries::groups::GroupBy>,
+    /// Folders open in place, whose files follow their row.
+    #[serde(default)]
+    pub(crate) expanded: Vec<PathBuf>,
 }
 
 #[derive(Serialize)]
@@ -65,7 +68,13 @@ pub(crate) fn date(seconds: u64) -> String {
         .and_then(|s| DateTime::from_timestamp(s, 0))
         .map(|time| {
             time.with_timezone(&Local)
-                .format("%b %-d, %Y, %H:%M")
+                .format(
+                    if time.with_timezone(&Local).date_naive() == Local::now().date_naive() {
+                        "Today at %H:%M"
+                    } else {
+                        "%-d %b %Y at %H:%M"
+                    },
+                )
                 .to_string()
         })
         .unwrap_or_default()
@@ -115,6 +124,57 @@ fn existing(paths: impl Iterator<Item = PathBuf>) -> Vec<Entry> {
 }
 
 impl Browse {
+    /// `entries` with the files of each expanded folder under it, named by
+    /// their path from the folder listed, and `heads` where their first entry
+    /// went. A folder that can't be read shows nothing.
+    fn open_in_place(
+        &self,
+        entries: Vec<Entry>,
+        heads: Vec<Heading>,
+        keep: Option<&dyn Fn(&Entry) -> bool>,
+    ) -> (Vec<Entry>, Vec<Heading>) {
+        let mut rows = Vec::with_capacity(entries.len());
+        let mut heads = heads.into_iter().peekable();
+        let mut placed = Vec::new();
+        for (ix, entry) in entries.into_iter().enumerate() {
+            while let Some(head) = heads.next_if(|head| head.at == ix) {
+                placed.push(Heading {
+                    at: rows.len(),
+                    ..head
+                });
+            }
+            self.with_contents(entry, keep, &mut rows);
+        }
+        (rows, placed)
+    }
+
+    fn with_contents(
+        &self,
+        entry: Entry,
+        keep: Option<&dyn Fn(&Entry) -> bool>,
+        rows: &mut Vec<Entry>,
+    ) {
+        let folder = entry.path.clone();
+        rows.push(entry);
+        if !self.expanded.contains(&folder) || sizes::needs_consent(&folder) {
+            return;
+        }
+        for mut inside in entries::list_dir(&folder, self.hidden, self.sort).unwrap_or_default() {
+            if keep.is_some_and(|keep| !keep(&inside)) {
+                continue;
+            }
+            if let Some(name) = inside
+                .path
+                .strip_prefix(&self.path)
+                .ok()
+                .and_then(Path::to_str)
+            {
+                inside.name = name.to_owned();
+            }
+            self.with_contents(inside, keep, rows);
+        }
+    }
+
     pub(crate) fn list(self) -> Result<Option<Listing>, String> {
         self.list_filtered(None)
     }
@@ -160,6 +220,11 @@ impl Browse {
             (grouped.order, heads)
         } else {
             (entries, Vec::new())
+        };
+        let (entries, heads) = if folder.is_some() && !self.expanded.is_empty() {
+            self.open_in_place(entries, heads, keep)
+        } else {
+            (entries, heads)
         };
         let mut minute = None;
         let mut formatted = String::new();
@@ -468,6 +533,42 @@ mod tests {
     }
 
     #[test]
+    fn folders_open_in_place_under_their_row_and_move_the_headings_after_them() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("docs/old")).unwrap();
+        std::fs::write(dir.path().join("docs/a.txt"), "a").unwrap();
+        std::fs::write(dir.path().join("docs/old/b.txt"), "b").unwrap();
+        std::fs::write(dir.path().join("notes.md"), "markdown").unwrap();
+        let list = |expanded: &[&str]| {
+            let listing = Browse {
+                page: Page::Folder,
+                path: dir.path().to_path_buf(),
+                hidden: false,
+                sort: Sort::default(),
+                consent: true,
+                group: Some(entries::groups::GroupBy::Kind),
+                expanded: expanded.iter().map(|name| dir.path().join(name)).collect(),
+            }
+            .list()
+            .unwrap()
+            .unwrap();
+            let names: Vec<String> = listing.rows.into_iter().map(|row| row.name).collect();
+            let heads: Vec<usize> = listing.heads.iter().map(|head| head.at).collect();
+            (names.join(" "), heads)
+        };
+        assert_eq!(list(&[]), ("docs notes.md".into(), vec![0, 1]));
+        assert_eq!(
+            list(&["docs", "docs/old"]),
+            (
+                "docs docs/old docs/old/b.txt docs/a.txt notes.md".into(),
+                vec![0, 4]
+            )
+        );
+        // What's open inside a closed folder waits for it.
+        assert_eq!(list(&["docs/old"]).0, "docs notes.md");
+    }
+
+    #[test]
     fn filtered_grouped_listing_keeps_headings_in_bounds() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir(dir.path().join("Design")).unwrap();
@@ -483,6 +584,7 @@ mod tests {
             sort: Sort::default(),
             consent: true,
             group: Some(entries::groups::GroupBy::Kind),
+            expanded: Vec::new(),
         }
         .list_filtered(Some(&keep))
         .unwrap()

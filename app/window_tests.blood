@@ -29,10 +29,10 @@ test "keyboard navigation, palette text and Escape stay in the focused surface" 
     assert a.windows[0].tabs[0].panes[0].paths() == ["/projects/Media"]
     route(mut scene, mut a, .Key { key: .Char { ch: 'k' }, mods: cmd })
     assert a.windows[0].dialog.sheet == .Palette
-    route(mut scene, mut a, .Commit { text: "new folder" })
-    assert a.windows[0].dialog.text == "new folder"
+    route(mut scene, mut a, .Commit { text: "connect to" })
+    assert a.windows[0].dialog.text == "connect to"
     route(mut scene, mut a, .Key { key: .Enter })
-    assert a.windows[0].dialog.sheet == .Edit(.NewFolder)
+    assert a.windows[0].dialog.sheet == .Edit(.Connect)
     route(mut scene, mut a, .Commit { text: "draft" })
     route(mut scene, mut a, .Key { key: .Escape })
     assert a.windows[0].dialog.sheet == .Closed
@@ -68,7 +68,7 @@ test "pointer and assistive activation address the scrolled rows of the active p
     route(mut scene, mut a, .Up { x: 345.0, y: 86.0 })
     assert a.windows[0].tabs[0].panes[0].paths() == ["/work/folder-10"]
     let pane = ui.key("browser").child("window").child("workspace").child("main").child("panes").index(0)
-    let row = pane.child("body").child("files").index(11)
+    let row = pane.child("body").child("pad").child("files").index(11)
     route(mut scene, mut a, .Activate { id: row })
     assert a.windows[0].tabs[0].panes[0].paths() == ["/work/folder-11"]
     assert scene.a11y.node(row) is .Some(item) && item.label_len > 0
@@ -323,7 +323,7 @@ test "inactive tabs stay observed and a completed storage measurement clears Sto
     assert !a.windows[0].reads.contains(id)
 }
 
-test "overflow tabs can be reached by mouse controls without keyboard switching" {
+test "tabs that don't fit scroll under the wheel and a drag reorders them" {
     let b = browser(1, "/tab-0", "/", Settings {})
     for i in 1..10u64 {
         b.tab(Location { path: "/tab-$i" })
@@ -332,19 +332,99 @@ test "overflow tabs can be reached by mouse controls without keyboard switching"
     let a = App { windows: [move b], started: true }
     let scene = ui.Scene.open<Msg>(2048, 1100.0, 700.0)
     defer scene.close()
-    let shell = ui.FakeShell {}
-    let _ = scene.step_with(a, mut shell, ui.OutlineText {}, first_window)
-    let tabs = ui.key("browser").child("window").child("workspace").child("main").child("titlebar").child("tabs")
-    assert a.windows[0].active == 9
-    assert scene.a11y.node(tabs.index(0)).is_none()
-    assert scene.a11y.node(tabs.child("tabs-prev")) is .Some(prev) && prev.flags & ui.DISABLED == 0u8
-    assert scene.a11y.node(tabs.child("tabs-next")) is .Some(next) && next.flags & ui.DISABLED != 0u8
-    for _ in 0..5u64 {
-        route(mut scene, mut a, .Activate { id: tabs.child("tabs-prev") })
-    }
-    let _ = scene.step_with(a, mut shell, ui.OutlineText {}, first_window)
-    assert a.windows[0].active == 9
-    assert scene.a11y.node(tabs.index(0)).is_some()
-    route(mut scene, mut a, .Activate { id: tabs.index(0) })
+    assert a.windows[0].active == 9 && a.windows[0].tab_scroll > 0.0
+    route(mut scene, mut a, .Wheel { x: 420.0, y: 20.0, dy: -2000.0 })
+    assert a.windows[0].active == 9 && a.windows[0].tab_scroll == 0.0
+    route(mut scene, mut a, .Down { x: 400.0, y: 20.0 })
+    route(mut scene, mut a, .Up { x: 400.0, y: 20.0 })
     assert a.windows[0].active == 0
+    route(mut scene, mut a, .Down { x: 400.0, y: 20.0 })
+    route(mut scene, mut a, .Move { x: 610.0, y: 20.0 })
+    route(mut scene, mut a, .Up { x: 610.0, y: 20.0 })
+    assert a.windows[0].active == 2
+    assert a.windows[0].tabs[2].panes[0].history.here.path == "/tab-0"
+    assert a.windows[0].tabs[0].panes[0].history.here.path == "/tab-1"
+}
+
+priv fn letters() -> Browser {
+    let b = browser(1, "/work", "/", Settings {})
+    let rows: Vec<Entry> = []
+    for name in ["a", "b", "c", "d", "e"] { rows.push(Entry { name: name.clone(), path: "/work/$name", kind: "file", bytes: 10 }) }
+    b.tabs[0].panes[0].accept(Listing { folder: "/work", rows: move rows })
+    move b
+}
+
+test "a drag from empty space selects what it covers, and from past a name too" {
+    let a = App { windows: [letters()] }
+    let scene = ui.Scene.open<Msg>(2048, 1100.0, 700.0)
+    defer scene.close()
+    route(mut scene, mut a, .Down { x: 600.0, y: 300.0 })
+    route(mut scene, mut a, .Move { x: 580.0, y: 165.0 })
+    assert a.windows[0].tabs[0].panes[0].rename_paths() == ["/work/d", "/work/e"]
+    // Shrinking it gives rows back.
+    route(mut scene, mut a, .Move { x: 580.0, y: 200.0 })
+    assert a.windows[0].tabs[0].panes[0].rename_paths() == ["/work/e"]
+    route(mut scene, mut a, .Up { x: 580.0, y: 200.0 })
+    assert summary(a.windows[0].tabs[0].panes[0]) == "1 of 5 selected, 10 bytes"
+    route(mut scene, mut a, .Down { x: 600.0, y: 86.0 })
+    route(mut scene, mut a, .Move { x: 620.0, y: 114.0 })
+    route(mut scene, mut a, .Up { x: 620.0, y: 114.0 })
+    assert a.windows[0].tabs[0].panes[0].rename_paths() == ["/work/a", "/work/b"]
+    assert a.windows[0].drag.is_none()
+    // A click on nothing lets go of it all.
+    route(mut scene, mut a, .Down { x: 600.0, y: 400.0 })
+    route(mut scene, mut a, .Up { x: 600.0, y: 400.0 })
+    assert a.windows[0].tabs[0].panes[0].selection.indices.is_empty()
+}
+
+test "a name is typed in its row, and one that can't be used keeps the field with the reason" {
+    let a = App { windows: [letters()], started: true }
+    let cmds = ui.Cmds.new<Msg>()
+    a.windows[0].choose(0, 1, ui.Mods {})
+    window_update(mut a, .Update { id: 1, intent: .Run(.Rename) }, mut cmds)
+    assert a.windows[0].edit is .Some(edit) && edit.path == "/work/b" && edit.field.selected() == "b"
+    let sent = a.windows[0].outbox.len()
+    window_update(mut a, .Update { id: 1, intent: .CommitEdit }, mut cmds)
+    assert a.windows[0].edit.is_none() && a.windows[0].outbox.len() == sent
+    window_update(mut a, .Update { id: 1, intent: .Run(.Rename) }, mut cmds)
+    if a.windows[0].edit.take() is .Some(edit) { edit.field.set("a"); a.windows[0].edit = .Some(move edit) }
+    window_update(mut a, .Update { id: 1, intent: .CommitEdit }, mut cmds)
+    let request = a.windows[0].outbox.pop()?
+    assert request.task is .Change { change: .Rename { path, name } } && path == "/work/b" && name == "a"
+    a.apply(Reply { id: request.id, event: .Changed { changed: Changed { title: "", paths: [], error: "“a” is already taken.", job: false } } })
+    assert a.windows[0].edit is .Some(edit) && edit.error == "“a” is already taken." && edit.sending == 0
+    assert a.windows[0].error == ""
+    window_update(mut a, .Update { id: 1, intent: .CancelEdit }, mut cmds)
+    assert a.windows[0].edit.is_none()
+}
+
+test "arrows open a folder in place and closing it selects the folder" {
+    let b = browser(1, "/work", "/", Settings {})
+    let docs = Entry { name: "docs", path: "/work/docs", kind: "dir" }
+    b.tabs[0].panes[0].accept(Listing { folder: "/work", rows: [docs.clone()] })
+    b.choose(0, 0, ui.Mods {})
+    b.update(.StepTree(true))
+    assert b.outbox.pop()?.task is .List { browse } && browse.expanded == ["/work/docs"]
+    let inside = Entry { name: "a", path: "/work/docs/a", kind: "file", depth: 1 }
+    b.tabs[0].panes[0].accept(Listing { folder: "/work", rows: [docs.clone(), move inside] })
+    b.update(.StepTree(true))
+    assert b.tabs[0].panes[0].paths() == ["/work/docs/a"]
+    b.toggle_folder(0, "/work/docs")
+    assert b.outbox.pop()?.task is .List { browse } && browse.expanded.is_empty()
+    b.tabs[0].panes[0].accept(Listing { folder: "/work", rows: [move docs] })
+    assert b.tabs[0].panes[0].paths() == ["/work/docs"]
+}
+
+test "the keys pass over what a collapsed group hides" {
+    let b = letters()
+    b.tabs[0].panes[0].listing.heads = [Heading { at: 0, title: "One" }, Heading { at: 1, title: "Two" }, Heading { at: 4, title: "Three" }]
+    let view = b.layout(0)
+    let before = b.tabs[0].panes[0].listing.offset(4, view)
+    b.update(.Fold { pane: 0, title: "Two" })
+    assert before - b.tabs[0].panes[0].listing.offset(4, view) == 3.0 * view.row
+    b.choose(0, 0, ui.Mods {})
+    b.step(1, false)
+    assert b.tabs[0].panes[0].paths() == ["/work/e"]
+    b.step(-1, false)
+    assert b.tabs[0].panes[0].paths() == ["/work/a"]
 }

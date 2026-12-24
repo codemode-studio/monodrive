@@ -1,0 +1,214 @@
+namespace monodrive
+
+@derive(Copy, Eq)
+enum ToolState { Normal, Selected, Disabled }
+
+/// Where a button's name shows while the pointer rests on it.
+@derive(Copy, Eq)
+enum Tip { Above, Below }
+
+/// The control the pointer is over, for the card that names it.
+struct Hint { id: ui.Id, title: str, keys: str, at: Tip, over: ui.Rect }
+
+priv const TIP_REST: ui.motion.Spring = ui.motion.Spring { duration: 0.6, bounce: 0.0 }
+
+/// Names the control just closed: `title`, and the shortcut after it.
+fn hinted(mut v: ui.View<Intent>, t: Theme, title: str, keys: str, at: Tip) {
+    let id = v.last_id()
+    let shown = t.hint == id
+    v.on_input { move e =>
+        match e.kind {
+            .Move => if shown || e.captured_over.is_some() { .Pass } else {
+                .Send(.Hover(Hint { id, title: title.clone(), keys: keys.clone(), at, over: e.rect }))
+            }
+            .Leave => if shown { .Send(.Unhover) } else { .Pass }
+            _ => .Pass
+        }
+    }
+}
+
+/// The hinted control's name in a small card by it, once the pointer rests.
+fn tip(mut v: ui.View<Intent>, b: Browser, t: Theme) {
+    let .Some(hint) = b.hint else { return }
+    if b.drag.is_some() || b.tab_drag.is_some() || b.marquee.is_some() { return }
+    let font = ui.Font.sized(TEXT_SMALL, ui.FACE_REGULAR)
+    let keys = if hint.keys == "" { 0.0f32 } else { v.measure_text(hint.keys, font) + 8.0 }
+    let width = (v.measure_text(hint.title, font) + keys + 19.0).ceil()
+    let left = (hint.over.x + (hint.over.w - width) / 2.0).clamp(8.0, (b.width - width - 8.0).max(8.0))
+    let above = (hint.at == .Above && hint.over.y > 40.0) || hint.over.y + hint.over.h + 34.0 > b.height
+    let top = if above { hint.over.y - 28.0 } else { hint.over.y + hint.over.h + 4.0 }
+    let place = v.style(ui.Style {
+        overlay: true, blocks_input: false, fade_enter: true, transition: .Curve(TIP_REST)
+        opacity_window: ui.OpacityWindow.new(0.98, 1.0)
+    })
+    let card = v.style(ui.Style {
+        radius: t.card_radius.min(12.0), bg: .Some(t.sheet), border: .Some(t.outline), border_w: 1.0
+        shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: 0.25
+    })
+    v.col("tip-${hint.title}", ui.Box { style: place, pad: ui.Insets { left, top } }) { mut v =>
+        v.decorative()
+        v.row("card", ui.Box { w: .Fixed(width), h: .Fixed(24.0), align: .Center, gap: 8.0, pad: ui.Insets.xy(9.0, 0.0), style: card }) { mut v =>
+            label(mut v, "name", hint.title, t.ink, TEXT_SMALL)
+            if hint.keys != "" { label(mut v, "keys", hint.keys, t.muted, TEXT_SMALL) }
+        }
+    }
+}
+
+/// A 24 pt circle with a 14 pt icon, named by `title`.
+fn tool(mut v: ui.View<Intent>, t: Theme, key: str, name: Glyph, title: str, move intent: Intent, state: ToolState = .Normal, at: Tip = .Below, keys: str = "", side: f32 = 24.0) {
+    let active = state != .Disabled
+    let chosen = state == .Selected
+    let id = v.scope_id().child(key)
+    let over = active && v.is_hovered(id)
+    let color = if !active { t.disabled } else if chosen || over { t.ink } else { t.glyph }
+    let style = v.style(ui.Style {
+        radius: t.pill(side)
+        bg: if chosen { .Some(t.selected) } else { .None }
+        hover_bg: if active { .Some(if chosen { t.selected } else { t.hover }) } else { .None }
+        pressed_bg: if active { .Some(t.selected) } else { .None }
+    })
+    v.stack(key, ui.Box { w: .Fixed(side), h: .Fixed(side), style }) { mut v =>
+        if active { v.on_click(intent.clone()) }
+        v.describe(if chosen { ui.SELECTABLE | ui.SELECTED } else if active { 0u8 } else { ui.DISABLED }, title)
+        v.row("face", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            icon(mut v, "glyph", name, if side < 24.0 { 12.0 } else { 14.0 }, color)
+        }
+    }
+    hinted(mut v, t, title, keys, at)
+}
+
+/// A 20 pt button inside a row.
+fn row_tool(mut v: ui.View<Intent>, t: Theme, key: str, name: Glyph, title: str, move intent: Intent) {
+    tool(mut v, t, key, name, title, move intent, .Normal, .Above, "", 20.0)
+}
+
+@derive(Eq, Copy)
+enum Button { Plain, Primary, Danger, Caution, Ghost, Disabled }
+
+struct Look { fill: Option<ui.Color>, over: Option<ui.Color>, press: Option<ui.Color>, ink: ui.Color, bold: bool = false }
+
+fn Theme.look(t: Theme, kind: Button) -> Look {
+    match kind {
+        .Plain => Look { fill: .Some(t.hover), over: .Some(t.selected), press: .Some(t.pressed), ink: t.ink }
+        .Primary => Look {
+            fill: .Some(t.accent), over: .Some(ui.Color.over_srgb(t.base, t.accent, 0.9))
+            press: .Some(ui.Color.over_srgb(t.base, t.accent, 0.8)), ink: t.on_accent, bold: true
+        }
+        .Danger => Look {
+            fill: .Some(t.danger_fill), over: .Some(ui.Color.over_srgb(t.base, t.danger_fill, 0.9))
+            press: .Some(ui.Color.over_srgb(t.base, t.danger_fill, 0.8)), ink: white(), bold: true
+        }
+        .Caution => Look {
+            fill: .Some(ui.Color.over_srgb(t.base, t.danger, 0.14)), over: .Some(ui.Color.over_srgb(t.base, t.danger, 0.22))
+            press: .Some(ui.Color.over_srgb(t.base, t.danger, 0.3)), ink: t.danger
+        }
+        .Ghost => Look { fill: .None, over: .Some(t.hover), press: .Some(t.selected), ink: t.muted }
+        .Disabled => Look { fill: .Some(t.hover), over: .None, press: .None, ink: t.disabled }
+    }
+}
+
+/// A 24 pt text button.
+fn button(mut v: ui.View<Intent>, t: Theme, key: str, title: str, move intent: Intent, kind: Button = .Plain) {
+    let look = t.look(kind)
+    let style = v.style(ui.Style {
+        font: ui.Font.sized(TEXT_SMALL, if look.bold { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }), radius: t.pill(24.0)
+        pad: ui.Insets.xy(if kind == .Ghost { 8.0 } else { 12.0 }, 0.0), bg: .Some(look.fill ?? ui.Color.clear())
+        hover_bg: look.over, pressed_bg: look.press, color: .Some(look.ink)
+        hover_color: if kind == .Ghost { .Some(t.ink) } else { .None }
+    })
+    v.button_box(key, title, .Hug, .Fixed(24.0), style, if kind == .Disabled { .None } else { move intent })
+    if kind == .Disabled { v.describe(ui.DISABLED, "") }
+}
+
+/// A shortcut in its cap.
+fn key_cap(mut v: ui.View<Intent>, t: Theme, key: str, text: str) {
+    let style = v.style(ui.Style { radius: t.pill(16.0), bg: .Some(t.hover) })
+    v.row(key, ui.Box { w: .Hug, min_w: 16.0, h: .Fixed(16.0), align: .Center, justify: .Center, pad: ui.Insets.xy(4.0, 0.0), style }) { mut v =>
+        label(mut v, "text", text, t.muted, TEXT_CAPTION)
+    }
+}
+
+/// A switch's look; the row it's in takes the click.
+fn switch_face(mut v: ui.View<Intent>, t: Theme, on: bool, state: ToolState = .Normal) {
+    let enabled = state != .Disabled
+    let fill = if on { t.accent } else { t.pressed }
+    let rail = v.style(ui.Style { radius: 10.0, bg: .Some(if enabled { fill } else { ui.Color.over_srgb(t.base, fill, 0.4) }) })
+    let thumb = v.style(ui.Style {
+        radius: 8.0, bg: .Some(if enabled { white() } else { ui.Color.over_srgb(t.base, white(), 0.4) })
+        shadow_blur: if enabled { 3.0 } else { 0.0 }, shadow_dy: 1.0, shadow_alpha: 0.3
+    })
+    v.row("switch", ui.Box { w: .Fixed(34.0), h: .Fixed(20.0), style: rail, pad: ui.Insets.all(2.0), justify: if on { .End } else { .Start } }) { mut v =>
+        v.decorative()
+        v.rect("thumb", ui.Box { w: .Fixed(16.0), h: .Fixed(16.0), style: thumb })
+    }
+}
+
+/// Values side by side in one pill, the chosen one raised.
+fn segmented(mut v: ui.View<Intent>, t: Theme, key: str, names: [str], chosen: u64, enabled: bool, pick: |u64| -> Intent) {
+    let track = v.style(ui.Style { radius: t.pill(24.0), bg: .Some(t.hover) })
+    let t2 = t.on(t.hover)
+    v.row(key, ui.Box { w: .Hug, h: .Fixed(24.0), pad: ui.Insets.all(2.0), style: track }) { mut v =>
+        for i in 0..names.len() {
+            let on = i == chosen
+            let raised = if t.light { white() } else { t2.pressed }
+            let style = v.style(ui.Style {
+                font: ui.Font.sized(TEXT_SMALL, if on { ui.FACE_MEDIUM } else { ui.FACE_REGULAR })
+                radius: t.pill(20.0), pad: ui.Insets.xy(10.0, 0.0)
+                bg: .Some(if on && enabled { raised } else { ui.Color.clear() })
+                color: .Some(if !enabled { t.disabled } else if on { t.ink } else { t.muted })
+                hover_color: if enabled { .Some(t.ink) } else { .None }
+                shadow_blur: if on && enabled { 2.0 } else { 0.0 }, shadow_dy: if on { 1.0 } else { 0.0 }, shadow_alpha: if on && enabled { 0.15 } else { 0.0 }
+            })
+            v.button_box(names[i], names[i], .Hug, .Fixed(20.0), style, if enabled { pick(i) } else { .None })
+            v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+        }
+    }
+}
+
+/// A slider 180 pt wide with its value after it.
+fn slider(mut v: ui.View<Intent>, t: Theme, key: str, title: str, value: u64, low: u64, high: u64, unit: str, enabled: bool, set: |u64| -> Intent) {
+    let part = ((value.to_f32() - low.to_f32()) / (high - low).to_f32()).clamp(0.0, 1.0)
+    let width = 180.0f32
+    let fill = if enabled { t.accent } else { t.pressed }
+    let track = v.style(ui.Style { radius: 2.0, bg: .Some(t.selected) })
+    let done = v.style(ui.Style { radius: 2.0, bg: .Some(fill) })
+    let knob = v.style(ui.Style { radius: 8.0, bg: .Some(if enabled { white() } else { t.disabled }), shadow_blur: 3.0, shadow_dy: 1.0, shadow_alpha: 0.3 })
+    v.row(key, ui.Box { w: .Hug, h: .Fixed(24.0), align: .Center, gap: 10.0 }) { mut v =>
+        v.stack("rail", ui.Box { w: .Fixed(width), h: .Fixed(24.0) }) { mut v =>
+            v.col("line", ui.Box { h: .Fill, justify: .Center }) { mut v =>
+                v.row("track", ui.Box { h: .Fixed(4.0), style: track }) { mut v =>
+                    v.rect("done", ui.Box { w: .Fixed((width - 16.0) * part + 8.0), h: .Fixed(4.0), style: done })
+                }
+            }
+            v.col("place", ui.Box { h: .Fill, justify: .Center, pad: ui.Insets { left: (width - 16.0) * part } }) { mut v =>
+                v.rect("knob", ui.Box { w: .Fixed(16.0), h: .Fixed(16.0), style: knob })
+            }
+        }
+        v.describe(if enabled { 0u8 } else { ui.DISABLED }, "$title, $value$unit")
+        if enabled {
+            v.on_drag { ev =>
+                if ev.kind is .Cancel { return .None }
+                let ratio = ((ev.x - ev.rect.x - 8.0) / (ev.rect.w - 16.0)).clamp(0.0, 1.0)
+                .Some(set(low + (ratio * (high - low).to_f32()).round().to_u64()))
+            }
+        }
+        fitted(mut v, "value", "$value$unit", if enabled { t.muted } else { t.disabled }, .Fixed(40.0), TEXT_SMALL, .Right)
+    }
+}
+
+/// A floating surface's style: menus and popovers, or a sheet over the scrim.
+fn floating(mut v: ui.View<Intent>, t: Theme, sheet: bool = false) -> ui.StyleId {
+    v.style(ui.Style {
+        overlay: true, radius: t.card_radius, border_w: 1.0, border: .Some(t.outline), bg: .Some(t.sheet), clip_children: true
+        shadow_blur: if sheet { 40.0 } else { 24.0 }, shadow_dy: if sheet { 16.0 } else { 8.0 }, shadow_alpha: if sheet { 0.3 } else { 0.25 }
+    })
+}
+
+/// A 4 pt progress bar, filled from 0 to 1.
+fn progress(mut v: ui.View<Intent>, t: Theme, key: str, part: f32, width: f32, ink: ui.Color) {
+    let track = v.style(ui.Style { radius: t.pill(4.0), bg: .Some(t.selected), clip_children: true })
+    let done = v.style(ui.Style { radius: t.pill(4.0), bg: .Some(ink) })
+    v.row(key, ui.Box { w: .Fixed(width), h: .Fixed(4.0), style: track }) { mut v =>
+        v.rect("done", ui.Box { w: .Fixed(width * part.clamp(0.0, 1.0)), h: .Fixed(4.0), style: done })
+    }
+}

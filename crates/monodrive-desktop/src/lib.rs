@@ -6,6 +6,8 @@ mod changes;
 #[cfg(target_os = "linux")]
 pub mod chooser;
 mod details;
+#[cfg(target_os = "linux")]
+mod omarchy;
 mod plans;
 mod platform;
 mod servers;

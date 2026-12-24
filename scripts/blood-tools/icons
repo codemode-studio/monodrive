@@ -1,0 +1,208 @@
+#!/usr/bin/env python3
+"""Write app/glyphs.blood from the SVG icons both desktops share.
+
+Blood's canvas takes lines and cubics, so every shape becomes those. Filled
+logos aren't drawn here.
+"""
+import math
+import re
+import sys
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+ICONS = ROOT / "crates/monodrive/assets/icons"
+OUT = ROOT / "app/glyphs.blood"
+FILLED = {"localsend"}
+NUMBER = re.compile(r"[-+]?(?:\d*\.\d+|\d+\.?)(?:[eE][-+]?\d+)?")
+ARGS = {"M": 2, "L": 2, "H": 1, "V": 1, "C": 6, "S": 4, "Q": 4, "A": 7, "Z": 0}
+
+
+def tokens(d):
+    """Path commands with their numbers; an arc's flags may touch."""
+    i, out = 0, []
+    command = None
+    while True:
+        while i < len(d) and d[i] in " ,\n\t":
+            i += 1
+        if i >= len(d):
+            return out
+        if d[i].isalpha():
+            command = d[i]
+            i += 1
+        elif command in "Mm":
+            command = "L" if command == "M" else "l"
+        args = []
+        for k in range(ARGS[command.upper()]):
+            while d[i] in " ,\n\t":
+                i += 1
+            if command in "Aa" and k in (3, 4):
+                args.append(float(d[i]))
+                i += 1
+                continue
+            m = NUMBER.match(d, i)
+            args.append(float(m.group()))
+            i = m.end()
+        out.append((command, args))
+
+
+def arc(x0, y0, rx, ry, turn, large, sweep, x1, y1):
+    if (x0, y0) == (x1, y1):
+        return []
+    phi = math.radians(turn)
+    cos, sin = math.cos(phi), math.sin(phi)
+    dx, dy = (x0 - x1) / 2, (y0 - y1) / 2
+    px, py = cos * dx + sin * dy, -sin * dx + cos * dy
+    grow = (px / rx) ** 2 + (py / ry) ** 2
+    if grow > 1:
+        rx, ry = rx * math.sqrt(grow), ry * math.sqrt(grow)
+    top = (rx * ry) ** 2 - (rx * py) ** 2 - (ry * px) ** 2
+    k = math.sqrt(max(0, top / ((rx * py) ** 2 + (ry * px) ** 2)))
+    if large == sweep:
+        k = -k
+    cx, cy = k * rx * py / ry, -k * ry * px / rx
+    mx, my = cos * cx - sin * cy + (x0 + x1) / 2, sin * cx + cos * cy + (y0 + y1) / 2
+    start = math.atan2((py - cy) / ry, (px - cx) / rx)
+    span = math.atan2((-py - cy) / ry, (-px - cx) / rx) - start
+    if sweep and span < 0:
+        span += math.tau
+    if not sweep and span > 0:
+        span -= math.tau
+    count = max(1, math.ceil(abs(span) / (math.pi / 2) - 1e-6))
+    step = span / count
+    t = 4 / 3 * math.tan(step / 4)
+
+    def at(a, dx=0.0, dy=0.0):
+        x, y = rx * (math.cos(a) + dx), ry * (math.sin(a) + dy)
+        return mx + cos * x - sin * y, my + sin * x + cos * y
+
+    curves = []
+    for n in range(count):
+        a, b = start + n * step, start + (n + 1) * step
+        curves.append(at(a) + at(a, -t * math.sin(a), t * math.cos(a)) + at(b, t * math.sin(b), -t * math.cos(b)) + at(b))
+    return curves
+
+
+def path(d):
+    x = y = sx = sy = 0.0
+    last = None
+    for command, args in tokens(d):
+        kind, rel = command.upper(), command.islower()
+        if rel and kind not in "HVAZ":
+            args = [v + (y if n % 2 else x) for n, v in enumerate(args)]
+        if kind == "M":
+            x, y = sx, sy = args
+        elif kind in "LHV":
+            if kind == "L":
+                nx, ny = args
+            elif kind == "H":
+                nx, ny = args[0] + (x if rel else 0), y
+            else:
+                nx, ny = x, args[0] + (y if rel else 0)
+            # A dot is a line to itself or a hair away.
+            yield (x, y, nx, ny)
+            x, y = nx, ny
+        elif kind in "CS":
+            if kind == "S":
+                c1 = (2 * x - last[0], 2 * y - last[1]) if last else (x, y)
+                args = [*c1, *args]
+            yield (x, y, *args)
+            last = args[2:4]
+            x, y = args[4:]
+            continue
+        elif kind == "Q":
+            cx, cy, nx, ny = args
+            yield (x, y, x + 2 / 3 * (cx - x), y + 2 / 3 * (cy - y), nx + 2 / 3 * (cx - nx), ny + 2 / 3 * (cy - ny), nx, ny)
+            x, y = nx, ny
+        elif kind == "A":
+            nx, ny = args[5] + (x if rel else 0), args[6] + (y if rel else 0)
+            yield from arc(x, y, *args[:3], args[3] != 0, args[4] != 0, nx, ny)
+            x, y = nx, ny
+        elif kind == "Z":
+            if math.hypot(x - sx, y - sy) > 1e-3:
+                yield (x, y, sx, sy)
+            x, y = sx, sy
+        last = None
+
+
+def shapes(node, style):
+    style = {**style, **{k: node.get(k) for k in ("stroke", "stroke-width", "fill", "transform", "stroke-dasharray") if node.get(k)}}
+    tag = node.tag.split("}")[-1]
+    get = lambda name, default=0.0: float(node.get(name, default))
+    d = None
+    if tag == "path":
+        d = node.get("d")
+    elif tag == "circle":
+        cx, cy, r = get("cx"), get("cy"), get("r")
+        d = f"M{cx - r} {cy}A{r} {r} 0 1 1 {cx + r} {cy}A{r} {r} 0 1 1 {cx - r} {cy}Z"
+    elif tag == "rect":
+        x, y, w, h, r = get("x"), get("y"), get("width"), get("height"), get("rx")
+        d = (f"M{x + r} {y}H{x + w - r}A{r} {r} 0 0 1 {x + w} {y + r}V{y + h - r}A{r} {r} 0 0 1 {x + w - r} {y + h}"
+             f"H{x + r}A{r} {r} 0 0 1 {x} {y + h - r}V{y + r}A{r} {r} 0 0 1 {x + r} {y}Z")
+        if style.get("fill") == "white" and style.get("stroke", "none") == "none":
+            # A filled bar is one thick line.
+            yield float(h), [(x + h / 2, y + h / 2, x + w - h / 2, y + h / 2)]
+            return
+    if d:
+        width = float(style.get("stroke-width", 1.75)) if style.get("stroke", "none") != "none" else 1.0
+        segments = list(path(d))
+        if style.get("transform") == "matrix(-1 0 0 1 24 0)":
+            segments = [tuple(24 - v if n % 2 == 0 else v for n, v in enumerate(s)) for s in segments]
+        yield width, segments
+    for child in node:
+        yield from shapes(child, style)
+
+
+def name(stem):
+    return "".join(part.capitalize() for part in re.sub(r"-(01|hi)$", "", stem).split("-"))
+
+
+def number(v):
+    text = f"{v:.3f}".rstrip("0")
+    return text + "0" if text.endswith(".") else ("0.0" if text == "-0.0" else text)
+
+
+names, arms, seen = [], [], set()
+for svg in sorted(ICONS.glob("*.svg")):
+    if svg.stem.startswith("agent-") or svg.stem in FILLED:
+        continue
+    variant = name(svg.stem)
+    assert variant not in seen, variant
+    seen.add(variant)
+    names.append(f"    {variant}")
+    body = []
+    for width, segments in shapes(ET.parse(svg).getroot(), {}):
+        pen = "p" if abs(width - 1.75) < 1e-6 else f"p.with_w({number(width)})"
+        if pen != "p" and segments:
+            body.append(f"            let w{len(body)} = {pen}")
+            pen = f"w{len(body) - 1}"
+        for s in segments:
+            verb = "line" if len(s) == 4 else "cubic"
+            body.append(f"            {pen}.{verb}(mut c, {', '.join(map(number, s))})")
+    assert body, svg
+    if variant == "ChevronDown":
+        # GPUI turns this one over; a canvas has no transform.
+        names.append("    ChevronUp")
+        flipped = [re.sub(r"\(mut c, (.*)\)", lambda m: "(mut c, " + ", ".join(
+            number(24 - float(v)) if n % 2 else v for n, v in enumerate(m.group(1).split(", "))) + ")", line) for line in body]
+        arms.append("        .ChevronUp => {\n" + "\n".join(flipped) + "\n        }")
+    arms.append(f"        .{variant} => {{\n" + "\n".join(body) + "\n        }")
+
+text = f"""// Written by scripts/blood-tools/icons from crates/monodrive/assets/icons.
+namespace monodrive
+
+@derive(Copy, Eq)
+pub enum Glyph {{
+{chr(10).join(names)}
+}}
+
+fn paint_glyph(name: Glyph, p: Pen, mut c: ui.canvas.Ctx) {{
+    match name {{
+{chr(10).join(arms)}
+    }}
+}}
+"""
+if "--check" in sys.argv:
+    sys.exit(OUT.read_text() != text and "app/glyphs.blood is stale: run scripts/blood-tools/icons")
+OUT.write_text(text)
+print(f"{len(names)} icons")

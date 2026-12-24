@@ -73,6 +73,22 @@ fn Browser.change(mut b: Browser, move change: Change) {
 
 fn Browser.ask(mut b: Browser, action: Action) {
     let (t, k) = b.focused()
+    let p = b.tabs[t].panes[k]
+    if action == .Rename && p.selection.indices.len() == 1 && p.selection.cursor is .Some(i) {
+        let entry = p.listing.row(i)
+        b.dialog = Dialog {}
+        b.reveal_cursor()
+        b.start_edit(k, entry.path, entry.kind == "dir")
+        return
+    }
+    if !p.remote() && (action == .NewFolder || action == .NewFile || action == .NewFolderWithSelection) {
+        let items = if action == .NewFolderWithSelection { p.paths() } else { [] }
+        let folder = p.history.here.path.clone()
+        b.dialog = Dialog {}
+        let id = b.send(.Change { change: .New { folder: move folder, name: "", file: action == .NewFile, items: move items } })
+        b.naming = id
+        return
+    }
     let paths = if action == .Rename {
         b.tabs[t].panes[k].rename_paths()
     } else { b.tabs[t].panes[k].paths() }
@@ -251,8 +267,10 @@ fn Browser.action(mut b: Browser, action: Action) {
                 return
             }
             b.ask(.Rename)
-            let id = b.send(.Suggest { path: b.dialog.paths[0].clone() })
-            b.dialog.request = id
+            if b.edit is .Some(edit) {
+                let id = b.send(.Suggest { path: edit.path.clone() })
+                b.suggesting = id
+            }
         }
         .Terminal => { let _ = b.send(.Terminal { path: here.path.clone() }) }
         .Reveal => { let _ = b.send(.Reveal { path: b.tabs[t].panes[k].paths()[0].clone() }) }

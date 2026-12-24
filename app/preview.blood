@@ -29,18 +29,20 @@ fn property(mut v: ui.View<Intent>, t: Theme, name: str, value: str) {
     }
 }
 
+const INSPECTOR_WIDTH: f32 = 260.0
+
 fn Browser.inspector_open(b: Browser) -> bool {
     let (t, k) = b.focused()
     let p = b.tabs[t].panes[k]
     b.prefs.show_inspector && b.picker is .None && !p.preview && !p.remote() &&
-        b.width - b.sidebar_width() >= 236.0 + b.tabs[t].panes.len().to_f32() * 240.0
+        b.width - b.sidebar_width() >= INSPECTOR_WIDTH + b.tabs[t].panes.len().to_f32() * 208.0
 }
 
 fn inspector(mut v: ui.View<Intent>, t: Theme, p: Pane, textures: Vec<Texture>) {
-    let style = v.style(ui.Style { border: .Some(t.line), border_w: 1.0, radius: 14.0, clip_children: true })
-    v.col("inspector", ui.Box { w: .Fixed(228.0), h: .Fill, style, pad: ui.Insets.xy(13.0, 7.0) }) { mut v =>
+    let style = v.style(ui.Style { border: .Some(t.line), border_w: 1.0, radius: t.card_radius, clip_children: true, bg: .Some(t.pane) })
+    v.col("inspector", ui.Box { w: .Fixed(INSPECTOR_WIDTH), h: .Fill, style, pad: ui.Insets.xy(13.0, 7.0) }) { mut v =>
         v.row("toolbar", ui.Box { align: .Center, justify: .End, h: .Fixed(24.0) }) { mut v =>
-            tool(mut v, t, "close", .Close, "Close Inspector", .Run(.ToggleInspector))
+            tool(mut v, t, "close", .Cancel, "Close Inspector", .Run(.ToggleInspector))
         }
         let entry = p.inspected() ?? {
             let count = p.selection.indices.len()
@@ -56,7 +58,7 @@ fn inspector(mut v: ui.View<Intent>, t: Theme, p: Pane, textures: Vec<Texture>) 
                 fitted(mut v, "kind", entry.label, t.muted, .Fill, 12.0, .Center)
             }
             v.row("header", ui.Box { h: .Fixed(26.0), align: .Center, gap: 6.0 }) { mut v =>
-                icon(mut v, "info", .Info, 13.0, t.glyph)
+                icon(mut v, "info", .Bell, 13.0, t.glyph)
                 label(mut v, "title", "Details", t.muted, 12.0, ui.FACE_MEDIUM)
             }
             if entry.kind != "dir" { property(mut v, t, "Size", size_text(entry.bytes)) }
@@ -112,7 +114,7 @@ fn preview_page(mut v: ui.View<Intent>, t: Theme, p: Pane, k: u64, layout: Layou
             }
             button(mut v, t, "display", title, .ShowPreview { pane: k, mode })
         }
-        tool(mut v, t, "close", .Close, "Close Preview", .RunIn { pane: k, action: .QuickLook })
+        tool(mut v, t, "close", .Cancel, "Close Preview", .RunIn { pane: k, action: .QuickLook })
     }
     line(mut v, t)
     let height = layout.height.max(28.0)
