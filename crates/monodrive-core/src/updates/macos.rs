@@ -15,7 +15,12 @@ const SIGNED_BY_US: &str =
 
 /// The release's disk image.
 pub(super) fn asset(version: &Version) -> String {
-    format!("Monodrive-{version}-arm64.dmg")
+    let prefix = if version.pre.as_str().starts_with("blood") {
+        "Monodrive-Blood"
+    } else {
+        "Monodrive"
+    };
+    format!("{prefix}-{version}-arm64.dmg")
 }
 
 /// What a restart after an update runs: the app at its own path, as GPUI
@@ -85,8 +90,13 @@ fn stage(
         .arg("-mountpoint")
         .arg(&mount)
         .arg(&image))?;
+    let bundle = if release.version.pre.as_str().starts_with("blood") {
+        "Monodrive Blood.app"
+    } else {
+        "Monodrive.app"
+    };
     let copied = run(Command::new("/usr/bin/ditto")
-        .arg(mount.join("Monodrive.app"))
+        .arg(mount.join(bundle))
         .arg(staged));
     let detached = run(Command::new("/usr/bin/hdiutil")
         .args(["detach", "-quiet", "-force"])

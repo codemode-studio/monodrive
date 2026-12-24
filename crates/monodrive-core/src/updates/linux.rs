@@ -10,10 +10,12 @@ use std::process::Command;
 
 /// The release's tarball for this machine, as `scripts/release-linux` names it.
 pub(super) fn asset(version: &Version) -> String {
-    format!(
-        "Monodrive-{version}-{}-linux.tar.gz",
-        std::env::consts::ARCH
-    )
+    let prefix = if version.pre.as_str().starts_with("blood") {
+        "Monodrive-Blood"
+    } else {
+        "Monodrive"
+    };
+    format!("{prefix}-{version}-{}-linux.tar.gz", std::env::consts::ARCH)
 }
 
 /// The binary this process runs from, if it's a release that can update

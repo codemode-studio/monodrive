@@ -105,6 +105,21 @@ struct Asset {
 /// The releases on `channel` newer than this build, newest first. Blocks on
 /// the network, so call it off the UI thread.
 pub fn pending(channel: Channel) -> Result<Vec<Release>, String> {
+    let listed = fetch_releases()?;
+    let current = Version::parse(crate::VERSION).map_err(|e| e.to_string())?;
+    Ok(newer(listed, channel, &current))
+}
+
+/// The Blood Alpha releases (`v*-blood.*`) newer than this build, newest first.
+/// Never offers Stable or Nightly releases. Blocks on the network, so call it
+/// off the UI thread.
+pub fn pending_blood() -> Result<Vec<Release>, String> {
+    let listed = fetch_releases()?;
+    let current = Version::parse(crate::VERSION).map_err(|e| e.to_string())?;
+    Ok(newer_blood(listed, &current))
+}
+
+fn fetch_releases() -> Result<Vec<Listed>, String> {
     let listed = run(Command::new(CURL).args([
         "--fail",
         "--silent",
@@ -118,12 +133,45 @@ pub fn pending(channel: Channel) -> Result<Vec<Release>, String> {
         "Accept: application/vnd.github+json",
         RELEASES,
     ]))?;
-    let listed: Vec<Listed> = serde_json::from_slice(&listed).map_err(|e| e.to_string())?;
-    let current = Version::parse(crate::VERSION).map_err(|e| e.to_string())?;
-    Ok(newer(listed, channel, &current))
+    serde_json::from_slice(&listed).map_err(|e| e.to_string())
+}
+
+fn is_blood(version: &Version) -> bool {
+    version.pre.as_str().starts_with("blood")
+}
+
+fn newer_blood(listed: Vec<Listed>, current: &Version) -> Vec<Release> {
+    let mut releases: Vec<Release> = listed
+        .into_iter()
+        .filter(|release| !release.draft)
+        .filter_map(|release| {
+            let version = Version::parse(release.tag_name.strip_prefix('v')?).ok()?;
+            if !is_blood(&version) || version <= *current {
+                return None;
+            }
+            let wanted = platform::asset(&version);
+            let asset = release
+                .assets
+                .into_iter()
+                .find(|asset| asset.name == wanted)?;
+            Some(Release {
+                version,
+                published: release.published_at.unwrap_or_default(),
+                notes: notes(release.body.as_deref().unwrap_or_default()),
+                page: release.html_url,
+                download: asset.browser_download_url,
+                size: asset.size,
+            })
+        })
+        .collect();
+    releases.sort_by(|a, b| b.version.cmp(&a.version));
+    releases
 }
 
 fn newer(listed: Vec<Listed>, channel: Channel, current: &Version) -> Vec<Release> {
+    if is_blood(current) {
+        return newer_blood(listed, current);
+    }
     let mut releases: Vec<Release> = listed
         .into_iter()
         .filter(|release| !release.draft && (channel == Channel::Nightly || !release.prerelease))
@@ -131,7 +179,7 @@ fn newer(listed: Vec<Listed>, channel: Channel, current: &Version) -> Vec<Releas
             let version = Version::parse(release.tag_name.strip_prefix('v')?).ok()?;
             // Blood Alpha is a separate desktop build, never an in-place
             // Stable or Nightly update.
-            if version.pre.as_str().starts_with("blood") {
+            if is_blood(&version) {
                 return None;
             }
             if version <= *current {
@@ -371,6 +419,34 @@ mod tests {
             .map(|r| r.version.to_string())
             .collect();
         assert_eq!(nightly, ["0.2.1-nightly.20261224.1"]);
+    }
+
+    #[test]
+    fn blood_alpha_only_offers_newer_blood_releases_and_never_stable_or_nightly() {
+        let list = vec![
+            listed("v0.2.1-blood.2", true),
+            listed("v0.2.1-blood.10", true),
+            listed("v0.2.1-blood.9", true),
+            listed("v0.2.1", false),
+            listed("v0.3.0", false),
+            listed("v0.3.0-nightly.20261225.1", true),
+        ];
+        let current = Version::parse("0.2.1-blood.2").unwrap();
+        for channel in [Channel::Stable, Channel::Nightly] {
+            let offered: Vec<String> = newer(list.clone(), channel, &current)
+                .into_iter()
+                .map(|r| r.version.to_string())
+                .collect();
+            assert_eq!(offered, ["0.2.1-blood.10", "0.2.1-blood.9"]);
+        }
+        let via_blood: Vec<String> = newer_blood(list, &Version::parse("0.2.0").unwrap())
+            .into_iter()
+            .map(|r| r.version.to_string())
+            .collect();
+        assert_eq!(
+            via_blood,
+            ["0.2.1-blood.10", "0.2.1-blood.9", "0.2.1-blood.2"]
+        );
     }
 
     #[test]
