@@ -42,15 +42,17 @@ fi
 
 icon=assets/prod/monodrive-universal-1024.png
 desktop_name=Monodrive
+asset_prefix=Monodrive
 if [[ "$version" == *-blood* ]]; then
   icon=assets/blood/monodrive-universal-1024.png
   desktop_name="Monodrive Blood"
+  asset_prefix=Monodrive-Blood
 fi
 dist=target/release/dist
 mkdir -p "$dist"
 desktop=$dist/monodrive.desktop
 sed "s/^Name=Monodrive$/Name=$desktop_name/" packaging/linux/monodrive.desktop > "$desktop"
-name=Monodrive-$version-$(uname -m)-linux
+name=$asset_prefix-$version-$(uname -m)-linux
 rm -rf "$dist/$name"
 mkdir -p "$dist/$name"
 cp "$binary" "$desktop" packaging/linux/install "$dist/$name/"
@@ -85,7 +87,7 @@ if command -v dpkg-deb >/dev/null; then
   # A tilde sorts first, so 0.1.0~nightly.1 comes before 0.1.0.
   sed -e "s/@VERSION@/${version/-/\~}/" -e "s/@ARCH@/$arch/" \
     -e "s/@SIZE@/$(du -sk "$deb/usr" | cut -f1)/" packaging/linux/control > "$deb/DEBIAN/control"
-  name=Monodrive-$version-$arch.deb
+  name=$asset_prefix-$version-$arch.deb
   dpkg-deb --root-owner-group --build "$deb" "$dist/$name" >/dev/null
   rm -rf "${deb:?}"
   (cd "$dist" && sha256sum "$name" > "$name.sha256")
@@ -104,7 +106,7 @@ if command -v rpmbuild >/dev/null; then
     --define "root $(pwd)/$root" \
     --define "rpm_version ${version/-/\~}" \
     packaging/linux/monodrive.spec >/dev/null
-  name=Monodrive-$version-$(uname -m).rpm
+  name=$asset_prefix-$version-$(uname -m).rpm
   mv "$topdir"/RPMS/*/*.rpm "$dist/$name"
   rm -rf "${topdir:?}"
   (cd "$dist" && sha256sum "$name" > "$name.sha256")
@@ -124,7 +126,7 @@ if command -v appimagetool >/dev/null; then
   install -Dm644 "$icon" "$appdir/usr/share/icons/hicolor/512x512@2/apps/monodrive.png"
   ln -s monodrive.png "$appdir/.DirIcon"
   arch=$(uname -m)
-  name=Monodrive-$version-$arch.AppImage
+  name=$asset_prefix-$version-$arch.AppImage
   args=(--no-appstream)
   if [[ -n "${APPIMAGE_RUNTIME:-}" ]]; then
     args+=(--runtime-file "$(realpath "$APPIMAGE_RUNTIME")")

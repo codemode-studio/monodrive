@@ -51,7 +51,11 @@ mkdir -p "$dist/stage/.background"
 cp assets/prod/dmg-background.tiff "$dist/stage/.background/background.tiff"
 cp -R "$app" "$dist/stage/"
 ln -s /Applications "$dist/stage/Applications"
-dmg=$dist/Monodrive-$version-arm64.dmg
+dmg_prefix=Monodrive
+if [[ "$version" == *-blood* ]]; then
+  dmg_prefix=Monodrive-Blood
+fi
+dmg=$dist/$dmg_prefix-$version-arm64.dmg
 
 # Finder can only lay out a writable image, and it needs room for .DS_Store.
 writable=$dist/layout.dmg
