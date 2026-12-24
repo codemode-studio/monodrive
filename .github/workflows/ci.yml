@@ -190,4 +190,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: EmbarkStudios/cargo-deny-action@v2
+      # cargo-deny reads every dependency's source, and LocalSend's repository
+      # has all of Flutter as a submodule, which takes minutes to clone.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: sources
+          cache-targets: "false"
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny@0.22.2
+      - run: cargo deny --log-level warn --all-features check
