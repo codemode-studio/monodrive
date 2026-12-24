@@ -299,3 +299,16 @@ test "tab transfers follow the chosen folder and reject stale selection or desti
     assert b.outbox.pop()?.task is .Change { change: .Transfer { paths, cut, into } }
         && paths == ["/docs/Next.md"] && cut && into == "/other"
 }
+
+test "a relaunch comes back to a server's folder, and to a split where it was" {
+    let b = browser(1, "/work", "/", Settings {})
+    b.visit(Location { page: .Remote, path: "/srv", source: "box" })
+    b.split()
+    b.tabs[0].split = 0.3
+    let saved = std.json.decode<SavedWindow>(std.json.encode(b.saved()))?
+    let next = browser(2, "/work", "/", Settings {})
+    next.restore(saved)
+    assert next.tabs[0].panes.len() == 2 && next.tabs[0].split == 0.3
+    next.reload(true)
+    assert next.outbox[0].task is .Remote { source, path, .. } && source == "box" && path == "/srv"
+}

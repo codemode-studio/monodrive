@@ -126,7 +126,7 @@ fn App.apply(mut app: App, move reply: Reply) {
                 app.started = true
                 if !app.waiting {
                     for w in mut app.windows {
-                        w.reload()
+                        w.reload(true)
                         let _ = w.send(.Sidebar)
                     }
                 }

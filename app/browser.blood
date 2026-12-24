@@ -142,7 +142,7 @@ fn Browser.restore(mut b: Browser, saved: SavedWindow) {
         if tab.panes.is_empty() || tab.panes.len() > 2 || tab.active >= tab.panes.len() { continue }
         let panes: Vec<Pane> = []
         for h in tab.panes {
-            if h.here.page == .Remote || !h.here.path.starts_with("/") { continue }
+            if h.here.page == .Remote { if h.here.source == "" { continue } } else if !h.here.path.starts_with("/") { continue }
             panes.push(Pane { history: h.clone() })
         }
         if !panes.is_empty() {
