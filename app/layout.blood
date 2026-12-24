@@ -65,7 +65,8 @@ fn Browser.layout(b: Browser, k: u64) -> Layout {
     let tray = if b.picker is .Some(d) { if d.save && !d.directory { 84.0f32 } else { 47.0f32 } } else { 0.0f32 }
     let bars = if p.preview { 40.0f32 } else {
         (if grid || p.columns() { 0.0f32 } else { PATH_BAR })
-            + (if p.trash() || p.history.here.page == .Recents { 40.0f32 } else { 0.0f32 })
+            + (if p.trash() || (p.history.here.page == .Recents && p.query.text == "") || (p.history.here.page == .Archive && p.query.text == "") { 40.0f32 } else { 0.0f32 })
+            + batch_bar_height(p, width)
             + 2.0 * CARD_PADDING
     }
     let foot = if b.prefs.show_path_bar { PATH_BAR } else { 0.0f32 }

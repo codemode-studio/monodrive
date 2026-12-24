@@ -1,6 +1,33 @@
 namespace monodrive
 
 @derive(std.Json)
+struct ArchivePageData {
+    archive: str = ""
+    folder: str = ""
+    stamp: str = ""
+    claimed: u64 = 0
+    listed: u64 = 0
+    total: u64 = 0
+    refusal_kind: str = ""
+    refusal_count: u64 = 0
+    refusal_text: str = ""
+    entries: Vec<ArchiveRow> = []
+}
+
+@derive(std.Json)
+struct ArchiveRow {
+    name: str
+    path: str
+    inside: str
+    kind: str
+    label: str = ""
+    bytes: u64 = 0
+    modified: u64 = 0
+    date: str = ""
+    problem: Option<str> = .None
+}
+
+@derive(std.Json)
 struct Archive {
     path: str
     folder: str
@@ -20,83 +47,99 @@ struct Member {
     detail: str
 }
 
-fn Browser.read_archive(mut b: Browser, path: str, folder: str) {
-    let request = b.send(.ReadArchive { path: path.clone(), folder: folder.clone() })
-    b.dialog = Dialog { sheet: .Archive, request }
+/// Converts an archive level reply into a `Listing` for the pane's file list.
+fn archive_listing(data: ArchivePageData) -> Listing {
+    let rows: Vec<Entry> = []
+    for item in data.entries {
+        rows.push(Entry {
+            name: item.name.clone(), path: item.path.clone(), kind: item.kind.clone()
+            label: item.label.clone(), bytes: item.bytes, modified: item.modified, date: item.date.clone()
+        })
+    }
+    Listing { rows: move rows, complete: true }
 }
 
-fn Browser.extract_archive(mut b: Browser) {
-    let .Some(a) = b.dialog.archive else { return }
-    if b.dialog.marked.is_empty() && !a.can_extract { return }
+/// The inner folder path of a `Page.Archive` location (`""` at root).
+fn archive_inner(here: Location) -> str {
+    if here.source == "" || here.path == here.source { return "" }
+    let prefix = "${here.source}/"
+    if here.path.starts_with(prefix) { here.path[prefix.len()..].clone() } else { "" }
+}
+
+/// Returns the problem reason if `path` in an open archive can't be extracted.
+fn Pane.archive_problem(p: Pane, path: str) -> Option<str> {
+    let .Some(data) = p.pages.archive else { return .None }
+    for item in data.entries {
+        if item.path == path { return item.problem.clone() }
+    }
+    .None
+}
+
+/// Returns the archive entry's relative path inside the archive for `path`.
+priv fn Pane.archive_inside(p: Pane, path: str) -> Option<str> {
+    let .Some(data) = p.pages.archive else { return .None }
+    for item in data.entries {
+        if item.path == path && item.inside != "" { return .Some(item.inside.clone()) }
+    }
+    .None
+}
+
+/// Extraction summary for an open archive pane: `(button_label, refusal_reason)`.
+fn archive_extraction(b: Browser, p: Pane, data: ArchivePageData) -> (str, str) {
+    let selected = p.selection.indices.len()
+    let what = if selected == 0 { "Extract All" }
+        else if selected == 1 { "Extract 1 Item" }
+        else { "Extract $selected Items" }
+    let into = b.extract_to(data.archive)
+    let dest = std.path.file_name(into) ?? "/"
+    let label = "$what to $dest"
+    if data.refusal_kind == "too_many" || data.refusal_kind == "too_large" {
+        return (move label, data.refusal_text.clone())
+    }
+    if data.refusal_kind == "unextractable" && selected == 0 {
+        return (move label, data.refusal_text.clone())
+    }
+    for path in p.paths() {
+        if p.archive_problem(path) is .Some(why) {
+            let clean = if why.ends_with(".") { why.clone() } else { "$why." }
+            return (move label, "Can't extract what's selected: $clean")
+        }
+    }
+    if data.listed == 0 { return (move label, "Nothing to extract.") }
+    (move label, "")
+}
+
+fn Browser.open_archive_pane(mut b: Browser, archive_path: str, inner: str = "") {
+    let full = if inner == "" { archive_path.clone() } else { "$archive_path/$inner" }
+    b.visit(Location { page: .Archive, path: move full, source: archive_path.clone() })
+}
+
+fn Browser.extract_archive_pane(mut b: Browser, k: u64) {
+    let t = b.active
+    if k >= b.tabs[t].panes.len() { return }
+    let p = b.tabs[t].panes[k]
+    let .Some(data) = p.pages.archive else { return }
+    let (_, refused) = archive_extraction(b, p, data)
+    if refused != "" { return }
     let entries: Vec<str> = []
-    for i in b.dialog.marked.items_view() {
-        if i >= a.entries.len() { return }
-        let .Some(entry) = a.entries[i].entry else { return }
-        entries.push(entry.clone())
+    for path in p.paths() {
+        if p.archive_inside(path) is .Some(inside) { entries.push(move inside) }
     }
-    let request = Change.Extract { archive: a.path.clone(), entries: move entries, into: b.extract_to(a.path), stamp: .Some(a.stamp.clone()) }
-    b.dialog = Dialog {}
-    b.change(move request)
+    let into = b.extract_to(data.archive)
+    b.change(.Extract { archive: data.archive.clone(), into: move into, entries: move entries, stamp: .Some(data.stamp.clone()) })
 }
 
-fn archive_view(mut v: ui.View<Intent>, t: Theme, b: Browser) {
-    let d = b.dialog
-    let .Some(a) = d.archive else {
-        label(mut v, "wait", "Reading archive…", t.muted)
-        button(mut v, t, "cancel", "Cancel", .Dismiss)
-        return
+fn archive_bar(mut v: ui.View<Intent>, b: Browser, t: Theme, p: Pane, k: u64) {
+    if p.preview || p.history.here.page != .Archive || p.query.text != "" { return }
+    let .Some(data) = p.pages.archive else { return }
+    let (btn_label, refused) = archive_extraction(b, p, data)
+    let note = if refused != "" { refused.clone() } else { "${size_text(data.claimed)} once extracted" }
+    let ok = refused == ""
+    pane_bar(mut v, t, "archive-bar", TITLE_BAR) { mut v =>
+        icon(mut v, "lock", .Lock, 14.0, t.glyph)
+        label(mut v, "ro", "Read-only", t.ink, TEXT_BODY, ui.FACE_MEDIUM)
+        fitted(mut v, "note", note, t.muted, .Fill, TEXT_SMALL)
+        button(mut v, t, "extract", btn_label, .Pages(.ArchiveExtract(k)), if ok { .Primary } else { .Disabled })
     }
-    v.row("location", ui.Box { h: .Fixed(28.0), align: .Center, gap: 6.0 }) { mut v =>
-        if a.parent is .Some(folder) {
-            tool(mut v, t, "up", .ChevronLeft, "Enclosing Folder", .ArchiveFolder(folder.clone()))
-            v.key(.Left, ui.Mods {}, .ArchiveFolder(folder.clone()))
-        }
-        let name = std.path.file_name(a.path) ?? a.path.clone()
-        fitted(mut v, "name", if a.folder == "" { name.clone() } else { "$name / ${a.folder}" }, t.ink, .Fill, 15.0)
-        tool(mut v, t, "close", .Cancel, "Close Archive", .Dismiss)
-    }
-    if a.warning != "" { fitted(mut v, "warning", a.warning, t.danger) }
-    let h = dialog_list_height(b.height)
-    v.key(.Space, ui.Mods {}, .Mark(d.selected))
-    if shortcut("cmd-shift-e") is .Some(keys) {
-        let (input, mods) = keys
-        v.key(input, mods, .ExtractArchive)
-    }
-    let at = visible(a.entries.len(), d.scroll, h, 36.0)
-    v.col("body", ui.Box { h: .Fixed(h) }) { mut v =>
-        if a.entries.is_empty() { label(mut v, "empty", "This folder is empty", t.muted) }
-        v.list("entries", ui.Box.fill(), at) { mut v =>
-            for i in at.first..at.end {
-                let entry = a.entries[i]
-                let selected = i == d.selected
-                let style = row_style(mut v, t, i, selected)
-                v.row_ix(i, ui.Box { h: .Fixed(36.0), align: .Center, gap: 8.0, pad: ui.Insets.xy(8.0, 0.0), style }) { mut v =>
-                    if entry.folder is .Some(folder) { v.on_click(.ArchiveFolder(folder.clone())) }
-                    else if entry.entry.is_some() { v.on_click(.Mark(i)) }
-                    v.describe(if selected { ui.SELECTED | ui.SELECTABLE } else { ui.SELECTABLE }, entry.name)
-                    if entry.entry.is_some() { mark_box(mut v, t, i, entry.name, d.marked.contains(i)) }
-                    else { icon(mut v, "warning", .CloudAlert, 16.0, t.muted) }
-                    file_icon(mut v, "file", if entry.folder.is_some() { .Folder } else { .File }, 16.0)
-                    fitted(mut v, "name", entry.name, t.ink)
-                    if entry.detail != "" { fitted(mut v, "detail", entry.detail, t.muted, .Fill, 12.0) }
-                    if entry.folder.is_some() { icon(mut v, "next", .ChevronRight, 12.0, t.glyph) }
-                    else { label(mut v, "size", size_text(entry.bytes), t.muted, 12.0) }
-                }
-            }
-        }
-    }
-    v.on_input { move e =>
-        match e.kind {
-            .Wheel { dy, .. } => .Send(.ScrollDialog(dy))
-            _ => .Pass
-        }
-    }
-    let n = d.marked.len()
-    let into = b.extract_to(a.path)
-    let dest = std.path.file_name(into) ?? into.clone()
-    let what = if n == 0 { "Extract All" } else if n == 1 { "Extract 1 Item" } else { "Extract $n Items" }
-    v.row("actions", ui.Box { h: .Fixed(32.0), align: .Center, gap: 8.0 }) { mut v =>
-        fitted(mut v, "into", "To $dest", t.muted)
-        button(mut v, t, "extract", what, .ExtractArchive, if n != 0 || a.can_extract { .Primary } else { .Disabled })
-    }
+    line(mut v, t, "archive-rule")
 }

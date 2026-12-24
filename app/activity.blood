@@ -1,0 +1,445 @@
+namespace monodrive
+
+priv const ACTIVITY_WIDTH: f32 = 320.0
+priv const ACTIVITY_ITEMS_SHOWN: u64 = 6
+
+@derive(std.Json)
+struct JobTask {
+    name: str
+    status: str = "waiting"
+    note: str = ""
+}
+
+@derive(std.Json)
+struct CloudUpdate {
+    path: str
+    state: str
+    error: str = ""
+}
+
+enum CloudDownloadState {
+    Running
+    Failed(str)
+}
+
+struct ActivityState {
+    /// Pinned open by click or Opt+Cmd+J.
+    open: bool = false
+    /// Shown on hover over ring or popover card.
+    peek: bool = false
+    over_ring: bool = false
+    over_card: bool = false
+    peek_gen: u64 = 0
+    ring_rect: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    /// Jobs whose per-item list is expanded, by job id.
+    listed: Set<u64> = Set.new<u64>()
+    /// Runs dismissed by clicking Dismiss.
+    dismissed: Set<u64> = Set.new<u64>()
+    /// Finished runs lingering for 3s before leaving the list.
+    leaving: Set<u64> = Set.new<u64>()
+    /// Finished runs that have left the list.
+    gone: Set<u64> = Set.new<u64>()
+    /// Window's own followed job ids (for finishing toasts & NeedsYou popover).
+    followed: Set<u64> = Set.new<u64>()
+    /// Jobs waiting on a cloud download before retrying: path -> job id.
+    retry_after_cloud: Map<str, u64> = Map.new<str, u64>()
+    /// Timestamp (secs since epoch) when the window opened, 0 if unset.
+    since: u64 = 0
+    error: str = ""
+}
+
+/// Jobs the ring and popover currently show.
+fn Browser.shown_jobs(b: Browser) -> Vec<Job> {
+    let out: Vec<Job> = []
+    let act = b.pages.activity
+    for job in b.jobs {
+        let show = match job.state {
+            "queued" | "running" | "waiting" => true
+            "failed" | "interrupted" => (act.since == 0 || job.started >= act.since) && !act.dismissed.contains(job.run)
+            "completed" | "cancelled" => act.leaving.contains(job.run)
+            _ => false
+        }
+        if show { out.push(job.clone()) }
+    }
+    out
+}
+
+fn Browser.activity_has_ring(b: Browser) -> bool {
+    !b.shown_jobs().is_empty()
+}
+
+fn Browser.activity_visible(b: Browser) -> bool {
+    b.pages.activity.open || (b.pages.activity.peek && b.activity_has_ring())
+}
+
+fn Browser.activity_progress(b: Browser) -> f32 {
+    let shown = b.shown_jobs()
+    if shown.is_empty() { return 0.0 }
+    let bytes = 0u64
+    let total = 0u64
+    for job in shown {
+        bytes += job.bytes
+        total += job.total
+    }
+    if total > 0 { return (bytes.to_f64() / total.to_f64()).to_f32().clamp(0.0, 1.0) }
+    let done = 0u64
+    let items = 0u64
+    for job in shown {
+        items += job.tasks.len()
+        for task in job.tasks {
+            if task.status == "done" || task.status == "skipped" || task.status == "failed" { done += 1 }
+        }
+    }
+    if items == 0 { 1.0 } else { (done.to_f64() / items.to_f64()).to_f32().clamp(0.0, 1.0) }
+}
+
+fn Browser.toggle_activity(mut b: Browser) {
+    let was = b.pages.activity.open
+    b.pages.activity.open = !was
+    b.pages.activity.peek = false
+    b.pages.activity.over_ring = false
+    b.pages.activity.over_card = false
+    b.job_alert = ""
+    if !was { b.fetch_jobs() }
+}
+
+fn Browser.close_activity(mut b: Browser) {
+    b.pages.activity.open = false
+    b.pages.activity.peek = false
+    b.pages.activity.over_ring = false
+    b.pages.activity.over_card = false
+}
+
+fn Browser.activity_on_jobs(mut b: Browser, jobs: Vec<Job>) {
+    let existing_ids = Set.new<u64>()
+    let new_leaving: Vec<u64> = []
+    for job in jobs {
+        let _ = existing_ids.insert(job.id)
+        if job.state == "running" || job.state == "queued" { continue }
+        if b.pages.activity.followed.remove(job.id) {
+            if job.state == "completed" {
+                b.message = job.report.clone()
+                b.undo = job.undo
+            } else if job.state == "cancelled" && (job.kind == "extract" || job.kind == "compress" || job.kind == "trash" || job.kind == "erase" || job.kind == "worktree") {
+                b.message = job.report.clone()
+                b.undo = job.undo
+            } else if job.state == "waiting" || job.state == "failed" || job.state == "interrupted" {
+                b.pages.activity.open = true
+                b.pages.activity.peek = false
+            }
+        }
+        let finished = job.state == "completed" || job.state == "cancelled"
+        let is_new = b.pages.activity.since == 0 || job.started >= b.pages.activity.since
+        if finished && is_new && !b.pages.activity.gone.contains(job.run) && !b.pages.activity.leaving.contains(job.run) {
+            let _ = b.pages.activity.leaving.insert(job.run)
+            new_leaving.push(job.run)
+        }
+    }
+    let keep = Set.new<u64>()
+    for id in b.pages.activity.listed.items_view() {
+        if existing_ids.contains(id) { let _ = keep.insert(id) }
+    }
+    b.pages.activity.listed = move keep
+    for run in new_leaving { b.pages.pending_linger.push(run) }
+}
+
+fn Browser.activity_linger_done(mut b: Browser, run: u64) {
+    let _ = b.pages.activity.leaving.remove(run)
+    let _ = b.pages.activity.gone.insert(run)
+}
+
+priv fn cloud_state(b: Browser, path: str) -> Option<CloudDownloadState> {
+    try { .Some(b.pages.downloads.get(path)?.clone()) } catch { std.NotFound { .. } => .None }
+}
+
+fn Browser.has_cloud_downloads(b: Browser) -> bool {
+    for path in b.pages.downloads.keys() {
+        if cloud_state(b, path) is .Some(.Running) { return true }
+    }
+    false
+}
+
+fn Browser.running_cloud_paths(b: Browser) -> Vec<str> {
+    let out: Vec<str> = []
+    for path in b.pages.downloads.keys() {
+        if cloud_state(b, path) is .Some(.Running) { out.push(path.clone()) }
+    }
+    out
+}
+
+fn Browser.start_cloud_download(mut b: Browser, path: str, retry_job: u64 = 0) {
+    if retry_job != 0 {
+        b.pages.activity.retry_after_cloud.insert(path.clone(), retry_job)
+    }
+    if cloud_state(b, path) is .Some(.Running) { return }
+    b.pages.downloads.insert(path.clone(), .Running)
+    let _ = b.send(.Pages { task: .CloudDownload { path: path.clone() } })
+}
+
+fn Browser.apply_cloud_updates(mut b: Browser, updates: Vec<CloudUpdate>) {
+    for u in updates {
+        if u.state == "done" {
+            let _ = b.pages.downloads.remove(u.path)
+            if b.pages.activity.retry_after_cloud.remove(u.path) is .Some(job_id) {
+                b.change(.Continue { job: job_id, resolution: .Retry })
+            }
+        } else if u.state == "failed" {
+            b.pages.downloads.insert(u.path.clone(), .Failed(u.error.clone()))
+            let _ = b.pages.activity.retry_after_cloud.remove(u.path)
+            let name = std.path.file_name(u.path) ?? u.path.clone()
+            b.error = "Couldn't download \"$name\": ${u.error}"
+        } else {
+            b.pages.downloads.insert(u.path.clone(), .Running)
+        }
+    }
+}
+
+/// Progress ring 14 pt across: track in 0.2 ink, filled clockwise from top in accent.
+priv fn progress_ring(mut v: ui.View<Intent>, t: Theme, fraction: f32, side: f32) {
+    let track = t.pressed
+    let ink = t.accent
+    let frac = fraction.clamp(0.0, 1.0)
+    v.canvas_static("ring", ui.Size { w: side, h: side }) { mut c =>
+        let center = ui.canvas.Pt.new(side * 0.5, side * 0.5)
+        let r = side * 0.5 - 1.5
+        let track_st = ui.canvas.StrokeStyle { width: 2.0, ink: track, caps: ui.CAP_ROUND }
+        c.arc(center, r, 0.0, TAU, track_st)
+        if frac > 0.0 {
+            let sweep = frac.min(0.999) * TAU
+            let fill_st = ui.canvas.StrokeStyle { width: 2.0, ink, caps: ui.CAP_ROUND }
+            c.arc(center, r, -HALF_PI, -HALF_PI + sweep, fill_st)
+        }
+    }
+}
+
+/// The title bar's Activity ring: shown only while a job is queued, running, waiting, failed or lingering.
+fn activity_ring(mut v: ui.View<Intent>, b: Browser, t: Theme) {
+    let shown = b.shown_jobs()
+    if shown.is_empty() { return }
+    let failed = false
+    let waiting = false
+    for job in shown {
+        if job.state == "failed" || job.state == "interrupted" { failed = true }
+        if job.state == "waiting" { waiting = true }
+    }
+    let fraction = b.activity_progress()
+    let open = b.pages.activity.open
+    let style = v.style(ui.Style {
+        radius: t.pill(24.0)
+        bg: if open { .Some(t.selected) } else { .None }
+        hover_bg: .Some(if open { t.selected } else { t.hover })
+        pressed_bg: .Some(t.selected)
+    })
+    v.stack("activity-ring", ui.Box { w: .Fixed(24.0), h: .Fixed(24.0), style }) { mut v =>
+        v.describe(if open { ui.SELECTABLE | ui.SELECTED } else { 0u8 }, "Activity")
+        v.row("face", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            progress_ring(mut v, t, fraction, 14.0)
+        }
+        if failed || waiting {
+            let dot = v.style(ui.Style { bg: .Some(if failed { t.danger } else { t.accent }), radius: 3.0 })
+            v.row("badge-pos", ui.Box { h: .Fill, justify: .End, align: .Start, pad: ui.Insets { top: 2.0, right: 2.0 } }) { mut v =>
+                v.decorative()
+                v.rect("badge", ui.Box { w: .Fixed(6.0), h: .Fixed(6.0), style: dot })
+            }
+        }
+    }
+    v.on_input { move e =>
+        match e.kind {
+            .Down { button: .Left, .. } => .Send(.Pages(.ActivityToggle(e.rect)))
+            .Move => .Send(.Pages(.ActivityHover { card: false, over: true, rect: e.rect }))
+            .Leave => .Send(.Pages(.ActivityHover { card: false, over: false, rect: e.rect }))
+            _ => .Pass
+        }
+    }
+}
+
+priv fn job_item_row(mut v: ui.View<Intent>, t: Theme, task: JobTask, ix: u64) {
+    let reason = task.status == "skipped" || task.status == "failed"
+    let ink = if task.status == "done" { t.muted } else { t.ink }
+    let face = if task.status == "now" { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }
+    v.row("item-$ix", ui.Box { h: .Fixed(28.0), pad: ui.Insets.xy(8.0, 0.0), align: .Center, gap: 8.0 }) { mut v =>
+        v.describe(0, "${task.name}, ${task.note}")
+        v.row("mark", ui.Box { w: .Fixed(12.0), h: .Fixed(12.0), align: .Center, justify: .Center }) { mut v =>
+            match task.status {
+                "done" => icon(mut v, "check", .Check, 12.0, t.glyph)
+                "now" => {
+                    let dot = v.style(ui.Style { bg: .Some(t.accent), radius: 3.0 })
+                    v.rect("dot", ui.Box { w: .Fixed(6.0), h: .Fixed(6.0), style: dot })
+                }
+                "failed" => icon(mut v, "fail", .Cancel, 12.0, t.danger)
+                _ => {}
+            }
+        }
+        let name_style = text_style(mut v, ink, TEXT_BODY, face)
+        if reason {
+            v.text_box("name", task.name, .Hug, .Fixed(18.0), name_style)
+            fitted(mut v, "note", task.note, t.muted, .Fill, TEXT_CAPTION, .Right)
+        } else {
+            v.text_box("name", task.name, .Fill, .Fixed(18.0), name_style)
+            label(mut v, "note", task.note, t.muted, TEXT_CAPTION)
+        }
+    }
+}
+
+priv fn activity_job_card(mut v: ui.View<Intent>, b: Browser, t: Theme, job: Job, i: u64) {
+    let active = job.state == "queued" || job.state == "running" || job.state == "waiting"
+    let failed = job.state == "failed" || job.state == "interrupted"
+    let close_label = if active { "Cancel" } else if failed { "Dismiss" } else { "" }
+    let bar = job.state == "queued" || job.state == "running" || job.state == "completed"
+    let many = job.tasks.len() > 1
+    let open = b.pages.activity.listed.contains(job.id)
+    v.col("job-$i", ui.Box {}) { mut v =>
+        v.col("about", ui.Box { pad: ui.Insets.xy(8.0, 8.0), gap: 4.0 }) { mut v =>
+            v.row("head", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                fitted(mut v, "title", job.title, t.ink, .Fill, TEXT_BODY)
+                if close_label != "" {
+                    let act: Intent = if active { .Job(.Cancel { job: job.id }) } else { .Pages(.ActivityDismiss(job.run)) }
+                    row_tool(mut v, t, "close", .Cancel, close_label, move act)
+                }
+            }
+            if job.agent is .Some(who) {
+                fitted(mut v, "agent", who, t.muted, .Fill, TEXT_CAPTION)
+            }
+            if job.caption != "" || job.current_item.is_some() {
+                v.row("cap", ui.Box { align: .Center, gap: 4.0 }) { mut v =>
+                    let said = if job.current_item.is_some() && job.caption != "" { "${job.caption} ·" } else { job.caption.clone() }
+                    if said != "" { label(mut v, "left", said, t.muted, TEXT_CAPTION) }
+                    if job.current_item is .Some(name) {
+                        fitted(mut v, "now", name, t.ink, .Fill, TEXT_CAPTION)
+                    }
+                }
+            }
+            if bar {
+                progress(mut v, t, "bar", job.progress, ACTIVITY_WIDTH - 28.0, t.accent)
+            }
+            if job.detail != "" {
+                fitted(mut v, "detail", job.detail, if job.detail_danger { t.danger } else { t.muted }, .Fill, TEXT_SMALL)
+            }
+            if job.state == "waiting" {
+                v.row("conflict", ui.Box { gap: 4.0, pad: ui.Insets { top: 2.0 } }) { mut v =>
+                    button(mut v, t, "skip", "Skip", .Job(.Continue { job: job.id, resolution: .Skip }))
+                    button(mut v, t, "keep", "Keep Both", .Job(.Continue { job: job.id, resolution: .KeepBoth }))
+                    button(mut v, t, "replace", "Replace", .Job(.Continue { job: job.id, resolution: .Replace }))
+                }
+            } else if failed {
+                v.row("retry-row", ui.Box { gap: 4.0, pad: ui.Insets { top: 2.0 } }) { mut v =>
+                    if job.refused_cloud is .Some(cloud_path) {
+                        let downloading = cloud_state(b, cloud_path) is .Some(.Running)
+                        button(mut v, t, "download", if downloading { "Downloading…" } else { "Download" },
+                            .Pages(.ActivityDownloadRetry { path: cloud_path.clone(), job: job.id }),
+                            if downloading { .Disabled } else { .Plain })
+                    }
+                    button(mut v, t, "retry", "Retry", .Job(.Continue { job: job.id, resolution: .Retry }))
+                }
+            } else if job.undo is .Some(op) {
+                v.row("undo-row", ui.Box { gap: 4.0, pad: ui.Insets { top: 2.0 } }) { mut v =>
+                    button(mut v, t, "undo", "Undo", .Job(.UndoOf { op }))
+                }
+            }
+        }
+        if many {
+            let toggle_st = v.style(ui.Style { radius: t.row_radius, hover_bg: .Some(t.hover) })
+            let label_text = if open { "Hide Items" } else { "Show Items" }
+            v.row("items-toggle", ui.Box { h: .Fixed(28.0), pad: ui.Insets.xy(8.0, 0.0), align: .Center, style: toggle_st }) { mut v =>
+                v.on_click(.Pages(.ActivityToggleItems(job.id)))
+                v.describe(0, label_text)
+                fitted(mut v, "text", label_text, t.ink, .Fill, TEXT_BODY)
+                icon(mut v, "chev", if open { .ChevronDown } else { .ChevronRight }, 12.0, t.glyph)
+            }
+            if open {
+                let shown_count = if job.tasks.len() < ACTIVITY_ITEMS_SHOWN { job.tasks.len() } else { ACTIVITY_ITEMS_SHOWN }
+                let h = shown_count.to_f32() * 28.0
+                v.scroll("items-list", ui.Box { h: .Fixed(h), pad: ui.Insets { bottom: 2.0 } }) { mut v =>
+                    for ix in 0..job.tasks.len() {
+                        job_item_row(mut v, t, job.tasks[ix], ix)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The 320 pt Activity popover under the title bar's jobs ring (on press or hover).
+fn activity_popover(mut v: ui.View<Intent>, b: Browser, window: Theme) {
+    if !b.activity_visible() { return }
+    let t = window.on(window.sheet)
+    let pinned = b.pages.activity.open
+    let shown = b.shown_jobs()
+    let left = if b.pages.activity.ring_rect.w > 0.0 {
+        (b.pages.activity.ring_rect.x + b.pages.activity.ring_rect.w - ACTIVITY_WIDTH).clamp(8.0, (b.width - ACTIVITY_WIDTH - 8.0).max(8.0))
+    } else {
+        (b.width - ACTIVITY_WIDTH - 8.0).max(8.0)
+    }
+    let top = TITLE_BAR + 4.0
+    let max_h = (b.height - TITLE_BAR - 16.0).max(80.0)
+    let card = floating(mut v, t, false)
+    v.stack("activity-layer", ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: pinned }) }) { mut v =>
+        if pinned {
+            v.rect("outside", ui.Box.fill())
+            v.on_click(.Pages(.ActivityClose))
+            v.decorative()
+        }
+        v.col("pos", ui.Box { h: .Fill, pad: ui.Insets { left, top } }) { mut v =>
+            v.col("activity-card", ui.Box { w: .Fixed(ACTIVITY_WIDTH), max_h, pad: ui.Insets.all(CARD_PADDING), style: card }) { mut v =>
+                v.describe_dialog()
+                v.key(.Escape, ui.Mods {}, .Pages(.ActivityClose))
+                if b.pages.activity.error != "" {
+                    v.row("err", ui.Box { pad: ui.Insets.all(8.0) }) { mut v =>
+                        let st = text_style(mut v, t.danger, TEXT_SMALL)
+                        v.text_box("text", b.pages.activity.error, .Fill, .Hug, st)
+                    }
+                } else if shown.is_empty() {
+                    v.row("empty", ui.Box { pad: ui.Insets.all(8.0) }) { mut v =>
+                        label(mut v, "text", "Nothing is running right now.", t.muted, TEXT_SMALL)
+                    }
+                } else {
+                    v.scroll("jobs", ui.Box { max_h: max_h - 12.0 }) { mut v =>
+                        for i in 0..shown.len() {
+                            if i > 0 { line(mut v, t, "sep-$i") }
+                            activity_job_card(mut v, b, t, shown[i], i)
+                        }
+                    }
+                }
+            }
+            v.on_input { move e =>
+                match e.kind {
+                    .Move => .Send(.Pages(.ActivityHover { card: true, over: true, rect: e.rect }))
+                    .Leave => .Send(.Pages(.ActivityHover { card: true, over: false, rect: e.rect }))
+                    _ => .Pass
+                }
+            }
+        }
+    }
+}
+
+/// Cloud badge after a file's name: still downloading glyph, red Try Again button, or Download button.
+fn cloud_badge(mut v: ui.View<Intent>, b: Browser, t: Theme, entry: Entry, k: u64, side: f32, ink: ui.Color) {
+    let state = cloud_state(b, entry.path)
+    match state {
+        .Some(.Running) => {
+            v.row("cloud-dl", ui.Box { w: .Fixed(side), h: .Fixed(side + 4.0), align: .Center, justify: .Center }) { mut v =>
+                v.describe(0, "Downloading")
+                icon(mut v, "mark", .CloudDownloading, side, ink)
+            }
+        }
+        .Some(.Failed(_)) => {
+            let btn_st = v.style(ui.Style { radius: t.pill(20.0), hover_bg: .Some(t.selected), pressed_bg: .Some(t.pressed) })
+            v.row("cloud-fail", ui.Box { w: .Fixed(20.0), h: .Fixed(20.0), align: .Center, justify: .Center, style: btn_st }) { mut v =>
+                v.on_click(.Pages(.CloudDownload { pane: k, path: entry.path.clone() }))
+                v.describe(0, "Try Again")
+                icon(mut v, "mark", .CloudAlert, side, t.danger)
+            }
+            hinted(mut v, t, "Try Again", "", .Above)
+        }
+        .None => {
+            if !entry.cloud { return }
+            let btn_st = v.style(ui.Style { radius: t.pill(20.0), hover_bg: .Some(t.selected), pressed_bg: .Some(t.pressed) })
+            v.row("cloud", ui.Box { w: .Fixed(20.0), h: .Fixed(20.0), align: .Center, justify: .Center, style: btn_st }) { mut v =>
+                v.on_click(.Pages(.CloudDownload { pane: k, path: entry.path.clone() }))
+                v.describe(0, "Download ${entry.name}")
+                icon(mut v, "mark", .CloudDownload, side, ink)
+            }
+            hinted(mut v, t, "Download", "", .Above)
+        }
+    }
+}

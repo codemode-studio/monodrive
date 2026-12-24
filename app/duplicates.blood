@@ -1,77 +1,485 @@
 namespace monodrive
 
+priv const DUP_ROW_HEIGHT: f32 = 34.0
+priv const DUP_CHIP_HEIGHT: f32 = 18.0
+priv const DUP_INDENT: f32 = 24.0
+
 @derive(std.Json)
 struct DuplicateGroup {
     bytes: u64
     members: Vec<str>
 }
 
-struct Copies {
-    groups: Vec<DuplicateGroup> = []
-    lines: Vec<(u64, u64)> = []
-    selected: Set<str> = Set.new<str>()
-    counts: Vec<u64> = []
+@derive(std.Json)
+struct DuplicatePageData {
+    folder: str = ""
+    smaller: bool = false
+    files: u64 = 0
+    stopped: str = ""
+    unreadable: u64 = 0
+    cloud: u64 = 0
+    groups: Vec<DupGroup> = []
 }
 
-fn copies(move groups: Vec<DuplicateGroup>) -> Copies {
-    let rows = Copies {}
-    for g in 0..groups.len() {
-        rows.counts.push(0)
-        for m in 0..groups[g].members.len() { rows.lines.push((g, m)) }
+@derive(std.Json)
+struct DupGroup {
+    bytes: u64
+    matched: str = "content"
+    extra: u64 = 0
+    members: Vec<DupMember> = []
+}
+
+@derive(std.Json)
+struct DupMember {
+    path: str
+    name: str
+    folder_rel: str
+    unshared: u64 = 0
+}
+
+@derive(std.Json)
+struct DupReviewData {
+    moving: u64
+    frees: u64
+    groups: Vec<DupReviewGroup> = []
+}
+
+@derive(std.Json)
+struct DupReviewGroup {
+    trash: Vec<str> = []
+    keep: Vec<str> = []
+}
+
+@derive(Copy, Eq)
+enum DupLine {
+    Unverified
+    Group(u64)
+    Copy { group: u64, member: u64 }
+}
+
+struct DuplicatesState {
+    folder: str = ""
+    smaller: bool = false
+    scan_token: u64 = 0
+    scanning: bool = false
+    stopping: bool = false
+    reading: bool = false
+    met: u64 = 0
+    read_bytes: u64 = 0
+    found: Option<DuplicatePageData> = .None
+    error: str = ""
+    open: Set<str> = Set.new<str>()
+    trash: Set<str> = Set.new<str>()
+    selected: Option<DupLine> = .None
+}
+
+fn DuplicatesState.lines(s: DuplicatesState) -> Vec<DupLine> {
+    let out: Vec<DupLine> = []
+    let .Some(found) = s.found else { return out }
+    for g in 0..found.groups.len() {
+        let group = found.groups[g]
+        if group.matched != "content" && (g == 0 || found.groups[g - 1].matched == "content") {
+            out.push(.Unverified)
+        }
+        out.push(.Group(g))
+        if !group.members.is_empty() && s.open.contains(group.members[0].path) {
+            for m in 0..group.members.len() { out.push(.Copy { group: g, member: m }) }
+        }
     }
-    rows.groups = move groups
-    move rows
+    out
 }
 
-fn Copies.toggle(mut c: Copies, row: u64) {
-    if row >= c.lines.len() { return }
-    let (g, i) = c.lines[row]
-    let path = c.groups[g].members[i]
-    if c.selected.remove(path) {
-        c.counts[g] -= 1
-    } else if c.counts[g] + 1 < c.groups[g].members.len() {
-        let _ = c.selected.insert(path.clone())
-        c.counts[g] += 1
+fn DuplicatesState.choosable(s: DuplicatesState, g: u64, m: u64) -> bool {
+    let .Some(found) = s.found else { return false }
+    if g >= found.groups.len() || m >= found.groups[g].members.len() { return false }
+    let group = found.groups[g]
+    if group.matched != "content" { return false }
+    let path = group.members[m].path
+    if s.trash.contains(path) { return true }
+    for other in group.members {
+        if other.path != path && !s.trash.contains(other.path) { return true }
+    }
+    false
+}
+
+fn DuplicatesState.chosen(s: DuplicatesState) -> (u64, u64) {
+    let .Some(found) = s.found else { return (0, 0) }
+    let n = 0u64
+    let frees = 0u64
+    for group in found.groups {
+        for member in group.members {
+            if s.trash.contains(member.path) {
+                n += 1
+                frees += member.unshared
+            }
+        }
+    }
+    (n, frees)
+}
+
+priv fn dup_counted(n: u64, what: str) -> str {
+    let num = grouped(n)
+    if n == 1 { return "1 $what" }
+    if what == "copy" { return "$num copies" }
+    "$num ${what}s"
+}
+
+priv fn dup_notices(found: DuplicatePageData) -> Vec<str> {
+    let lines: Vec<str> = []
+    if found.stopped == "cancelled" {
+        lines.push("Stopped before every file was compared. Copies not read whole can't go to the Trash.")
+    } else if found.stopped == "budget" {
+        lines.push("Stopped after 500,000 items. Look through a smaller folder to compare all of it.")
+    }
+    if found.unreadable > 0 {
+        let subj = if found.unreadable == 1 { "it wasn't" } else { "they weren't" }
+        lines.push("${dup_counted(found.unreadable, "item")} couldn't be read, so $subj compared.")
+    }
+    if found.cloud > 0 {
+        let be = if found.cloud == 1 { "isn't" } else { "aren't" }
+        let subj = if found.cloud == 1 { "it wasn't" } else { "they weren't" }
+        lines.push("${dup_counted(found.cloud, "file")} in the cloud $be downloaded, so $subj compared.")
+    }
+    lines
+}
+
+fn Browser.start_duplicates(mut b: Browser, k: u64, smaller: bool) {
+    let t = b.active
+    if k >= b.tabs[t].panes.len() { return }
+    let folder = b.tabs[t].panes[k].history.here.path.clone()
+    let prev = b.tabs[t].panes[k].pages.duplicates.scan_token
+    if prev != 0 { let _ = b.send(.Dismiss { token: prev }) }
+    let req = b.send(.Pages { task: .ScanDuplicates { folder: folder.clone(), smaller } })
+    b.tabs[t].panes[k].pages.duplicates = DuplicatesState {
+        folder, smaller, scan_token: req, scanning: true
     }
 }
 
-fn copies_view(mut v: ui.View<Intent>, t: Theme, d: Dialog, height: f32) {
-    let c = d.copies
-    label(mut v, "title", "Choose Copies to Move to Trash", t.ink, 15.0, ui.FACE_SEMIBOLD)
-    let h = dialog_list_height(height)
-    let row = 52.0f32
-    let at = visible(c.lines.len(), d.scroll.clamp(0.0, (c.lines.len().to_f32() * row - h).max(0.0)), h, row)
-    v.col("body", ui.Box { h: .Fixed(h) }) { mut v =>
-        v.list("copies", ui.Box.fill(), at) { mut v =>
-            for i in at.first..at.end {
-                let (g, m) = c.lines[i]
-                let group = c.groups[g]
-                let path = group.members[m]
-                let selected = c.selected.contains(path)
-                let last = !selected && c.counts[g] + 1 == group.members.len()
-                let style = row_style(mut v, t, g, selected)
-                v.row_ix(i, ui.Box { h: .Fixed(row), gap: 10.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0), style }) { mut v =>
-                    v.describe(if selected { ui.SELECTABLE | ui.SELECTED } else if last { ui.DISABLED } else { ui.SELECTABLE }, path)
-                    if !last { v.on_click(.MarkCopy(i)) }
-                    icon(mut v, "mark", if selected { .Check } else { .File }, 14.0, if selected { t.accent } else { t.glyph })
-                    v.col("path", ui.Box { gap: 2.0 }) { mut v =>
-                        fitted(mut v, "name", std.path.file_name(path) ?? path.clone(), t.ink)
-                        fitted(mut v, "folder", std.path.parent(path) ?? "/", t.muted, .Fill, 12.0)
+fn Browser.stop_duplicates(mut b: Browser) -> bool {
+    let (t, k) = b.focused()
+    let scanning = b.tabs[t].panes[k].pages.duplicates.scanning
+    let token = b.tabs[t].panes[k].pages.duplicates.scan_token
+    if !scanning || token == 0 { return false }
+    b.tabs[t].panes[k].pages.duplicates.stopping = true
+    let _ = b.send(.Dismiss { token })
+    true
+}
+
+fn Browser.step_duplicates(mut b: Browser, down: bool) {
+    let (t, k) = b.focused()
+    let lines = b.tabs[t].panes[k].pages.duplicates.lines()
+    let selectable: Vec<DupLine> = []
+    for line in lines { if line != .Unverified { selectable.push(line) } }
+    if selectable.is_empty() { return }
+    let cur = b.tabs[t].panes[k].pages.duplicates.selected
+    let at: Option<u64> = .None
+    for i in 0..selectable.len() {
+        if cur == .Some(selectable[i]) { at = .Some(i); break }
+    }
+    let next = match at {
+        .None => if down { 0u64 } else { selectable.len() - 1 }
+        .Some(i) => if down { if i + 1 < selectable.len() { i + 1 } else { i } }
+            else if i > 0 { i - 1 } else { 0u64 }
+    }
+    b.tabs[t].panes[k].pages.duplicates.selected = .Some(selectable[next])
+}
+
+fn Browser.toggle_dup_group(mut b: Browser, k: u64, g: u64) {
+    let t = b.active
+    if k >= b.tabs[t].panes.len() { return }
+    let .Some(found) = b.tabs[t].panes[k].pages.duplicates.found else { return }
+    if g >= found.groups.len() || found.groups[g].members.is_empty() { return }
+    let first = found.groups[g].members[0].path.clone()
+    if !b.tabs[t].panes[k].pages.duplicates.open.remove(first) {
+        let _ = b.tabs[t].panes[k].pages.duplicates.open.insert(move first)
+    }
+}
+
+fn Browser.toggle_dup_copy(mut b: Browser, k: u64, g: u64, m: u64) {
+    let t = b.active
+    if k >= b.tabs[t].panes.len() { return }
+    if !b.tabs[t].panes[k].pages.duplicates.choosable(g, m) { return }
+    let .Some(found) = b.tabs[t].panes[k].pages.duplicates.found else { return }
+    let path = found.groups[g].members[m].path.clone()
+    if !b.tabs[t].panes[k].pages.duplicates.trash.remove(path) {
+        let _ = b.tabs[t].panes[k].pages.duplicates.trash.insert(move path)
+    }
+}
+
+fn Browser.open_duplicate(mut b: Browser) {
+    let (t, k) = b.focused()
+    let sel = b.tabs[t].panes[k].pages.duplicates.selected
+    match sel {
+        .Some(.Group(g)) => b.toggle_dup_group(k, g)
+        .Some(.Copy { group, member }) => {
+            let .Some(found) = b.tabs[t].panes[k].pages.duplicates.found else { return }
+            if group < found.groups.len() && member < found.groups[group].members.len() {
+                let path = found.groups[group].members[member].path.clone()
+                b.visit(Location { path: std.path.parent(path) ?? "/" }, path)
+            }
+        }
+        _ => {}
+    }
+}
+
+fn Browser.open_duplicate_group(mut b: Browser) {
+    let (t, k) = b.focused()
+    if b.tabs[t].panes[k].pages.duplicates.selected is .Some(.Group(g)) {
+        let .Some(found) = b.tabs[t].panes[k].pages.duplicates.found else { return }
+        if g < found.groups.len() && !found.groups[g].members.is_empty() && !b.tabs[t].panes[k].pages.duplicates.open.contains(found.groups[g].members[0].path) {
+            b.toggle_dup_group(k, g)
+        }
+    }
+}
+
+fn Browser.choose_duplicate(mut b: Browser) {
+    let (t, k) = b.focused()
+    if b.tabs[t].panes[k].pages.duplicates.selected is .Some(.Copy { group, member }) {
+        b.toggle_dup_copy(k, group, member)
+    }
+}
+
+fn Browser.review_duplicates(mut b: Browser, k: u64) {
+    let t = b.active
+    if k >= b.tabs[t].panes.len() { return }
+    let dup = b.tabs[t].panes[k].pages.duplicates
+    if dup.trash.is_empty() || dup.scan_token == 0 { return }
+    let trash: Vec<str> = []
+    for path in dup.trash.items_view() { trash.push(path.clone()) }
+    let req = b.send(.Pages { task: .ReviewDuplicates { token: dup.scan_token, trash: move trash } })
+    b.pages.modal_req = req
+}
+
+priv fn dup_chip(mut v: ui.View<Intent>, t: Theme, text: str, verified: bool, accented: bool) {
+    let ink = if accented { t.on_selection } else if verified { t.success } else { t.muted }
+    let bg = if accented { ui.Color.over_srgb(t.selection, t.on_selection, 0.2) }
+        else if verified { ui.Color.over_srgb(t.base, t.success, 0.14) }
+        else { t.hover }
+    let style = v.style(ui.Style { bg: .Some(bg), radius: t.pill(DUP_CHIP_HEIGHT) })
+    v.row("chip", ui.Box { w: .Hug, h: .Fixed(DUP_CHIP_HEIGHT), pad: ui.Insets.xy(8.0, 0.0), align: .Center, style }) { mut v =>
+        label(mut v, "text", text, ink, TEXT_CAPTION)
+    }
+}
+
+priv fn keep_or_trash(mut v: ui.View<Intent>, t: Theme, trashed: bool, choosable: bool, move click: Intent) {
+    let pill = v.style(ui.Style { bg: .Some(t.hover), radius: t.pill(22.0) })
+    let raised = if t.light { white() } else { t.pressed }
+    let keep_st = v.style(ui.Style {
+        bg: if !trashed { .Some(raised) } else { .None }
+        radius: t.pill(18.0)
+        shadow_blur: if !trashed { 2.0 } else { 0.0 }, shadow_dy: if !trashed { 1.0 } else { 0.0 }, shadow_alpha: if !trashed { 0.15 } else { 0.0 }
+    })
+    let trash_st = v.style(ui.Style {
+        bg: if trashed { .Some(ui.Color.over_srgb(t.base, t.danger, 0.2)) } else { .None }
+        radius: t.pill(18.0)
+    })
+    v.row("choice", ui.Box { w: .Hug, h: .Fixed(22.0), pad: ui.Insets.all(2.0), gap: 2.0, align: .Center, style: pill }) { mut v =>
+        if choosable { v.on_click(move click) }
+        v.describe_switch(trashed)
+        v.describe(if choosable { 0u8 } else { ui.DISABLED }, if choosable { "Move to Trash" } else { "Keep at least one copy" })
+        v.row("keep", ui.Box { w: .Hug, h: .Fixed(18.0), pad: ui.Insets.xy(8.0, 0.0), align: .Center, style: keep_st }) { mut v =>
+            let ink = if !trashed { t.ink } else if choosable { t.muted } else { t.disabled }
+            label(mut v, "text", "Keep", ink, TEXT_CAPTION, if !trashed { ui.FACE_MEDIUM } else { ui.FACE_REGULAR })
+        }
+        v.row("trash", ui.Box { w: .Hug, h: .Fixed(18.0), pad: ui.Insets.xy(8.0, 0.0), align: .Center, style: trash_st }) { mut v =>
+            let ink = if trashed { t.danger } else if choosable { t.muted } else { t.disabled }
+            label(mut v, "text", "Trash", ink, TEXT_CAPTION, if trashed { ui.FACE_MEDIUM } else { ui.FACE_REGULAR })
+        }
+    }
+}
+
+fn duplicates_page(mut v: ui.View<Intent>, t: Theme, p: Pane, k: u64, active: bool) {
+    let dup = p.pages.duplicates
+    let name = std.path.file_name(p.history.here.path) ?? "/"
+    let summary = if dup.scanning {
+        if dup.stopping { "Stopping…" }
+        else if dup.reading { "Comparing copies… ${size_text(dup.read_bytes)} read" }
+        else { "Looking through ${dup_counted(dup.met, "item")}…" }
+    } else if dup.found is .Some(found) {
+        if found.groups.is_empty() { "${dup_counted(found.files, "file")} looked through" }
+        else {
+            let verified = 0u64
+            let extra = 0u64
+            for g in found.groups {
+                if g.matched == "content" { verified += 1; extra += g.extra }
+            }
+            "${dup_counted(verified, "group")} · ${size_text(extra)} in extra copies"
+        }
+    } else { "" }
+    pane_bar(mut v, t, "dup-bar", TITLE_BAR) { mut v =>
+        label(mut v, "name", name, t.ink, TEXT_BODY, ui.FACE_MEDIUM)
+        fitted(mut v, "summary", summary, t.muted, .Fill, TEXT_SMALL)
+        if dup.scanning {
+            button(mut v, t, "cancel", "Cancel", .Pages(.DuplicatesStop(k)))
+        } else if dup.found is .Some(found) {
+            if dup.smaller || !found.groups.is_empty() {
+                let toggle_label = if dup.smaller { "1 MB and Up Only" } else { "Include Smaller Files" }
+                button(mut v, t, "smaller", toggle_label, .Pages(.DuplicatesSmaller { pane: k, smaller: !dup.smaller }), .Ghost)
+            }
+            button(mut v, t, "again", "Scan Again", .Pages(.DuplicatesRescan(k)))
+        }
+    }
+    line(mut v, t, "dup-rule")
+    if dup.scanning {
+        v.col("dup-scan", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 4.0, pad: ui.Insets.xy(24.0, 0.0) }) { mut v =>
+            label(mut v, "title", "Looking for duplicates…", t.ink, TEXT_TITLE, ui.FACE_MEDIUM)
+            label(mut v, "detail", "Comparing starts once every file in the folder has been met.", t.muted, TEXT_SMALL)
+        }
+        return
+    }
+    if dup.error != "" {
+        v.col("dup-err", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 6.0, pad: ui.Insets.xy(24.0, 0.0) }) { mut v =>
+            label(mut v, "title", "Can't look for duplicates in \"$name\"", t.ink, TEXT_TITLE, ui.FACE_MEDIUM)
+            let style = text_style(mut v, t.muted, TEXT_SMALL, ui.FACE_REGULAR, .Center)
+            v.text_box("detail", dup.error, .Fixed(420.0), .Hug, style)
+            v.spacer("sp", .Fixed(1.0), .Fixed(4.0))
+            button(mut v, t, "back", "Back", .Run(.Back))
+        }
+        return
+    }
+    let .Some(found) = dup.found else { return }
+    if found.groups.is_empty() {
+        let title = if found.stopped != "" { "No duplicates found before it stopped" }
+            else if !dup.smaller { "No duplicates of 1 MB and up" }
+            else { "No duplicates" }
+        let detail = "Looked through ${dup_counted(found.files, "file")} in \"$name\"."
+        if !dup.smaller { detail.push(" Files under 1 MB weren't compared.") }
+        for notice in dup_notices(found) { detail.push(" $notice") }
+        v.col("dup-empty", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 6.0, pad: ui.Insets.xy(24.0, 0.0) }) { mut v =>
+            label(mut v, "title", title, t.ink, TEXT_TITLE, ui.FACE_MEDIUM)
+            let style = text_style(mut v, t.muted, TEXT_SMALL, ui.FACE_REGULAR, .Center)
+            v.text_box("detail", detail, .Fixed(420.0), .Hug, style)
+            if !dup.smaller {
+                v.spacer("sp", .Fixed(1.0), .Fixed(4.0))
+                button(mut v, t, "include", "Include Smaller Files", .Pages(.DuplicatesSmaller { pane: k, smaller: true }))
+            }
+        }
+        return
+    }
+    let notices = dup_notices(found)
+    for i in 0..notices.len() {
+        v.row("notice-$i", ui.Box { pad: ui.Insets { left: 16.0, right: 16.0, top: 8.0 } }) { mut v =>
+            fitted(mut v, "text", notices[i], t.muted, .Fill, TEXT_SMALL)
+        }
+    }
+    let lines = dup.lines()
+    v.scroll("dup-list", ui.Box { h: .Fill, pad: ui.Insets { left: 6.0, right: 6.0, top: 4.0, bottom: 8.0 }, gap: 2.0 }) { mut v =>
+        for ix in 0..lines.len() {
+            match lines[ix] {
+                .Unverified => {
+                    v.row("unverified", ui.Box { h: .Fixed(32.0), pad: ui.Insets { left: 8.0, top: 10.0 }, align: .Center }) { mut v =>
+                        label(mut v, "title", "Not read whole, so these stay", t.muted, TEXT_SMALL, ui.FACE_MEDIUM)
                     }
-                    let size = size_text(group.bytes)
-                    let count = group.members.len()
-                    label(mut v, "count", if last { "Keep" } else { "$count copies · $size" }, t.muted, 12.0)
+                }
+                .Group(g) => {
+                    let group = found.groups[g]
+                    let first_path = group.members[0].path
+                    let open = dup.open.contains(first_path)
+                    let selected = dup.selected == .Some(.Group(g))
+                    let accented = selected && active
+                    let fill: Option<ui.Color> = if accented { .Some(t.selection) } else if selected { .Some(t.selected) } else { .None }
+                    let row_st = v.style(ui.Style { bg: fill, hover_bg: if selected { fill } else { .Some(t.hover) }, radius: t.row_radius, clip_children: true })
+                    let ink = if accented { t.on_selection } else { t.ink }
+                    let muted = if accented { t.on_selection } else { t.muted }
+                    let detail = "${dup_counted(group.members.len(), "copy")} of ${size_text(group.bytes)}"
+                    if group.matched == "content" && group.extra == 0 {
+                        detail.push(" · they share their space, so trashing one frees nothing")
+                    }
+                    let (chip_text, verified) = match group.matched {
+                        "content" => ("Verified", true)
+                        "sample" => ("Same start, middle and end", false)
+                        _ => ("Same size", false)
+                    }
+                    v.row("grp-$g", ui.Box { h: .Fixed(DUP_ROW_HEIGHT), pad: ui.Insets.xy(8.0, 0.0), align: .Center, gap: 8.0, style: row_st }) { mut v =>
+                        v.on_click(.Pages(.DuplicatesToggleGroup { pane: k, group: g }))
+                        v.describe(if selected { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, group.members[0].name)
+                        icon(mut v, "copy", .Copy, 16.0, muted)
+                        v.col("text", ui.Box { w: .Fill, justify: .Center }) { mut v =>
+                            fitted(mut v, "name", group.members[0].name, ink, .Fill, TEXT_BODY)
+                            fitted(mut v, "detail", detail, muted, .Fill, TEXT_SMALL)
+                        }
+                        dup_chip(mut v, t, chip_text, verified, accented)
+                        fitted(mut v, "extra", size_text(group.extra), ink, .Fixed(72.0), TEXT_BODY, .Right)
+                        icon(mut v, "chev", if open { .ChevronDown } else { .ChevronRight }, 12.0, muted)
+                    }
+                }
+                .Copy { group, member } => {
+                    let grp = found.groups[group]
+                    let copy = grp.members[member]
+                    let selected = dup.selected == .Some(.Copy { group, member })
+                    let accented = selected && active
+                    let trashed = dup.trash.contains(copy.path)
+                    let verified = grp.matched == "content"
+                    let choosable = dup.choosable(group, member)
+                    let fill: Option<ui.Color> = if accented { .Some(t.selection) } else if selected { .Some(t.selected) } else { .None }
+                    let row_st = v.style(ui.Style { bg: fill, hover_bg: if selected { fill } else { .Some(t.hover) }, radius: t.row_radius, clip_children: true })
+                    let ink = if accented { t.on_selection } else if trashed { t.glyph } else { t.ink }
+                    let muted = if accented { t.on_selection } else { t.muted }
+                    let bt = if accented { t.on_selected() } else { t }
+                    v.row("copy-$group-$member", ui.Box { h: .Fixed(DUP_ROW_HEIGHT), pad: ui.Insets { left: DUP_INDENT, right: 8.0 }, align: .Center, gap: 8.0, style: row_st }) { mut v =>
+                        v.on_click(.Pages(.DuplicatesSelect { pane: k, line: .Copy { group, member } }))
+                        v.describe(if selected { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, copy.name)
+                        icon(mut v, "file", .File, 16.0, muted)
+                        v.col("text", ui.Box { w: .Fill, justify: .Center }) { mut v =>
+                            fitted(mut v, "name", copy.name, ink, .Fill, TEXT_BODY)
+                            fitted(mut v, "folder", "in ${copy.folder_rel}", muted, .Fill, TEXT_SMALL)
+                        }
+                        row_tool(mut v, bt, "reveal", .Folder, "Show in Folder", .Pages(.DuplicatesReveal { pane: k, path: copy.path.clone() }))
+                        if verified {
+                            keep_or_trash(mut v, bt, trashed, choosable, .Pages(.DuplicatesToggleCopy { pane: k, group, member }))
+                        }
+                    }
                 }
             }
         }
     }
-    v.on_input { move e =>
-        match e.kind {
-            .Wheel { dy, .. } => .Send(.ScrollDialog(dy))
-            _ => .Pass
+    let (chosen, frees) = dup.chosen()
+    if chosen > 0 {
+        line(mut v, t, "dock-rule")
+        let copies = if chosen == 1 { "1 copy" } else { "$chosen copies" }
+        pane_bar(mut v, t, "dup-dock", TITLE_BAR) { mut v =>
+            fitted(mut v, "summary", "$copies to the Trash · frees at least ${size_text(frees)}", t.muted, .Fill, TEXT_SMALL)
+            button(mut v, t, "clear", "Clear", .Pages(.DuplicatesClear(k)), .Ghost)
+            button(mut v, t, "review", "Review…", .Pages(.DuplicatesReview(k)), .Primary)
         }
     }
-    let n = c.selected.len()
-    if n == 0 { button(mut v, t, "cancel", "Cancel", .Dismiss) }
-    else { dialog_buttons(mut v, t, if n == 1 { "Review 1 Copy" } else { "Review $n Copies" }) }
+}
+
+fn review_duplicates_body(mut v: ui.View<Intent>, t: Theme, review: DupReviewData) {
+    let undo = shortcut_label("cmd-z")
+    v.col("body", ui.Box { pad: ui.Insets.all(8.0), gap: 12.0 }) { mut v =>
+        let list_box = v.style(ui.Style {
+            bg: .Some(t.stripe), border: .Some(t.line), border_w: 1.0, radius: t.card_radius, clip_children: true
+        })
+        let mono_ink = text_style(mut v, t.ink, TEXT_SMALL, ui.FACE_MONO)
+        let mono_muted = text_style(mut v, t.muted, TEXT_SMALL, ui.FACE_MONO)
+        v.scroll("paths", ui.Box { max_h: 280.0, pad: ui.Insets.all(4.0), style: list_box }) { mut v =>
+            for g in 0..review.groups.len() {
+                let grp = review.groups[g]
+                if g > 0 { line(mut v, t, "grp-rule-$g") }
+                for i in 0..grp.trash.len() {
+                    v.row("trash-$g-$i", ui.Box { min_h: 28.0, pad: ui.Insets.xy(8.0, 4.0), align: .Center, gap: 8.0 }) { mut v =>
+                        icon(mut v, "icon", .Trash, 12.0, t.ink)
+                        v.text_box("path", grp.trash[i], .Fill, .Hug, mono_ink)
+                    }
+                }
+                for i in 0..grp.keep.len() {
+                    v.row("keep-$g-$i", ui.Box { min_h: 28.0, pad: ui.Insets.xy(8.0, 4.0), align: .Center, gap: 8.0 }) { mut v =>
+                        icon(mut v, "icon", .Check, 12.0, t.glyph)
+                        v.text_box("path", grp.keep[i], .Fill, .Hug, mono_muted)
+                        label(mut v, "stays", "Stays", t.glyph, TEXT_CAPTION)
+                    }
+                }
+            }
+        }
+        let note = "Frees at least ${size_text(review.frees)} once the Trash is emptied. A copy that changed since it was read stays. $undo puts them back."
+        v.row("note-wrap", ui.Box { pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+            let style = text_style(mut v, t.muted, TEXT_BODY)
+            v.text_box("note", note, .Fill, .Hug, style)
+        }
+        v.row("buttons", ui.Box { justify: .End, align: .Center, gap: 8.0 }) { mut v =>
+            button(mut v, t, "cancel", "Cancel", .Pages(.CloseModal))
+            button(mut v, t, "confirm", "Move to Trash", .Pages(.ConfirmModal), .Primary)
+        }
+    }
 }

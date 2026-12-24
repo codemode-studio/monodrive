@@ -656,6 +656,1023 @@ fn format_bytes(size: u64) -> String {
     }
 }
 
+/// Overview size worth reading at a glance, matching GPUI `overview::amount`.
+fn overview_amount(bytes: u64) -> String {
+    let n = bytes as f64;
+    let (value, unit) = if n >= 1e12 {
+        (n / 1e12, "TB")
+    } else if n >= 1e9 {
+        (n / 1e9, "GB")
+    } else if n >= 1e6 {
+        (n / 1e6, "MB")
+    } else {
+        (n / 1e3, "KB")
+    };
+    if value >= 100.0 || value.fract() < 0.05 {
+        format!("{value:.0} {unit}")
+    } else {
+        format!("{value:.1} {unit}")
+    }
+}
+
+fn overview_percent(bytes: u64, of: u64) -> String {
+    let share = bytes as f64 * 100.0 / of.max(1) as f64;
+    if bytes > 0 && share < 1.0 {
+        "<1%".to_string()
+    } else {
+        format!("{share:.0}%")
+    }
+}
+
+fn part_key(part: Part) -> &'static str {
+    match part {
+        Part::Freeable => "freeable",
+        Part::Kind(Kind::Documents) => "documents",
+        Part::Kind(Kind::Projects) => "projects",
+        Part::Kind(Kind::Pictures) => "pictures",
+        Part::Kind(Kind::Media) => "media",
+        Part::Kind(Kind::Cloud) => "cloud",
+        Part::Kind(Kind::Apps) => "apps",
+        Part::Kind(Kind::Developer) => "developer",
+        Part::Kind(Kind::System) => "system",
+        Part::Other => "other",
+    }
+}
+
+fn kind_key(kind: Kind) -> &'static str {
+    part_key(Part::Kind(kind))
+}
+
+fn part_described(part: Part) -> &'static str {
+    match part {
+        Part::Freeable => {
+            "What the suggestions and the Trash give back. Each suggestion goes to the Trash first."
+        }
+        Part::Kind(Kind::Documents) => {
+            "Desktop, Documents, Downloads and the other folders in Home."
+        }
+        Part::Kind(Kind::Projects) => concat!(
+            "Git repositories on ",
+            monodrive_core::this_computer!(),
+            ". A copy on another drive lists under its project."
+        ),
+        Part::Kind(Kind::Pictures) => "Your Pictures folder.",
+        Part::Kind(Kind::Media) if cfg!(target_os = "macos") => "Your Movies and Music folders.",
+        Part::Kind(Kind::Media) => "Your Videos and Music folders.",
+        Part::Kind(Kind::Cloud) => {
+            "What cloud folders keep downloaded. Placeholders take no space."
+        }
+        Part::Kind(Kind::Apps) if cfg!(target_os = "macos") => {
+            "Applications, and what apps keep in Library."
+        }
+        Part::Kind(Kind::Apps) => {
+            "Installed apps, and what apps keep in Home's config and data folders."
+        }
+        Part::Kind(Kind::Developer) => {
+            "Developer tools, and the hidden folders in Home, which are mostly theirs."
+        }
+        Part::Kind(Kind::System) if cfg!(target_os = "macos") => {
+            "macOS's own volumes and the system's folders."
+        }
+        Part::Kind(Kind::System) => "The system's own folders.",
+        Part::Other => "Used, and in none of the above or not measured yet.",
+    }
+}
+
+const OVERVIEW_CHANGES_SINCE: u64 = 24 * 60 * 60;
+const OVERVIEW_CHANGES_SHOWN: usize = 5;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub(crate) struct OverviewData {
+    pub(crate) headline: Option<DiskHeadline>,
+    pub(crate) bar_parts: Vec<BarPart>,
+    pub(crate) parts: Vec<DiskPart>,
+    pub(crate) free_total: String,
+    pub(crate) suggestions: Vec<OverviewSuggestion>,
+    pub(crate) trash_size: Option<String>,
+    pub(crate) stuff: Vec<OverviewGroup>,
+    pub(crate) locations: Vec<OverviewLocation>,
+    pub(crate) changes: Vec<OverviewChange>,
+    pub(crate) footer: String,
+    pub(crate) measuring: bool,
+    pub(crate) due: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub(crate) struct DiskHeadline {
+    pub(crate) name: String,
+    pub(crate) total: u64,
+    pub(crate) free: u64,
+    pub(crate) low: bool,
+    pub(crate) free_text: String,
+    pub(crate) total_text: String,
+    pub(crate) system: Option<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub(crate) struct BarPart {
+    pub(crate) key: &'static str,
+    pub(crate) name: String,
+    pub(crate) bytes: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub(crate) struct DiskPart {
+    pub(crate) key: &'static str,
+    pub(crate) name: String,
+    pub(crate) bytes: Option<u64>,
+    pub(crate) share: String,
+    pub(crate) described: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub(crate) struct OverviewSuggestion {
+    pub(crate) title: String,
+    pub(crate) why: String,
+    pub(crate) size_text: String,
+    pub(crate) trash_path: Option<String>,
+    pub(crate) worktrees: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub(crate) struct OverviewGroup {
+    pub(crate) kind: &'static str,
+    pub(crate) name: String,
+    pub(crate) here: Option<u64>,
+    pub(crate) freeable: u64,
+    pub(crate) partial: bool,
+    pub(crate) places: String,
+    pub(crate) spots: Vec<OverviewSpot>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub(crate) struct OverviewSpot {
+    pub(crate) name: String,
+    pub(crate) path: String,
+    pub(crate) detail: String,
+    pub(crate) location: String,
+    pub(crate) reachable: bool,
+    pub(crate) on_disk: Option<u64>,
+    pub(crate) partial: bool,
+    pub(crate) freeable: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub(crate) struct OverviewLocation {
+    pub(crate) key: String,
+    pub(crate) name: String,
+    pub(crate) kind: &'static str,
+    pub(crate) mount: Option<String>,
+    pub(crate) can_connect: bool,
+    pub(crate) connected: bool,
+    pub(crate) takes_trash: bool,
+    pub(crate) note: String,
+    pub(crate) state: String,
+    pub(crate) scan_rows: Vec<OverviewScanRow>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub(crate) struct OverviewScanRow {
+    pub(crate) name: String,
+    pub(crate) path: String,
+    pub(crate) detail: String,
+    pub(crate) on_disk: u64,
+    pub(crate) partial: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub(crate) struct OverviewChange {
+    pub(crate) client: String,
+    pub(crate) detail: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub(crate) struct WorktreesData {
+    pub(crate) repositories: Vec<RepoCard>,
+    pub(crate) problems: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub(crate) struct RepoCard {
+    pub(crate) common_dir: String,
+    pub(crate) name: String,
+    pub(crate) shown_path: String,
+    pub(crate) registered: bool,
+    pub(crate) worktrees: Vec<WorktreeRow>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub(crate) struct WorktreeRow {
+    pub(crate) path: String,
+    pub(crate) name: String,
+    pub(crate) branch: String,
+    pub(crate) detached: bool,
+    pub(crate) main: bool,
+    pub(crate) bare: bool,
+    pub(crate) locked: bool,
+    pub(crate) state: &'static str,
+    pub(crate) state_reason: String,
+    pub(crate) detail: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub(crate) struct WorktreeAsk {
+    pub(crate) refused: bool,
+    pub(crate) title: String,
+    pub(crate) button: String,
+    pub(crate) caution: bool,
+    pub(crate) parts: Vec<AskPart>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub(crate) struct AskPart {
+    pub(crate) code: bool,
+    pub(crate) text: String,
+    pub(crate) lines: Vec<String>,
+}
+
+pub(crate) fn overview_page() -> Result<OverviewData, String> {
+    let env = overview_env()?;
+    let volumes = volumes::list();
+    let cloud = cloud::folders(&env.home);
+    let now = overview::now();
+    let about = overview::read(&env, &volumes, &cloud, &|_| false, now);
+    let changes = read_agent_changes(now);
+    Ok(overview_data_from(&about, &changes, None, now))
+}
+
+pub(crate) fn measure_overview_page(
+    progress: &Progress,
+    update: impl Fn(OverviewData),
+) -> Result<(), String> {
+    if progress.is_cancelled() {
+        return Ok(());
+    }
+    let env = overview_env()?;
+    let volumes = volumes::list();
+    let cloud = cloud::folders(&env.home);
+    let initial_now = overview::now();
+    let initial = overview::read(&env, &volumes, &cloud, &|_| false, initial_now);
+    let mut seen = HashSet::new();
+    let due: Vec<PathBuf> = initial
+        .due
+        .iter()
+        .filter(|path| seen.insert((*path).clone()))
+        .filter(|path| !is_gated_or_offline(path, &volumes, &sizes::needs_consent))
+        .cloned()
+        .collect();
+    let total = due.len();
+    if due.is_empty() {
+        let changes = read_agent_changes(initial_now);
+        update(overview_data_from(&initial, &changes, None, initial_now));
+        return Ok(());
+    }
+    let mut done = 0usize;
+    let mut last_emit = Instant::now();
+    let changes = read_agent_changes(initial_now);
+    update(overview_data_from(
+        &initial,
+        &changes,
+        Some((0, total)),
+        initial_now,
+    ));
+    for folder in &due {
+        if progress.is_cancelled() {
+            return Ok(());
+        }
+        let _ = cloud::without_downloads(|| {
+            overview::measure(&env, folder, progress, None, overview::now())
+        });
+        done += 1;
+        if !progress.is_cancelled()
+            && (done.is_multiple_of(UPDATE_BATCH)
+                || last_emit.elapsed() >= UPDATE_INTERVAL
+                || done == total)
+        {
+            let now = overview::now();
+            let about = overview::read(&env, &volumes, &cloud, &|_| false, now);
+            let changes = read_agent_changes(now);
+            let run = (done < total).then_some((done, total));
+            update(overview_data_from(&about, &changes, run, now));
+            last_emit = Instant::now();
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn scan_overview_location(
+    mount: &Path,
+    progress: &Progress,
+) -> Result<OverviewData, String> {
+    require_absolute(mount)?;
+    let env = overview_env()?;
+    let report = monodrive_core::storage::scan(mount, progress, None)?;
+    if report.stopped != Some(monodrive_core::storage::Stop::Cancelled) {
+        let volumes = volumes::list();
+        let volume = overview::volume_at(&volumes, mount)
+            .ok_or_else(|| format!("{} is no longer mounted.", mount.display()))?;
+        let _ = overview::record_scan(&env, volume, &report, overview::now())?;
+    }
+    overview_page()
+}
+
+pub(crate) fn trash_overview_scan_row(
+    path: &Path,
+    client: &mut ops::Client,
+) -> Result<ops::Outcome, String> {
+    require_absolute(path)?;
+    let env = overview_env()?;
+    let outcome = client.submit(
+        Origin::Window,
+        ops::Request::Trash {
+            paths: vec![path.to_path_buf()],
+        },
+    )?;
+    if outcome.failures().next().is_none() {
+        let _ = overview::forget_scan_row(&env, path);
+    }
+    Ok(outcome)
+}
+
+pub(crate) fn remove_overview_download(path: &Path) -> Result<String, String> {
+    require_absolute(path)?;
+    let env = overview_env()?;
+    let _ = cloud::remove_download(path)?;
+    overview::forget(&env, path);
+    Ok(format!(
+        "Removing the download of {}",
+        crate::changes::quoted(path)
+    ))
+}
+
+fn read_agent_changes(now: u64) -> Vec<ops::AgentChange> {
+    let Some(paths) = ops::Paths::user() else {
+        return Vec::new();
+    };
+    let since = now.saturating_sub(OVERVIEW_CHANGES_SINCE);
+    ops::agent_changes(&paths, since, OVERVIEW_CHANGES_SHOWN)
+}
+
+fn overview_data_from(
+    about: &Overview,
+    agent_changes: &[ops::AgentChange],
+    progress: Option<(usize, usize)>,
+    now: u64,
+) -> OverviewData {
+    let raw_parts = about.parts();
+    let used = about
+        .headline
+        .as_ref()
+        .map_or(0, |disk| disk.total.saturating_sub(disk.free));
+    let headline = about.headline.as_ref().map(|disk| DiskHeadline {
+        name: disk.name.clone(),
+        total: disk.total,
+        free: disk.free,
+        low: disk.low,
+        free_text: format!("{} free", overview_amount(disk.free)),
+        total_text: format!("of {} on {}", overview_amount(disk.total), disk.name),
+        system: disk.system,
+    });
+    let bar_parts: Vec<BarPart> = raw_parts
+        .iter()
+        .map(|&(part, bytes)| BarPart {
+            key: part_key(part),
+            name: part.name().to_string(),
+            bytes,
+        })
+        .collect();
+    let mut listed: Vec<(Part, Option<u64>)> = Vec::new();
+    if let Some(disk) = &about.headline {
+        for &(part, bytes) in &raw_parts {
+            if part == Part::Freeable || matches!(part, Part::Kind(_)) {
+                listed.push((part, Some(bytes)));
+            }
+        }
+        if disk.low
+            && listed
+                .first()
+                .is_none_or(|(part, _)| *part != Part::Freeable)
+        {
+            listed.insert(0, (Part::Freeable, about.due.is_empty().then_some(0)));
+        }
+        for group in &about.stuff {
+            let part = Part::Kind(group.kind);
+            let spots: Vec<&overview::Spot> = group
+                .spots
+                .iter()
+                .filter(|spot| spot.location == disk.name)
+                .collect();
+            if spots.is_empty() || listed.iter().any(|(p, _)| *p == part) {
+                continue;
+            }
+            let measured = spots.iter().any(|spot| spot.size.is_some());
+            listed.push((part, measured.then_some(0)));
+        }
+        for &(part, bytes) in &raw_parts {
+            if part == Part::Other {
+                listed.push((part, Some(bytes)));
+            }
+        }
+    }
+    let parts: Vec<DiskPart> = listed
+        .iter()
+        .map(|&(part, bytes)| DiskPart {
+            key: part_key(part),
+            name: part.name().to_string(),
+            bytes,
+            share: bytes
+                .map(|b| format!("{} of used", overview_percent(b, used)))
+                .unwrap_or_default(),
+            described: part_described(part).to_string(),
+        })
+        .collect();
+    let trash = about
+        .headline
+        .as_ref()
+        .and_then(|disk| disk.trash)
+        .filter(|t| t.unshared > 0);
+    let mut free_sizes: Vec<Measured> = about.suggestions.iter().map(|s| s.size).collect();
+    if let Some(t) = trash {
+        free_sizes.push(t);
+    }
+    let mut free_total = overview_amount(free_sizes.iter().map(|s| s.unshared).sum());
+    if free_sizes.iter().any(|s| !s.complete) {
+        free_total.push('+');
+    }
+    let format_measured = |m: Measured| {
+        let mut s = overview_amount(m.unshared);
+        if !m.complete {
+            s.push('+');
+        }
+        s
+    };
+    let suggestions = about
+        .suggestions
+        .iter()
+        .map(|s| OverviewSuggestion {
+            title: s.title(),
+            why: s.why(),
+            size_text: format_measured(s.size),
+            trash_path: s.trash().and_then(utf8_path),
+            worktrees: s.worktrees().iter().filter_map(|p| utf8_path(p)).collect(),
+        })
+        .collect();
+    let trash_size = trash.map(format_measured);
+    let startup = about.headline.as_ref().map(|disk| disk.name.as_str());
+    let freeable_in = |spot: &overview::Spot| -> u64 {
+        if Some(spot.location.as_str()) != startup {
+            return 0;
+        }
+        about
+            .suggestions
+            .iter()
+            .flat_map(|s| &s.folders)
+            .filter(|(path, _)| path.starts_with(&spot.path))
+            .map(|(_, size)| size.unshared)
+            .sum()
+    };
+    let stuff = about
+        .stuff
+        .iter()
+        .map(|group| {
+            let here = group
+                .spots
+                .iter()
+                .filter(|spot| Some(spot.location.as_str()) == startup)
+                .filter_map(|spot| spot.size.map(|s| s.on_disk))
+                .reduce(|a, b| a + b);
+            let freeable = group.spots.iter().map(freeable_in).sum();
+            let partial = group
+                .spots
+                .iter()
+                .any(|spot| spot.size.is_none_or(|s| !s.complete));
+            let (on_startup, elsewhere): (Vec<_>, Vec<_>) = group
+                .spots
+                .iter()
+                .partition(|spot| Some(spot.location.as_str()) == startup);
+            let places = if group.kind == Kind::Projects {
+                on_startup
+                    .iter()
+                    .map(|spot| paths::abbreviate(&spot.path))
+                    .chain(elsewhere.iter().map(|spot| match spot.size {
+                        Some(size) => {
+                            let mut s = overview_amount(size.on_disk);
+                            if !size.complete {
+                                s.push('+');
+                            }
+                            format!("{s} on {}", spot.location)
+                        }
+                        None => format!("Not measured on {}", spot.location),
+                    }))
+                    .collect::<Vec<_>>()
+                    .join(" · ")
+            } else {
+                group
+                    .spots
+                    .iter()
+                    .map(|spot| paths::name(&spot.path))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            let shown_limit = match group.kind {
+                Kind::Projects => group.spots.len(),
+                _ => BUCKET_ROWS,
+            };
+            let spots = group
+                .spots
+                .iter()
+                .take(shown_limit)
+                .map(|spot| {
+                    let name = if group.spots.len() == 1 {
+                        group.name.clone()
+                    } else if group.kind == Kind::Projects {
+                        spot.location.clone()
+                    } else {
+                        paths::name(&spot.path)
+                    };
+                    let where_ = paths::abbreviate(&spot.path);
+                    let age = spot.size.and_then(|s| s.age(now));
+                    let on_disk_startup = startup == Some(spot.location.as_str());
+                    let place = (name != spot.location && !on_disk_startup)
+                        .then(|| format!("on {}", spot.location));
+                    let detail = [Some(where_), place, age]
+                        .into_iter()
+                        .flatten()
+                        .collect::<Vec<_>>()
+                        .join(" · ");
+                    OverviewSpot {
+                        name,
+                        path: spot.path.display().to_string(),
+                        detail,
+                        location: spot.location.clone(),
+                        reachable: spot.reachable,
+                        on_disk: spot.size.map(|s| s.on_disk),
+                        partial: spot.size.is_some_and(|s| !s.complete),
+                        freeable: freeable_in(spot),
+                    }
+                })
+                .collect();
+            OverviewGroup {
+                kind: kind_key(group.kind),
+                name: group.name.clone(),
+                here,
+                freeable,
+                partial,
+                places,
+                spots,
+            }
+        })
+        .collect();
+    let locations = about
+        .locations
+        .iter()
+        .map(|loc| {
+            let key = match &loc.mount {
+                Some(mount) => format!("on-{}", mount.display()),
+                None => format!("named-{}", loc.name),
+            };
+            let kind = match &loc.kind {
+                LocationKind::Drive => "drive",
+                LocationKind::Disconnected => "disconnected",
+                LocationKind::Share { .. } => "share",
+                LocationKind::Sftp { .. } => "sftp",
+            };
+            let can_connect = matches!(
+                (&loc.kind, &loc.mount),
+                (LocationKind::Share { address: Some(_) }, None)
+            );
+            let note = match loc.capacity {
+                _ if !loc.connected => "Not connected".to_string(),
+                Some((_, free)) => format!("{} free", overview_amount(free)),
+                None => String::new(),
+            };
+            let stands = match loc.capacity {
+                _ if !loc.connected => Some("Not connected".to_string()),
+                Some((_, free)) => Some(format!("{} free", overview_amount(free))),
+                None => None,
+            };
+            let scan_note = match &loc.scan {
+                Some(scan) => Some(match scan.total.age(now) {
+                    Some(age) => format!("scanned {age}"),
+                    None => "scanned just now".to_string(),
+                }),
+                None if loc.mount.is_some() => Some("not scanned".to_string()),
+                None => None,
+            };
+            let mut state_joined = [stands, scan_note]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join(" · ");
+            if let Some(first) = state_joined.chars().next() {
+                let rest = &state_joined[first.len_utf8()..];
+                state_joined = format!("{}{rest}", first.to_uppercase());
+            }
+            let scan_rows = loc
+                .scan
+                .as_ref()
+                .map(|scan| {
+                    scan.rows
+                        .iter()
+                        .map(|row| {
+                            let mut detail = if loc.mount.is_some() {
+                                paths::abbreviate(&row.path)
+                            } else {
+                                "Not connected".to_string()
+                            };
+                            if let Some(age) = row.size.age(now) {
+                                detail.push_str(&format!(" · scanned {age}"));
+                            }
+                            OverviewScanRow {
+                                name: row.name.clone(),
+                                path: row.path.display().to_string(),
+                                detail,
+                                on_disk: row.size.on_disk,
+                                partial: !row.size.complete,
+                            }
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            OverviewLocation {
+                key,
+                name: loc.name.clone(),
+                kind,
+                mount: loc.mount.as_ref().and_then(|m| utf8_path(m)),
+                can_connect,
+                connected: loc.connected,
+                takes_trash: loc.takes_trash,
+                note,
+                state: state_joined,
+                scan_rows,
+            }
+        })
+        .collect();
+    let changes = agent_changes
+        .iter()
+        .map(|change| {
+            let items = if change.items == 1 {
+                "1 item".to_string()
+            } else {
+                format!("{} items", change.items)
+            };
+            let when = overview::age(change.at, now).unwrap_or_else(|| "just now".to_string());
+            OverviewChange {
+                client: change
+                    .client
+                    .clone()
+                    .unwrap_or_else(|| "An agent".to_string()),
+                detail: format!("{}, {items}, {when}", change.title),
+            }
+        })
+        .collect();
+    let footer = about
+        .headline
+        .as_ref()
+        .map(|disk| {
+            let oldest = about
+                .stuff
+                .iter()
+                .flat_map(|group| &group.spots)
+                .filter(|spot| spot.location == disk.name)
+                .filter_map(|spot| spot.size.map(|s| s.at))
+                .min();
+            match oldest {
+                _ if progress.is_some_and(|(_, of)| of > 0) => {
+                    let (done, of) = progress.unwrap_or_default();
+                    format!("Measuring {}, {done} of {of} folders…", disk.name)
+                }
+                _ if progress.is_some() => format!("Measuring {}…", disk.name),
+                Some(at) => format!(
+                    "{} measured {}",
+                    disk.name,
+                    overview::age(at, now).unwrap_or_else(|| "just now".to_string())
+                ),
+                None => format!("{} not measured yet", disk.name),
+            }
+        })
+        .unwrap_or_default();
+    OverviewData {
+        headline,
+        bar_parts,
+        parts,
+        free_total,
+        suggestions,
+        trash_size,
+        stuff,
+        locations,
+        changes,
+        footer,
+        measuring: progress.is_some(),
+        due: about.due.len() as u64,
+    }
+}
+
+pub(crate) fn worktrees_page(suggested: &[PathBuf]) -> Result<WorktreesData, String> {
+    let store = user_store()?;
+    let registered: HashSet<PathBuf> = store
+        .repositories()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|r| r.common_dir)
+        .collect();
+    let home = home_dir();
+    let found = match Git::find() {
+        Ok(git) => worktrees::scan(&git, &store, |_query, _limit| {
+            let own: Vec<_> = suggested
+                .iter()
+                .filter_map(|path| monodrive_core::entries::entry_at(&path.join(".git")).ok())
+                .collect();
+            Ok(own)
+        }),
+        Err(why) => worktrees::Found {
+            problems: vec![why],
+            ..worktrees::Found::default()
+        },
+    };
+    let repositories = found
+        .repositories
+        .iter()
+        .map(|inv| {
+            let main_path = inv.worktrees.first().map(|w| w.path.as_path());
+            let name = main_path
+                .or_else(|| inv.common_dir.parent())
+                .and_then(utf8_name)
+                .unwrap_or_else(|| paths::name(&inv.common_dir));
+            let shown_path = main_path
+                .and_then(|p| abbreviate(p, home.as_deref()))
+                .unwrap_or_default();
+            let rows = inv
+                .worktrees
+                .iter()
+                .filter_map(|wt| {
+                    let path = utf8_path(&wt.path)?;
+                    let wt_name = utf8_name(&wt.path).unwrap_or_else(|| path.clone());
+                    let (branch, detached) = match (&wt.branch, &wt.head, wt.bare) {
+                        (Some(b), _, _) => (b.clone(), false),
+                        (None, _, true) => ("bare".to_string(), true),
+                        (None, Some(head), false) => {
+                            (format!("detached at {}", short_oid(head)), true)
+                        }
+                        (None, None, false) => ("no commits".to_string(), true),
+                    };
+                    let (state, state_reason) = match &wt.state {
+                        State::Ok => ("ok", String::new()),
+                        State::Missing => ("missing", String::new()),
+                        State::Stale => ("stale", String::new()),
+                        State::Replaced => ("replaced", String::new()),
+                        State::Unreadable(why) => ("unreadable", why.clone()),
+                    };
+                    let parent_shown = if wt.main {
+                        "main worktree".to_string()
+                    } else {
+                        wt.path
+                            .parent()
+                            .and_then(|p| abbreviate(p, home.as_deref()))
+                            .unwrap_or_default()
+                    };
+                    Some(WorktreeRow {
+                        path,
+                        name: wt_name,
+                        branch,
+                        detached,
+                        main: wt.main,
+                        bare: wt.bare,
+                        locked: wt.locked.is_some(),
+                        state,
+                        state_reason,
+                        detail: parent_shown,
+                    })
+                })
+                .collect();
+            RepoCard {
+                common_dir: inv.common_dir.display().to_string(),
+                name,
+                shown_path,
+                registered: registered.contains(&inv.common_dir),
+                worktrees: rows,
+            }
+        })
+        .collect();
+    Ok(WorktreesData {
+        repositories,
+        problems: found.problems,
+    })
+}
+
+pub(crate) fn worktree_status_line(path: &Path) -> Result<String, String> {
+    require_absolute(path)?;
+    let git = Git::find()?;
+    let status = worktrees::status(&git, path)?;
+    let changed = status
+        .paths
+        .saturating_sub(status.untracked)
+        .saturating_sub(status.conflicted);
+    let mut parts: Vec<String> = [
+        (changed, "changed"),
+        (status.conflicted, "conflicted"),
+        (status.untracked, "untracked"),
+    ]
+    .into_iter()
+    .filter(|(n, _)| *n > 0)
+    .map(|(n, what)| format!("{n} {what}"))
+    .collect();
+    match status.ahead_behind {
+        Some((0, 0)) | None => {}
+        Some((ahead, behind)) => parts.push(format!("{ahead} ahead, {behind} behind")),
+    }
+    if parts.is_empty() {
+        Ok("no changes".to_string())
+    } else {
+        Ok(parts.join(", "))
+    }
+}
+
+pub(crate) fn ask_remove_worktree(repo: &Path, path: &Path) -> (WorktreeAsk, Option<ops::Request>) {
+    let undo = if cfg!(target_os = "macos") {
+        "⌘Z"
+    } else {
+        "Ctrl+Z"
+    };
+    let name = crate::changes::quoted(path);
+    let git = match Git::find() {
+        Ok(git) => git,
+        Err(why) => {
+            return (
+                WorktreeAsk {
+                    refused: true,
+                    title: format!("{name} stays"),
+                    button: "OK".into(),
+                    caution: false,
+                    parts: vec![AskPart {
+                        code: false,
+                        text: why,
+                        lines: Vec::new(),
+                    }],
+                },
+                None,
+            );
+        }
+    };
+    let removal = match worktrees::removal(&git, repo, path) {
+        Ok(removal) => removal,
+        Err(why) => {
+            let why = why.replace(&path.display().to_string(), &name);
+            return (
+                WorktreeAsk {
+                    refused: true,
+                    title: format!("{name} stays"),
+                    button: "OK".into(),
+                    caution: false,
+                    parts: vec![AskPart {
+                        code: false,
+                        text: why,
+                        lines: Vec::new(),
+                    }],
+                },
+                None,
+            );
+        }
+    };
+    let common_dir = removal
+        .registration
+        .parent()
+        .and_then(Path::parent)
+        .filter(|dir| dir.is_absolute())
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| repo.to_path_buf());
+    let worktree = &removal.worktree;
+    let branch_stays = worktree
+        .branch
+        .as_ref()
+        .map(|branch| format!("The branch {branch} stays."));
+    let risk = &removal.risk;
+    let missing = removal.folder.is_none();
+    let gone = "Its folder isn't where Git expects it, maybe on a drive that isn't connected, so only Git's registration of it goes to the Trash.";
+    let counted = |n: usize, what: &str| {
+        if n == 1 {
+            format!("1 {what}")
+        } else {
+            format!("{n} {what}s")
+        }
+    };
+    let more = |shown: &[String], all: usize| {
+        let mut lines = shown.to_vec();
+        if all > shown.len() {
+            lines.push(format!("and {} more", all - shown.len()));
+        }
+        lines
+    };
+    let ask = if missing && risk.is_empty() {
+        WorktreeAsk {
+            refused: false,
+            title: format!("Forget {name}?"),
+            button: "Forget".into(),
+            caution: false,
+            parts: vec![AskPart {
+                code: false,
+                text: format!("{gone} {undo} puts it back."),
+                lines: Vec::new(),
+            }],
+        }
+    } else if risk.is_empty() {
+        let mut text = "The folder goes to the Trash and Git forgets the worktree.".to_string();
+        if let Some(stays) = &branch_stays {
+            text.push(' ');
+            text.push_str(stays);
+        }
+        text.push_str(&format!(" {undo} puts both back."));
+        WorktreeAsk {
+            refused: false,
+            title: format!("Move {name} to the Trash?"),
+            button: "Move to Trash".into(),
+            caution: false,
+            parts: vec![AskPart {
+                code: false,
+                text,
+                lines: Vec::new(),
+            }],
+        }
+    } else {
+        let mut parts = Vec::new();
+        if missing {
+            parts.push(AskPart {
+                code: false,
+                text: gone.into(),
+                lines: Vec::new(),
+            });
+        }
+        if risk.paths > 0 {
+            parts.push(AskPart {
+                code: false,
+                text: format!(
+                    "{} go to the Trash with it:",
+                    counted(risk.paths, "uncommitted change")
+                ),
+                lines: Vec::new(),
+            });
+            parts.push(AskPart {
+                code: true,
+                text: String::new(),
+                lines: more(&risk.files, risk.paths),
+            });
+        }
+        if risk.unpushed > 0 {
+            let commits = counted(risk.unpushed, "commit");
+            let text = match &worktree.branch {
+                Some(branch) => {
+                    format!("{commits} on {branch} that no other branch, tag or remote has:")
+                }
+                None => {
+                    let them = if risk.unpushed == 1 { "it" } else { "them" };
+                    format!(
+                        "{commits} on no branch, tag or remote. Git may drop {them} at its next cleanup, and {undo} can't bring {them} back after that:"
+                    )
+                }
+            };
+            parts.push(AskPart {
+                code: false,
+                text,
+                lines: Vec::new(),
+            });
+            let commit_lines: Vec<String> = risk.commits.iter().map(ToString::to_string).collect();
+            parts.push(AskPart {
+                code: true,
+                text: String::new(),
+                lines: more(&commit_lines, risk.unpushed),
+            });
+        }
+        let mut last = branch_stays.unwrap_or_default();
+        if !last.is_empty() {
+            last.push(' ');
+        }
+        last.push_str(&format!("{undo} puts it all back."));
+        parts.push(AskPart {
+            code: false,
+            text: last,
+            lines: Vec::new(),
+        });
+        WorktreeAsk {
+            refused: false,
+            title: format!("{name} holds work nothing else does"),
+            button: if missing {
+                "Forget Anyway".into()
+            } else {
+                "Move to Trash Anyway".into()
+            },
+            caution: true,
+            parts,
+        }
+    };
+    let request = ops::Request::RemoveWorktree {
+        repo: common_dir,
+        path: removal.worktree.path,
+        confirmed: removal.risk,
+        with_folder: removal.folder.is_some(),
+    };
+    (ask, Some(request))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

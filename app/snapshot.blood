@@ -117,6 +117,7 @@ pub fn snapshot() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, ui.Windo
     if !render_frame(mut b, mut desktop, out, "palette") { return 1 }
     b.action(.Settings)
     if !render_frame(mut b, mut desktop, out, "settings") { return 1 }
+    if !snapshot_pages(out) { return 1 }
     0
 }
 

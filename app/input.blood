@@ -1,12 +1,10 @@
 namespace monodrive
 
 enum Intent {
+    Pages(PagesIntent)
     Run(Action)
     RunIn { pane: u64, action: Action }
     GoIn { pane: u64, path: str }
-    Section { pane: u64, index: u64 }
-    Measure(u64)
-    Cleanup { pane: u64, path: str }
     Visit(Location)
     Search(Query)
     TypeSearch(str)
@@ -70,11 +68,8 @@ enum Intent {
     Toggle(Preference)
     SheetText(str)
     SecondText(str)
-    RenameOption(RenameOption)
-    SuggestNames
     NavigateDialog(i64)
     ScrollDialog(f32)
-    MarkCopy(u64)
     ChoosePath(str)
     SelectOption(u64)
     DefaultApp
@@ -88,11 +83,7 @@ enum Intent {
     ClearMessage
     Register(u64)
     ForgetRepo { pane: u64, path: str }
-    RemoveTree { repo: str, path: str }
     Job(Change)
-    ArchiveFolder(str)
-    Mark(u64)
-    ExtractArchive
     Agents
     ConfigureAgent { name: str, add: bool }
     CopySetup(u64)
@@ -115,10 +106,17 @@ fn Browser.choose(mut b: Browser, k: u64, index: u64, mods: ui.Mods) {
     b.undo = .None
     b.error = ""
     b.inspect()
+    b.sync_batch_selection(k)
 }
 
 fn Browser.step(mut b: Browser, distance: i64, extend: bool) {
     let (t, k) = b.focused()
+    let p = b.tabs[t].panes[k]
+    if p.query.text == "" {
+        if p.history.here.page == .Overview { b.step_overview(distance > 0); return }
+        if p.history.here.page == .Worktrees { b.step_worktree(distance > 0); return }
+        if p.history.here.page == .Duplicates { b.step_duplicates(distance > 0); return }
+    }
     let count = b.tabs[t].panes[k].listing.len()
     if count == 0 { return }
     let at = match b.tabs[t].panes[k].selection.cursor {
@@ -207,44 +205,11 @@ fn Browser.accept(mut b: Browser) {
             b.dialog = Dialog {}
             b.open_files(paths)
         }
-        .Archive => {
-            if b.dialog.archive is .Some(a) && b.dialog.selected < a.entries.len() {
-                if a.entries[b.dialog.selected].folder is .Some(folder) { b.read_archive(a.path.clone(), folder.clone()) }
-                else { b.dialog.toggle_mark(b.dialog.selected) }
-            }
-        }
         .Overwrite => {
             b.dialog = Dialog {}
             b.pick(.Some(move text))
         }
-        .Copies => {
-            if b.dialog.copies.selected.is_empty() { return }
-            let paths: Vec<str> = []
-            for path in b.dialog.copies.selected.items_view() { paths.push(path.clone()) }
-            let id = b.send(.ReviewCopies { token: b.dialog.request, trash: move paths })
-            b.dialog = Dialog { sheet: .Preparing, request: id }
-        }
-        .Review => {
-            let .Some(review) = b.dialog.review else { return }
-            let folders: Vec<str> = []
-            for i in 0..review.folders.len() {
-                if b.dialog.marked.contains(i) { folders.push(review.folders[i].folder.clone()) }
-            }
-            if !review.folders.is_empty() && folders.is_empty() { return }
-            let _ = b.send(.Confirm { token: b.dialog.request, folders: move folders })
-            b.dialog = Dialog {}
-        }
         .Edit(action) => {
-            if action == .Rename && b.dialog.paths.len() > 1 {
-                let rule = b.dialog.rule() ?? { return }
-                let id = b.send(.Plan { plan: .BatchRename {
-                    paths: b.dialog.paths.clone(), rule: move rule, skip_problems: b.dialog.batch.skip
-                } })
-                b.error = ""
-                b.dialog.request = id
-                b.dialog.sheet = .Preparing
-                return
-            }
             if text == "" || b.dialog.request != 0 && action == .Connect { return }
             let paths = b.dialog.paths.clone()
             if b.tabs[t].panes[k].remote() && (action == .Rename || action == .NewFolder) {
@@ -284,7 +249,12 @@ fn Browser.accept(mut b: Browser) {
 
 fn Browser.escape(mut b: Browser) {
     let (t, k) = b.focused()
-    if b.dialog.sheet != .Closed { b.dismiss() }
+    if !(b.pages.modal is .None) { b.close_modal() }
+    else if b.pages.activity.open { b.close_activity() }
+    else if b.dialog.sheet != .Closed { b.dismiss() }
+    else if b.tabs[t].panes[k].pages.batch.is_some() { b.end_batch(k) }
+    else if b.tabs[t].panes[k].pages.organize.is_some() { b.end_organize(k) }
+    else if b.stop_duplicates() {}
     else if b.tabs[t].panes[k].preview { b.tabs[t].panes[k].preview = false; b.inspect() }
     else if b.searching || b.tabs[t].panes[k].query != (Query {}) { b.searching = false; b.search(Query {}) }
     else if b.picker.is_some() { b.cancel_picker() }
@@ -305,6 +275,7 @@ fn Browser.update(mut b: Browser, move intent: Intent) {
     if !(intent is .Hover(_)) && !(intent is .EdgeScroll) { b.hint = .None }
     if b.edit.is_some() && !b.dragging_or_editing(intent) { b.commit_edit() }
     match move intent {
+        .Pages(pi) => b.update_pages(move pi)
         .Run(action) => b.action(action)
         .RunIn { pane, action } => {
             b.tabs[t].active = pane
@@ -313,22 +284,6 @@ fn Browser.update(mut b: Browser, move intent: Intent) {
         .GoIn { pane, path } => {
             b.tabs[t].active = pane
             b.visit(Location { path: move path })
-        }
-        .Measure(pane) => {
-            b.tabs[t].active = pane
-            if b.measuring == 0 {
-                let id = b.send(.Overview { measure: true })
-                b.measuring = id
-            } else { b.stop_measuring() }
-        }
-        .Cleanup { pane, path } => {
-            b.tabs[t].active = pane
-            let request = b.send(.Cleanup { path: move path })
-            b.dialog = Dialog { sheet: .Preparing, request }
-        }
-        .Section { pane, index } => {
-            b.tabs[t].active = pane
-            b.tabs[t].panes[pane].section = index
         }
         .Visit(location) => { b.dismiss(); b.visit(move location) }
         .Search(query) => { if b.picker is .None { b.dismiss(); b.searching = true; b.search(move query) } }
@@ -401,12 +356,25 @@ fn Browser.update(mut b: Browser, move intent: Intent) {
                 b.tab(Location { path: entry.path })
             }
         }
-        .DownloadRow { pane, index } => { b.choose(pane, index, ui.Mods {}); b.action(.Download) }
+        .DownloadRow { pane, index } => {
+            if index < b.tabs[t].panes[pane].listing.len() {
+                b.start_cloud_download(b.tabs[t].panes[pane].listing.row(index).path)
+            }
+        }
         .CrumbIn { pane, path } => {
             b.tabs[t].active = pane
             let here = b.tabs[t].panes[pane].history.here.clone()
-            here.path = move path
-            b.visit(move here)
+            if here.page == .Archive {
+                if path == here.source || path.starts_with("${here.source}/") {
+                    here.path = move path
+                    b.visit(move here)
+                } else {
+                    b.visit(Location { path: move path })
+                }
+            } else {
+                here.path = move path
+                b.visit(move here)
+            }
         }
         .EditName(change) => if b.edit.take() is .Some(edit) {
             let _ = edit.field.apply_change(change)
@@ -498,40 +466,19 @@ fn Browser.update(mut b: Browser, move intent: Intent) {
             }
         }
         .SecondText(text) => { b.error = ""; b.dialog.second = move text }
-        .RenameOption(option) => { b.error = ""; b.dialog.option(option) }
-        .SuggestNames => {
-            let paths = b.dialog.paths.clone()
-            b.plan(.SuggestNames { paths: move paths })
-        }
-        .MarkCopy(row) => b.dialog.copies.toggle(row)
         .ScrollDialog(delta) => {
-            let h = dialog_list_height(b.height)
-            let total = if b.dialog.archive is .Some(a) { a.entries.len().to_f32() * 36.0 }
-                else if b.dialog.review is .Some(review) { review.rows().to_f32() * review.row_height() }
-                else { b.dialog.copies.lines.len().to_f32() * 52.0 }
-            let max_scroll = (total - h).max(0.0)
-            b.dialog.scroll = (b.dialog.scroll + delta).clamp(0.0, max_scroll)
+            let _ = delta
         }
         .NavigateDialog(distance) => {
             let count = if b.dialog.sheet == .Path { b.dialog.paths.len() }
                 else if b.dialog.sheet == .SendToTab { b.dialog.destinations.len() }
                 else if b.dialog.sheet == .Search { b.search_options(b.tabs[t].panes[k]).len() }
                 else if b.dialog.handlers is .Some(h) { if b.dialog.sheet == .OpenWith { h.apps.len() } else { 0u64 } }
-                else if b.dialog.archive is .Some(a) { a.entries.len() }
-                else if b.dialog.review is .Some(review) { review.folders.len() }
                 else { filtered(b, b.tabs[t].panes[k]).len() }
             if count == 0 { return }
             let at = (b.dialog.selected.to_i64() + distance + count.to_i64()) % count.to_i64()
             b.dialog.selected = at.to_u64()
             if b.dialog.sheet == .Path { b.dialog.text = b.dialog.paths[b.dialog.selected].clone() }
-            if b.dialog.review is .Some(review) {
-                let y = review.folders[b.dialog.selected].heading.to_f32() * 28.0
-                b.dialog.scroll = b.dialog.scroll.min(y).max(y + 28.0 - dialog_list_height(b.height))
-            }
-            if b.dialog.sheet == .Archive {
-                let y = b.dialog.selected.to_f32() * 36.0
-                b.dialog.scroll = b.dialog.scroll.min(y).max(y + 36.0 - dialog_list_height(b.height))
-            }
         }
         .SelectOption(index) => b.dialog.selected = index
         .DefaultApp => b.dialog.sheet = .DefaultApp
@@ -565,17 +512,11 @@ fn Browser.update(mut b: Browser, move intent: Intent) {
             let id = b.send(.ForgetRepo { path: move path })
             b.tabs[t].panes[pane].request = id
         }
-        .RemoveTree { repo, path } => b.plan(.RemoveWorktree { repo: move repo, path: move path })
         .Job(change) => {
             b.undo = .None
             b.job_alert = ""
             b.change(move change)
         }
-        .ArchiveFolder(folder) => {
-            if b.dialog.archive is .Some(a) { b.read_archive(a.path.clone(), folder.clone()) }
-        }
-        .Mark(index) => b.dialog.toggle_mark(index)
-        .ExtractArchive => b.extract_archive()
         .Agents => {
             let request = b.send(.Agents)
             b.dialog = Dialog { sheet: .Agents, request }
@@ -637,6 +578,10 @@ fn Browser.toggle_folder(mut b: Browser, k: u64, path: str) {
 /// ← and → in a list: they open and close folders in place, and walk in and out.
 fn Browser.step_tree(mut b: Browser, right: bool) {
     let (t, k) = b.focused()
+    if b.tabs[t].panes[k].query.text == "" && b.tabs[t].panes[k].history.here.page == .Duplicates {
+        if right { b.open_duplicate_group() }
+        return
+    }
     let i = b.tabs[t].panes[k].selection.cursor.get() ?? { if !right { b.action(.Up) }; return }
     if i >= b.tabs[t].panes[k].listing.len() { return }
     let entry = b.tabs[t].panes[k].listing.row(i)

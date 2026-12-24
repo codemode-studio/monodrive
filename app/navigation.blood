@@ -13,6 +13,8 @@ fn Location.title(here: Location) -> str {
         .Trash => "Trash"
         .Overview => "Overview"
         .Worktrees => "Worktrees"
+        .Duplicates => "Duplicates in ${std.path.file_name(here.path) ?? "/"}"
+        .Archive => std.path.file_name(here.path) ?? "/"
         .Remote => std.path.file_name(here.path) ?? here.source.clone()
         .Folder => std.path.file_name(here.path) ?? "/"
     }
@@ -105,9 +107,7 @@ struct Pane {
     child: Column = Column {}
     trail: Vec<Column> = []
     expanded: Vec<str> = []
-    storage: Option<Storage> = .None
-    section: u64 = 0
-    trees: Vec<Tree> = []
+    pages: PanePages = PanePages {}
 }
 
 fn pane_at(move location: Location, settings: Settings) -> Pane {
@@ -158,7 +158,7 @@ fn Pane.content_results(p: Pane) -> bool {
 }
 
 fn Pane.grid(p: Pane) -> bool {
-    p.history.view == "grid" && !p.content_results()
+    p.history.view == "grid" && !p.content_results() && p.pages.batch.is_none()
 }
 
 /// Whether folders open in place, under their row.
@@ -175,7 +175,7 @@ fn Pane.trash(p: Pane) -> bool {
 }
 
 fn Pane.writable(p: Pane) -> bool {
-    p.folder() && p.request == 0 && p.listing.folder == p.history.here.path
+    p.folder() && p.request == 0 && p.listing.folder == p.history.here.path && p.pages.organize.is_none()
 }
 
 fn Pane.folder(p: Pane) -> bool {
@@ -197,9 +197,7 @@ fn Pane.reset(mut p: Pane) {
     p.detail_scroll = 0.0
     p.reveal.clear()
     p.listing = Listing {}
-    p.trees.clear()
-    p.storage = .None
-    p.section = 0
+    p.pages = PanePages {}
     p.child = Column {}
     p.trail.clear()
     p.expanded.clear()
@@ -212,8 +210,19 @@ fn Pane.load(mut p: Pane, settings: Settings, id: u64, consent: bool = false) ->
     p.request = id
     if p.query.text != "" { return .Search { query: p.query.clone(), limit: p.limit } }
     let here = p.history.here
-    if here.page == .Overview { return .Overview { measure: false } }
-    if here.page == .Worktrees { return .Worktrees }
+    if here.page == .Overview { return .Pages { task: .Overview { measure: false } } }
+    if here.page == .Worktrees {
+        return .Pages { task: .WorktreesScan { suggested: p.pages.wt_suggested.clone() } }
+    }
+    if here.page == .Duplicates {
+        let smaller = p.pages.duplicates.smaller
+        p.pages.duplicates = DuplicatesState { smaller, scanning: true, scan_token: id }
+        p.request = 0
+        return .Pages { task: .ScanDuplicates { folder: here.path.clone(), smaller } }
+    }
+    if here.page == .Archive {
+        return .Pages { task: .ArchivePage { path: here.source.clone(), folder: archive_inner(here), sort: p.history.sort.clone() } }
+    }
     if here.page == .Remote {
         return .Remote { source: here.source.clone(), path: here.path.clone(), hidden, sort: p.history.sort.clone() }
     }

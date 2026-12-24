@@ -1,0 +1,295 @@
+namespace monodrive
+
+priv const WT_ROW_HEIGHT: f32 = 34.0
+priv const WT_CHIP_HEIGHT: f32 = 18.0
+priv const WT_PROBLEMS_SHOWN: u64 = 3
+
+@derive(std.Json)
+struct WorktreesData {
+    repositories: Vec<RepoCard> = []
+    problems: Vec<str> = []
+}
+
+@derive(std.Json)
+struct RepoCard {
+    common_dir: str
+    name: str
+    shown_path: str
+    registered: bool = false
+    worktrees: Vec<WorktreeRow> = []
+}
+
+@derive(std.Json)
+struct WorktreeRow {
+    path: str
+    name: str
+    branch: str
+    detached: bool = false
+    main: bool = false
+    bare: bool = false
+    locked: bool = false
+    state: str = "ok"
+    state_reason: str = ""
+    detail: str = ""
+}
+
+@derive(std.Json)
+struct WorktreeAsk {
+    refused: bool = false
+    title: str
+    button: str
+    caution: bool = false
+    parts: Vec<AskPart> = []
+}
+
+@derive(std.Json)
+struct AskPart {
+    code: bool = false
+    text: str = ""
+    lines: Vec<str> = []
+}
+
+priv fn wt_tint(t: Theme, repo: u64) -> ui.Color {
+    match repo % 5 {
+        0 => tint_blue(t)
+        1 => tint_pink(t)
+        2 => tint_orange(t)
+        3 => tint_purple(t)
+        _ => tint_cyan(t)
+    }
+}
+
+priv fn wt_counted(n: u64, what: str) -> str {
+    if n == 1 { return "1 $what" }
+    if what == "repository" { return "$n repositories" }
+    "$n ${what}s"
+}
+
+priv fn wt_find_row(data: WorktreesData, path: str) -> Option<(RepoCard, WorktreeRow)> {
+    for repo in data.repositories {
+        for wt in repo.worktrees {
+            if wt.path == path { return .Some((repo.clone(), wt.clone())) }
+        }
+    }
+    .None
+}
+
+fn Browser.select_worktree(mut b: Browser, k: u64, path: str) {
+    let t = b.active
+    if k >= b.tabs[t].panes.len() { return }
+    b.tabs[t].active = k
+    b.tabs[t].panes[k].pages.wt_selected = path.clone()
+    b.tabs[t].panes[k].pages.wt_status_path = ""
+    b.tabs[t].panes[k].pages.wt_status = ""
+    b.tabs[t].panes[k].pages.wt_status_req = 0
+    if path == "" { return }
+    let .Some(data) = b.tabs[t].panes[k].pages.worktrees else { return }
+    if wt_find_row(data, path) is .Some((_, wt)) && wt.state == "ok" && !wt.bare {
+        let req = b.send(.Pages { task: .WorktreeStatus { path: path.clone() } })
+        b.tabs[t].panes[k].pages.wt_status_req = req
+    }
+}
+
+fn Browser.step_worktree(mut b: Browser, down: bool) {
+    let (t, k) = b.focused()
+    let .Some(data) = b.tabs[t].panes[k].pages.worktrees else { return }
+    let paths: Vec<str> = []
+    for repo in data.repositories {
+        for wt in repo.worktrees { paths.push(wt.path.clone()) }
+    }
+    if paths.is_empty() { return }
+    let cur = b.tabs[t].panes[k].pages.wt_selected
+    let at: Option<u64> = .None
+    for i in 0..paths.len() {
+        if paths[i] == cur { at = .Some(i); break }
+    }
+    let next = match at {
+        .None => if down { 0u64 } else { paths.len() - 1 }
+        .Some(i) => if down { if i + 1 < paths.len() { i + 1 } else { i } }
+            else if i > 0 { i - 1 } else { 0u64 }
+    }
+    b.select_worktree(k, paths[next].clone())
+}
+
+fn Browser.open_worktree(mut b: Browser) {
+    let (t, k) = b.focused()
+    let .Some(data) = b.tabs[t].panes[k].pages.worktrees else { return }
+    let sel = b.tabs[t].panes[k].pages.wt_selected
+    let .Some((_, wt)) = wt_find_row(data, sel) else { return }
+    match wt.state {
+        "ok" | "replaced" => b.visit(Location { path: wt.path.clone() })
+        "missing" => b.error = "${wt.path} no longer exists."
+        "stale" => b.error = "${wt.path} is no longer linked to its repository."
+        "unreadable" => b.error = "${wt.path}: ${wt.state_reason}"
+        _ => {}
+    }
+}
+
+fn Browser.ask_remove_worktree(mut b: Browser) {
+    let (t, k) = b.focused()
+    let .Some(data) = b.tabs[t].panes[k].pages.worktrees else { return }
+    let sel = b.tabs[t].panes[k].pages.wt_selected
+    let .Some((repo, wt)) = wt_find_row(data, sel) else { return }
+    let req = b.send(.Pages { task: .AskRemoveWorktree { repo: repo.common_dir.clone(), path: wt.path.clone() } })
+    b.pages.modal_req = req
+}
+
+priv fn wt_chip(mut v: ui.View<Intent>, t: Theme, key: str, text: str, bad: bool, accented: bool) {
+    let ink = if accented { t.on_selection } else if bad { t.danger } else { t.muted }
+    let bg = if accented { ui.Color.over_srgb(t.selection, t.on_selection, 0.2) } else { t.hover }
+    let style = v.style(ui.Style { bg: .Some(bg), radius: t.pill(WT_CHIP_HEIGHT) })
+    v.row(key, ui.Box { w: .Hug, h: .Fixed(WT_CHIP_HEIGHT), pad: ui.Insets.xy(8.0, 0.0), align: .Center, style }) { mut v =>
+        label(mut v, "text", text, ink, TEXT_CAPTION)
+    }
+}
+
+priv fn wt_problem_lines(problems: Vec<str>) -> Vec<str> {
+    let lines: Vec<str> = []
+    let shown = if problems.len() < WT_PROBLEMS_SHOWN { problems.len() } else { WT_PROBLEMS_SHOWN }
+    for i in 0..shown { lines.push("Couldn't read ${problems[i]}") }
+    if problems.len() > WT_PROBLEMS_SHOWN {
+        lines.push("and ${problems.len() - WT_PROBLEMS_SHOWN} more")
+    }
+    lines
+}
+
+fn worktrees_page(mut v: ui.View<Intent>, t: Theme, p: Pane, k: u64, active: bool) {
+    let scanning = p.request != 0
+    let summary = match p.pages.worktrees {
+        .None => "Looking for worktrees…"
+        .Some(data) => if scanning { "Looking again…" }
+            else if data.repositories.is_empty() { "No worktrees" }
+            else {
+                let count = 0u64
+                for r in data.repositories { count += r.worktrees.len() }
+                "${wt_counted(count, "worktree")} in ${wt_counted(data.repositories.len(), "repository")}"
+            }
+    }
+    pane_bar(mut v, t, "wt-bar", TITLE_BAR) { mut v =>
+        fitted(mut v, "summary", summary, t.ink, .Fill, TEXT_BODY)
+        button(mut v, t, "scan", "Scan Again", .Pages(.WorktreesRescan(k)), if scanning { .Disabled } else { .Ghost })
+        button(mut v, t, "add", "Add Repository…", .Register(k))
+    }
+    line(mut v, t, "wt-rule")
+    let data = p.pages.worktrees ?? WorktreesData {}
+    if data.repositories.is_empty() {
+        let title = if p.pages.worktrees.is_none() { "Looking for worktrees…" } else { "No worktrees found" }
+        let detail = if p.pages.worktrees.is_none() { "" }
+            else if data.problems.is_empty() { "Monodrive finds linked worktrees through the index. Add a repository to list it here without one." }
+            else { std.text.join(wt_problem_lines(data.problems), "\n") }
+        v.col("wt-empty", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 4.0, pad: ui.Insets.xy(24.0, 0.0) }) { mut v =>
+            label(mut v, "title", title, t.ink, TEXT_TITLE, ui.FACE_MEDIUM)
+            if detail != "" {
+                let style = text_style(mut v, t.muted, TEXT_SMALL, ui.FACE_REGULAR, .Center)
+                v.text_box("detail", detail, .Fixed(420.0), .Hug, style)
+            }
+        }
+        return
+    }
+    let tc = t.on(t.card)
+    let card_style = v.style(ui.Style {
+        bg: .Some(t.card), border: .Some(tc.line), border_w: 1.0, radius: t.card_radius, clip_children: true
+    })
+    v.scroll("wt-list", ui.Box { h: .Fill, pad: ui.Insets.xy(16.0, 8.0), gap: 8.0 }) { mut v =>
+        for r in 0..data.repositories.len() {
+            let repo = data.repositories[r]
+            let tint = wt_tint(tc, r)
+            v.col("repo-$r", ui.Box { pad: ui.Insets.all(CARD_PADDING), gap: 2.0, style: card_style }) { mut v =>
+                let head_id = v.scope_id().child("head")
+                let head_over = v.hover_within(head_id)
+                v.row("head", ui.Box { h: .Fixed(WT_ROW_HEIGHT), pad: ui.Insets.xy(8.0, 0.0), align: .Center, gap: 8.0 }) { mut v =>
+                    icon(mut v, "folder", .Folder, 16.0, tint)
+                    label(mut v, "name", repo.name, tc.ink, TEXT_BODY, ui.FACE_SEMIBOLD)
+                    fitted(mut v, "path", repo.shown_path, tc.muted, .Fill, TEXT_SMALL)
+                    if repo.registered && head_over {
+                        row_tool(mut v, tc, "forget", .Cancel, "Remove from List", .ForgetRepo { pane: k, path: repo.common_dir.clone() })
+                    }
+                    label(mut v, "count", wt_counted(repo.worktrees.len(), "worktree"), tc.muted, TEXT_SMALL)
+                }
+                for w in 0..repo.worktrees.len() {
+                    let wt = repo.worktrees[w]
+                    let selected = p.pages.wt_selected == wt.path
+                    let accented = selected && active
+                    let row_id = v.scope_id().child("wt-$w")
+                    let over = v.hover_within(row_id)
+                    let buttons = selected || over
+                    let fill: Option<ui.Color> = if accented { .Some(t.selection) } else if selected { .Some(tc.selected) } else { .None }
+                    let row_st = v.style(ui.Style {
+                        bg: fill, hover_bg: if selected { fill } else { .Some(tc.hover) }
+                        radius: t.row_radius, clip_children: true
+                    })
+                    let ink = if accented { t.on_selection } else { tc.ink }
+                    let muted = if accented { t.on_selection } else { tc.muted }
+                    let glyph: Glyph = if wt.detached { .GitCommit } else { .GitBranch }
+                    let second = if selected && p.pages.wt_status_path == wt.path && p.pages.wt_status != "" {
+                        "${wt.name} · ${p.pages.wt_status}"
+                    } else { "${wt.name} · ${wt.detail}" }
+                    v.row("wt-$w", ui.Box { h: .Fixed(WT_ROW_HEIGHT), pad: ui.Insets.xy(8.0, 0.0), align: .Center, gap: 8.0, style: row_st }) { mut v =>
+                        v.describe(if selected { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, wt.name)
+                        icon(mut v, "mark", glyph, 16.0, if accented { t.on_selection } else { tint })
+                        v.col("text", ui.Box { w: .Fill, justify: .Center }) { mut v =>
+                            fitted(mut v, "branch", wt.branch, ink, .Fill, TEXT_BODY)
+                            fitted(mut v, "detail", second, muted, .Fill, TEXT_SMALL)
+                        }
+                        if buttons {
+                            let bt = if accented { t.on_selected() } else { tc }
+                            v.row("acts", ui.Box { w: .Hug, align: .Center, gap: 4.0 }) { mut v =>
+                                row_tool(mut v, bt, "copy", .Copy, "Copy Path", .Pages(.WorktreeCopyPath { path: wt.path.clone(), name: wt.name.clone() }))
+                                if !wt.main {
+                                    row_tool(mut v, bt, "trash", .Trash, "Move to Trash", .Pages(.WorktreeAskRemove { pane: k, repo: repo.common_dir.clone(), path: wt.path.clone() }))
+                                }
+                            }
+                        }
+                        if wt.main { wt_chip(mut v, tc, "main", "Main", false, accented) }
+                        if wt.locked { wt_chip(mut v, tc, "locked", "Locked", false, accented) }
+                        if p.pages.wt_suggested.contains(wt.path) { wt_chip(mut v, tc, "sug", "Suggested", false, accented) }
+                        match wt.state {
+                            "missing" => wt_chip(mut v, tc, "st", "Missing", true, accented)
+                            "stale" => wt_chip(mut v, tc, "st", "Stale", true, accented)
+                            "replaced" => wt_chip(mut v, tc, "st", "Replaced", true, accented)
+                            "unreadable" => wt_chip(mut v, tc, "st", "Unreadable", true, accented)
+                            _ => {}
+                        }
+                    }
+                    v.on_input { move e =>
+                        match e.kind {
+                            .Down { button: .Left, clicks } => .Send(.Pages(.WorktreeClick { pane: k, path: wt.path.clone(), double: clicks >= 2 }))
+                            _ => .Pass
+                        }
+                    }
+                }
+            }
+        }
+        let problems = wt_problem_lines(data.problems)
+        for i in 0..problems.len() {
+            fitted(mut v, "prob-$i", problems[i], t.danger, .Fill, TEXT_SMALL)
+        }
+    }
+}
+
+fn remove_worktree_body(mut v: ui.View<Intent>, t: Theme, ask: WorktreeAsk) {
+    v.col("body", ui.Box { pad: ui.Insets.all(8.0), gap: 12.0 }) { mut v =>
+        for i in 0..ask.parts.len() {
+            let part = ask.parts[i]
+            if !part.code {
+                let style = text_style(mut v, t.muted, TEXT_BODY)
+                v.text_box("part-$i", part.text, .Fill, .Hug, style)
+            } else {
+                let box_st = v.style(ui.Style {
+                    bg: .Some(t.stripe), border: .Some(t.line), border_w: 1.0, radius: t.card_radius, clip_children: true
+                })
+                let mono = text_style(mut v, t.muted, TEXT_SMALL, ui.FACE_MONO)
+                v.col("code-$i", ui.Box { pad: ui.Insets.xy(12.0, 8.0), gap: 2.0, style: box_st }) { mut v =>
+                    for j in 0..part.lines.len() {
+                        v.text_box("line-$j", part.lines[j], .Fill, .Fixed(16.0), mono)
+                    }
+                }
+            }
+        }
+        v.row("buttons", ui.Box { justify: .End, align: .Center, gap: 8.0 }) { mut v =>
+            if !ask.refused { button(mut v, t, "cancel", "Cancel", .Pages(.CloseModal)) }
+            let kind: Button = if ask.caution { .Caution } else { .Primary }
+            button(mut v, t, "confirm", ask.button, .Pages(.ConfirmModal), kind)
+        }
+    }
+}

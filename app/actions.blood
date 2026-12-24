@@ -10,51 +10,70 @@ fn enabled(action: Action, b: Browser, p: Pane) -> bool {
     let bundle = dir && p.listing.row(p.selection.cursor.unwrap_or(0)).bundle
     let trash = p.trash()
     let writable = p.writable()
+    let page = p.history.here.page
+    let no_query = p.query.text == ""
+    let archive = page == .Archive && no_query
+    let dups = page == .Duplicates && no_query
+    let overview = page == .Overview && no_query
+    let worktrees = page == .Worktrees && no_query
+    let organize = p.pages.organize.is_some()
+    let special = overview || worktrees || dups || organize || p.unavailable()
     match action {
         .Back => !p.history.back.is_empty() || p.query.text != ""
         .Forward => !p.history.forward.is_empty()
-        .Up => (p.history.here.page == .Folder || !local) && p.history.here.path != "/"
-        .Open => selected && !trash && (local || one)
+        .Up => (page == .Folder || !local || archive) && p.history.here.path != "/"
+        .Open => (worktrees && p.pages.wt_selected != "")
+            || (dups && p.pages.duplicates.selected.is_some())
+            || (archive && dir)
+            || (selected && !trash && !archive && !special && (local || one))
         .Eject => p.folder() && b.side.ejectable(p.history.here.path).is_some()
         .Disconnect => p.remote()
-        .OpenWith => selected && local && !trash && (!dir || bundle)
-        .OpenTab => !trash && !bundle && (dir || (one && p.listing.row(p.selection.cursor.unwrap_or(0)).kind == "link"))
-        .ShowPackage => local && !trash && bundle
-        .Download => local && !trash && one && p.listing.row(p.selection.cursor.unwrap_or(0)).cloud
-        .RemoveDownload => local && !trash && one && b.downloaded(p.listing.row(p.selection.cursor.unwrap_or(0)))
-        .QuickLook => one && (local || !dir)
-        .SuggestNames => selected && local && !trash
-        .Reveal | .Enclosing => selected && n == 1 && local && !trash
-        .ToggleInspector => local
+        .OpenWith => selected && local && !trash && !archive && !special && (!dir || bundle)
+        .OpenTab => !trash && !archive && !special && !bundle && (dir || (one && p.listing.row(p.selection.cursor.unwrap_or(0)).kind == "link"))
+        .ShowPackage => local && !trash && !archive && !special && bundle
+        .Download => local && !trash && !archive && !special && one && p.listing.row(p.selection.cursor.unwrap_or(0)).cloud
+        .RemoveDownload => local && !trash && !archive && !special && one && b.downloaded(p.listing.row(p.selection.cursor.unwrap_or(0)))
+        .QuickLook => (dups && p.pages.duplicates.selected is .Some(.Copy { .. }))
+            || (one && !archive && !special && (local || !dir))
+        .SuggestNames => selected && local && !trash && !archive && !special
+        .Reveal | .Enclosing => selected && n == 1 && local && !trash && !archive && !special
+        .ToggleInspector => local && !special && !archive
         .NewFolder => writable || p.writable_remote()
-        .Terminal | .NewFile | .Organize | .FindDuplicates => writable
+        .Terminal | .NewFile | .Organize => writable
+        .FindDuplicates => writable || (dir && !bundle && local && !trash && !archive && !special)
         .NewFolderWithSelection => writable && selected
-        .SelectAll => !p.preview && !p.listing.is_empty() && (b.picker is .None || (b.picker is .Some(d) && d.multiple))
-        .Rename => selected && !trash && (local || (one && p.writable_remote()))
+        .SelectAll => !p.preview && !special && !p.listing.is_empty() && (b.picker is .None || (b.picker is .Some(d) && d.multiple))
+        .Rename => selected && !trash && !archive && !special && (local || (one && p.writable_remote()))
         .Compress | .Compress7z | .CompressTarZst => selected && writable
-        .Duplicate | .Cut | .MoveToTrash => selected && local && !trash
-        .Copy | .CopyPath => selected
-        .Extract => one && local && !trash && p.listing.row(p.selection.cursor.unwrap_or(0)).archive
-        .AddFavorite => local && !trash && (dir || writable)
+        .Duplicate | .Cut => selected && local && !trash && !archive && !special
+        .MoveToTrash => (worktrees && p.pages.wt_selected != "")
+            || (dups && !p.pages.duplicates.trash.is_empty())
+            || (selected && local && !trash && !archive && !special)
+        .Copy => selected && !archive && !special
+        .CopyPath => (worktrees && p.pages.wt_selected != "") || (selected && !archive && !special)
+        .Extract => (archive && p.pages.archive is .Some(a) && a.refusal_kind == "")
+            || (one && local && !trash && !archive && !special && p.listing.row(p.selection.cursor.unwrap_or(0)).archive)
+        .AddFavorite => local && !trash && !archive && !special && (dir || writable)
         .RemoveFavorite => local && b.pinned(p.history.here.path)
         .Paste => b.clipboard.pending == 0 && p.accepts(b.clipboard.source, b.clipboard.cut)
-        .CopyToTab | .MoveToTab => selected && b.tabs.len() > 1 && (!trash || action == .CopyToTab) &&
+        .CopyToTab | .MoveToTab => selected && !archive && !special && b.tabs.len() > 1 && (!trash || action == .CopyToTab) &&
             !b.destinations(p, action == .MoveToTab).is_empty()
         .CopyToOther | .MoveToOther => {
             let tab = b.tabs[b.active]
             let cut = action == .MoveToOther
-            selected && (!cut || !trash) && tab.panes.len() == 2 && tab.panes[1 - tab.active].accepts(if local { "" } else { p.history.here.source.clone() }, cut)
+            selected && !archive && !special && (!cut || !trash) && tab.panes.len() == 2 && tab.panes[1 - tab.active].accepts(if local { "" } else { p.history.here.source.clone() }, cut)
         }
         .SwitchPane => b.tabs[b.active].panes.len() == 2
         .NextTab | .PreviousTab => b.tabs.len() > 1
         .Favorite(i) => i < b.side.favorites.len() && b.side.favorites[i].available
         .ClearRecents => p.history.here.page == .Recents && !p.listing.is_empty()
         .PutBack => selected && trash && !p.selection.restorable.is_empty()
-        .GroupName | .GroupKind | .GroupModified | .GroupSize => p.folder() && !p.columns()
+        .GroupName | .GroupKind | .GroupModified | .GroupSize => p.folder() && !p.columns() && !organize && !p.unavailable()
         .SaveSearch => p.query.text != ""
-        .SortName | .SortModified | .SortSize | .SortKind | .ReverseSort => p.query.text == ""
-        .Grid => !p.content_results()
-        .Columns => p.folder()
+        .SortName | .SortModified | .SortSize | .SortKind | .ReverseSort => no_query && !special
+        .List => !special
+        .Grid => !p.content_results() && !special && p.pages.batch.is_none()
+        .Columns => p.folder() && !organize && !p.unavailable()
         .SearchHere => p.history.here.page == .Folder
         _ => true
     }
@@ -175,6 +194,15 @@ fn Browser.action(mut b: Browser, action: Action) {
         }
         .Back | .Forward => b.traverse(action == .Back)
         .Up => {
+            if here.page == .Archive {
+                if archive_inner(here) == "" {
+                    b.visit(Location { path: std.path.parent(here.source) ?? "/" }, here.source)
+                } else {
+                    let path = std.path.parent(here.path) ?? here.source.clone()
+                    b.visit(Location { path: move path, page: .Archive, source: here.source.clone() }, here.path)
+                }
+                return
+            }
             let path = std.path.parent(here.path) ?? "/"
             b.visit(Location { path: move path, page: here.page, source: here.source.clone() }, here.path)
         }
@@ -183,12 +211,27 @@ fn Browser.action(mut b: Browser, action: Action) {
             let request = b.send(.Handlers { paths: paths.clone() })
             b.dialog = Dialog { sheet: .OpenWith, paths: move paths, request }
         }
-        .Open | .OpenTab => b.open_entry(action == .OpenTab)
+        .Open | .OpenTab => {
+            if action != .OpenTab && b.tabs[t].panes[k].query.text == "" {
+                if here.page == .Worktrees { b.open_worktree(); return }
+                if here.page == .Duplicates { b.open_duplicate(); return }
+                if here.page == .Archive {
+                    if b.tabs[t].panes[k].selection.cursor is .Some(i) {
+                        let entry = b.tabs[t].panes[k].listing.row(i)
+                        if entry.kind == "dir" {
+                            b.visit(Location { page: .Archive, path: entry.path, source: here.source.clone() })
+                        }
+                    }
+                    return
+                }
+            }
+            b.open_entry(action == .OpenTab)
+        }
         .ShowPackage => b.visit(Location { path: b.tabs[t].panes[k].paths()[0].clone() })
-        .Download | .RemoveDownload => {
+        .Download => b.start_cloud_download(b.tabs[t].panes[k].paths()[0].clone())
+        .RemoveDownload => {
             let path = b.tabs[t].panes[k].paths()[0].clone()
-            let _ = b.send(.Cloud { path: move path, download: action == .Download })
-            b.message = if action == .Download { "Requested download" } else { "Requested removal of download" }
+            let _ = b.send(.Pages { task: .CloudRemove { path: move path } })
         }
         .Enclosing => {
             let path = b.tabs[t].panes[k].paths()[0].clone()
@@ -222,6 +265,10 @@ fn Browser.action(mut b: Browser, action: Action) {
         }
         .Disconnect => { let _ = b.send(.Disconnect { source: here.source.clone() }) }
         .QuickLook => {
+            if here.page == .Duplicates && b.tabs[t].panes[k].query.text == "" {
+                b.choose_duplicate()
+                return
+            }
             if b.tabs[t].panes[k].remote() && !b.tabs[t].panes[k].preview { b.fetch_remote(.Preview); return }
             b.tabs[t].panes[k].preview = !b.tabs[t].panes[k].preview
             b.inspect()
@@ -257,13 +304,16 @@ fn Browser.action(mut b: Browser, action: Action) {
             b.inspect()
         }
         .Settings => b.dialog.sheet = .Settings
-        .Activity => { b.dialog.sheet = .Activity; b.job_alert = ""; b.fetch_jobs() }
+        .Activity => b.toggle_activity()
         .Palette => b.dialog.sheet = .Palette
-        .NewFile | .NewFolder | .NewFolderWithSelection | .Rename | .Connect | .SaveSearch => b.ask(action)
+        .Rename => {
+            if b.tabs[t].panes[k].selection.indices.len() > 1 { b.start_batch(false) }
+            else { b.ask(.Rename) }
+        }
+        .NewFile | .NewFolder | .NewFolderWithSelection | .Connect | .SaveSearch => b.ask(action)
         .SuggestNames => {
             if b.tabs[t].panes[k].selection.indices.len() > 1 {
-                let paths = b.tabs[t].panes[k].rename_paths()
-                b.plan(.SuggestNames { paths: move paths })
+                b.start_batch(true)
                 return
             }
             b.ask(.Rename)
@@ -296,6 +346,15 @@ fn Browser.action(mut b: Browser, action: Action) {
             }
         }
         .CopyPath => {
+            if here.page == .Worktrees && b.tabs[t].panes[k].query.text == "" {
+                let path = b.tabs[t].panes[k].pages.wt_selected
+                if path != "" {
+                    let name = std.path.file_name(path) ?? path.clone()
+                    b.clipboard_write = .Some(path.clone())
+                    b.message = "Copied the path of \"$name\""
+                }
+                return
+            }
             let paths = b.tabs[t].panes[k].paths()
             if b.tabs[t].panes[k].remote() {
                 for path in mut paths { path = "${here.source}:$path" }
@@ -306,7 +365,11 @@ fn Browser.action(mut b: Browser, action: Action) {
             if b.clipboard.owner != 0 || b.clipboard.paths.is_empty() { b.request_files = true }
             else { b.paste() }
         }
-        .MoveToTrash => b.change(.Trash { paths: b.tabs[t].panes[k].paths() })
+        .MoveToTrash => {
+            if here.page == .Worktrees && b.tabs[t].panes[k].query.text == "" { b.ask_remove_worktree(); return }
+            if here.page == .Duplicates && b.tabs[t].panes[k].query.text == "" { b.review_duplicates(k); return }
+            b.change(.Trash { paths: b.tabs[t].panes[k].paths() })
+        }
         .Duplicate => b.change(.Duplicate { paths: b.tabs[t].panes[k].paths() })
         .Compress | .Compress7z | .CompressTarZst => {
             let make = match action { .Compress7z => "7z", .CompressTarZst => "tar.zst", _ => "zip" }
@@ -314,15 +377,22 @@ fn Browser.action(mut b: Browser, action: Action) {
         }
         .PutBack => b.change(.PutBack { paths: b.tabs[t].panes[k].selection.restorable.clone() })
         .Extract => {
+            if here.page == .Archive && b.tabs[t].panes[k].query.text == "" { b.extract_archive_pane(k); return }
             b.extract(b.tabs[t].panes[k].paths()[0].clone())
         }
         .Undo => b.change(.Undo)
         .Redo => b.change(.Redo)
-        .EmptyTrash => b.plan(.EmptyTrash)
-        .Organize => b.plan(.Organize { folder: here.path.clone() })
+        .EmptyTrash => {
+            let req = b.send(.Pages { task: .EmptyTrashCard })
+            b.pages.modal_req = req
+        }
+        .Organize => b.start_organize()
         .FindDuplicates => {
-            let id = b.send(.FindDuplicates { folder: here.path.clone() })
-            b.dialog = Dialog { sheet: .Scanning, request: id }
+            let folder = if b.tabs[t].panes[k].selection.indices.len() == 1 && b.tabs[t].panes[k].selection.cursor is .Some(i) {
+                let row = b.tabs[t].panes[k].listing.row(i)
+                if row.kind == "dir" && !row.bundle && row.path != "" { row.path } else { here.path.clone() }
+            } else { here.path.clone() }
+            b.visit(Location { page: .Duplicates, path: move folder })
         }
         .Refresh => b.load(t, k)
         .Quit => b.close_window = true

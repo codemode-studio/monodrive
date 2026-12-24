@@ -73,30 +73,43 @@ test "duplicate review keeps the last copy and dismissing never changes either f
         defer d.close()
         let b = browser(1, dir, dir, Settings {})
         b.tabs[0].panes[0].accept(Listing { folder: dir.clone() })
-        for review in [false, true] {
-            b.action(.FindDuplicates)
-            assert submit(b.outbox.pop()?)
-            let found = receive(mut d, true).get()?
-            b.reply(found.id, found.event)
-            assert b.dialog.sheet == .Copies
-            if review {
-                b.update(.MarkCopy(0))
-                b.update(.MarkCopy(1))
-                assert b.dialog.copies.selected.len() == 1
-                b.accept()
-                assert submit(b.outbox.pop()?)
-                let plan = receive(mut d, true).get()?
-                b.reply(plan.id, plan.event)
-                assert b.dialog.sheet == .Review
-                assert b.dialog.review.is_some()
-            }
-            b.escape()
-            assert submit(b.outbox.pop()?)
-            assert receive(mut d, true).get()?.event is .Done
-            assert b.outbox.is_empty()
-            assert std.sys.Fs.read_text(first)? == "same bytes"
-            assert std.sys.Fs.read_text(second)? == "same bytes"
+        b.action(.FindDuplicates)
+        assert b.tabs[0].panes[0].history.here.page == .Duplicates
+        assert submit(b.outbox.pop()?)
+        loop {
+            let reply = receive(mut d, true).get()?
+            let done = reply.event is .Pages { event: .DuplicatesFound { .. } }
+            b.reply(reply.id, reply.event)
+            if done { break }
         }
+        assert b.tabs[0].panes[0].pages.duplicates.found.is_some()
+        // Default scan skips files under 100 KB; Include Smaller Files finds them.
+        assert b.tabs[0].panes[0].pages.duplicates.found.clone().get()?.groups.is_empty()
+        b.update(.Pages(.DuplicatesSmaller { pane: 0, smaller: true }))
+        assert submit(b.outbox.pop()?)
+        loop {
+            let reply = receive(mut d, true).get()?
+            let done = reply.event is .Pages { event: .DuplicatesFound { .. } }
+            b.reply(reply.id, reply.event)
+            if done { break }
+        }
+        assert b.tabs[0].panes[0].pages.duplicates.found.clone().get()?.groups.len() == 1
+        b.update(.Pages(.DuplicatesToggleCopy { pane: 0, group: 0, member: 0 }))
+        b.update(.Pages(.DuplicatesToggleCopy { pane: 0, group: 0, member: 1 }))
+        assert b.tabs[0].panes[0].pages.duplicates.trash.len() == 1
+        b.update(.Pages(.DuplicatesReview(0)))
+        assert submit(b.outbox.pop()?)
+        let plan = receive(mut d, true).get()?
+        b.reply(plan.id, plan.event)
+        assert b.pages.modal is .ReviewDuplicates(_)
+        b.escape()
+        assert b.pages.modal is .None
+        assert submit(b.outbox.pop()?)
+        assert receive(mut d, true).get()?.event is .Done
+        b.action(.Back)
+        assert b.tabs[0].panes[0].history.here.page == .Folder
+        assert std.sys.Fs.read_text(first)? == "same bytes"
+        assert std.sys.Fs.read_text(second)? == "same bytes"
     }
 }
 
@@ -169,12 +182,19 @@ test "archive opening stays read-only and Extract is absent for ordinary files" 
         b.step(1, false)
         assert enabled(.Extract, b, b.tabs[0].panes[0])
         b.action(.Open)
+        assert b.tabs[0].panes[0].history.here.page == .Archive
         let request = b.outbox.pop()?
         assert !(request.task is .Open { .. })
         assert submit(request)
         let result = receive(mut d, true).get()?
         assert result.event is .Failed { .. }
         b.reply(result.id, result.event)
+        b.action(.Back)
+        assert b.tabs[0].panes[0].history.here.page == .Folder
+        assert submit(b.outbox.pop()?)
+        let back_reply = receive(mut d, true).get()?
+        b.reply(back_reply.id, back_reply.event)
+        b.step(1, false)
         b.step(1, false)
         assert !enabled(.Extract, b, b.tabs[0].panes[0])
     }
@@ -199,28 +219,35 @@ test "a numbered batch previews padded names, keeps extensions and can retry a c
         ] })
         b.action(.SelectAll)
         b.action(.Rename)
-        b.update(.RenameOption(.Number))
-        b.update(.RenameOption(.NumberFirst))
-        b.update(.SheetText("Trip"))
-        b.update(.SecondText("007"))
-        b.accept()
+        assert b.tabs[0].panes[0].pages.batch.is_some()
         assert submit(b.outbox.pop()?)
-        let error = receive(mut d, true).get()?
-        b.reply(error.id, error.event)
-        assert b.error.contains("007 Trip.md")
-        assert b.dialog.sheet == .Edit(.Rename)
-        b.update(.SecondText("008"))
-        b.accept()
+        let r0 = receive(mut d, true).get()?
+        b.reply(r0.id, r0.event)
+        b.update(.Pages(.BatchMode { pane: 0, mode: .Number }))
+        b.update(.Pages(.BatchToggle { pane: 0, option: .NumberFirst }))
+        b.update(.Pages(.BatchText { pane: 0, field: .Name, text: "Trip" }))
+        b.update(.Pages(.BatchText { pane: 0, field: .Start, text: "007" }))
+        while !b.outbox.is_empty() {
+            let req = b.outbox.remove(0)?
+            assert submit(req)
+            let rep = receive(mut d, true).get()?
+            b.reply(rep.id, rep.event)
+        }
+        let batch1 = b.tabs[0].panes[0].pages.batch.clone().get()?
+        let p1 = batch1.preview.clone().get()?
+        assert p1.problems == 1
+        assert p1.rows[0].problem
+        b.update(.Pages(.BatchText { pane: 0, field: .Start, text: "008" }))
         assert submit(b.outbox.pop()?)
-        let reply = receive(mut d, true).get()?
-        b.reply(reply.id, reply.event)
-        assert b.dialog.sheet == .Review
-        let review = b.dialog.review.clone().get()?
-        assert review.renames[0].result == "008 Trip.md"
-        assert review.renames[1].result == "009 Trip.txt"
+        let rep2 = receive(mut d, true).get()?
+        b.reply(rep2.id, rep2.event)
+        let batch2 = b.tabs[0].panes[0].pages.batch.clone().get()?
+        let p2 = batch2.preview.clone().get()?
+        assert p2.problems == 0
+        assert p2.rows[0].name == "008 Trip.md"
+        assert p2.rows[1].name == "009 Trip.txt"
         b.escape()
-        assert submit(b.outbox.pop()?)
-        assert receive(mut d, true).get()?.event is .Done
+        assert b.tabs[0].panes[0].pages.batch.is_none()
         assert std.sys.Fs.read_text(first)? == "first"
         assert std.sys.Fs.read_text(second)? == "second"
     }

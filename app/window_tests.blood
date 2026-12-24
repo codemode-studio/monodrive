@@ -313,7 +313,9 @@ test "inactive tabs stay observed and a completed storage measurement clears Sto
     assert watched.contains("/downloads") && watched.contains("/projects")
     a.apply(Reply { id: 0, event: .FolderChanged { path: "/downloads" } })
     assert a.windows[0].outbox.pop()?.task is .List { browse } && browse.path == "/downloads"
-    a.windows[0].update(.Measure(0))
+    a.windows[0].visit(Location { page: .Overview, path: "/" })
+    let read_req = a.windows[0].outbox.pop()?
+    a.windows[0].reply(read_req.id, .Pages { event: .Overview { data: OverviewData { due: 2 } } })
     let id = a.windows[0].measuring
     assert id != 0
     assert a.finish_done(0).is_none()

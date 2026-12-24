@@ -248,7 +248,8 @@ test "batch rename uses the displayed order even when files were picked in rever
     b.choose(0, 2, ui.Mods {})
     b.choose(0, 0, ui.Mods { cmd: true })
     b.action(.Rename)
-    assert b.dialog.paths == ["/work/z", "/work/c"]
+    let batch = b.tabs[0].panes[0].pages.batch.clone().get()?
+    assert batch.paths == ["/work/z", "/work/c"]
 }
 
 test "Show Items selects both siblings in the front browser and opens other folders in tabs" {

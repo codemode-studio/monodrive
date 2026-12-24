@@ -9,18 +9,90 @@ enum NumberPlace { Before, After }
 enum RenameRule {
     Replace { find: str, with: str, case_sensitive: bool, extension: bool }
     Format { name: str, start: u64, digits: u64, place: NumberPlace }
+    Names { names: Vec<str> }
 }
 
 @derive(Copy, Eq)
 enum RenameOption { Replace, Number, Case, Extension, NumberFirst, Skip }
 
-@derive(Copy)
-struct Batch {
-    numbering: bool = false
-    first: bool = false
+@derive(std.Json)
+struct BatchPreviewData {
+    renames: u64 = 0
+    problems: u64 = 0
+    rows: Vec<BatchRowData> = []
+}
+
+@derive(std.Json)
+struct BatchRowData {
+    path: str
+    name: str
+    renamed: bool = false
+    problem: bool = false
+    note: Option<str> = .None
+}
+
+@derive(std.Json)
+struct SuggestedName {
+    path: str
+    name: Option<str> = .None
+    error: Option<str> = .None
+}
+
+@derive(std.Json)
+struct OrganizeData {
+    folder: str = ""
+    unplaced: u64 = 0
+    groups: Vec<OrganizeGroup> = []
+}
+
+@derive(std.Json)
+struct OrganizeGroup {
+    folder: str
+    name: str
+    reason: str
+    items: Vec<str> = []
+    total: u64 = 0
+}
+
+@derive(Copy, Eq)
+enum BatchMode { Replace, Number, Suggest }
+
+@derive(Copy, Eq)
+enum BatchField { Find, With, Name, Start }
+
+struct BatchState {
+    session: u64 = 0
+    paths: Vec<str> = []
+    mode: BatchMode = .Replace
+    find: str = ""
+    with: str = ""
+    name: str = ""
+    start: str = ""
     match_case: bool = false
-    extension: bool = false
-    skip: bool = false
+    whole_name: bool = false
+    number_first: bool = false
+    suggested: Map<str, str> = Map.new<str, str>()
+    suggest_errors: Map<str, str> = Map.new<str, str>()
+    reading_req: u64 = 0
+    editing_path: str = ""
+    editing_field: ui.TextField = ui.TextField {}
+    preview: Option<BatchPreviewData> = .None
+    preview_req: u64 = 0
+    preview_token: u64 = 0
+    again: bool = false
+    sending: u64 = 0
+    error: str = ""
+    focused_field: BatchField = .Find
+}
+
+struct OrganizeState {
+    folder: str = ""
+    proposal: Option<OrganizeData> = .None
+    left_out: Set<str> = Set.new<str>()
+    token: u64 = 0
+    request: u64 = 0
+    sending: u64 = 0
+    error: str = ""
 }
 
 fn Pane.rename_paths(p: Pane) -> Vec<str> {
@@ -29,85 +101,453 @@ fn Pane.rename_paths(p: Pane) -> Vec<str> {
     p.paths_at(rows.view_of())
 }
 
-fn Dialog.option(mut d: Dialog, option: RenameOption) {
-    match option {
-        .Replace | .Number => {
-            if d.batch.numbering == (option == .Number) { return }
-            d.batch.numbering = option == .Number
-            d.text = ""
-            d.second = ""
+fn BatchState.rule(b: BatchState) -> Option<RenameRule> {
+    match b.mode {
+        .Suggest => {
+            let names: Vec<str> = []
+            for path in b.paths { names.push(b.suggested.get(path) ?? "") }
+            .Some(.Names { names: move names })
         }
-        .Case => d.batch.match_case = !d.batch.match_case
-        .Extension => d.batch.extension = !d.batch.extension
-        .NumberFirst => d.batch.first = !d.batch.first
-        .Skip => d.batch.skip = !d.batch.skip
-    }
-}
-
-fn Dialog.rule(d: Dialog) -> Option<RenameRule> {
-    if d.batch.numbering {
-        let digits = d.second.trim()
-        let start = if digits == "" { 1u64 } else { std.num.parse_u64(digits) ?? { return .None } }
-        return .Some(.Format {
-            name: d.text.clone(), start, digits: digits.len()
-            place: if d.batch.first { .Before } else { .After }
+        .Replace => .Some(.Replace {
+            find: b.find.clone(), with: b.with.clone()
+            case_sensitive: b.match_case, extension: b.whole_name
         })
-    }
-    if d.text == "" { return .None }
-    .Some(.Replace {
-        find: d.text.clone(), with: d.second.clone()
-        case_sensitive: d.batch.match_case, extension: d.batch.extension
-    })
-}
-
-fn batch_form(mut v: ui.View<Intent>, t: Theme, d: Dialog) {
-    let batch = d.batch
-    label(mut v, "title", "Rename ${d.paths.len()} Items", t.ink, 15.0, ui.FACE_SEMIBOLD)
-    v.row("method", ui.Box { h: .Fixed(30.0), gap: 6.0, align: .Center }) { mut v =>
-        button(mut v, t, "replace", "Replace Text", .RenameOption(.Replace), if batch.numbering { .Plain } else { .Primary })
-        button(mut v, t, "number", "Number", .RenameOption(.Number), if batch.numbering { .Primary } else { .Plain })
-        v.space()
-        button(mut v, t, "suggest", "Suggest Names", .SuggestNames)
-    }
-    if batch.numbering {
-        prompt(mut v, t, "Name", d.text)
-        prompt(mut v, t, "Start at 1", d.second, true)
-        switch_row(mut v, t, "Number before name", batch.first, .RenameOption(.NumberFirst))
-    } else {
-        prompt(mut v, t, "Find", d.text)
-        prompt(mut v, t, "Replace with", d.second, true)
-        switch_row(mut v, t, "Match case", batch.match_case, .RenameOption(.Case))
-        switch_row(mut v, t, "Include extensions", batch.extension, .RenameOption(.Extension))
-    }
-    switch_row(mut v, t, "Skip items with conflicts", batch.skip, .RenameOption(.Skip))
-    let ready = d.rule().is_some()
-    if !ready && batch.numbering { label(mut v, "invalid", "Enter a whole number for the start.", t.danger, 12.0) }
-    dialog_buttons(mut v, t, "Review", if ready { .Primary } else { .Disabled })
-}
-
-@derive(std.Json)
-struct RenameRow {
-    path: str
-    result: str
-    skipped: bool
-}
-
-fn Review.rows(r: Review) -> u64 {
-    if r.renames.is_empty() { r.items.len() } else { r.renames.len() }
-}
-
-fn Review.row_height(r: Review) -> f32 {
-    if r.renames.is_empty() { 28.0 } else { 44.0 }
-}
-
-fn rename_row(mut v: ui.View<Intent>, t: Theme, row: RenameRow, i: u64) {
-    v.row_ix(i, ui.Box { h: .Fixed(44.0), align: .Center, gap: 10.0 }) { mut v =>
-        v.col("source", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
-            fitted(mut v, "name", std.path.file_name(row.path) ?? row.path.clone(), t.ink)
-            fitted(mut v, "folder", std.path.parent(row.path) ?? "", t.muted, .Fill, 11.0)
+        .Number => {
+            let typed = b.start.trim()
+            let start = if typed == "" { 1u64 } else { std.num.parse_u64(typed) ?? { return .None } }
+            .Some(.Format {
+                name: b.name.clone(), start, digits: typed.len()
+                place: if b.number_first { .Before } else { .After }
+            })
         }
-        if row.skipped { label(mut v, "skipped", "Skipped", t.muted, 12.0) }
-        else { icon(mut v, "to", .ChevronRight, 14.0, t.muted) }
-        fitted(mut v, "result", row.result, if row.skipped { t.danger } else { t.ink })
+    }
+}
+
+fn BatchState.bad_start(b: BatchState) -> bool {
+    b.mode == .Number && b.rule().is_none()
+}
+
+/// What a selected row shows in place of its name during batch rename.
+fn BatchState.row_for(b: BatchState, path: str) -> Option<BatchRowData> {
+    let .Some(preview) = b.preview else { return .None }
+    for row in preview.rows {
+        if row.path == path {
+            if !row.renamed && !row.problem && row.note.is_none() && b.mode == .Suggest {
+                let why = b.suggest_errors.get(path) ?? ""
+                if why != "" {
+                    return .Some(BatchRowData { note: .Some(move why), ..row.clone() })
+                }
+            }
+            return .Some(row.clone())
+        }
+    }
+    .None
+}
+
+fn BatchState.status(b: BatchState) -> (str, bool) {
+    if b.sending != 0 { return ("Renaming…", false) }
+    if b.error != "" { return (b.error.clone(), true) }
+    if b.bad_start() { return ("Start At needs a whole number.", true) }
+    if b.paths.is_empty() { return ("No items selected.", false) }
+    if b.reading_req != 0 { return ("Reading files…", false) }
+    if b.editing_path != "" { return ("Press Return to keep this name.", false) }
+    let .Some(preview) = b.preview else { return ("", false) }
+    let names = if preview.renames == 1 { "name" } else { "names" }
+    if preview.problems == 0 {
+        if preview.renames == 0 { return ("No item gets a new name.", false) }
+        return ("${preview.renames} new $names", false)
+    }
+    if preview.problems == 1 { return ("${preview.renames} new $names, 1 problem", true) }
+    ("${preview.renames} new $names, ${preview.problems} problems", true)
+}
+
+fn batch_bar_height(p: Pane, width: f32) -> f32 {
+    let .Some(batch) = p.pages.batch else { return 0.0 }
+    let narrow = width < 600.0
+    if narrow {
+        let extra = if batch.mode == .Suggest { 40.0f32 } else { 72.0f32 }
+        TITLE_BAR + extra + 28.0 + 5.0
+    } else {
+        TITLE_BAR + 28.0 + 5.0
+    }
+}
+
+fn Browser.start_batch(mut b: Browser, suggesting: bool) {
+    let (t, k) = b.focused()
+    let paths = b.tabs[t].panes[k].rename_paths()
+    if paths.is_empty() { return }
+    if b.tabs[t].panes[k].pages.batch is .Some(existing) {
+        if existing.sending != 0 { return }
+        if suggesting {
+            b.tabs[t].panes[k].pages.batch = .Some(BatchState { mode: .Suggest, editing_path: "", ..existing.clone() })
+            b.preview_batch(k)
+        }
+        return
+    }
+    b.pages.batch_sessions += 1
+    let mode: BatchMode = if suggesting { .Suggest } else { .Replace }
+    b.tabs[t].panes[k].pages.batch = .Some(BatchState {
+        session: b.pages.batch_sessions
+        paths: move paths
+        mode
+        focused_field: .Find
+    })
+    b.searching = false
+    if !suggesting { b.pages.focus_batch = true }
+    b.preview_batch(k)
+}
+
+fn Browser.end_batch(mut b: Browser, k: u64) {
+    let t = b.active
+    if k >= b.tabs[t].panes.len() { return }
+    let .Some(batch) = b.tabs[t].panes[k].pages.batch else { return }
+    if batch.sending != 0 { return }
+    b.tabs[t].panes[k].pages.batch = .None
+    b.focus_window = true
+}
+
+fn Browser.sync_batch_selection(mut b: Browser, k: u64) {
+    let t = b.active
+    if k >= b.tabs[t].panes.len() { return }
+    let .Some(batch) = b.tabs[t].panes[k].pages.batch.take() else { return }
+    if batch.sending != 0 {
+        b.tabs[t].panes[k].pages.batch = .Some(move batch)
+        return
+    }
+    let chosen = b.tabs[t].panes[k].rename_paths()
+    if batch.paths != chosen {
+        batch.paths = move chosen
+        batch.error = ""
+        b.tabs[t].panes[k].pages.batch = .Some(move batch)
+        b.preview_batch(k)
+    } else {
+        b.tabs[t].panes[k].pages.batch = .Some(move batch)
+    }
+}
+
+fn Browser.preview_batch(mut b: Browser, k: u64) {
+    let t = b.active
+    if k >= b.tabs[t].panes.len() { return }
+    let .Some(batch) = b.tabs[t].panes[k].pages.batch.take() else { return }
+    if batch.sending != 0 {
+        b.tabs[t].panes[k].pages.batch = .Some(move batch)
+        return
+    }
+    if batch.mode == .Suggest && batch.reading_req == 0 {
+        let missing: Vec<str> = []
+        for path in batch.paths {
+            if !batch.suggested.contains(path) && !batch.suggest_errors.contains(path) {
+                missing.push(path.clone())
+            }
+        }
+        if !missing.is_empty() {
+            let req = b.send(.Pages { task: .SuggestBatch { paths: move missing, sentence_case: b.prefs.sentence_case_names } })
+            batch.reading_req = req
+        }
+    }
+    if batch.preview_req != 0 {
+        batch.again = true
+        b.tabs[t].panes[k].pages.batch = .Some(move batch)
+        return
+    }
+    batch.again = false
+    let .Some(rule) = batch.rule() else {
+        batch.preview = .None
+        b.tabs[t].panes[k].pages.batch = .Some(move batch)
+        return
+    }
+    let folder = b.tabs[t].panes[k].history.here.path.clone()
+    let req = b.send(.Pages { task: .PreviewBatch { paths: batch.paths.clone(), rule: move rule, folder: move folder } })
+    batch.preview_req = req
+    b.tabs[t].panes[k].pages.batch = .Some(move batch)
+}
+
+fn Browser.apply_batch(mut b: Browser, k: u64, skip: bool) {
+    let t = b.active
+    if k >= b.tabs[t].panes.len() { return }
+    let .Some(batch) = b.tabs[t].panes[k].pages.batch.take() else { return }
+    if batch.sending != 0 || batch.preview_req != 0 || batch.reading_req != 0 || batch.editing_path != "" {
+        b.tabs[t].panes[k].pages.batch = .Some(move batch)
+        return
+    }
+    let .Some(preview) = batch.preview else {
+        b.tabs[t].panes[k].pages.batch = .Some(move batch)
+        return
+    }
+    let .Some(rule) = batch.rule() else {
+        b.tabs[t].panes[k].pages.batch = .Some(move batch)
+        return
+    }
+    if preview.renames == 0 || (preview.problems > 0 && !skip) {
+        b.tabs[t].panes[k].pages.batch = .Some(move batch)
+        return
+    }
+    let req = b.send(.Pages { task: .ApplyBatch {
+        preview_token: batch.preview_token, paths: batch.paths.clone(), rule: move rule, skip_problems: skip
+    } })
+    batch.sending = req
+    batch.error = ""
+    b.tabs[t].panes[k].pages.batch = .Some(move batch)
+}
+
+fn Browser.batch_focus_id(b: Browser) -> Option<ui.Id> {
+    let (t, k) = b.focused()
+    let .Some(batch) = b.tabs[t].panes[k].pages.batch else { return .None }
+    let root = ui.key("browser").child("window").child("workspace").child("main").child("panes").index(k)
+    if batch.editing_path != "" {
+        let i = b.tabs[t].panes[k].listing.find_path(batch.editing_path).get() ?? { return .None }
+        return .Some(root.child("body").child("pad").child("files").index(i).child("name").child("sug-edit").child("field"))
+    }
+    if batch.sending != 0 || batch.mode == .Suggest { return .None }
+    let field = if batch.mode == .Number { "batch-name" } else { "batch-find" }
+    .Some(root.child("batch-bar").child("rule-line").child("fields").child(field))
+}
+
+priv fn batch_pill(mut v: ui.View<Intent>, t: Theme, key: str, title: str, on: bool, sending: bool, move intent: Intent) {
+    let bg: Option<ui.Color> = if on { .Some(t.selected) } else { .None }
+    let over: Option<ui.Color> = if sending { .None } else if on { .Some(t.selected) } else { .Some(t.hover) }
+    let ink = if sending { t.disabled } else if on { t.ink } else { t.muted }
+    let style = v.style(ui.Style {
+        font: ui.Font.sized(TEXT_SMALL, if on { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR })
+        radius: t.pill(24.0), pad: ui.Insets.xy(if on { 12.0 } else { 8.0 }, 0.0)
+        bg: .Some(bg ?? ui.Color.clear()), hover_bg: over, color: .Some(ink)
+        hover_color: if sending || on { .None } else { .Some(t.ink) }
+    })
+    v.button_box(key, title, .Hug, .Fixed(24.0), style, if sending { .None } else { move intent })
+    if sending { v.describe(ui.DISABLED, title) }
+}
+
+priv fn batch_field(mut v: ui.View<Intent>, t: Theme, key: str, placeholder: str, value: str, sending: bool, bad: bool, w: ui.Sizing, pane: u64, field: BatchField) {
+    if sending {
+        let box_st = v.style(ui.Style {
+            radius: t.pill(28.0), border: .Some(t.outline), border_w: 1.0, pad: ui.Insets.xy(12.0, 0.0)
+        })
+        v.row(key, ui.Box { w, h: .Fixed(28.0), align: .Center, style: box_st }) { mut v =>
+            fitted(mut v, "val", value, t.muted, .Fill, TEXT_TITLE)
+        }
+        return
+    }
+    let border = if bad { t.danger } else { t.outline }
+    let pressed = if bad { t.danger } else { t.accent }
+    let style = v.style(ui.Style {
+        font: ui.Font.sized(TEXT_BODY, ui.FACE_REGULAR)
+        color: .Some(if value == "" { t.muted } else { t.ink }), caret_ink: .Some(t.accent)
+        pad: ui.Insets.xy(10.0, 5.0), bg: .Some(ui.Color.clear()), radius: t.pill(28.0)
+        border_w: 1.0, border: .Some(border), pressed_border: .Some(pressed)
+    })
+    let spec = ui.FieldSpec { w, h: .Fixed(28.0), style }
+    v.field(key, placeholder, value, spec) { move val => .Pages(.BatchText { pane, field, text: move val }) }
+    v.key(.Enter, ui.Mods {}, .Pages(.BatchCommit))
+    v.key(.Escape, ui.Mods {}, .Pages(.BatchCancel))
+}
+
+fn batch_bar(mut v: ui.View<Intent>, t: Theme, p: Pane, k: u64, width: f32) {
+    let .Some(batch) = p.pages.batch else { return }
+    let sending = batch.sending != 0
+    let bad_start = batch.bad_start()
+    let narrow = width < 600.0
+    let (status_text, bad) = batch.status()
+    let ready = batch.preview.is_some() && !bad_start && !sending && batch.reading_req == 0 && batch.editing_path == ""
+    let renames = if ready && batch.preview is .Some(pv) { pv.renames } else { 0u64 }
+    let problems = if ready && batch.preview is .Some(pv) { pv.problems } else { 0u64 }
+    let apply_label = if sending { "Applying…" }
+        else if problems > 0 && renames > 0 { "Skip $problems and Apply" }
+        else { "Apply" }
+    v.col("batch-bar", ui.Box { pad: ui.Insets { bottom: 4.0 } }) { mut v =>
+        if narrow {
+            v.col("rule-line", ui.Box { pad: ui.Insets.xy(16.0, 6.0), gap: 6.0 }) { mut v =>
+                v.row("modes", ui.Box { gap: 4.0, align: .Center }) { mut v =>
+                    batch_pill(mut v, t, "replace", "Replace", batch.mode == .Replace, sending, .Pages(.BatchMode { pane: k, mode: .Replace }))
+                    batch_pill(mut v, t, "number", "Number", batch.mode == .Number, sending, .Pages(.BatchMode { pane: k, mode: .Number }))
+                    batch_pill(mut v, t, "suggest", "Suggest", batch.mode == .Suggest, sending, .Pages(.BatchMode { pane: k, mode: .Suggest }))
+                }
+                v.row("fields", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                    match batch.mode {
+                        .Suggest => label(mut v, "hint", "Click a new name to change it.", t.muted, TEXT_SMALL)
+                        .Number => {
+                            batch_field(mut v, t, "batch-name", "Name", batch.name, sending, false, .Fill, k, .Name)
+                            batch_field(mut v, t, "batch-start", "Start At 1", batch.start, sending, bad_start, .Fixed(96.0), k, .Start)
+                        }
+                        .Replace => {
+                            batch_field(mut v, t, "batch-find", "Find", batch.find, sending, false, .Fill, k, .Find)
+                            batch_field(mut v, t, "batch-with", "Replace With", batch.with, sending, false, .Fill, k, .With)
+                        }
+                    }
+                }
+                if batch.mode != .Suggest {
+                    v.row("opts", ui.Box { gap: 4.0, align: .Center }) { mut v =>
+                        if batch.mode == .Number {
+                            batch_pill(mut v, t, "num-first", "Number First", batch.number_first, sending, .Pages(.BatchToggle { pane: k, option: .NumberFirst }))
+                        } else {
+                            batch_pill(mut v, t, "case", "Match Case", batch.match_case, sending, .Pages(.BatchToggle { pane: k, option: .Case }))
+                            batch_pill(mut v, t, "ext", "Include Extension", batch.whole_name, sending, .Pages(.BatchToggle { pane: k, option: .Extension }))
+                        }
+                    }
+                }
+            }
+        } else {
+            v.row("rule-line", ui.Box { min_h: TITLE_BAR, pad: ui.Insets.xy(16.0, 6.0), align: .Center, gap: 8.0 }) { mut v =>
+                v.row("modes", ui.Box { w: .Hug, gap: 4.0, align: .Center }) { mut v =>
+                    batch_pill(mut v, t, "replace", "Replace", batch.mode == .Replace, sending, .Pages(.BatchMode { pane: k, mode: .Replace }))
+                    batch_pill(mut v, t, "number", "Number", batch.mode == .Number, sending, .Pages(.BatchMode { pane: k, mode: .Number }))
+                    batch_pill(mut v, t, "suggest", "Suggest", batch.mode == .Suggest, sending, .Pages(.BatchMode { pane: k, mode: .Suggest }))
+                }
+                v.row("fields", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+                    match batch.mode {
+                        .Suggest => fitted(mut v, "hint", "Click a new name to change it.", t.muted, .Fill, TEXT_SMALL)
+                        .Number => {
+                            batch_field(mut v, t, "batch-name", "Name", batch.name, sending, false, .Fill, k, .Name)
+                            batch_field(mut v, t, "batch-start", "Start At 1", batch.start, sending, bad_start, .Fixed(96.0), k, .Start)
+                        }
+                        .Replace => {
+                            batch_field(mut v, t, "batch-find", "Find", batch.find, sending, false, .Fill, k, .Find)
+                            batch_field(mut v, t, "batch-with", "Replace With", batch.with, sending, false, .Fill, k, .With)
+                        }
+                    }
+                }
+                if batch.mode != .Suggest {
+                    v.row("opts", ui.Box { w: .Hug, gap: 4.0, align: .Center }) { mut v =>
+                        if batch.mode == .Number {
+                            batch_pill(mut v, t, "num-first", "Number First", batch.number_first, sending, .Pages(.BatchToggle { pane: k, option: .NumberFirst }))
+                        } else {
+                            batch_pill(mut v, t, "case", "Match Case", batch.match_case, sending, .Pages(.BatchToggle { pane: k, option: .Case }))
+                            batch_pill(mut v, t, "ext", "Include Extension", batch.whole_name, sending, .Pages(.BatchToggle { pane: k, option: .Extension }))
+                        }
+                    }
+                }
+            }
+        }
+        pane_bar(mut v, t, "status-line", 28.0) { mut v =>
+            fitted(mut v, "status", status_text, if bad { t.danger } else { t.muted }, .Fill, TEXT_SMALL)
+            button(mut v, t, "cancel", "Cancel", .Pages(.BatchCancel), if sending { .Disabled } else { .Plain })
+            button(mut v, t, "apply", apply_label, .Pages(.BatchApply { pane: k, skip: problems > 0 }), if renames > 0 && !sending { .Primary } else { .Disabled })
+        }
+    }
+    line(mut v, t, "batch-rule")
+}
+
+/// Inline field inside a row while editing a suggested batch name.
+fn suggestion_edit_field(mut v: ui.View<Intent>, t: Theme, batch: BatchState, room: f32, view: Layout) {
+    let font = ui.Font.sized(view.text, ui.FACE_REGULAR)
+    let width = (v.measure_text(batch.editing_field.value, font) + 24.0).clamp(100.0, room.max(100.0))
+    let height = view.text + 9.0
+    let style = v.style(ui.Style {
+        font, color: .Some(t.ink), caret_ink: .Some(t.accent), radius: t.pill(height), bg: .Some(t.pane)
+        border_w: 1.0, border: .Some(t.accent), pressed_border: .Some(t.accent), pad: ui.Insets.xy(7.0, 2.0)
+    })
+    v.stack("sug-edit", ui.Box { w: .Fixed(width), h: .Fixed(height) }) { mut v =>
+        v.text_field("field", "New Name", batch.editing_field, ui.FieldSpec { h: .Fixed(height), style }) { move change => .Pages(.BatchEditChange(move change)) }
+        v.key(.Enter, ui.Mods {}, .Pages(.BatchEditEnd(true)))
+        v.key(.Escape, ui.Mods {}, .Pages(.BatchEditEnd(false)))
+    }
+}
+
+fn Browser.start_organize(mut b: Browser) {
+    let (t, k) = b.focused()
+    let p = b.tabs[t].panes[k]
+    if p.pages.batch.is_some() || p.pages.organize.is_some() { return }
+    let folder = p.history.here.path.clone()
+    let req = b.send(.Pages { task: .ProposeOrganize { folder: folder.clone() } })
+    b.tabs[t].panes[k].pages.organize = .Some(OrganizeState { folder, request: req, token: req })
+}
+
+fn Browser.end_organize(mut b: Browser, k: u64) {
+    let t = b.active
+    if k >= b.tabs[t].panes.len() { return }
+    let .Some(org) = b.tabs[t].panes[k].pages.organize.take() else { return }
+    if org.sending != 0 {
+        b.tabs[t].panes[k].pages.organize = .Some(move org)
+        return
+    }
+    if org.token != 0 { let _ = b.send(.Dismiss { token: org.token }) }
+    b.focus_window = true
+}
+
+fn Browser.run_organize(mut b: Browser, k: u64) {
+    let t = b.active
+    if k >= b.tabs[t].panes.len() { return }
+    let .Some(org) = b.tabs[t].panes[k].pages.organize.take() else { return }
+    if org.sending != 0 || org.token == 0 {
+        b.tabs[t].panes[k].pages.organize = .Some(move org)
+        return
+    }
+    let .Some(proposal) = org.proposal else {
+        b.tabs[t].panes[k].pages.organize = .Some(move org)
+        return
+    }
+    let folders: Vec<str> = []
+    for g in proposal.groups {
+        if !org.left_out.contains(g.folder) { folders.push(g.folder.clone()) }
+    }
+    if folders.is_empty() {
+        b.tabs[t].panes[k].pages.organize = .Some(move org)
+        return
+    }
+    let req = b.send(.Confirm { token: org.token, folders: move folders })
+    org.sending = req
+    org.error = ""
+    b.tabs[t].panes[k].pages.organize = .Some(move org)
+}
+
+fn organize_page(mut v: ui.View<Intent>, t: Theme, p: Pane, k: u64) {
+    let .Some(org) = p.pages.organize else { return }
+    let sending = org.sending != 0
+    let files = 0u64
+    let folders = 0u64
+    if org.proposal is .Some(prop) {
+        for g in prop.groups {
+            if !org.left_out.contains(g.folder) {
+                folders += 1
+                files += g.total
+            }
+        }
+    }
+    let (status_text, bad) = if org.error != "" { (org.error.clone(), true) }
+        else if org.proposal is .Some(prop) {
+            if prop.groups.is_empty() { ("No rule places anything in this folder.", false) }
+            else {
+                let f_word = if files == 1 { "file" } else { "files" }
+                let d_word = if folders == 1 { "folder" } else { "folders" }
+                let text = "$files $f_word into $folders $d_word"
+                if prop.unplaced > 0 { text.push(", ${prop.unplaced} left where they are") }
+                (move text, false)
+            }
+        } else { ("Reading the folder…", false) }
+    pane_bar(mut v, t, "org-bar", TITLE_BAR) { mut v =>
+        fitted(mut v, "status", status_text, if bad { t.danger } else { t.muted }, .Fill, TEXT_SMALL)
+        button(mut v, t, "cancel", "Cancel", .Pages(.OrganizeCancel(k)), if sending { .Disabled } else { .Plain })
+        let run_label = if sending { "Organizing…" } else { "Organize $files" }
+        button(mut v, t, "run", run_label, .Pages(.OrganizeRun(k)), if files > 0 && !sending { .Primary } else { .Disabled })
+    }
+    line(mut v, t, "org-rule")
+    let .Some(prop) = org.proposal else { return }
+    v.scroll("org-sections", ui.Box { h: .Fill, pad: ui.Insets.all(8.0), gap: 12.0 }) { mut v =>
+        for i in 0..prop.groups.len() {
+            let group = prop.groups[i]
+            let off = org.left_out.contains(group.folder)
+            let row_st = v.style(ui.Style { radius: t.row_radius, hover_bg: .Some(t.line) })
+            v.col("grp-$i", ui.Box { gap: 2.0 }) { mut v =>
+                v.row("head", ui.Box { h: .Fixed(28.0), pad: ui.Insets.xy(8.0, 0.0), align: .Center, gap: 8.0, style: row_st }) { mut v =>
+                    if !sending { v.on_click(.Pages(.OrganizeToggle { pane: k, folder: group.folder.clone() })) }
+                    v.describe_switch(!off)
+                    v.describe(0, group.name)
+                    switch_face(mut v, t, !off, if sending { .Disabled } else { .Normal })
+                    label(mut v, "folder", "${group.name}/", if off { t.muted } else { t.ink }, TEXT_BODY, ui.FACE_MEDIUM)
+                    fitted(mut v, "reason", group.reason, t.muted, .Fill, TEXT_SMALL)
+                    let count_text = if group.total == 1 { "1 file" } else { "${group.total} files" }
+                    label(mut v, "count", count_text, t.muted, TEXT_SMALL)
+                }
+                for j in 0..group.items.len() {
+                    v.row("item-$j", ui.Box { pad: ui.Insets { left: 44.0 } }) { mut v =>
+                        fitted(mut v, "name", group.items[j], t.muted, .Fill, TEXT_BODY)
+                    }
+                }
+                if group.total > group.items.len() {
+                    v.row("more", ui.Box { pad: ui.Insets { left: 44.0 } }) { mut v =>
+                        label(mut v, "text", "and ${group.total - group.items.len()} more", t.muted, TEXT_SMALL)
+                    }
+                }
+            }
+        }
     }
 }
