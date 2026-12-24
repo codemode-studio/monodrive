@@ -6,9 +6,10 @@
 # Running it again updates Monodrive. Options go after `sh -s --`:
 #
 #   --nightly          the newest release, nightlies included
-#   --blood            the newest Monodrive Blood Alpha pre-release
+#   --blood            the newest Monodrive Blood Alpha pre-release, installed as
+#                      monodrive-blood beside Monodrive
 #   --version <ver>    one release, like 0.1.0 or 0.1.0-nightly.20261209.217
-#   --uninstall        removes Monodrive
+#   --uninstall        removes Monodrive, or with --blood, Monodrive Blood
 #
 # It checks the tarball against the release's checksum, then runs the tarball's
 # own install, which puts Monodrive in ~/.local without root. PREFIX and
@@ -54,13 +55,21 @@ fedora_dnf() {
   fi
 }
 
+main_install() {
+  [ -f "$1" ] ||
+    curl -fsSL -o "$1" "https://raw.githubusercontent.com/$repo/main/packaging/linux/install" ||
+    fail "couldn't download Monodrive's installer."
+}
+
 # Removes what the tarball's install put in ~/.local, with the installer on
 # main. A prefix in $1 removes the copy there instead.
 uninstall_copy() {
-  [ -f "$tmp/install" ] ||
-    curl -fsSL -o "$tmp/install" "https://raw.githubusercontent.com/$repo/main/packaging/linux/install" ||
-    fail "couldn't download Monodrive's uninstaller."
-  env ${1:+PREFIX="$1"} bash "$tmp/install" --uninstall
+  main_install "$tmp/install"
+  if [ "$channel" = blood ]; then
+    bash "$tmp/install" --uninstall --blood
+  else
+    env ${1:+PREFIX="$1"} bash "$tmp/install" --uninstall
+  fi
 }
 
 asset_prefix() {
@@ -81,6 +90,11 @@ install_tarball() {
   fetch "$name.tar.gz" || fail "couldn't download the checksum of $name.tar.gz."
   tar -xzf "$tmp/$name.tar.gz" -C "$tmp"
   top=$(tar -tzf "$tmp/$name.tar.gz" | head -n 1 | cut -d / -f 1)
+  # Blood's first releases carry an install that replaces Monodrive.
+  if [ "$channel" = blood ]; then
+    rm "$tmp/$top/install"
+    main_install "$tmp/$top/install"
+  fi
   bash "$tmp/$top/install" || exit 1
   # Older releases' install reports success even when the binary can't start.
   "$bin" --version >/dev/null 2>&1 ||
@@ -155,10 +169,22 @@ main() {
   trap 'rm -rf "$tmp"' EXIT
   trap 'exit 130' INT TERM
 
+  case $version in
+    *-blood*) channel=blood ;;
+    ?*) channel=stable ;;
+  esac
+  app=monodrive
+  title=Monodrive
   dnf=$(fedora_dnf)
+  if [ "$channel" = blood ]; then
+    app=monodrive-blood
+    title="Monodrive Blood"
+    command="$command -s -- --blood"
+    dnf=
+  fi
 
   if [ "$uninstall" = true ]; then
-    if command -v rpm >/dev/null && rpm -q monodrive >/dev/null 2>&1; then
+    if [ "$channel" != blood ] && command -v rpm >/dev/null && rpm -q monodrive >/dev/null 2>&1; then
       [ -n "$dnf" ] || fail "needs root to remove the monodrive package. Run: sudo dnf remove monodrive"
       $dnf remove -y monodrive
       # Gives Show in Folder back if the package's binary answered it.
@@ -184,7 +210,7 @@ main() {
     [ -n "$version" ] || fail "couldn't find Monodrive's newest release on GitHub. Check your connection, or pass --version."
   fi
 
-  user_bin=${PREFIX:-$HOME/.local}/bin/monodrive
+  user_bin=${PREFIX:-$HOME/.local}/bin/$app
   if [ -e "$user_bin" ] || [ -n "${PREFIX:-}" ]; then
     dnf=
   fi
@@ -213,10 +239,10 @@ main() {
   fi
 
   if [ -n "$installed" ]; then
-    echo "Replaced $installed. Quit and reopen Monodrive if it's running."
+    echo "Replaced $installed. Quit and reopen $title if it's running."
   fi
   echo
-  echo "Open Monodrive from your apps, or run monodrive in a terminal."
+  echo "Open $title from your apps, or run $app in a terminal."
   dir=$(dirname "$bin")
   case :$PATH: in
     *":$dir:"*) ;;
@@ -230,7 +256,11 @@ main() {
   else
     echo "To update, run the same command again."
   fi
-  echo "To uninstall: $command -s -- --uninstall"
+  if [ "$channel" = blood ]; then
+    echo "To uninstall: $command --uninstall"
+  else
+    echo "To uninstall: $command -s -- --uninstall"
+  fi
 }
 
 main "$@"
