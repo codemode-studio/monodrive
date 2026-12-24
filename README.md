@@ -108,7 +108,7 @@ scripts/blood snapshot "$PWD" target/blood/screens
 scripts/blood test
 ```
 
-The build script fetches Blood 0.0.19 into the checkout on Apple silicon and on x86-64 or arm64 Linux. On Linux it also fetches the wgpu-native SDK. See [CONTRIBUTING.md](CONTRIBUTING.md) for build dependencies. Run `cargo run -p monodrive -- ~/Work` for the GPUI comparison build.
+The build script fetches Blood 0.0.22 into the checkout on Apple silicon and on x86-64 or arm64 Linux. On Linux it also fetches the wgpu-native SDK. See [CONTRIBUTING.md](CONTRIBUTING.md) for build dependencies. Run `cargo run -p monodrive -- ~/Work` for the GPUI comparison build.
 
 A build from a checkout is a dev build: it runs beside the installed app and keeps its own settings and index. On Linux, `scripts/install-linux` builds a release and installs it in `~/.local` with its desktop entry and icon, and `scripts/install-linux --uninstall` removes it.
 

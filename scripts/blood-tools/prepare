@@ -4,7 +4,7 @@ cd "$(dirname "$0")"
 root=$(cd ../.. && pwd)
 "$1" pkg fetch >&2
 
-# Blood 0.0.19 needs local fixes for native events, file clipboard formats
+# Blood 0.0.22 needs local fixes for native events, file clipboard formats
 # and accessible control names. Keep the verified package cache pristine.
 stamp=$(cat package.lock *.patch prepare | cksum)
 pkg="$root/app/pkg"
@@ -24,11 +24,11 @@ while read -r hash path; do
 done < <(awk -F'"' '/hash: /{hash=substr($2,8)} /path: "pkg\//{print hash, $2}' package.lock)
 chmod -R u+w "$stage/pkg"
 find "$stage/pkg" -name '*_tests.blood' -delete
-patch -s -d "$stage/pkg/ui" -p0 < accessibility.patch
-patch -s -d "$stage/pkg/ui" -p0 < pointer.patch
-patch -s -d "$stage/pkg/ui/app" -p0 < quit.patch
-patch -s -d "$stage/pkg/ui/linux" -p0 < linux.patch
-patch -s -d "$stage/pkg/ui/mac" -p0 < macos.patch
+patch -s -d "$stage/pkg/ui" -p0 --no-backup-if-mismatch < accessibility.patch
+patch -s -d "$stage/pkg/ui" -p0 --no-backup-if-mismatch < pointer.patch
+patch -s -d "$stage/pkg/ui/app" -p0 --no-backup-if-mismatch < quit.patch
+patch -s -d "$stage/pkg/ui/linux" -p0 --no-backup-if-mismatch < linux.patch
+patch -s -d "$stage/pkg/ui/mac" -p0 --no-backup-if-mismatch < macos.patch
 echo "$stamp" > "$stage/pkg/.monodrive"
 if [[ -e "$pkg" ]]; then
   [[ -f "$pkg/.monodrive" && ! -L "$pkg" ]] || { echo "Unrecognized directory at $pkg" >&2; exit 1; }

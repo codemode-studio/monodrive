@@ -7,19 +7,19 @@ root=$PWD
 build=$root/target/blood
 mkdir -p "$build/tmp"
 export TMPDIR=$build/tmp BLOOD_HOME=${BLOOD_HOME:-$build/home}
-version=0.0.19
+version=0.0.22
 case "$(uname -sm)" in
   "Linux x86_64")
     host=linux-x86_64
-    compiler_sha=1ed9c1a22f26a5de04901a0cd2ac4e5dc86fc74dc1151231d30cc01f88a1b9c8
+    compiler_sha=f2189452575967f00d754e8a9c67dc6a915f9d8e8110b65514dcf52547e20b7b
     gpu_sha=95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a ;;
   "Linux aarch64")
     host=linux-arm64
-    compiler_sha=248d179c4d42c238a05ab8508b5de2c9ee32782290532274e8056393e46d1e90
+    compiler_sha=2a40114ff137097ea3910351f8859762712af567d5d4387ccf92ed15071da468
     gpu_sha=015fcdf1dbae82e614a783cc38017e5399ae0927a889fe9b69c9b664bc61b47a ;;
   "Darwin arm64")
     host=macos-arm64
-    compiler_sha=7cbb55dae59d7224e2d1fb1c6a204a4d360105c258f7a8a0e463637ced922128 ;;
+    compiler_sha=c25990eff1787df0a1be04a66173f5f46c32d0c9c90766ec3b28a70d6f17d5c4 ;;
   *) echo "No Blood $version toolchain for $(uname -sm)" >&2; exit 1 ;;
 esac
 
@@ -76,22 +76,24 @@ case "$verb" in
 esac
 scripts/blood-tools/prepare "$tools/blood"
 cd app
+# A store written by another compiler version refuses to check.
+db=(--db "$build/store-$version")
 case "$verb" in
   run)
-    "$tools/blood" build ${flags[@]+"${flags[@]}"} monodrive.main -o "$build/monodrive" >&2
+    "$tools/blood" build "${db[@]}" ${flags[@]+"${flags[@]}"} monodrive.main -o "$build/monodrive" >&2
     cd "$caller"
     exec "$build/monodrive" "$@" ;;
-  build) exec "$tools/blood" build ${flags[@]+"${flags[@]}"} monodrive.main -o "$build/monodrive" "$@" ;;
-  lint) exec "$tools/blood" lint monodrive "$@" ;;
+  build) exec "$tools/blood" build "${db[@]}" ${flags[@]+"${flags[@]}"} monodrive.main -o "$build/monodrive" "$@" ;;
+  lint) exec "$tools/blood" lint "${db[@]}" monodrive "$@" ;;
   test)
     if [[ $# -eq 0 ]]; then set -- monodrive; fi
-    exec "$tools/blood" test --release "$@" ;;
+    exec "$tools/blood" test "${db[@]}" --release "$@" ;;
   bench)
-    "$tools/blood" build ${flags[@]+"${flags[@]}"} monodrive.bench.main -o "$build/bench"
+    "$tools/blood" build "${db[@]}" ${flags[@]+"${flags[@]}"} monodrive.bench.main -o "$build/bench"
     cd "$caller"
     exec "$build/bench" "$@" ;;
   snapshot)
-    "$tools/blood" build ${flags[@]+"${flags[@]}"} monodrive.snap.main -o "$build/snapshot"
+    "$tools/blood" build "${db[@]}" ${flags[@]+"${flags[@]}"} monodrive.snap.main -o "$build/snapshot"
     cd "$caller"
     exec "$build/snapshot" "$@" ;;
   *) exec "$tools/blood" "$verb" "$@" ;;

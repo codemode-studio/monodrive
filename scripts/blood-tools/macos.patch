@@ -2,7 +2,7 @@
 +++ shell_mac.m
 @@ -1861,4 +1861,19 @@
  }
-
+ 
 +extern uint8_t monodrive_send(const uint8_t *bytes, size_t len);
 +
 +static BOOL monodrive_show(NSArray<NSURL *> *urls, NSString *source) {
@@ -21,7 +21,7 @@
  // Process-wide application delegate initialized once across all open shells.
  @interface UiAppDelegate : NSObject <NSApplicationDelegate>
 @@ -1867,4 +1882,14 @@
-
+ 
  @implementation UiAppDelegate
 +- (void)application:(NSApplication *)sender openURLs:(NSArray<NSURL *> *)urls {
 +    (void)sender;
@@ -37,7 +37,7 @@
      (void)sender;
 @@ -2201,5 +2226,5 @@
  }
-
+ 
 -static void ensure_app_initialized(NSString *title) {
 +static void ensure_app_initialized(void) {
      if (g_app_inited) return;
@@ -59,29 +59,29 @@
 -        ensure_app_initialized(tstr);
 +        ensure_app_initialized();
          s->launch_prev_pid = g_launch_prev_pid;
-
-@@ -2962,5 +2991,5 @@
+ 
+@@ -2960,5 +2989,5 @@
                                  dst->pointer_on_sibling = false;
                                  NSPoint pt = [dst->metal_view convertPoint:e.locationInWindow fromView:nil];
 -                                inbox_push(dst, (HostEvent){ .kind = 3u, .a = (int32_t)lround(pt.x * inv_ui * 16.0), .b = (int32_t)lround(pt.y * inv_ui * 16.0), .t_ns = ts });
 +                                inbox_push(dst, (HostEvent){ .kind = 3u, .mods = translate_mods(e.modifierFlags), .a = (int32_t)lround(pt.x * inv_ui * 16.0), .b = (int32_t)lround(pt.y * inv_ui * 16.0), .t_ns = ts });
                              }
                              // Forward standard-window motion to AppKit (matching LeftMouseDown/Up and
-@@ -3038,5 +3067,5 @@
+@@ -3036,5 +3065,5 @@
                              if (dst->metal_view) {
                                  NSPoint pt = [dst->metal_view convertPoint:e.locationInWindow fromView:nil];
 -                                inbox_push(dst, (HostEvent){ .kind = 5u, .a = (int32_t)lround(pt.x * inv_ui * 16.0), .b = (int32_t)lround(pt.y * inv_ui * 16.0), .t_ns = ts });
 +                                inbox_push(dst, (HostEvent){ .kind = 5u, .mods = translate_mods(e.modifierFlags), .a = (int32_t)lround(pt.x * inv_ui * 16.0), .b = (int32_t)lround(pt.y * inv_ui * 16.0), .t_ns = ts });
                                  if (!NSPointInRect(pt, dst->metal_view.bounds)) {
                                      inbox_push(dst, (HostEvent){ .kind = 3u, .a = -16, .b = -16, .t_ns = ts });
-@@ -3066,5 +3095,5 @@
+@@ -3064,5 +3093,5 @@
                                  dst->pointer_on_sibling = false;
                                  NSPoint pt = [dst->metal_view convertPoint:e.locationInWindow fromView:nil];
 -                                inbox_push(dst, (HostEvent){ .kind = 3u, .a = (int32_t)lround(pt.x * inv_ui * 16.0), .b = (int32_t)lround(pt.y * inv_ui * 16.0), .t_ns = ts });
 +                                inbox_push(dst, (HostEvent){ .kind = 3u, .mods = translate_mods(e.modifierFlags), .a = (int32_t)lround(pt.x * inv_ui * 16.0), .b = (int32_t)lround(pt.y * inv_ui * 16.0), .t_ns = ts });
                              }
                              bool precise = e.hasPreciseScrollingDeltas;
-@@ -3080,6 +3109,17 @@
+@@ -3078,6 +3107,17 @@
                          }
                      } else if (t == NSEventTypeRightMouseDown || t == NSEventTypeRightMouseUp || t == NSEventTypeRightMouseDragged) {
 +                        bool handled = false;
@@ -100,9 +100,10 @@
 +                        if (!handled && !over_overlay) {
                              end_shell_borrow(dst);
                              dst = NULL;
-@@ -3618,4 +3658,51 @@
+@@ -3615,4 +3655,51 @@
+     }
  }
-
++
 +static NSInteger monodrive_pasteboard_change = -1;
 +
 +uint64_t monodrive_files_owned(uint64_t host) {
@@ -149,6 +150,5 @@
 +        return data.length;
 +    }
 +}
-+
+ 
  uint64_t blood_ui_clipboard_read(uint64_t host, uint8_t *out, uint64_t cap) {
-     BORROW_SHELL(s, host);
