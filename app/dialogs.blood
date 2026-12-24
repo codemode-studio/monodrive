@@ -25,13 +25,6 @@ fn choice(mut v: ui.View<Intent>, t: Theme, key: str, title: str, detail: str, c
     }
 }
 
-fn Dialog.choice_range(d: Dialog, len: u64, room: f32, maximum: f32 = 10.0) -> (u64, f32) {
-    let limit = (room / 31.0).clamp(2.0, maximum).to_u64()
-    let count = if len < limit { len } else { limit }
-    let start = if d.selected < count || d.selected >= len { 0u64 } else { d.selected + 1 - count }
-    (start, count.to_f32() * 31.0)
-}
-
 fn dialog_buttons(mut v: ui.View<Intent>, t: Theme, confirm: str, kind: Button = .Primary) {
     v.row("buttons", ui.Box { h: .Fixed(32.0), align: .Center, gap: 8.0, justify: .End }) { mut v =>
         button(mut v, t, "cancel", "Cancel", .Dismiss)
@@ -73,12 +66,7 @@ fn conflict(mut v: ui.View<Intent>, t: Theme, b: Browser, path: str) {
 }
 
 
-fn dialog_list_height(height: f32) -> f32 {
-    (height - 220.0).clamp(60.0, 396.0)
-}
-
-fn dialog_body(mut v: ui.View<Intent>, b: Browser, t: Theme) {
-    let d = b.dialog
+fn dialog_body(mut v: ui.View<Intent>, b: Browser, d: Dialog, t: Theme) {
     match d.sheet {
         .Edit(action) => edit_form(mut v, t, d, action)
         .Fetching => {
@@ -96,45 +84,34 @@ fn dialog_body(mut v: ui.View<Intent>, b: Browser, t: Theme) {
             prompt(mut v, t, "Search name", d.text)
             dialog_buttons(mut v, t, "Rename", if d.text.trim() == "" { .Disabled } else { .Primary })
         }
-        .Overwrite => {
-            label(mut v, "title", "Replace the existing file?", t.ink, 15.0, ui.FACE_SEMIBOLD)
-            conflict(mut v, t, b, d.text)
-            dialog_buttons(mut v, t, "Replace", .Danger)
-        }
         .Closed => {}
     }
 }
 
 fn dialog(mut v: ui.View<Intent>, b: Browser, t: Theme) {
-    if b.dialog.sheet == .Closed { return }
-    if b.dialog.sheet == .Settings {
+    let d = b.dialog
+    if d.sheet == .Closed { return }
+    if d.sheet == .Settings {
         settings_sheet(mut v, b, t)
         return
     }
     let width = (452.0f32).min(b.width - 24.0)
-    let x = (b.width - width) * 0.5
     let top = b.sheet_top()
     let dim = v.style(ui.Style { overlay: true, bg: .Some(ui.Color.srgb(0, 0, 0, 0.36)) })
-    let panel = v.style(ui.Style {
-        overlay: true, radius: 16.0, border_w: 1.0
-        border: .Some(t.selected), bg: .Some(t.sheet), clip_children: true
-        shadow_blur: 28.0, shadow_dy: 8.0, shadow_alpha: 0.38
-    })
+    let panel = floating(mut v, t, true)
     v.stack("backdrop", ui.Box { h: .Fill, style: dim }) { mut v =>
         v.rect("outside", ui.Box.fill())
         v.on_click(.Dismiss)
         v.decorative()
-        v.col("position", ui.Box { h: .Fill, pad: ui.Insets { left: x, top } }) { mut v =>
+        v.col("position", ui.Box { h: .Fill, pad: ui.Insets { left: (b.width - width) * 0.5, top } }) { mut v =>
             v.col("dialog", ui.Box {
-                w: .Fixed(width), max_h: b.height - top - 12.0, style: panel
+                w: .Fixed(width), max_h: (b.height - top - 12.0).max(60.0), style: panel
                 gap: 10.0, pad: ui.Insets.all(16.0)
             }) { mut v =>
                 v.describe_dialog()
                 v.key(.Escape, ui.Mods {}, .Dismiss)
-                if b.dialog.sheet.enter_confirms() { v.key(.Enter, ui.Mods {}, .Accept) }
-                v.key(.Up, ui.Mods {}, .NavigateDialog(-1))
-                v.key(.Down, ui.Mods {}, .NavigateDialog(1))
-                dialog_body(mut v, b, t)
+                if d.sheet.enter_confirms() { v.key(.Enter, ui.Mods {}, .Accept) }
+                dialog_body(mut v, b, d, t)
                 if b.error != "" { fitted(mut v, "error", b.error, t.danger) }
             }
         }

@@ -5,7 +5,6 @@ enum Intent {
     Run(Action)
     RunIn { pane: u64, action: Action }
     GoIn { pane: u64, path: str }
-    Visit(Location)
     Search(Query)
     TypeSearch(str)
     ClearSearch
@@ -28,7 +27,6 @@ enum Intent {
     TrailColumn { pane: u64, column: u64, row: u64, clicks: u32 }
     ScrollTrail { pane: u64, column: u64, delta: f32 }
     OpenRowTab { pane: u64, index: u64 }
-    DownloadRow { pane: u64, index: u64 }
     CrumbIn { pane: u64, path: str }
     EditName(ui.FieldChange)
     CommitEdit
@@ -48,33 +46,24 @@ enum Intent {
     Wheel { pane: u64, delta: f32 }
     Column { pane: u64, row: u64, clicks: u32 }
     ScrollColumn { pane: u64, delta: f32 }
-    ShowPreview { pane: u64, mode: DetailMode }
     Consent(u64)
     Side(SideIntent)
     SideTab(SideRow)
     Scroll { pages: f32 }
     FocusSidebar
-    Unpin(str)
     ForgetSearch(str)
     RenameSearch(str)
     ClearRecentSearches
     ForgetServer(str)
     Eject(str)
-    Mount(str)
     Settings(SettingsIntent)
     SheetText(str)
     SecondText(str)
-    NavigateDialog(i64)
-    ScrollDialog(f32)
-    ChoosePath(str)
-    SelectOption(u64)
-    DefaultApp
     Accept
+    Chooser(ChooserIntent)
     Pick
     CancelPicker
-    PickerName(str)
     PickerFocus(bool)
-    NextFilter
     Dismiss
     ClearMessage
     Register(u64)
@@ -98,9 +87,7 @@ fn Browser.choose(mut b: Browser, k: u64, index: u64, mods: ui.Mods) {
     let multi = if b.picker is .Some(picker) { picker.multiple } else { true }
     b.tabs[t].panes[k].pick(index, if multi { mods } else { ui.Mods {} })
     if b.picker is .Some(picker) && picker.save && !picker.directory && b.tabs[t].panes[k].listing.row(index).kind != "dir" {
-        let updated = picker.clone()
-        updated.name = b.tabs[t].panes[k].listing.row(index).name.clone()
-        b.picker = .Some(move updated)
+        b.set_picker_name(b.tabs[t].panes[k].listing.row(index).name.clone(), false)
     }
     b.searching = false
     b.message = ""
@@ -170,10 +157,6 @@ fn Browser.accept(mut b: Browser) {
             b.dialog = Dialog {}
             b.open_files(paths)
         }
-        .Overwrite => {
-            b.dialog = Dialog {}
-            b.pick(.Some(move text))
-        }
         .Edit(action) => {
             if text == "" { return }
             let paths = b.dialog.paths.clone()
@@ -228,6 +211,7 @@ fn Browser.escape(mut b: Browser) {
     else if b.tabs[t].panes[k].pages.organize.is_some() { b.end_organize(k) }
     else if b.stop_duplicates() {}
     else if b.localsend_escape() {}
+    else if b.chooser_escape() {}
     else if b.stop_side_edit() {}
     else if b.sidebar.cursor.is_some() { b.sidebar.cursor = .None }
     else if b.viewer.inspector.rename.is_some() { b.handle_inspector(.CancelRename) }
@@ -240,9 +224,9 @@ fn Browser.escape(mut b: Browser) {
         b.overlays.search_bar.focus_words = true
     }
     else if b.searching || b.tabs[t].panes[k].query != (Query {}) || !b.overlays.search_bar.terms.is_empty() || b.overlays.search_bar.field.value != "" { b.clear_search_bar() }
+    else if b.error != "" { b.error = ""; b.motion.reset_toast() }
+    else if !b.tabs[t].panes[k].selection.indices.is_empty() { b.tabs[t].panes[k].selection = Selection {}; b.inspect() }
     else if b.picker.is_some() { b.cancel_picker() }
-    else if b.error != "" { b.error = "" }
-    else { b.tabs[t].panes[k].selection = Selection {}; b.inspect() }
 }
 
 fn Browser.update(mut b: Browser, move intent: Intent) {
@@ -274,7 +258,6 @@ fn Browser.update(mut b: Browser, move intent: Intent) {
             b.tabs[t].active = pane
             b.visit(Location { path: move path })
         }
-        .Visit(location) => { b.dismiss(); b.visit(move location) }
         .Search(query) => { if b.picker is .None { b.dismiss(); b.searching = true; b.search_bar_load_query(move query) } }
         .TypeSearch(text) => {
             if b.picker.is_some() { return }
@@ -352,11 +335,6 @@ fn Browser.update(mut b: Browser, move intent: Intent) {
                 b.tab(Location { path: entry.path })
             }
         }
-        .DownloadRow { pane, index } => {
-            if index < b.tabs[t].panes[pane].listing.len() {
-                b.start_cloud_download(b.tabs[t].panes[pane].listing.row(index).path)
-            }
-        }
         .CrumbIn { pane, path } => {
             b.tabs[t].active = pane
             let here = b.tabs[t].panes[pane].history.here.clone()
@@ -417,10 +395,6 @@ fn Browser.update(mut b: Browser, move intent: Intent) {
             let limit = b.tabs[t].panes[pane].child.max_scroll(b.layout(pane))
             b.tabs[t].panes[pane].child.scroll = (b.tabs[t].panes[pane].child.scroll + delta).clamp(0.0, limit)
         }
-        .ShowPreview { pane, mode } => {
-            b.tabs[t].active = pane
-            if b.tabs[t].panes[pane].preview { b.preview_load(pane, mode) }
-        }
         .Wheel { pane, delta } => {
             if pane >= b.tabs[t].panes.len() { return }
             let limit = b.layout(pane).max_scroll
@@ -434,9 +408,7 @@ fn Browser.update(mut b: Browser, move intent: Intent) {
             let view = b.layout(k)
             b.tabs[t].panes[k].scroll = (b.tabs[t].panes[k].scroll.min(view.max_scroll) + pages * view.height).clamp(0.0, view.max_scroll)
         }
-        .Unpin(path) => { let _ = b.send(.Pin { path: move path, add: false }) }
         .Eject(mount) => { let _ = b.send(.Eject { mount: move mount }) }
-        .Mount(address) => b.connect_to(move address)
         .ForgetServer(target) => { let _ = b.send(.ForgetServer { target: move target }) }
         .RenameSearch(name) => b.dialog = Dialog { sheet: .RenameSearch, text: name.clone(), second: move name }
         .ClearRecentSearches => {
@@ -448,38 +420,15 @@ fn Browser.update(mut b: Browser, move intent: Intent) {
         .SheetText(text) => {
             if b.dialog.sheet == .Edit(.Rename) && !b.tabs[t].panes[k].remote() { b.dialog.request = 0; b.error = "" }
             b.dialog.text = move text
-            b.dialog.selected = 0
         }
         .SecondText(text) => { b.error = ""; b.dialog.second = move text }
-        .ScrollDialog(delta) => {
-            let _ = delta
-        }
-        .NavigateDialog(distance) => {
-        }
-        .SelectOption(index) => b.dialog.selected = index
-        .DefaultApp => {}
-        .ChoosePath(path) => { b.dialog.text = move path; b.accept() }
+        .Chooser(c) => b.chooser_update(move c)
         .Pick => b.pick()
         .PickerFocus(focused) => b.editing_name = focused
-        .PickerName(text) => {
-            b.answering = 0
-            if b.picker.take() is .Some(d) {
-                d.name = move text
-                b.picker = .Some(move d)
-            }
-        }
-        .NextFilter => {
-            if b.picker.take() is .Some(d) {
-                if !d.filters.is_empty() { d.filter = (d.filter + 1) % d.filters.len() }
-                b.picker = .Some(move d)
-                b.tabs[t].panes[k].reset()
-                b.load(t, k)
-            }
-        }
         .CancelPicker => b.cancel_picker()
         .Accept => b.accept()
         .Dismiss => b.escape()
-        .ClearMessage => { b.message = ""; b.error = ""; b.undo = .None; b.job_alert = ""; b.localsend.show_path = .None }
+        .ClearMessage => { b.message = ""; b.error = ""; b.undo = .None; b.job_alert = ""; b.localsend.show_path = .None; b.motion.reset_toast() }
         .Register(pane) => {
             b.tabs[t].active = pane
             b.dialog = Dialog { sheet: .Register }

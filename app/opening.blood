@@ -51,7 +51,7 @@ fn Browser.open_local(mut b: Browser, path: str, kind: OpenKind, new_tab: bool) 
         let next = Location { path: path.clone() }
         if new_tab { b.tab(move next) } else { b.visit(move next) }
     } else if new_tab { b.error = "Choose a folder to open in a new tab." }
-    else if b.picker.is_some() { b.pick() }
+    else if b.picker.is_some() { b.chooser_opened_file(path) }
     else if kind == .Archive {
         if b.prefs.extract_archives_on_open { b.extract(path) }
         else { b.open_archive_pane(path) }

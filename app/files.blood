@@ -24,6 +24,9 @@ struct Rows {
     dims: bool = false
     /// When a background image sits behind the files, row fills stay see-through.
     has_bg: bool = false
+    local: bool = true
+    scale: f32 = 1.0
+    thumbnails: bool = true
 }
 
 @derive(Copy)
@@ -147,7 +150,7 @@ fn file_row(mut v: ui.View<Intent>, b: Browser, r: Rows, p: Pane, i: u64, top: f
             tl: if above { radius } else { 0.0 }, tr: if above { radius } else { 0.0 }
             br: if below { radius } else { 0.0 }, bl: if below { radius } else { 0.0 }
         })
-        opacity: if r.dims && !dir { 0.5 } else { 1.0 }
+        opacity: if (r.dims || entry.dimmed) && !dir { 0.5 } else { 1.0 }
     })
     let lead = if tree { entry.depth.to_f32() * 16.0 + 14.0 + 8.0 } else { 0.0f32 }
     let taken = 22.0 + lead + view.icon + 8.0
@@ -174,7 +177,7 @@ fn file_row(mut v: ui.View<Intent>, b: Browser, r: Rows, p: Pane, i: u64, top: f
                     }
                 }
             }
-            file_icon(mut v, "file", file_glyph(entry), view.icon)
+            draw_file_icon(mut v, t, b.icons, r.scale, "file", entry, view.icon, r.local)
             if renaming && editing is .Some(edit) { rename_field(mut v, t, edit, room, view) }
             else if p.pages.batch is .Some(batch) && selected && batch.editing_path == entry.path {
                 suggestion_edit_field(mut v, t, batch, room, view)
@@ -265,7 +268,7 @@ fn grid_row(mut v: ui.View<Intent>, b: Browser, r: Rows, p: Pane, band: Band, to
             let target = !t.drop_target.is_none() && t.drop_target == v.scope_id().index(i)
             let style = v.style(ui.Style {
                 border: .Some(t.accent), border_w: if target { 2.0 } else { 0.0 }, radius: t.row_radius
-                opacity: if r.dims && entry.kind != "dir" { 0.5 } else { 1.0 }
+                opacity: if (r.dims || entry.dimmed) && entry.kind != "dir" { 0.5 } else { 1.0 }
             })
             let renaming = editing is .Some(edit) && edit.path == entry.path
             let font = ui.Font.sized(label_size, ui.FACE_REGULAR)
@@ -274,7 +277,7 @@ fn grid_row(mut v: ui.View<Intent>, b: Browser, r: Rows, p: Pane, band: Band, to
                 v.describe(if selected { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, entry.name)
                 let plate = v.style(ui.Style { radius: t.row_radius, bg: if selected { .Some(t.selected) } else { .None } })
                 v.col("art", ui.Box { w: .Fixed(view.icon + 8.0), h: .Fixed(view.icon + 8.0), align: .Center, justify: .Center, style: plate }) { mut v =>
-                    artwork(mut v, entry, textures, 192, view.icon, view.icon)
+                    artwork(mut v, t, b.icons, r.scale, entry, textures, Artwork { edge: icon_pixels(view.icon, r.scale), width: view.icon, height: view.icon, local: r.local, thumbnails: r.thumbnails && r.local })
                 }
                 if renaming && editing is .Some(edit) { rename_field(mut v, t, edit, view.cell - 8.0, view); return }
                 let badge = if entry.cloud { 16.0f32 } else { 0.0f32 }
@@ -325,7 +328,10 @@ fn files(mut v: ui.View<Intent>, b: Browser, t: Theme, p: Pane, k: u64, view: La
     let bands = p.listing.bands(view, p.scroll)
     let focused = b.tabs[b.active].active == k
     let has_bg = b.pane_background_key(k).is_some()
-    let rows = Rows { t: t.clone(), active: focused, ink: t.ink, k, view, dims: b.picker is .Some(d) && d.directory, has_bg }
+    let rows = Rows {
+        t: t.clone(), active: focused, ink: t.ink, k, view
+        dims: b.picker is .Some(d) && d.directory, local: !p.remote(), scale: b.scale, thumbnails: b.prefs.thumbnails, has_bg
+    }
     v.stack("body", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
         v.col("pad", ui.Box { h: .Fill, pad: ui.Insets.all(CARD_PADDING) }) { mut v =>
             v.list("files", ui.Box.fill(), bands.at) { mut v =>
@@ -367,6 +373,9 @@ fn grouped(n: u64) -> str {
 }
 
 fn summary(p: Pane) -> str {
+    if p.waiting {
+        return if p.listing.free is .Some(bytes) { "${size_text(bytes)} free" } else { "" }
+    }
     let count = p.listing.len()
     let n = p.selection.indices.len()
     let text = if n > 0 {

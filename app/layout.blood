@@ -28,15 +28,18 @@ fn Browser.gap(b: Browser) -> f32 { if b.boxy() { 0.0 } else { 8.0 } }
 
 /// How far down a sheet's card opens.
 fn Browser.sheet_top(b: Browser) -> f32 { (b.width * 0.16).min(b.height * 0.4) }
+fn Browser.sidebar_full_width(b: Browser) -> f32 {
+    b.prefs.sidebar_width.clamp(160.0, 400.0).min((b.width - 300.0).max(160.0))
+}
 
 fn Browser.sidebar_width(b: Browser) -> f32 {
-    if b.prefs.show_sidebar { b.prefs.sidebar_width.clamp(160.0, 400.0).min((b.width - 300.0).max(160.0)) } else { 0.0 }
+    b.sidebar_full_width() * b.motion.sidebar_fraction
 }
 
 /// What the panes share: the window without the sidebar and the inspector.
 fn Browser.panes_width(b: Browser) -> f32 {
     let inspector = if b.inspector_open() { INSPECTOR_WIDTH + b.gap() } else { 0.0f32 }
-    (b.width - b.sidebar_width() - b.gap() - (if b.prefs.show_sidebar { 0.0 } else { b.gap() }) - inspector).max(100.0)
+    (b.width - b.sidebar_width() - b.gap() - b.gap() * (1.0 - b.motion.sidebar_fraction) - inspector).max(100.0)
 }
 
 /// Pane `k`'s width, border included.
@@ -65,7 +68,6 @@ fn Browser.layout(b: Browser, k: u64) -> Layout {
         head: if grid { 36.0 } else { sizes.height }
         cell: if grid { room / across.to_f32() } else { 0.0 }
     }
-    let tray = if b.picker is .Some(d) { if d.save && !d.directory { 84.0f32 } else { 47.0f32 } } else { 0.0f32 }
     let bars = if p.preview { 40.0f32 } else {
         (if grid || p.columns() { 0.0f32 } else { PATH_BAR })
             + (if p.trash() || (p.history.here.page == .Recents && p.query.text == "") || (p.history.here.page == .Archive && p.query.text == "") { 40.0f32 } else { 0.0f32 })
@@ -73,9 +75,10 @@ fn Browser.layout(b: Browser, k: u64) -> Layout {
             + 2.0 * CARD_PADDING
     }
     let showing_addr = b.overlays.address is .Some(a) && a.pane == k
-    let foot = if b.prefs.show_path_bar || showing_addr { PATH_BAR } else { 0.0f32 }
-    view.height = (b.height - TITLE_BAR - b.gap() - 2.0 - tray - bars - foot).max(28.0)
-    let total = p.listing.offset(p.listing.len(), view)
+    let foot = if (b.prefs.show_path_bar || showing_addr) && !p.access { PATH_BAR } else { 0.0f32 }
+    view.height = (b.height - TITLE_BAR - b.gap() - 2.0 - bars - foot).max(28.0)
+    let tray_room = if b.picker.is_some() { TRAY_HEIGHT + 2.0 * TRAY_GAP } else { 0.0f32 }
+    let total = p.listing.offset(p.listing.len(), view) + tray_room
     Layout { max_scroll: (total - view.height).max(0.0), ..view }
 }
 

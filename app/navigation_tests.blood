@@ -117,22 +117,22 @@ test "a trashed folder cannot become a writable destination" {
 
 test "a Save confirmation never authorizes another file after navigation" {
     let b = browser(1, "/work", "/", Settings {})
-    b.picker = .Some(Picker {
+    b.init_chooser(Picker {
         id: 42, title: "Save", folder: .None, accept: "Save", save: true
         multiple: false, directory: false, name: "notes.txt", filters: [], filter: 0
     })
     b.tabs[0].panes[0].accept(Listing { folder: "/work" })
     b.pick()
     let id = b.outbox.pop()?.id
-    b.update(.PickerName("other.txt"))
-    b.reply(id, .Overwrite { path: "/work/notes.txt" })
-    assert b.dialog.sheet == .Closed
+    b.set_picker_name("other.txt", false)
+    b.reply(id, .Overwrite { paths: ["/work/notes.txt"] })
+    assert b.chooser.replacing.is_none()
     assert b.outbox.is_empty()
     b.pick()
     let next = b.outbox.pop()?.id
-    b.reply(next, .Overwrite { path: "/work/other.txt" })
-    assert b.dialog.sheet == .Overwrite
-    b.accept()
+    b.reply(next, .Overwrite { paths: ["/work/other.txt"] })
+    assert b.chooser.replacing.is_some()
+    b.update(.Chooser(.ConfirmReplace))
     assert b.outbox.pop()?.task is .Pick { replace, .. } && replace == .Some("/work/other.txt")
 }
 

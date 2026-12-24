@@ -430,6 +430,16 @@ fn Browser.inspector_commit_rename(mut b: Browser) {
     b.viewer.inspector.rename = .Some(move rn)
 }
 
+/// What the inspector pictures: what it shows, and what it's about to.
+fn InspectorState.shown(st: InspectorState) -> Vec<Entry> {
+    let out: Vec<Entry> = []
+    match st.subject { .One { entry, .. } => out.push(entry.clone()), .Several { first, .. } => out.push(first.clone()), _ => {} }
+    if st.pending is .Some(next) {
+        match next.subject { .One { entry, .. } => out.push(entry.clone()), .Several { first, .. } => out.push(first.clone()), _ => {} }
+    }
+    move out
+}
+
 fn Browser.inspector_rename_id() -> ui.Id {
     ui.key("browser").child("window").child("workspace").child("main").child("panes")
         .child("inspector").child("scroll").child("identity").child("rename").child("field")
@@ -491,7 +501,7 @@ priv fn inspector_section(mut v: ui.View<Intent>, t: Theme, glyph: Glyph, title:
     }
 }
 
-priv fn inspector_fact(mut v: ui.View<Intent>, t: Theme, name: str, value: str, ink: ui.Color) {
+fn inspector_fact(mut v: ui.View<Intent>, t: Theme, name: str, value: str, ink: ui.Color) {
     if value == "" { return }
     v.row("fact-$name", ui.Box { h: .Fixed(24.0), gap: 8.0, align: .Center }) { mut v =>
         fitted(mut v, "label", name, t.muted, .Fixed(INSPECTOR_LABEL_W), TEXT_BODY)
@@ -579,7 +589,7 @@ fn inspector(mut v: ui.View<Intent>, b: Browser, t: Theme, p: Pane) {
                 }
                 .Several { count, bytes, first, kinds, folders, parent } => {
                     v.col("identity", ui.Box { align: .Center, gap: 6.0, pad: ui.Insets { top: 24.0, bottom: 8.0 } }) { mut v =>
-                        file_icon(mut v, "icon", file_glyph(first), INSPECTOR_ICON_SIDE)
+                        draw_file_icon(mut v, t, b.icons, b.scale, "icon", first, INSPECTOR_ICON_SIDE, !p.remote())
                         v.spacer("sp", .Fixed(1.0), .Fixed(4.0))
                         fitted(mut v, "name", "$count items", t.ink, .Fill, TEXT_TITLE, .Center)
                         fitted(mut v, "kind", kinds, t.muted, .Fill, TEXT_SMALL, .Center)
@@ -602,7 +612,7 @@ fn inspector(mut v: ui.View<Intent>, b: Browser, t: Theme, p: Pane) {
                         else if entry.label != "" { entry.label.clone() }
                         else if entry.kind == "dir" { "Folder" } else { "Document" }
                     v.col("identity", ui.Box { align: .Center, gap: 6.0, pad: ui.Insets { top: 24.0, bottom: 8.0 } }) { mut v =>
-                        artwork(mut v, entry, b.textures, 384, INSPECTOR_ICON_SIDE, INSPECTOR_ICON_SIDE)
+                        entry_picture(mut v, b, t, entry, inspector_thumb_edge(b.scale), INSPECTOR_ICON_SIDE, INSPECTOR_ICON_SIDE)
                         v.spacer("sp", .Fixed(1.0), .Fixed(4.0))
                         if st.rename is .Some(rn) && rn.path == entry.path {
                             inspector_rename_box(mut v, t, rn)

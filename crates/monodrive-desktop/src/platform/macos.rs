@@ -18,6 +18,11 @@ pub(crate) fn register(
     Ok(Some(Instance))
 }
 
+/// Whether macOS Reduce Motion is on, read at launch.
+pub(crate) fn reduce_motion() -> bool {
+    objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
+}
+
 /// Opens `path` with its default macOS application (or launches an `.app` bundle).
 pub(crate) fn open(path: &Path) -> Result<(), String> {
     let abs = super::existing_path(path)?;

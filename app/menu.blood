@@ -860,7 +860,7 @@ priv fn draw_context_submenu(mut v: ui.View<Intent>, b: Browser, t: Theme, menu:
                                         if tex is .Some(img) {
                                             v.image("img", ui.Size { w: 16.0, h: 16.0 }, img)
                                         } else {
-                                            file_icon(mut v, "app", .File, 16.0)
+                                            draw_file_icon(mut v, t, b.icons, b.scale, "app", Entry { name: "", path: "", kind: "file" }, 16.0, false)
                                         }
                                     }
                                 }

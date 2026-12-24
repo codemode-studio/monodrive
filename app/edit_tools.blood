@@ -158,10 +158,6 @@ fn EditModeState.changed(e: EditModeState) -> bool {
     e.trim_start.is_some() || e.trim_end.is_some() || e.muted || e.turns != 0 || e.crop.is_some()
 }
 
-fn EditModeState.editing_image(e: EditModeState) -> bool {
-    e.active && (e.kind == .Picture || (e.kind == .Video && e.cropping.is_some()))
-}
-
 fn EditModeState.typing(e: EditModeState) -> bool {
     e.active && (e.note.is_some() || e.save_as.is_some())
 }
@@ -1127,7 +1123,7 @@ fn edit_surface(mut v: ui.View<Intent>, t: Theme, b: Browser, entry: Entry, layo
             }
         } else {
             v.col("fallback", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
-                artwork(mut v, entry, b.textures, 1536, box_w, box_h)
+                entry_picture(mut v, b, t, entry, 1536, box_w, box_h)
             }
         }
         // Vector overlay for live draft mark, selected mark box, and crop frame.

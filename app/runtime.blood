@@ -10,6 +10,8 @@ enum Msg {
     ActivityLinger { id: u64, run: u64 }
     Scan(u64)
     Focus(u64)
+    MotionTick(u64)
+    LoadingSlow { id: u64, request: u64 }
     HideToast { id: u64, text: str }
     Update { id: u64, intent: Intent }
     Onboarding(OnboardingIntent)
@@ -20,7 +22,7 @@ enum Msg {
     StorageFirst
     StorageCheck
     PollIndex
-    Changed { id: u64, width: f32, height: f32, focused: bool }
+    Changed { id: u64, width: f32, height: f32, scale: f32 = 1.0, focused: bool }
     Close(u64)
     Save(u64)
     Viewer { id: u64, msg: ViewerMsg }
@@ -43,6 +45,7 @@ struct App {
     early: Vec<Reply> = []
     quit: bool = false
     blurs: bool = false
+    clock_ns: u64 = 0
 }
 
 fn App.add(mut app: App, move here: Location) {
@@ -50,6 +53,8 @@ fn App.add(mut app: App, move here: Location) {
     b.tabs[0].panes[0].history.here = move here
     b.side = app.windows[0].side.clone()
     b.system_light = app.windows[0].system_light
+    b.scale = app.windows[0].scale
+    b.motion.reduce_motion = app.windows[0].motion.reduce_motion
     b.clipboard = app.windows[0].clipboard.clone()
     b.updates = app.windows[0].updates.clone()
     b.updates.popover = false
@@ -158,17 +163,21 @@ fn App.apply(mut app: App, move reply: Reply) {
     }
     if id == 0 {
         match move reply.event {
-            .Started { folder, home, settings, session, warning } => {
+            .Started { folder, home, settings, session, warning, reduce_motion } => {
                 let first = browser(1, folder, home, settings)
                 first.error = warning.unwrap_or("")
                 first.width = app.windows[0].width
                 first.height = app.windows[0].height
+                first.scale = app.windows[0].scale
+                first.motion.reduce_motion = reduce_motion
+                if first.error != "" { first.motion.enter_toast() }
                 app.windows[0] = move first
                 if session is .Some(raw) {
                     let saved = std.json.decode<Session>(raw) ?? Session { windows: [] }
                     for i in 0..saved.windows.len() {
                         if i > 0 {
                             let extra = browser(app.next, folder, home, settings)
+                            extra.motion.reduce_motion = reduce_motion
                             app.windows.push(move extra)
                             app.next += 1
                         }
@@ -211,8 +220,10 @@ fn App.apply(mut app: App, move reply: Reply) {
                 let path = dialog.folder.clone().unwrap_or(app.windows[0].home.clone())
                 let b = browser(app.next, path, app.windows[0].home, app.windows[0].prefs)
                 app.next += 1
-                b.picker = .Some(move dialog)
+                b.scale = app.windows[0].scale
+                b.motion.reduce_motion = app.windows[0].motion.reduce_motion
                 b.system_light = app.windows[0].system_light
+                b.init_chooser(move dialog)
                 b.load(0, 0)
                 let _ = b.send(.Sidebar)
                 if app.waiting {
@@ -273,15 +284,45 @@ fn App.apply(mut app: App, move reply: Reply) {
     }
     for i in 0..app.windows.len() {
         if app.windows[i].id == owner {
+            let had_toast = app.windows[i].has_toast()
+            let prev_sheet = app.windows[i].dialog.sheet
             app.windows[i].reply(id, reply.event)
+            app.windows[i].sync_motion(had_toast, prev_sheet)
             app.share_clipboard(i)
             return
         }
     }
     if app.windows[0].clipboard.pending == id {
+        let had_toast = app.windows[0].has_toast()
+        let prev_sheet = app.windows[0].dialog.sheet
         app.windows[0].reply(id, reply.event)
+        app.windows[0].sync_motion(had_toast, prev_sheet)
         app.share_clipboard(0)
     }
+}
+
+priv fn Browser.has_toast(b: Browser) -> bool {
+    b.error != "" || b.job_alert != "" || b.message != ""
+}
+
+priv fn Browser.sync_motion(mut b: Browser, had_toast: bool, prev_sheet: Sheet) {
+    let has = b.has_toast()
+    if has && !had_toast { b.motion.enter_toast() }
+    else if !has && had_toast { b.motion.reset_toast() }
+    if b.dialog.sheet != prev_sheet && b.dialog.sheet != .Closed {
+        b.motion.enter_sheet(b.dialog.sheet)
+    }
+}
+
+fn Browser.step_motion(mut b: Browser, now_ns: u64) -> bool {
+    if !b.motion.animating() { return false }
+    if b.motion.step(now_ns) {
+        b.error = ""
+        b.message = ""
+        b.undo = .None
+        b.job_alert = ""
+    }
+    true
 }
 
 fn window_shell(app: App, mut sh: ui.app.Shell<u64, Msg>) {
@@ -304,7 +345,12 @@ fn window_shell(app: App, mut sh: ui.app.Shell<u64, Msg>) {
         for w in app.windows {
             let id = w.id
             let (t, k) = w.focused()
-            let here = if w.picker is .Some(d) { d.title.clone() } else { w.tabs[t].panes[k].history.here.title() }
+            let title = if w.picker is .Some(d) {
+                if d.title == "" { "Monodrive" } else { d.title.clone() }
+            } else {
+                let here = w.tabs[t].panes[k].history.here.title()
+                if here == "/" { "Monodrive" } else { "$here — Monodrive" }
+            }
             let init_size = if w.prefs.window_size == "last-used" && w.prefs.window_frame is .Some(f) {
                 ui.app.Size.new(f.width.clamp(720.0, 3840.0), f.height.clamp(440.0, 2160.0))
             } else if w.prefs.window_size == "almost-full" {
@@ -312,16 +358,17 @@ fn window_shell(app: App, mut sh: ui.app.Shell<u64, Msg>) {
             } else {
                 ui.app.Size.new(1100.0, 700.0)
             }
-            sh.window_with(id, if here == "/" { "Monodrive" } else { "$here — Monodrive" }, ui.app.WindowSpec {
+            sh.window_with(id, title, ui.app.WindowSpec {
                 kind: .Standard {
                     initial_size: init_size, min: .Some(ui.app.Size.new(540.0, 340.0))
                     toolbar: .Unified { sidebar_w: 0.0 }, close: .Ask, tabbed: true
                 }
                 theme: if w.light() { .Light } else { .Dark }
+                motion: if w.motion.reduce_motion { .Instant } else { .Full }
                 capacity: 2048
             })
             sh.on_close(.Close(id))
-            sh.on_change { info => .Changed { id, width: info.w, height: info.h, focused: info.focused } }
+            sh.on_change { info => .Changed { id, width: info.w, height: info.h, scale: info.scale, focused: info.focused } }
         }
     }
     if app.started && !app.waiting {
@@ -352,8 +399,14 @@ fn window_shell(app: App, mut sh: ui.app.Shell<u64, Msg>) {
     }
     for w in app.windows {
         let id = w.id
-        if w.focus_edit || w.focus_window || w.overlays.search_bar.focus_chips || w.overlays.search_bar.focus_words || w.pages.focus_batch || w.settings_ui.focus_keyboard_search || w.viewer.inspector.focus_rename || w.viewer.edit.focus_note || w.viewer.edit.focus_save_as {
+        if w.focus_edit || w.focus_window || w.chooser.focus_name || w.overlays.search_bar.focus_chips || w.overlays.search_bar.focus_words || w.pages.focus_batch || w.settings_ui.focus_keyboard_search || w.viewer.inspector.focus_rename || w.viewer.edit.focus_note || w.viewer.edit.focus_save_as {
             sh.every("focus-$id", std.time.millis(1), .Focus(id))
+        }
+        if w.animating() { sh.every("motion-$id", std.time.millis(8), .MotionTick(id)) }
+        for p in w.tabs[w.active].panes {
+            if p.request != 0 && p.loading_for == p.request && !p.waiting && p.query.text == "" {
+                sh.every("slow-$id-${p.request}", std.time.millis(250), .LoadingSlow { id, request: p.request })
+            }
         }
         if w.drag is .Some(d) && w.springs() is .Some(target) {
             let rest = if d.pulsing { std.time.millis(150) } else { std.time.millis(850) }
@@ -373,7 +426,7 @@ fn window_shell(app: App, mut sh: ui.app.Shell<u64, Msg>) {
         }
         if w.edge_step() != 0.0 { sh.every("edge-$id", std.time.millis(16), .Update { id, intent: .EdgeScroll }) }
         let said = if w.error != "" { w.error.clone() } else { w.message.clone() }
-        if said != "" { sh.every("toast-$id-$said", std.time.seconds(5), .HideToast { id, text: said }) }
+        if said != "" && !w.motion.toast_leaving { sh.every("toast-$id-$said", std.time.seconds(5), .HideToast { id, text: said }) }
         for run in w.pages.activity.leaving.items_view() {
             sh.every("linger-$id-$run", std.time.seconds(3), .ActivityLinger { id, run })
         }
@@ -470,7 +523,7 @@ fn window_update(mut app: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             }
             return
         }
-        .Update { id, .. } | .Viewer { id, .. } | .Changed { id, .. } | .Close(id) | .Focus(id) | .HideToast { id, .. }
+        .Update { id, .. } | .Viewer { id, .. } | .Changed { id, .. } | .Close(id) | .Focus(id) | .MotionTick(id) | .LoadingSlow { id, .. } | .HideToast { id, .. }
         | .ActivityPeek { id, .. } | .ActivityLinger { id, .. } => id
         .Save(revision) => {
             if app.revision == revision && app.dirty { app.store() }
@@ -523,6 +576,20 @@ fn window_update(mut app: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         if app.windows[i].id != id { continue }
         match move msg {
             .Close(_) => app.close(i)
+            .MotionTick(_) => {
+                if app.clock_ns != 0 { let _ = app.windows[i].step_motion(app.clock_ns) }
+            }
+            .LoadingSlow { request, .. } => {
+                for tab in mut app.windows[i].tabs {
+                    for p in mut tab.panes {
+                        if p.request == request && p.loading_for == request {
+                            p.waiting = true
+                            p.listing = Listing {}
+                            p.selection = Selection {}
+                        }
+                    }
+                }
+            }
             .Focus(_) => {
                 let root = ui.key("browser").child("window")
                 let area = root.child("workspace")
@@ -545,11 +612,13 @@ fn window_update(mut app: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 else if app.windows[i].viewer.edit.focus_save_as { cmds.focus(Browser.edit_save_as_id(app.windows[i].focused().1)) }
                 else if app.windows[i].overlays.search_bar.focus_chips { cmds.focus(toolbar.child("search").child("chips")) }
                 else if app.windows[i].overlays.search_bar.focus_words { cmds.focus(toolbar.child("search").child("words").child("box").child("field")) }
+                else if app.windows[i].chooser.focus_name { cmds.focus(Browser.chooser_name_id()) }
                 else if app.windows[i].focus_window { cmds.focus(root) }
                 app.windows[i].focus_edit = false
                 app.windows[i].viewer.inspector.focus_rename = false
                 app.windows[i].viewer.edit.focus_note = false
                 app.windows[i].viewer.edit.focus_save_as = false
+                app.windows[i].chooser.focus_name = false
                 app.windows[i].focus_window = false
                 app.windows[i].overlays.search_bar.focus_chips = false
                 app.windows[i].overlays.search_bar.focus_words = false
@@ -581,18 +650,26 @@ fn window_update(mut app: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 app.windows[i].activity_linger_done(run)
             }
             .HideToast { text, .. } => {
-                if app.windows[i].error == text { app.windows[i].error = "" }
-                if app.windows[i].message == text { app.windows[i].message = ""; app.windows[i].undo = .None }
+                if app.windows[i].error == text || app.windows[i].message == text {
+                    if app.windows[i].motion.leave_toast() {
+                        if app.windows[i].error == text { app.windows[i].error = "" }
+                        if app.windows[i].message == text { app.windows[i].message = ""; app.windows[i].undo = .None }
+                    }
+                }
             }
-            .Changed { width, height, focused, .. } => {
+            .Changed { width, height, scale, focused, .. } => {
                 if focused && app.windows[i].picker.is_none() { app.front = id }
                 if !app.windows[i].initialized {
                     app.windows[i].initialized = true
-                    cmds.focus(ui.key("browser").child("window"))
+                    if app.windows[i].chooser.focus_name {
+                        cmds.focus(Browser.chooser_name_id())
+                        app.windows[i].chooser.focus_name = false
+                    } else { cmds.focus(ui.key("browser").child("window")) }
                 }
                 let resized = app.windows[i].width != width || app.windows[i].height != height
                 app.windows[i].width = width
                 app.windows[i].height = height
+                if scale > 0.0 { app.windows[i].scale = scale }
                 if resized {
                     app.windows[i].reveal_active_tab()
                     app.windows[i].sync_inspector(false)
@@ -605,6 +682,7 @@ fn window_update(mut app: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             .Update { intent, .. } => {
                 if intent is .Run(.Quit) { app.quit = true; return }
                 let before = app.windows[i].dialog.sheet
+                let had_toast = app.windows[i].has_toast()
                 let was_searching = app.windows[i].searching
                 let is_updates = intent is .Updates(_) || intent is .Run(.CheckForUpdates)
                 let was_palette = app.windows[i].overlays.palette.is_some()
@@ -619,6 +697,7 @@ fn window_update(mut app: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 if app.windows[i].show_onboarding.take() is .Some(step) {
                     app.onboarding.open_at(step, false)
                 }
+                app.windows[i].sync_motion(had_toast, before)
                 app.share_clipboard(i)
                 if app.windows[i].measuring != 0 && !app.windows[i].overview_visible() {
                     app.windows[i].stop_measuring()
@@ -683,6 +762,7 @@ fn window_update(mut app: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                         if j != i {
                             app.windows[j].prefs = settings.clone()
                             app.windows[j].sync_localsend_looking()
+                            app.windows[j].motion.sync_sidebar(settings.show_sidebar, app.windows[j].sidebar_full_width())
                         }
                     }
                 }
@@ -861,6 +941,11 @@ fn run_window(move folder: str, chooser: bool) -> u8 needs { Native, ui.WindowHo
         if r.open_error_count() > 0 {
             std.sys.Stdio.eprintln("monodrive: couldn’t open the window")
             return 1
+        }
+        let now = r.now_ns()
+        if now > app.clock_ns { app.clock_ns = now }
+        for w in mut app.windows {
+            if w.step_motion(app.clock_ns) { r.invalidate(w.id) }
         }
         let window = app.wake_window(r)
         while receive(mut desktop, false, window) is .Some(reply) {

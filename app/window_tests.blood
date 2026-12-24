@@ -176,16 +176,19 @@ test "file clipboard preserves names and rejects partial transfers from mixed UR
 
 test "arrow keys in a Save filename move the caret without leaving the folder" {
     let b = browser(1, "/work", "/", Settings {})
-    b.picker = .Some(Picker {
+    b.init_chooser(Picker {
         id: 42, title: "Save", folder: .None, accept: "Save", save: true
         multiple: false, directory: false, name: "Plan", filters: [], filter: 0
     })
+    b.motion.reduce_motion = true
+    b.motion.sidebar_open = b.prefs.show_sidebar
+    b.motion.settle_all()
     b.tabs[0].panes[0].accept(Listing { folder: "/work" })
     let a = App { windows: [move b] }
     let scene = ui.Scene.open<Msg>(2048, 1100.0, 700.0)
     defer scene.close()
-    route(mut scene, mut a, .Down { x: 400.0, y: 635.0 })
-    route(mut scene, mut a, .Up { x: 400.0, y: 635.0 })
+    route(mut scene, mut a, .Down { x: 600.0, y: 638.0 })
+    route(mut scene, mut a, .Up { x: 600.0, y: 638.0 })
     route(mut scene, mut a, .Key { key: .Left })
     assert a.windows[0].tabs[0].panes[0].history.here.path == "/work"
     route(mut scene, mut a, .Commit { text: "i" })
@@ -510,4 +513,15 @@ test "a preview's text scrolls under the wheel and selects across lines" {
         let end = a.windows[0].viewer.preview.scroll
         assert end == a.windows[0].preview_limit() && end > 1000.0
     }
+}
+
+test "Escape lets go of an error, then of the selection" {
+    let b = browser(1, "/work", "/", Settings {})
+    b.tabs[0].panes[0].accept(Listing { folder: "/work", rows: [Entry { name: "a", path: "/work/a", kind: "file" }] })
+    b.choose(0, 0, ui.Mods {})
+    b.error = "Couldn’t open it."
+    b.escape()
+    assert b.error == "" && b.tabs[0].panes[0].paths() == ["/work/a"]
+    b.escape()
+    assert b.tabs[0].panes[0].paths().is_empty()
 }

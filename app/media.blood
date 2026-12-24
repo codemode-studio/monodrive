@@ -155,7 +155,7 @@ fn media_view(mut v: ui.View<Intent>, t: Theme, b: Browser, entry: Entry, layout
                 let scale = (area_w / m.frame_w.to_f32()).min(area_h / m.frame_h.to_f32()).min(1.0)
                 v.image("frame", ui.Size { w: m.frame_w.to_f32() * scale, h: m.frame_h.to_f32() * scale }, m.frame_image)
             } else {
-                artwork(mut v, entry, b.textures, 1536, area_w - 32.0, (area_h - 24.0).max(32.0))
+                entry_picture(mut v, b, t, entry, 1536, area_w - 32.0, (area_h - 24.0).max(32.0))
             }
         }
         if b.viewer.edit.active && b.viewer.edit.trimming.is_some() {

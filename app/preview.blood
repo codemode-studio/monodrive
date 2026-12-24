@@ -961,7 +961,7 @@ priv fn preview_picture_view(
             }
         } else {
             v.col("fallback", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
-                artwork(mut v, entry, b.textures, 1536, box_w - 32.0, (box_h - 32.0).max(32.0))
+                entry_picture(mut v, b, t, entry, 1536, box_w - 32.0, (box_h - 32.0).max(32.0))
             }
         }
         // Legend pill at bottom-center.
@@ -991,6 +991,12 @@ priv fn preview_picture_view(
     }
 }
 
+/// A name from an archive's or a folder's preview, where a folder's ends in a slash.
+fn listed_entry(name: str) -> Entry {
+    let dir = name.ends_with("/") && name.len() > 1
+    Entry { name: if dir { name[0..(name.len() - 1)].clone() } else { name.clone() }, path: "", kind: if dir { "dir" } else { "file" } }
+}
+
 priv fn preview_list_view(
     mut v: ui.View<Intent>, b: Browser, t: Theme,
     summary: str, entries: [str], cut: bool, layout: Layout
@@ -1013,13 +1019,10 @@ priv fn preview_list_view(
             } else {
                 v.list("items", ui.Box.fill(), at) { mut v =>
                     for i in at.first..at.end {
-                        let name = entries[i]
-                        let is_dir = name.ends_with("/")
-                        let display = if is_dir && name.len() > 1 { name[0..(name.len() - 1)].clone() } else { name.clone() }
-                        let glyph: Icon = if is_dir { .Folder } else { file_glyph(Entry { name: display.clone(), path: "", kind: "file" }) }
+                        let entry = listed_entry(entries[i])
                         v.row_ix(i, ui.Box { h: .Fixed(PREVIEW_ROW_H), align: .Center, gap: 8.0, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
-                            file_icon(mut v, "ic", glyph, 15.0)
-                            fitted(mut v, "n", display, t.ink, .Fill, TEXT_BODY)
+                            draw_file_icon(mut v, t, b.icons, b.scale, "ic", entry, 15.0, false)
+                            fitted(mut v, "n", entry.name, t.ink, .Fill, TEXT_BODY)
                         }
                     }
                 }
@@ -1189,7 +1192,7 @@ fn preview_page(mut v: ui.View<Intent>, t: Theme, b: Browser, p: Pane, k: u64, l
 
     let .Some(d) = d_opt else {
         v.col("loading", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 12.0 }) { mut v =>
-            artwork(mut v, entry, b.textures, 1536, body_layout.width - 32.0, (body_layout.height - 42.0).max(32.0))
+            entry_picture(mut v, b, t, entry, 1536, body_layout.width - 32.0, (body_layout.height - 42.0).max(32.0))
             label(mut v, "state", if pr.request != 0 { "Loading…" } else { entry.label.clone() }, t.muted)
         }
         return
@@ -1238,13 +1241,13 @@ fn preview_page(mut v: ui.View<Intent>, t: Theme, b: Browser, p: Pane, k: u64, l
         }
         .Notice { message } => {
             v.col("notice", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 12.0, pad: ui.Insets.all(24.0) }) { mut v =>
-                artwork(mut v, entry, b.textures, 1536, 128.0, 128.0)
+                entry_picture(mut v, b, t, entry, 1536, 128.0, 128.0)
                 fitted(mut v, "msg", message, t.muted, .Fill, TEXT_BODY, .Center)
             }
         }
         .None => {
             v.col("none", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 12.0 }) { mut v =>
-                artwork(mut v, entry, b.textures, 1536, 128.0, 128.0)
+                entry_picture(mut v, b, t, entry, 1536, 128.0, 128.0)
                 label(mut v, "kind", entry.label, t.muted)
             }
         }

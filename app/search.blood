@@ -6,10 +6,6 @@ fn Query.scans(q: Query) -> bool {
     q.text != "" && (q.contents || q.text.contains("contains:"))
 }
 
-fn Query.by_contents(q: Query, contents: bool) -> Query {
-    Query { text: q.text.clone(), contents, folder: q.folder.clone() }
-}
-
 fn Browser.cancel_search(mut b: Browser, t: u64, k: u64) {
     let p = b.tabs[t].panes[k]
     if p.query.text == "" || p.request == 0 || !b.reads.contains(p.request) { return }

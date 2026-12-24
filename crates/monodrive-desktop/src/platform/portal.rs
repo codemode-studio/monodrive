@@ -158,6 +158,31 @@ impl Dialogs {
             .cloned()
     }
 
+    /// Whether dialog `id` chooses folders (Open folder or SaveFiles).
+    pub(crate) fn is_folders(&self, id: u64) -> bool {
+        let guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        guard.pending.get(&id).is_some_and(|pending| {
+            matches!(
+                pending.mode,
+                Mode::Open { folders: true, .. } | Mode::SaveFiles { .. }
+            )
+        })
+    }
+
+    /// Expanded destination paths for a `SaveFiles` dialog in `folder`, or
+    /// `None` for other modes.
+    pub(crate) fn save_files_targets(
+        &self,
+        id: u64,
+        folder: &std::path::Path,
+    ) -> Option<Vec<PathBuf>> {
+        let guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        match &guard.pending.get(&id)?.mode {
+            Mode::SaveFiles { names } => Some(names.iter().map(|n| folder.join(n)).collect()),
+            _ => None,
+        }
+    }
+
     pub(crate) fn wait_sent(&self, timeout: Duration) -> bool {
         let dones: Vec<Done> = {
             let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);

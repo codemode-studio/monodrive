@@ -1,0 +1,89 @@
+namespace monodrive
+
+test "chooser_stem splits extension cleanly while preserving dotfiles" {
+    assert chooser_stem("report.md") == 6
+    assert chooser_stem("archive.tar.gz") == 11
+    assert chooser_stem("README") == 6
+    assert chooser_stem(".gitignore") == 10
+    assert chooser_stem(".env.local") == 4
+}
+
+test "chooser_ready skips dimmed files, enters a single folder, and answers folders by default" {
+    let b = browser(1, "/work", "/", Settings {})
+    b.tabs[0].panes[0].accept(Listing { folder: "/work", rows: [
+        Entry { name: "docs", path: "/work/docs", kind: "dir" }
+        Entry { name: "notes.md", path: "/work/notes.md", kind: "file" }
+        Entry { name: "photo.png", path: "/work/photo.png", kind: "file", dimmed: true }
+    ] })
+    b.init_chooser(Picker {
+        id: 1, title: "Open", folder: .None, accept: "Open", save: false
+        multiple: true, directory: false, name: "", filters: ["Markdown", "All"], filter: 0
+    })
+    assert b.chooser_ready(b.tabs[0].panes[0]) is .No
+    // Selecting only a dimmed file keeps Open disabled.
+    b.choose(0, 2, ui.Mods {})
+    assert b.chooser_ready(b.tabs[0].panes[0]) is .No
+    // Selecting a single folder makes Enter navigate into it.
+    b.choose(0, 0, ui.Mods {})
+    assert b.chooser_ready(b.tabs[0].panes[0]) is .GoIn
+    // Selecting matching + dimmed answers only the matching file.
+    b.choose(0, 1, ui.Mods {})
+    b.choose(0, 2, ui.Mods { cmd: true })
+    assert b.chooser_ready(b.tabs[0].panes[0]) is .Answer { paths } && paths == ["/work/notes.md"]
+    // Folder picker with no selection answers the current folder.
+    b.init_chooser(Picker {
+        id: 2, title: "Open Folder", folder: .None, accept: "Select", save: false
+        multiple: false, directory: true, name: "", filters: [], filter: 0
+    })
+    b.tabs[0].panes[0].selection = Selection {}
+    assert b.chooser_ready(b.tabs[0].panes[0]) is .Answer { paths } && paths == ["/work"]
+    // Selecting a subfolder answers that subfolder.
+    b.choose(0, 0, ui.Mods {})
+    assert b.chooser_ready(b.tabs[0].panes[0]) is .Answer { paths } && paths == ["/work/docs"]
+}
+
+test "chooser Escape closes filter menu, then inline Replace, then clears selection, then cancels" {
+    let b = browser(1, "/work", "/", Settings {})
+    b.tabs[0].panes[0].accept(Listing { folder: "/work", rows: [
+        Entry { name: "notes.md", path: "/work/notes.md", kind: "file" }
+    ] })
+    b.init_chooser(Picker {
+        id: 7, title: "Save", folder: .None, accept: "Save", save: true
+        multiple: false, directory: false, name: "notes.md", filters: ["Markdown", "All"], filter: 0
+    })
+    b.choose(0, 0, ui.Mods {})
+    b.chooser.menu = true
+    b.chooser_overwrite(["/work/notes.md"])
+    // 1. Escape closes the filter menu first.
+    b.escape()
+    assert !b.chooser.menu && b.chooser.replacing.is_some()
+    // 2. Next Escape dismisses inline Replace.
+    b.escape()
+    assert b.chooser.replacing.is_none() && !b.tabs[0].panes[0].selection.indices.is_empty()
+    // 3. Next Escape clears selection.
+    b.escape()
+    assert b.tabs[0].panes[0].selection.indices.is_empty() && b.outbox.is_empty()
+    // 4. Final Escape cancels the chooser.
+    b.escape()
+    assert b.outbox.pop()?.task is .CancelPicker { picker } && picker == 7
+}
+
+test "opening a file in Save fills its name with the stem selected" {
+    let b = browser(1, "/work", "/", Settings {})
+    b.init_chooser(Picker {
+        id: 9, title: "Save", folder: .None, accept: "Save", save: true
+        multiple: false, directory: false, name: "untitled.md", filters: [], filter: 0
+    })
+    assert b.chooser.field.selected() == "untitled"
+    b.chooser_opened_file("/work/budget.csv")
+    assert b.picker is .Some(p) && p.name == "budget.csv"
+    assert b.chooser.field.selected() == "budget"
+    // Choosing a filter reloads the pane.
+    b.init_chooser(Picker {
+        id: 10, title: "Open", folder: .None, accept: "Open", save: false
+        multiple: false, directory: false, name: "", filters: ["Images", "All files"], filter: 0
+    })
+    b.update(.Chooser(.ChooseFilter(1)))
+    assert b.picker is .Some(p2) && p2.filter == 1
+    assert b.outbox.pop()?.task is .PickList { filter, .. } && filter == 1
+}

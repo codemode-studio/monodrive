@@ -72,6 +72,7 @@ pub(crate) struct Row {
     cloud: bool,
     archive: bool,
     bundle: bool,
+    dimmed: bool,
     detail: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     lines: Vec<MatchLine>,
@@ -99,7 +100,7 @@ pub(crate) fn date(seconds: u64) -> String {
 impl Row {
     pub(crate) fn new(entry: Entry, detail: String) -> Self {
         let date = date(entry.modified);
-        Self::at(entry, detail, date)
+        Self::at(entry, detail, date, false)
     }
 
     fn with_lines(entry: Entry, lines: Vec<MatchLine>) -> Self {
@@ -112,7 +113,7 @@ impl Row {
         row
     }
 
-    fn at(entry: Entry, detail: String, date: String) -> Self {
+    fn at(entry: Entry, detail: String, date: String, dimmed: bool) -> Self {
         let label = entry.kind_label();
         Self {
             #[cfg(target_os = "macos")]
@@ -132,6 +133,7 @@ impl Row {
             modified: entry.modified,
             date,
             cloud: entry.availability == cloud::Availability::Placeholder,
+            dimmed,
             label,
             detail,
             lines: Vec::new(),
@@ -158,7 +160,6 @@ impl Browse {
         &self,
         entries: Vec<Entry>,
         heads: Vec<Heading>,
-        keep: Option<&dyn Fn(&Entry) -> bool>,
     ) -> (Vec<Entry>, Vec<Heading>) {
         let mut rows = Vec::with_capacity(entries.len());
         let mut heads = heads.into_iter().peekable();
@@ -170,26 +171,18 @@ impl Browse {
                     ..head
                 });
             }
-            self.with_contents(entry, keep, &mut rows);
+            self.with_contents(entry, &mut rows);
         }
         (rows, placed)
     }
 
-    fn with_contents(
-        &self,
-        entry: Entry,
-        keep: Option<&dyn Fn(&Entry) -> bool>,
-        rows: &mut Vec<Entry>,
-    ) {
+    fn with_contents(&self, entry: Entry, rows: &mut Vec<Entry>) {
         let folder = entry.path.clone();
         rows.push(entry);
         if !self.expanded.contains(&folder) || sizes::needs_consent(&folder) {
             return;
         }
         for mut inside in entries::list_dir(&folder, self.hidden, self.sort).unwrap_or_default() {
-            if keep.is_some_and(|keep| !keep(&inside)) {
-                continue;
-            }
             if let Some(name) = inside
                 .path
                 .strip_prefix(&self.path)
@@ -198,21 +191,21 @@ impl Browse {
             {
                 inside.name = name.to_owned();
             }
-            self.with_contents(inside, keep, rows);
+            self.with_contents(inside, rows);
         }
     }
 
     pub(crate) fn list(self) -> Result<Option<Listing>, String> {
-        self.list_filtered(None)
+        self.list_dimmed(None)
     }
 
-    pub(crate) fn list_filtered(
+    pub(crate) fn list_dimmed(
         self,
-        keep: Option<&dyn Fn(&Entry) -> bool>,
+        dims: Option<&dyn Fn(&Entry) -> bool>,
     ) -> Result<Option<Listing>, String> {
         let mut free = None;
         let folder = matches!(self.page, Page::Folder).then(|| self.path.clone());
-        let mut entries = match self.page {
+        let entries = match self.page {
             Page::Folder => {
                 if !self.path.is_absolute() {
                     return Err("Choose an absolute folder path.".into());
@@ -234,9 +227,6 @@ impl Browse {
                 rows
             }
         };
-        if let Some(keep) = keep {
-            entries.retain(keep);
-        }
         let (entries, heads) = if let Some(by) = self.group {
             let grouped = by.arrange(entries, Local::now().date_naive());
             let heads = grouped
@@ -249,7 +239,7 @@ impl Browse {
             (entries, Vec::new())
         };
         let (entries, heads) = if folder.is_some() && !self.expanded.is_empty() {
-            self.open_in_place(entries, heads, keep)
+            self.open_in_place(entries, heads)
         } else {
             (entries, heads)
         };
@@ -263,7 +253,8 @@ impl Browse {
                     minute = Some(current);
                     formatted = date(entry.modified);
                 }
-                Row::at(entry, String::new(), formatted.clone())
+                let dimmed = dims.is_some_and(|f| f(&entry));
+                Row::at(entry, String::new(), formatted.clone(), dimmed)
             })
             .collect();
         Ok(Some(Listing {
@@ -474,6 +465,7 @@ pub(crate) fn remote(mut page: monodrive_core::remote::Page, hidden: bool, sort:
             cloud: false,
             archive: false,
             bundle: false,
+            dimmed: false,
         })
         .collect();
     Listing {
@@ -530,7 +522,8 @@ impl Listing {
                 kind | (u8::from(row.cloud) << 2)
                     | (u8::from(row.path.as_os_str().is_empty()) << 3)
                     | (u8::from(row.archive) << 4)
-                    | (u8::from(row.bundle) << 5),
+                    | (u8::from(row.bundle) << 5)
+                    | (u8::from(row.dimmed) << 6),
             );
             bytes.extend_from_slice(&row.bytes.to_le_bytes());
             bytes.extend_from_slice(&row.modified.to_le_bytes());
@@ -598,14 +591,14 @@ mod tests {
     }
 
     #[test]
-    fn filtered_grouped_listing_keeps_headings_in_bounds() {
+    fn dimmed_grouped_listing_keeps_files_visible_and_headings_in_bounds() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir(dir.path().join("Design")).unwrap();
         std::fs::write(dir.path().join("alpha.txt"), "text").unwrap();
         std::fs::write(dir.path().join("notes.md"), "markdown").unwrap();
         std::fs::write(dir.path().join("photo.png"), "png").unwrap();
 
-        let keep = |entry: &Entry| entry.kind == entries::Kind::Dir || entry.name.ends_with(".md");
+        let dims = |entry: &Entry| entry.kind != entries::Kind::Dir && !entry.name.ends_with(".md");
         let listing = Browse {
             page: Page::Folder,
             path: dir.path().to_path_buf(),
@@ -615,17 +608,32 @@ mod tests {
             group: Some(entries::groups::GroupBy::Kind),
             expanded: Vec::new(),
         }
-        .list_filtered(Some(&keep))
+        .list_dimmed(Some(&dims))
         .unwrap()
         .unwrap();
 
-        let names: Vec<&str> = listing.rows.iter().map(|r| r.name.as_str()).collect();
-        assert_eq!(names.len(), 2);
-        assert!(names.contains(&"Design"));
-        assert!(names.contains(&"notes.md"));
-        assert_eq!(listing.heads.len(), 2);
-        assert_eq!(listing.heads[0].at, 0);
-        assert_eq!(listing.heads[1].at, 1);
+        assert_eq!(listing.rows.len(), 4);
+        assert!(
+            listing
+                .rows
+                .iter()
+                .find(|r| r.name == "Design")
+                .is_some_and(|r| !r.dimmed)
+        );
+        assert!(
+            listing
+                .rows
+                .iter()
+                .find(|r| r.name == "notes.md")
+                .is_some_and(|r| !r.dimmed)
+        );
+        assert!(
+            listing
+                .rows
+                .iter()
+                .find(|r| r.name == "alpha.txt")
+                .is_some_and(|r| r.dimmed)
+        );
         assert!(listing.heads.iter().all(|h| h.at < listing.rows.len()));
     }
 }

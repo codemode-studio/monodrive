@@ -122,6 +122,7 @@ struct Desktop {
     pictures: Queue,
     media: Queue,
     sizes: Queue,
+    icons: Queue,
     operations: Queue,
     network: Queue,
     launcher: Queue,
@@ -154,6 +155,7 @@ impl Desktop {
             browse: Queue::open("folders", sender.clone(), &shared)?,
             search: Queue::open("search", sender.clone(), &shared)?,
             pictures: Queue::open("pictures", sender.clone(), &shared)?,
+            icons: Queue::open("icons", sender.clone(), &shared)?,
             preview: Queue::open("preview", sender.clone(), &shared)?,
             media: Queue::open("media", sender.clone(), &shared)?,
             sizes: Queue::open("sizes", sender.clone(), &shared)?,
@@ -252,6 +254,7 @@ impl Desktop {
                     | crate::edits::EditTask::FreezeFrame { .. }
                     | crate::edits::EditTask::Filmstrip { .. },
             } => &self.pictures,
+            Task::Icon { .. } => &self.icons,
             Task::Media { .. } => &self.media,
             Task::MeasureFolder { .. } | Task::ForgetSizes => &self.sizes,
             Task::ReadArchive { .. }

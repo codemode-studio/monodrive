@@ -94,6 +94,8 @@ struct Pane {
     limit: u64 = FIRST_RESULTS
     remember: u64 = 0
     request: u64 = 0
+    loading_for: u64 = 0
+    waiting: bool = false
     error: str = ""
     access: bool = false
     indexing: str = ""
@@ -190,6 +192,8 @@ fn Pane.reset(mut p: Pane) {
     p.limit = FIRST_RESULTS
     p.remember = 0
     p.changed = false
+    p.loading_for = 0
+    p.waiting = false
     p.scroll = 0.0
     p.preview = false
     p.fetched = ""
@@ -210,8 +214,10 @@ fn Pane.load(mut p: Pane, settings: Settings, id: u64, consent: bool = false) ->
     p.access = false
     let hidden = settings.show_hidden
     p.request = id
-    if p.query.text != "" { return .Search { query: p.query.clone(), limit: p.limit } }
+    p.waiting = false
+    if p.query.text != "" { p.loading_for = 0; return .Search { query: p.query.clone(), limit: p.limit } }
     let here = p.history.here
+    p.loading_for = 0
     if here.page == .Overview { return .Pages { task: .Overview { measure: false } } }
     if here.page == .Worktrees {
         return .Pages { task: .WorktreesScan { suggested: p.pages.wt_suggested.clone() } }
@@ -225,6 +231,7 @@ fn Pane.load(mut p: Pane, settings: Settings, id: u64, consent: bool = false) ->
     if here.page == .Archive {
         return .Pages { task: .ArchivePage { path: here.source.clone(), folder: archive_inner(here), sort: p.history.sort.clone() } }
     }
+    p.loading_for = if p.listing.is_empty() || p.listing.folder != here.path { id } else { 0u64 }
     if here.page == .Remote {
         return .Remote { source: here.source.clone(), path: here.path.clone(), hidden, sort: p.history.sort.clone() }
     }
@@ -248,6 +255,8 @@ fn Pane.accept(mut p: Pane, move listing: Listing) {
         if p.listing.folded.contains(head.title) { listing.folded.push(head.title.clone()) }
     }
     p.request = 0
+    p.loading_for = 0
+    p.waiting = false
     p.indexing = ""
     if p.same_selection(listing) {
         p.listing = move listing

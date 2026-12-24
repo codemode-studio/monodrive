@@ -8,12 +8,11 @@ enum Sheet {
     Fetching
     RenameSearch
     Edit(Action)
-    Overwrite
     Register
 }
 
 fn Sheet.enter_confirms(sheet: Sheet) -> bool {
-    sheet != .Overwrite
+    true
 }
 
 struct Dialog {
@@ -21,7 +20,6 @@ struct Dialog {
     text: str = ""
     second: str = ""
     paths: Vec<str> = []
-    selected: u64 = 0
     scroll: f32 = 0.0
     request: u64 = 0
 }
@@ -50,11 +48,14 @@ enum OverlayIntent {
 struct Browser {
     id: u64 = 1
     picker: Option<Picker> = .None
+    chooser: ChooserState = ChooserState {}
     editing_name: bool = false
     width: f32 = 1100.0
     height: f32 = 700.0
+    scale: f32 = 1.0
     home: str = ""
     prefs: Settings = Settings {}
+    motion: MotionState = MotionState {}
     system_light: bool = false
     omarchy: Option<Omarchy> = .None
     /// The desktop blurs what shows through a window.
@@ -76,6 +77,7 @@ struct Browser {
     airdrop: AirDropState = AirDropState {}
     textures: Vec<Texture> = []
     settings_ui: SettingsUi = SettingsUi {}
+    icons: IconCache = IconCache {}
     clipboard: Clipboard = Clipboard {}
     share_clipboard: bool = false
     request_files: bool = false
@@ -124,8 +126,10 @@ struct Browser {
 
 fn browser(id: u64, path: str, home: str, settings: Settings) -> Browser {
     let first = pane_at(Location { path: path.clone() }, settings)
+    let open = settings.show_sidebar
     Browser {
         id, home: home.clone(), prefs: settings.clone(), commands: commands()
+        motion: MotionState { sidebar_open: open, sidebar_fraction: if open { 1.0 } else { 0.0 } }
         tabs: [single(move first)]
     }
 }
@@ -304,6 +308,7 @@ fn Browser.visit(mut b: Browser, move there: Location, select: str = "") {
     b.searching = false
     b.overlays.address = .None
     b.overlays.search_bar = SearchBarState {}
+    b.sync_chooser()
     b.load(t, k)
     b.save_window = true
 }
@@ -329,6 +334,7 @@ fn Browser.traverse(mut b: Browser, back: bool) {
     b.searching = false
     b.overlays.address = .None
     b.overlays.search_bar = SearchBarState {}
+    b.sync_chooser()
     b.load(t, k)
     b.save_window = true
 }

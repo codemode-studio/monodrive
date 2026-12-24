@@ -2,7 +2,6 @@ namespace monodrive
 
 const TEXT_DISPLAY: f32 = 22.0
 priv const OVERVIEW_ROW: f32 = 40.0
-priv const OVERVIEW_LINE: f32 = 16.0
 priv const OVERVIEW_BAR: f32 = 12.0
 priv const OVERVIEW_SWATCH: f32 = 8.0
 priv const OVERVIEW_FADED: f32 = 0.4

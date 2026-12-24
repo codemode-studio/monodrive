@@ -143,16 +143,6 @@ fn switch_face(mut v: ui.View<Intent>, t: Theme, on: bool, state: ToolState = .N
     }
 }
 
-fn switch_row(mut v: ui.View<Intent>, t: Theme, title: str, on: bool, move intent: Intent) {
-    v.row(title, ui.Box { h: .Fixed(32.0), align: .Center, gap: 10.0 }) { mut v =>
-        v.on_click(intent.clone())
-        v.describe_switch(on)
-        v.describe(0, title)
-        fitted(mut v, "name", title, t.ink)
-        switch_face(mut v, t, on)
-    }
-}
-
 /// Values side by side in one pill, the chosen one raised.
 fn segmented(mut v: ui.View<Intent>, t: Theme, key: str, names: [str], chosen: u64, enabled: bool, pick: |u64| -> Intent) {
     let track = v.style(ui.Style { radius: t.pill(24.0), bg: .Some(t.hover) })
@@ -207,8 +197,9 @@ fn slider(mut v: ui.View<Intent>, t: Theme, key: str, title: str, value: u64, lo
 }
 
 /// A floating surface's style: menus and popovers, or a sheet over the scrim.
-fn floating(mut v: ui.View<Intent>, t: Theme, sheet: bool = false) -> ui.StyleId {
+fn floating(mut v: ui.View<Intent>, t: Theme, sheet: bool = false, opacity: f32 = 1.0) -> ui.StyleId {
     v.style(ui.Style {
+        opacity
         overlay: true, radius: t.card_radius, border_w: 1.0, border: .Some(t.outline), bg: .Some(t.sheet), clip_children: true
         shadow_blur: if sheet { 40.0 } else { 24.0 }, shadow_dy: if sheet { 16.0 } else { 8.0 }, shadow_alpha: if sheet { 0.3 } else { 0.25 }
     })

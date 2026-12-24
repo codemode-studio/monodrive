@@ -496,7 +496,7 @@ priv fn place_row(mut v: ui.View<Intent>, b: Browser, t: Theme, i: u64) {
         let left = if editing { 46.0f32 } else { 24.0f32 }
         if place.used is .Some(used) {
             v.row("space", ui.Box { h: .Fixed(12.0), align: .Center, pad: ui.Insets { left } }) { mut v =>
-                progress(mut v, t, "bar", used, b.sidebar_width() - 32.0 - left, if place.hidden { t.disabled } else { t.glyph })
+                progress(mut v, t, "bar", used, b.sidebar_full_width() - 32.0 - left, if place.hidden { t.disabled } else { t.glyph })
             }
         } else if place.reports {
             let said = for (path, free) in b.sidebar.space {
@@ -539,11 +539,13 @@ fn sidebar(mut v: ui.View<Intent>, b: Browser, p: Pane, window: Theme) {
     t.side_hover = window.side_hover
     t.side_selected = window.side_selected
     let full = b.picker is .None
-    let width = b.sidebar_width()
+    let drawn = b.sidebar_width()
+    let width = b.sidebar_full_width()
     let pad = ui.Insets { left: 8.0, right: 8.0, top: if std.os.target() is .MacOs { TITLE_BAR } else { 6.0 }, bottom: if full { 0.0 } else { 6.0 } }
     let clip = v.style(ui.Style { clip_children: true })
+    let outer = v.style(ui.Style { clip_children: true, opacity: b.motion.sidebar_fraction })
     let art: Option<ui.ImageId> = if b.active_sidebar_art() is .Some(name) { find_asset(b.settings_ui.assets, sidebar_art_key(name, b.light())) } else { .None }
-    v.stack("sidebar", ui.Box { w: .Fixed(width), h: .Fill, style: clip }) { mut v =>
+    v.stack("sidebar", ui.Box { w: .Fixed(drawn), h: .Fill, style: outer }) { mut v =>
         if art is .Some(image) {
             v.col("wash", ui.Box { w: .Fixed(width), h: .Fill }) { mut v =>
                 v.row("art", ui.Box { w: .Fixed(width), h: .Fixed(SIDEBAR_ART_H.to_f32()), justify: .End, style: clip }) { mut v =>

@@ -842,8 +842,8 @@ fn settings_sheet(mut v: ui.View<Intent>, b: Browser, window_t: Theme) {
     let card_h = (b.height - 64.0).clamp(260.0, 640.0)
     let left = ((b.width - card_w) * 0.5).max(8.0)
     let top = (40.0 + ((b.height - 40.0 - 24.0 - card_h) * 0.5).max(0.0)).max(24.0)
-    let dim = v.style(ui.Style { overlay: true, bg: .Some(ui.Color.srgb(0, 0, 0, 0.36)) })
-    let card_style = floating(mut v, t, true)
+    let dim = v.style(ui.Style { overlay: true, bg: .Some(ui.Color.srgb(0, 0, 0, 0.36 * b.motion.sheet_opacity)) })
+    let card_style = floating(mut v, t, true, b.motion.sheet_opacity)
     let nav_border = v.style(ui.Style { bg: .Some(t.line) })
     let plate_t = t.on(t.stripe)
 
@@ -851,7 +851,7 @@ fn settings_sheet(mut v: ui.View<Intent>, b: Browser, window_t: Theme) {
         v.rect("outside", ui.Box.fill())
         v.on_click(.Dismiss)
         v.decorative()
-        v.col("position", ui.Box { h: .Fill, pad: ui.Insets { left, top } }) { mut v =>
+        v.col("position", ui.Box { h: .Fill, pad: ui.Insets { left, top: top + b.motion.sheet_dy } }) { mut v =>
             v.row("dialog", ui.Box { w: .Fixed(card_w), h: .Fixed(card_h), style: card_style }) { mut v =>
                 v.describe_dialog()
                 if b.settings_ui.recording != "" {

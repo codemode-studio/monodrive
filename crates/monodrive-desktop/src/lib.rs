@@ -9,6 +9,7 @@ mod details;
 mod drag;
 mod edits;
 mod feedback;
+mod file_icons;
 mod finder;
 mod localsend;
 mod markdown;
