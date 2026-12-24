@@ -172,7 +172,7 @@ pub(crate) struct Changed {
     undo: Option<u64>,
     title: String,
     paths: Vec<PathBuf>,
-    error: String,
+    pub(crate) error: String,
     job: bool,
 }
 

@@ -26,6 +26,29 @@ fn Browser.reply(mut b: Browser, id: u64, move event: Event) {
         if b.answering == id { b.answering = 0 }
         let read = b.reads.remove(id)
         if event is .Device { device } { b.device_read(id, device); return }
+        if event is .Media { state } {
+            b.media_reply(state)
+            return
+        }
+        if event is .Edit { event: ev } {
+            let _ = b.edit_handle_event(id, ev.clone())
+            return
+        }
+        if event is .FolderSize { size } {
+            let _ = b.inspector_land_folder_size(id, size)
+            return
+        }
+        if event is .Details { details } {
+            let hit_i = b.inspector_land_details(id, details.clone())
+            let hit_p = b.preview_land_details(id, details.clone())
+            if hit_i || hit_p { return }
+        }
+        if event is .Failed { error } {
+            let hit_i = b.inspector_land_failed(id, error.clone())
+            let hit_p = b.preview_land_failed(id, error.clone())
+            let hit_e = b.edit_handle_failed(id, error.clone())
+            if hit_i || hit_p || hit_e { return }
+        }
         for t in 0..b.tabs.len() {
             for k in 0..b.tabs[t].panes.len() {
                 if b.tabs[t].panes[k].request == id {
@@ -189,6 +212,7 @@ fn Browser.reply(mut b: Browser, id: u64, move event: Event) {
             b.suggesting = 0
         }
         .Changed { changed } => {
+            if b.inspector_renamed(id, changed.error) { return }
             if b.edited(id, changed.error) { return }
             let made = id == b.naming && id != 0
             if made { b.naming = 0 }
@@ -226,6 +250,8 @@ fn Browser.reply(mut b: Browser, id: u64, move event: Event) {
             b.reload()
         }
         .Jobs { jobs } => b.receive_jobs(move jobs)
+        .Media { state } => b.media_reply(state)
+        .Edit { event: ev } => { let _ = b.edit_handle_event(id, move ev) }
         .Failed { error } => {
             if b.edited(id, error) { return }
             if b.dialog.request == id {

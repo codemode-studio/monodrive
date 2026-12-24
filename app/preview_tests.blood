@@ -1,0 +1,210 @@
+namespace monodrive
+
+test "preview text selection, select all, copy, and hidden env values" {
+    let b = browser(1, "/projects", "/", Settings {})
+    b.tabs[0].panes[0].accept(Listing { folder: "/projects", rows: [
+        Entry { name: ".env", path: "/projects/.env", kind: "file", bytes: 40 }
+    ] })
+    b.choose(0, 0, ui.Mods {})
+    b.action(.QuickLook)
+    let req = b.viewer.preview.request
+    assert req != 0
+    b.reply(req, .Details { details: Details {
+        kind: "Environment", control: .Some(.Hidden)
+        body: .Text {
+            lines: [
+                StyledLine { text: "API_KEY=", hidden: 12345 }
+                StyledLine { text: "DEBUG=true", hidden: 0 }
+            ]
+            cut: false, cut_label: ""
+        }
+    } })
+    assert b.preview_has_text()
+    // Select All and Copy must NEVER contain hidden secrets.
+    b.action(.SelectAll)
+    let copied = b.preview_selected_text().get()?
+    assert copied == "API_KEY=\nDEBUG=true"
+    b.action(.Copy)
+    assert b.clipboard_write == .Some("API_KEY=\nDEBUG=true")
+
+    // Double-click word selects only DEBUG.
+    b.handle_preview(.TextDown { x: 76.0, y: 36.0, clicks: 2, shift: false })
+    assert b.preview_selected_text() == .Some("DEBUG")
+
+    // Triple-click selects whole logical line.
+    b.handle_preview(.TextDown { x: 76.0, y: 36.0, clicks: 3, shift: false })
+    assert b.preview_selected_text() == .Some("DEBUG=true")
+
+    // Clicking Reveal Values requests DetailMode.Reveal.
+    b.outbox.clear()
+    b.handle_preview(.SetMode { pane: 0, mode: .Reveal })
+    let rev = b.outbox.pop()?
+    assert rev.task is .Details { mode: .Reveal, .. }
+}
+
+test "preview toggles rich markdown source and formats json" {
+    let b = browser(1, "/projects", "/", Settings {})
+    b.tabs[0].panes[0].accept(Listing { folder: "/projects", rows: [
+        Entry { name: "README.md", path: "/projects/README.md", kind: "file", bytes: 100 }
+        Entry { name: "data.json", path: "/projects/data.json", kind: "file", bytes: 20 }
+    ] })
+    b.choose(0, 0, ui.Mods {})
+    b.action(.QuickLook)
+    let req = b.viewer.preview.request
+    b.reply(req, .Details { details: Details {
+        kind: "Markdown"
+        body: .Rich {
+            blocks: [.Heading { level: 1, inline: MdInline { text: "Hello" } }]
+            source: [StyledLine { text: "# Hello" }]
+            is_html: false, cut: false
+        }
+    } })
+    assert !b.viewer.preview.rich_source
+    b.action(.SelectAll)
+    assert b.preview_selected_text() == .Some("Hello")
+
+    b.handle_preview(.ToggleRichSource)
+    assert b.viewer.preview.rich_source
+    b.action(.SelectAll)
+    assert b.preview_selected_text() == .Some("# Hello")
+
+    // Arrow to next file requests preview for data.json and resets rich_source.
+    b.outbox.clear()
+    b.step(1, false)
+    assert b.viewer.preview.path == "/projects/data.json"
+    assert !b.viewer.preview.rich_source
+    b.outbox.clear()
+    b.handle_preview(.SetMode { pane: 0, mode: .Format })
+    assert b.outbox.pop()?.task is .Details { mode: .Format, .. }
+}
+
+test "image zoom, pan clamping, double click toggle, and pdf page stepping" {
+    let b = browser(1, "/projects", "/", Settings {})
+    b.tabs[0].panes[0].accept(Listing { folder: "/projects", rows: [
+        Entry { name: "photo.png", path: "/projects/photo.png", kind: "file", bytes: 5000 }
+        Entry { name: "doc.pdf", path: "/projects/doc.pdf", kind: "file", bytes: 8000 }
+    ] })
+    b.choose(0, 0, ui.Mods {})
+    b.action(.QuickLook)
+    let req = b.viewer.preview.request
+    b.reply(req, .Details { details: Details {
+        kind: "PNG Image", picture: true
+        body: .Picture { width: 2000, height: 1000, modified: 1 }
+    } })
+    let (ox0, oy0, sc0) = place_image(800.0, 600.0, 2000.0, 1000.0, 1.0, 0.0, 0.0)
+    assert (sc0 - 0.4).abs() < 0.01
+    assert ox0.abs() < 0.5 && (oy0 - 100.0).abs() < 0.5
+
+    // Double-click zooms to Actual Size (1 / 0.4 = 2.5x), second double-click resets to Fit (1.0).
+    b.handle_preview(.ImageDown { x: 400.0, y: 300.0, w: 800.0, h: 600.0, clicks: 2 })
+    assert (b.viewer.preview.zoom_level - 2.5).abs() < 0.05
+    b.handle_preview(.ImageDown { x: 400.0, y: 300.0, w: 800.0, h: 600.0, clicks: 2 })
+    assert (b.viewer.preview.zoom_level - 1.0).abs() < 0.01
+
+    // Zoom keys step in, out, and reset.
+    b.handle_preview(.ZoomKey { delta: 1, w: 800.0, h: 600.0 })
+    assert b.viewer.preview.zoom_level > 1.2
+    b.handle_preview(.ZoomKey { delta: 0, w: 800.0, h: 600.0 })
+    assert (b.viewer.preview.zoom_level - 1.0).abs() < 0.01
+
+    // Step to PDF and navigate pages.
+    b.step(1, false)
+    let pdf_req = b.viewer.preview.request
+    b.outbox.clear()
+    b.reply(pdf_req, .Details { details: Details {
+        kind: "PDF", body: .Pdf { pages: 3, width: 612, height: 792 }
+    } })
+    assert b.viewer.preview.pdf_page == 0
+    assert b.outbox.pop()?.task is .PdfPage { page: 0, .. }
+    b.handle_preview(.PdfStep(1))
+    assert b.viewer.preview.pdf_page == 1
+    assert b.outbox.pop()?.task is .PdfPage { page: 1, .. }
+    b.handle_preview(.PdfStep(-1))
+    assert b.viewer.preview.pdf_page == 0
+}
+
+test "media clock formatting and edit mode picture crop, mark, undo, redo, discard, and video trim" {
+    assert clock(0.0) == "0:00"
+    assert clock(65.0) == "1:05"
+    assert clock(3725.0) == "1:02:05"
+    assert clock_tenths(65.44) == "1:05.4"
+
+    let b = browser(1, "/projects", "/", Settings {})
+    b.tabs[0].panes[0].accept(Listing { folder: "/projects", rows: [
+        Entry { name: "photo.png", path: "/projects/photo.png", kind: "file", bytes: 5000 }
+        Entry { name: "clip.mp4", path: "/projects/clip.mp4", kind: "file", bytes: 9000 }
+    ] })
+    b.choose(0, 0, ui.Mods {})
+    b.action(.QuickLook)
+    let req = b.viewer.preview.request
+    b.reply(req, .Details { details: Details {
+        kind: "PNG Image", picture: true
+        body: .Picture { width: 400, height: 300, modified: 1 }
+    } })
+    b.outbox.clear()
+
+    // Enter Edit mode -> opens picture and triggers initial render.
+    b.handle_edit(.Toggle)
+    assert b.viewer.edit.active && b.viewer.edit.kind == .Picture
+    assert b.outbox.len() == 2
+    let open_req = b.outbox[0].clone()
+    assert open_req.task is .Edit { task: .Open { .. } }
+    assert b.outbox[1].task is .Edit { task: .Render { .. } }
+    b.reply(open_req.id, .Edit { event: .Opened { opened: "{}", width: 400, height: 300 } })
+
+    // Rotate, Flip, Crop, and Add Text Note + Undo/Redo.
+    b.handle_edit(.Rotate)
+    b.handle_edit(.Flip)
+    assert b.viewer.edit.steps.len() == 2
+    b.handle_edit(.Undo)
+    assert b.viewer.edit.steps.len() == 1
+    b.handle_edit(.Redo)
+    assert b.viewer.edit.steps.len() == 2
+
+    b.handle_edit(.StartCrop)
+    assert b.viewer.edit.cropping.is_some()
+    if b.viewer.edit.cropping.take() is .Some(crop) {
+        crop.rect = EditRect { x: 20.0, y: 20.0, width: 200.0, height: 150.0 }
+        b.viewer.edit.cropping = .Some(move crop)
+    }
+    b.handle_edit(.ApplyCrop)
+    assert b.viewer.edit.cropping.is_none()
+    assert b.viewer.edit.steps.len() == 3
+
+    // Trying to leave with unsaved changes prompts confirmation; Discard leaves cleanly.
+    assert b.edit_ask_leave()
+    assert b.viewer.edit.active && b.viewer.edit.confirming
+    b.handle_edit(.KeepEditing)
+    assert !b.viewer.edit.confirming
+    b.handle_edit(.Discard)
+    assert !b.viewer.edit.active
+
+    // Video preview & trim mode.
+    b.step(1, false)
+    let vid_req = b.viewer.preview.request
+    b.reply(vid_req, .Details { details: Details {
+        kind: "MP4 Video", body: .Media { video: true, available: true, modified: 1 }
+    } })
+    assert b.viewer.media.active && b.viewer.media.video
+    b.media_reply(MediaStateDto { available: true, video: true, playing: false, duration: .Some(12.0), width: 640, height: 360 })
+
+    // Space toggles playback rather than closing preview when media is active!
+    b.action(.QuickLook)
+    assert b.tabs[0].panes[0].preview
+    assert b.viewer.media.playing
+
+    b.handle_edit(.Toggle)
+    assert b.viewer.edit.active && b.viewer.edit.kind == .Video
+    b.handle_edit(.StartTrim)
+    assert b.viewer.edit.trimming is .Some(tr) && tr.length == 12.0
+    if b.viewer.edit.trimming.take() is .Some(tr) {
+        let next = tr
+        next.start = 2.0
+        next.end = 8.0
+        b.viewer.edit.trimming = .Some(next)
+    }
+    b.handle_edit(.ApplyTrim)
+    assert b.viewer.edit.trim_start == .Some(2.0) && b.viewer.edit.trim_end == .Some(8.0)
+    let (ts, te) = b.edit_trimmed_range(.Some(12.0))
+    assert ts == .Some(2.0) && te == .Some(8.0)
+}

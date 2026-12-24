@@ -21,7 +21,7 @@ struct Reply {
 }
 
 fn encode(id: u64, event: Event) -> Vec<u8> {
-    // Pixel frames use a NUL tag, little-endian request ID, width, height and RGBA8.
+    // Pixel frames use tag 0 (picture) or tag 2 (video frame), little-endian ID/window, width, height and RGBA8.
     if let Event::Picture(bitmap) = event {
         let (w, h, rgba) = bitmap
             .map(|p| (p.width, p.height, p.rgba))
@@ -32,6 +32,14 @@ fn encode(id: u64, event: Event) -> Vec<u8> {
         frame.extend_from_slice(&w.to_le_bytes());
         frame.extend_from_slice(&h.to_le_bytes());
         frame.extend_from_slice(&rgba);
+        frame
+    } else if let Event::VideoFrame(vf) = event {
+        let mut frame = Vec::with_capacity(17 + vf.rgba.len());
+        frame.push(2);
+        frame.extend_from_slice(&vf.window.to_le_bytes());
+        frame.extend_from_slice(&vf.width.to_le_bytes());
+        frame.extend_from_slice(&vf.height.to_le_bytes());
+        frame.extend_from_slice(&vf.rgba);
         frame
     } else if let Event::Listed { listing } = &event
         && let Some(frame) = listing.frame(id)
@@ -53,10 +61,14 @@ struct Queue {
 }
 
 impl Queue {
-    fn open(name: &str, replies: Sender) -> io::Result<Self> {
+    fn open(
+        name: &str,
+        replies: Sender,
+        sizes: Arc<monodrive_core::sizes::Sizes>,
+    ) -> io::Result<Self> {
         let (submit, requests) = mpsc::channel::<Request>();
         let thread = thread::Builder::new().name(name.into()).spawn(move || {
-            let mut worker = Worker::default();
+            let mut worker = Worker::with_sizes(sizes);
             for request in requests {
                 let event = catch_unwind(AssertUnwindSafe(|| {
                     worker.run(request.id, request.task, &replies)
@@ -110,6 +122,8 @@ struct Desktop {
     search: Queue,
     preview: Queue,
     pictures: Queue,
+    media: Queue,
+    sizes: Queue,
     operations: Queue,
     network: Queue,
     launcher: Queue,
@@ -136,15 +150,18 @@ impl Desktop {
             }
         });
         crate::drag::listen(Some(sender.clone()));
+        let sizes_cache = Arc::new(monodrive_core::sizes::Sizes::default());
         Ok(Self {
-            browse: Queue::open("folders", sender.clone())?,
-            search: Queue::open("search", sender.clone())?,
-            pictures: Queue::open("pictures", sender.clone())?,
-            preview: Queue::open("preview", sender.clone())?,
-            operations: Queue::open("operations", sender.clone())?,
-            analysis: Queue::open("analysis", sender.clone())?,
-            launcher: Queue::open("launch", sender.clone())?,
-            network: Queue::open("servers", sender)?,
+            browse: Queue::open("folders", sender.clone(), sizes_cache.clone())?,
+            search: Queue::open("search", sender.clone(), sizes_cache.clone())?,
+            pictures: Queue::open("pictures", sender.clone(), sizes_cache.clone())?,
+            preview: Queue::open("preview", sender.clone(), sizes_cache.clone())?,
+            media: Queue::open("media", sender.clone(), sizes_cache.clone())?,
+            sizes: Queue::open("sizes", sender.clone(), sizes_cache.clone())?,
+            operations: Queue::open("operations", sender.clone(), sizes_cache.clone())?,
+            analysis: Queue::open("analysis", sender.clone(), sizes_cache.clone())?,
+            launcher: Queue::open("launch", sender.clone(), sizes_cache.clone())?,
+            network: Queue::open("servers", sender, sizes_cache)?,
             replies,
             pending: None,
             running: HashMap::new(),
@@ -160,9 +177,12 @@ impl Desktop {
                 progress,
             } => Some(Cancellation::Scan(Arc::downgrade(progress))),
             Task::Connect { cancel, .. } => Some(Cancellation::Connect(Arc::downgrade(cancel))),
-            Task::OpenRemote { cancel, .. } | Task::Search { cancel, .. } => {
-                Some(Cancellation::Fetch(Arc::downgrade(cancel)))
-            }
+            Task::OpenRemote { cancel, .. }
+            | Task::Search { cancel, .. }
+            | Task::MeasureFolder { cancel, .. }
+            | Task::Edit {
+                task: crate::edits::EditTask::SaveMedia { cancel, .. },
+            } => Some(Cancellation::Fetch(Arc::downgrade(cancel))),
             Task::Dismiss { token } => {
                 if let Some(request) = self.running.remove(token) {
                     request.cancel();
@@ -188,10 +208,25 @@ impl Desktop {
             | Task::OpenWith { .. }
             | Task::MakeDefault { .. }
             | Task::Open { .. }
+            | Task::OpenUrl { .. }
             | Task::Reveal { .. }
             | Task::Terminal { .. } => &self.launcher,
-            Task::Picture { .. } => &self.pictures,
-            Task::ReadArchive { .. } | Task::Details { .. } | Task::Suggest { .. } => &self.preview,
+            Task::Picture { .. }
+            | Task::PdfPage { .. }
+            | Task::Edit {
+                task:
+                    crate::edits::EditTask::Render { .. }
+                    | crate::edits::EditTask::FreezeFrame { .. }
+                    | crate::edits::EditTask::Filmstrip { .. },
+            } => &self.pictures,
+            Task::Media { .. } => &self.media,
+            Task::MeasureFolder { .. } | Task::ForgetSizes => &self.sizes,
+            Task::ReadArchive { .. }
+            | Task::Details { .. }
+            | Task::Edit {
+                task: crate::edits::EditTask::Open { .. },
+            }
+            | Task::Suggest { .. } => &self.preview,
             Task::Search { .. } => &self.search,
             Task::Overview { .. }
             | Task::Cleanup { .. }
@@ -240,7 +275,13 @@ impl Desktop {
         }
         crate::drag::listen(None);
         self.window.store(0, Ordering::Release);
-        for queue in [self.operations, self.search, self.network, self.launcher] {
+        for queue in [
+            self.operations,
+            self.search,
+            self.network,
+            self.launcher,
+            self.media,
+        ] {
             drop(queue.submit);
             let _ = queue.thread.join();
         }

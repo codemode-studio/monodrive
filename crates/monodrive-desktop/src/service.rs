@@ -3,8 +3,10 @@ use crate::omarchy;
 use crate::{
     browse::{self, Browse, Listing, Query, Sidebar, store},
     changes::{self, Change, Changed, Job},
-    details::{self, DetailMode, Details},
+    details::{self, DetailMode, Details, FolderSizeDto},
     drag,
+    edits::{self, EditEvent, EditTask},
+    media::{self, MediaState, MediaTask},
     plans::{self, Plan, Review},
     platform, servers,
     settings::{self, Settings},
@@ -233,6 +235,26 @@ pub(crate) enum Task {
         path: PathBuf,
         mode: DetailMode,
     },
+    MeasureFolder {
+        path: PathBuf,
+        #[serde(skip)]
+        cancel: Arc<std::sync::atomic::AtomicBool>,
+    },
+    ForgetSizes,
+    PdfPage {
+        path: PathBuf,
+        page: u32,
+        edge: u32,
+    },
+    OpenUrl {
+        url: String,
+    },
+    Media {
+        task: MediaTask,
+    },
+    Edit {
+        task: EditTask,
+    },
     Suggest {
         path: PathBuf,
     },
@@ -400,8 +422,19 @@ pub(crate) enum Event {
     },
     #[serde(skip)]
     Picture(Option<details::Picture>),
+    #[serde(skip)]
+    VideoFrame(media::VideoFrame),
     Details {
-        details: Details,
+        details: Box<Details>,
+    },
+    FolderSize {
+        size: FolderSizeDto,
+    },
+    Media {
+        state: MediaState,
+    },
+    Edit {
+        event: EditEvent,
     },
     Suggested {
         name: String,
@@ -476,9 +509,16 @@ pub(crate) struct Worker {
     favorites: Option<disk::Watch>,
     folders: std::collections::HashMap<PathBuf, disk::Watch>,
     volumes: Option<volumes::Watch>,
+    sizes: Arc<monodrive_core::sizes::Sizes>,
+    media: media::Controller,
 }
 
 impl Worker {
+    pub(crate) fn with_sizes(sizes: Arc<monodrive_core::sizes::Sizes>) -> Self {
+        let mut worker = Self::default();
+        worker.sizes = sizes;
+        worker
+    }
     fn client(&mut self) -> Result<&mut ops::Client, String> {
         match self.client {
             Some(ref mut client) => Ok(client),
@@ -802,7 +842,9 @@ impl Worker {
                     }
                     let sender = tx.clone();
                     let path = dir.clone();
+                    let sizes = self.sizes.clone();
                     if let Ok(watch) = disk::watch_folder(&dir, move || {
+                        sizes.invalidate(&path);
                         sender.post(0, Event::FolderChanged { path: path.clone() });
                     }) {
                         self.folders.insert(dir, watch);
@@ -859,8 +901,101 @@ impl Worker {
                     .collect(),
             },
             Task::Picture { path, edge } => Event::Picture(details::image(&path, edge)),
+            Task::PdfPage { path, page, edge } => {
+                Event::Picture(details::pdf_page(&path, page, edge))
+            }
             Task::Details { path, mode } => Event::Details {
-                details: details::read(&path, mode)?,
+                details: Box::new(details::read(&path, mode, &self.sizes)?),
+            },
+            Task::MeasureFolder { path, cancel } => {
+                if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                    return Ok(Event::Done);
+                }
+                let real = paths::canonical(&path).unwrap_or(path);
+                let size = monodrive_core::sizes::measure(&real, &cancel, None)?;
+                if cancel.load(std::sync::atomic::Ordering::Relaxed) || !size.complete {
+                    return Ok(Event::Done);
+                }
+                Event::FolderSize {
+                    size: FolderSizeDto::from(size),
+                }
+            }
+            Task::ForgetSizes => {
+                self.sizes.invalidate(std::path::Path::new("/"));
+                Event::Done
+            }
+            Task::OpenUrl { url } => {
+                details::open_url(&url)?;
+                Event::Done
+            }
+            Task::Media { task } => self.media.handle(task, tx)?,
+            Task::Edit { task } => match task {
+                EditTask::Open { path } => Event::Edit {
+                    event: edits::open(&path)?,
+                },
+                EditTask::Render {
+                    path,
+                    steps,
+                    max_edge,
+                } => {
+                    let core_steps: Vec<_> = steps.into_iter().map(Into::into).collect();
+                    Event::Picture(Some(edits::render_picture(&path, &core_steps, max_edge)?))
+                }
+                EditTask::SavePicture {
+                    path,
+                    opened,
+                    steps,
+                    save,
+                } => {
+                    let core_steps: Vec<_> = steps.into_iter().map(Into::into).collect();
+                    Event::Edit {
+                        event: edits::save_picture(
+                            self.client()?,
+                            &path,
+                            &opened,
+                            &core_steps,
+                            save,
+                        )?,
+                    }
+                }
+                EditTask::SaveMedia {
+                    path,
+                    opened,
+                    clips,
+                    audio_only,
+                    save,
+                    cancel,
+                } => {
+                    let core_clips: Vec<_> = clips.into_iter().map(Into::into).collect();
+                    Event::Edit {
+                        event: edits::save_media(
+                            self.client()?,
+                            &path,
+                            &opened,
+                            &core_clips,
+                            audio_only,
+                            save,
+                            &cancel,
+                        )?,
+                    }
+                }
+                EditTask::SaveFrame {
+                    path,
+                    opened,
+                    seconds,
+                } => Event::Edit {
+                    event: edits::save_frame(self.client()?, &path, &opened, seconds)?,
+                },
+                EditTask::FreezeFrame {
+                    path,
+                    seconds,
+                    turns,
+                } => Event::Picture(Some(edits::freeze_frame(&path, seconds, turns)?)),
+                EditTask::Filmstrip {
+                    path,
+                    count,
+                    height,
+                } => Event::Picture(Some(edits::filmstrip(&path, count, height)?)),
             },
             Task::Suggest { path } => Event::Suggested {
                 name: naming::suggest(&path, Default::default())?,

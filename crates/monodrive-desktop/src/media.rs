@@ -1,0 +1,1106 @@
+//! Video and audio playback for the Blood preview.
+//! Linux uses libmpv (loaded at runtime so systems without it still run),
+//! rendering frames into RGBA8 on a worker thread and pacing delivery only
+//! while playing. macOS uses AVPlayer + AVPlayerItemVideoOutput.
+
+use crate::service::{Event, Sender};
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+#[derive(Deserialize)]
+pub(crate) enum MediaTask {
+    Open {
+        window: u64,
+        path: PathBuf,
+        video: bool,
+        max_w: u32,
+        max_h: u32,
+    },
+    Toggle {
+        start: Option<f64>,
+        end: Option<f64>,
+    },
+    Pause,
+    Seek {
+        seconds: f64,
+    },
+    SetMuted {
+        muted: bool,
+    },
+    Silence {
+        silenced: bool,
+    },
+    Resize {
+        max_w: u32,
+        max_h: u32,
+    },
+    Poll,
+    Close,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+pub(crate) struct MediaState {
+    pub(crate) available: bool,
+    pub(crate) video: bool,
+    pub(crate) playing: bool,
+    pub(crate) muted: bool,
+    pub(crate) frame_ready: bool,
+    pub(crate) position: f64,
+    pub(crate) duration: Option<f64>,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+}
+
+/// Straight-alpha sRGB RGBA8 video frame delivered out-of-band (binary tag 2).
+pub(crate) struct VideoFrame {
+    pub(crate) window: u64,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) rgba: Vec<u8>,
+}
+
+pub(crate) fn available() -> bool {
+    platform::available()
+}
+
+#[derive(Default)]
+pub(crate) struct Controller {
+    active: Option<platform::Player>,
+}
+
+impl Controller {
+    pub(crate) fn handle(&mut self, task: MediaTask, tx: &Sender) -> Result<Event, String> {
+        match task {
+            MediaTask::Open {
+                window,
+                path,
+                video,
+                max_w,
+                max_h,
+            } => {
+                self.active = None;
+                let max_w = max_w.clamp(64, 2048);
+                let max_h = max_h.clamp(64, 2048);
+                self.active = platform::Player::open(&path, video, window, (max_w, max_h), tx)?;
+                Ok(Event::Media {
+                    state: self.state(),
+                })
+            }
+            MediaTask::Toggle { start, end } => {
+                if let Some(player) = &mut self.active {
+                    let range = match (start, end) {
+                        (Some(s), Some(e)) if e > s => Some((s, e)),
+                        (Some(s), None) => player.duration().filter(|&d| d > s).map(|d| (s, d)),
+                        (None, Some(e)) if e > 0.0 => Some((0.0, e)),
+                        _ => None,
+                    };
+                    player.toggle(range);
+                }
+                Ok(Event::Media {
+                    state: self.state(),
+                })
+            }
+            MediaTask::Pause => {
+                if let Some(player) = &mut self.active {
+                    player.pause();
+                }
+                Ok(Event::Media {
+                    state: self.state(),
+                })
+            }
+            MediaTask::Seek { seconds } => {
+                if let Some(player) = &mut self.active {
+                    player.seek(seconds.max(0.0));
+                }
+                Ok(Event::Media {
+                    state: self.state(),
+                })
+            }
+            MediaTask::SetMuted { muted } => {
+                if let Some(player) = &mut self.active {
+                    player.set_muted(muted);
+                }
+                Ok(Event::Media {
+                    state: self.state(),
+                })
+            }
+            MediaTask::Silence { silenced } => {
+                if let Some(player) = &mut self.active {
+                    player.set_silenced(silenced);
+                }
+                Ok(Event::Media {
+                    state: self.state(),
+                })
+            }
+            MediaTask::Resize { max_w, max_h } => {
+                if let Some(player) = &mut self.active {
+                    player.resize(max_w.clamp(64, 2048), max_h.clamp(64, 2048));
+                }
+                Ok(Event::Done)
+            }
+            MediaTask::Poll => Ok(Event::Media {
+                state: self.state(),
+            }),
+            MediaTask::Close => {
+                self.active = None;
+                Ok(Event::Done)
+            }
+        }
+    }
+
+    fn state(&self) -> MediaState {
+        match &self.active {
+            Some(player) => player.state(),
+            None => MediaState {
+                available: platform::available(),
+                ..MediaState::default()
+            },
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod platform {
+    use super::{MediaState, VideoFrame};
+    use crate::service::{Event, Sender};
+    use std::ffi::{CStr, CString, c_char, c_int, c_void};
+    use std::mem::ManuallyDrop;
+    use std::path::Path;
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+    use std::sync::{Arc, Condvar, Mutex, OnceLock};
+    use std::thread::JoinHandle;
+    use std::time::{Duration, Instant};
+
+    /// Minimum interval between emitted video frames (~60 Hz display pace).
+    const FRAME_PACE: Duration = Duration::from_millis(16);
+
+    pub(super) fn available() -> bool {
+        Api::get().is_some()
+    }
+
+    pub(super) struct Player {
+        mpv: ManuallyDrop<Mpv>,
+        video: Option<Video>,
+        muted: bool,
+        silenced: bool,
+    }
+
+    struct Video {
+        frames: Arc<Frames>,
+        renderer: Option<JoinHandle<()>>,
+    }
+
+    impl Player {
+        pub(super) fn open(
+            path: &Path,
+            video: bool,
+            window: u64,
+            max_box: (u32, u32),
+            tx: &Sender,
+        ) -> Result<Option<Self>, String> {
+            let Some(mpv) = Mpv::new() else {
+                return Ok(None);
+            };
+            let c_path = CString::new(path.as_os_str().as_encoded_bytes())
+                .map_err(|_| "That path can't be played.".to_string())?;
+            if video {
+                mpv.option(c"vo", c"libmpv");
+            } else {
+                mpv.option(c"vid", c"no");
+            }
+            mpv.option(c"pause", c"yes");
+            mpv.option(c"keep-open", c"yes");
+            mpv.option(c"load-scripts", c"no");
+            mpv.option(c"audio-client-name", c"Monodrive");
+            if mpv.initialize().is_none() {
+                return Err("Couldn't start media playback.".into());
+            }
+            let video_state = if video {
+                Video::new(&mpv, window, max_box, tx.clone())
+            } else {
+                None
+            };
+            mpv.command(&[c"loadfile", &c_path]);
+            Ok(Some(Self {
+                mpv: ManuallyDrop::new(mpv),
+                video: video_state,
+                muted: false,
+                silenced: false,
+            }))
+        }
+
+        pub(super) fn resize(&mut self, max_w: u32, max_h: u32) {
+            if let Some(video) = &self.video {
+                video.frames.set_box(max_w, max_h);
+            }
+        }
+
+        pub(super) fn playing(&self) -> bool {
+            self.mpv.flag(c"pause") == Some(false)
+        }
+
+        pub(super) fn duration(&self) -> Option<f64> {
+            self.mpv
+                .double(c"duration")
+                .filter(|s| s.is_finite() && *s > 0.0)
+        }
+
+        pub(super) fn position(&self) -> f64 {
+            self.mpv.double(c"time-pos").unwrap_or(0.0)
+        }
+
+        pub(super) fn toggle(&mut self, range: Option<(f64, f64)>) {
+            if self.playing() {
+                self.mpv.set_flag(c"pause", true);
+                return;
+            }
+            let Some((from, to)) = range.or_else(|| Some((0.0, self.duration()?))) else {
+                return;
+            };
+            let end = range.map_or_else(|| c"none".to_owned(), |(_, to)| seconds(to));
+            self.mpv.set_string(c"end", &end);
+            let at = self.position();
+            if at < from || at >= to - 0.05 {
+                self.seek(from);
+            } else if self.mpv.flag(c"eof-reached") == Some(true) {
+                self.seek(at);
+            }
+            self.mpv.set_flag(c"pause", false);
+        }
+
+        pub(super) fn pause(&mut self) {
+            self.mpv.set_flag(c"pause", true);
+        }
+
+        pub(super) fn seek(&mut self, seconds_in: f64) {
+            self.mpv
+                .command(&[c"seek", &seconds(seconds_in), c"absolute+exact"]);
+        }
+
+        pub(super) fn set_muted(&mut self, muted: bool) {
+            self.muted = muted;
+            self.mpv.set_flag(c"mute", self.muted || self.silenced);
+        }
+
+        pub(super) fn set_silenced(&mut self, silenced: bool) {
+            self.silenced = silenced;
+            self.mpv.set_flag(c"mute", self.muted || self.silenced);
+        }
+
+        pub(super) fn state(&self) -> MediaState {
+            let (frame_ready, width, height) = match &self.video {
+                Some(video) => (
+                    video.frames.ready.load(Ordering::Acquire),
+                    video.frames.last_w.load(Ordering::Acquire),
+                    video.frames.last_h.load(Ordering::Acquire),
+                ),
+                None => (false, 0, 0),
+            };
+            MediaState {
+                available: true,
+                video: self.video.is_some(),
+                playing: self.playing(),
+                muted: self.muted || self.silenced,
+                frame_ready,
+                position: self.position(),
+                duration: self.duration(),
+                width,
+                height,
+            }
+        }
+    }
+
+    impl Drop for Player {
+        fn drop(&mut self) {
+            self.mpv.set_flag(c"pause", true);
+            let renderer = self.video.as_mut().map(|video| {
+                video.frames.stop();
+                video.renderer.take()
+            });
+            // SAFETY: nothing uses `self.mpv` after this.
+            let mpv = unsafe { ManuallyDrop::take(&mut self.mpv) };
+            std::thread::spawn(move || {
+                if let Some(Some(renderer)) = renderer {
+                    let _ = renderer.join();
+                }
+                drop(mpv);
+            });
+        }
+    }
+
+    fn seconds(seconds: f64) -> CString {
+        CString::new(format!("{seconds:.3}")).unwrap_or_default()
+    }
+
+    impl Video {
+        fn new(mpv: &Mpv, window: u64, max_box: (u32, u32), tx: Sender) -> Option<Self> {
+            let frames = Arc::new(Frames::new(max_box));
+            let context = RenderContext::new(mpv, &frames)?;
+            let handle = mpv.handle as usize;
+            let api = mpv.api;
+            let renderer = {
+                let frames = frames.clone();
+                std::thread::Builder::new()
+                    .name("mpv-render".into())
+                    .spawn(move || frames.render(context, api, handle as *mut c_void, window, tx))
+                    .ok()?
+            };
+            Some(Self {
+                frames,
+                renderer: Some(renderer),
+            })
+        }
+    }
+
+    struct Frames {
+        state: Mutex<FrameState>,
+        changed: Condvar,
+        ready: AtomicBool,
+        last_w: AtomicU32,
+        last_h: AtomicU32,
+    }
+
+    struct FrameState {
+        max_box: (u32, u32),
+        due: bool,
+        stopped: bool,
+    }
+
+    impl Frames {
+        fn new(max_box: (u32, u32)) -> Self {
+            Self {
+                state: Mutex::new(FrameState {
+                    max_box,
+                    due: true,
+                    stopped: false,
+                }),
+                changed: Condvar::new(),
+                ready: AtomicBool::new(false),
+                last_w: AtomicU32::new(0),
+                last_h: AtomicU32::new(0),
+            }
+        }
+
+        fn set_box(&self, w: u32, h: u32) {
+            let mut state = self.lock();
+            if state.max_box != (w, h) {
+                state.max_box = (w, h);
+                state.due = true;
+                self.changed.notify_one();
+            }
+        }
+
+        fn stop(&self) {
+            self.lock().stopped = true;
+            self.changed.notify_one();
+        }
+
+        fn lock(&self) -> std::sync::MutexGuard<'_, FrameState> {
+            self.state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+        }
+
+        fn render(
+            &self,
+            context: RenderContext,
+            api: &'static Api,
+            mpv_handle: *mut c_void,
+            window: u64,
+            tx: Sender,
+        ) {
+            let mut last_sent = Instant::now() - FRAME_PACE;
+            loop {
+                let max_box = {
+                    let mut state = self.lock();
+                    while !state.due && !state.stopped {
+                        state = self
+                            .changed
+                            .wait(state)
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    }
+                    if state.stopped {
+                        return;
+                    }
+                    state.due = false;
+                    state.max_box
+                };
+                context.update();
+                let Some((source, quarters)) = display_shape(api, mpv_handle) else {
+                    continue;
+                };
+                let fit = (max_box.0 as f32 / source.0)
+                    .min(max_box.1 as f32 / source.1)
+                    .min(1.0);
+                let target_w = ((source.0 * fit).round() as i32).max(2);
+                let target_h = ((source.1 * fit).round() as i32).max(2);
+                let playing = get_flag(api, mpv_handle, c"pause") == Some(false);
+                if playing {
+                    let elapsed = last_sent.elapsed();
+                    if elapsed < FRAME_PACE {
+                        let mut state = self.lock();
+                        let (next, _) = self
+                            .changed
+                            .wait_timeout(state, FRAME_PACE - elapsed)
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        if next.stopped {
+                            return;
+                        }
+                        state = next;
+                        drop(state);
+                    }
+                }
+                let Some((w, h, rgba)) = context.render((target_w, target_h), quarters) else {
+                    continue;
+                };
+                last_sent = Instant::now();
+                self.last_w.store(w, Ordering::Release);
+                self.last_h.store(h, Ordering::Release);
+                self.ready.store(true, Ordering::Release);
+                tx.post(
+                    0,
+                    Event::VideoFrame(VideoFrame {
+                        window,
+                        width: w,
+                        height: h,
+                        rgba,
+                    }),
+                );
+            }
+        }
+    }
+
+    fn get_int(api: &'static Api, handle: *mut c_void, name: &CStr) -> Option<i64> {
+        let mut value = 0i64;
+        // SAFETY: libmpv client API is thread-safe and handle outlives the render thread.
+        let status = unsafe {
+            (api.get_property)(handle, name.as_ptr(), FORMAT_INT64, (&raw mut value).cast())
+        };
+        (status >= 0).then_some(value)
+    }
+
+    fn get_flag(api: &'static Api, handle: *mut c_void, name: &CStr) -> Option<bool> {
+        let mut value = 0 as c_int;
+        // SAFETY: libmpv client API is thread-safe and handle outlives the render thread.
+        let status = unsafe {
+            (api.get_property)(handle, name.as_ptr(), FORMAT_FLAG, (&raw mut value).cast())
+        };
+        (status >= 0).then_some(value != 0)
+    }
+
+    fn display_shape(api: &'static Api, handle: *mut c_void) -> Option<((f32, f32), u32)> {
+        let width = get_int(api, handle, c"video-out-params/dw").filter(|s| *s > 0)? as f32;
+        let height = get_int(api, handle, c"video-out-params/dh").filter(|s| *s > 0)? as f32;
+        let quarters = (get_int(api, handle, c"video-out-params/rotate").unwrap_or(0) / 90)
+            .rem_euclid(4) as u32;
+        let size = if quarters % 2 == 1 {
+            (height, width)
+        } else {
+            (width, height)
+        };
+        Some((size, quarters))
+    }
+
+    struct Api {
+        _library: libloading::Library,
+        create: unsafe extern "C" fn() -> *mut c_void,
+        initialize: unsafe extern "C" fn(*mut c_void) -> c_int,
+        terminate_destroy: unsafe extern "C" fn(*mut c_void),
+        set_option_string: unsafe extern "C" fn(*mut c_void, *const c_char, *const c_char) -> c_int,
+        command: unsafe extern "C" fn(*mut c_void, *mut *const c_char) -> c_int,
+        set_property: unsafe extern "C" fn(*mut c_void, *const c_char, c_int, *mut c_void) -> c_int,
+        get_property: unsafe extern "C" fn(*mut c_void, *const c_char, c_int, *mut c_void) -> c_int,
+        render_context_create:
+            unsafe extern "C" fn(*mut *mut c_void, *mut c_void, *mut RenderParam) -> c_int,
+        render_context_set_update_callback:
+            unsafe extern "C" fn(*mut c_void, unsafe extern "C" fn(*mut c_void), *mut c_void),
+        render_context_update: unsafe extern "C" fn(*mut c_void) -> u64,
+        render_context_render: unsafe extern "C" fn(*mut c_void, *mut RenderParam) -> c_int,
+        render_context_free: unsafe extern "C" fn(*mut c_void),
+    }
+
+    const FORMAT_STRING: c_int = 1;
+    const FORMAT_FLAG: c_int = 3;
+    const FORMAT_INT64: c_int = 4;
+    const FORMAT_DOUBLE: c_int = 5;
+
+    #[repr(C)]
+    struct RenderParam {
+        kind: c_int,
+        data: *mut c_void,
+    }
+
+    const PARAM_INVALID: c_int = 0;
+    const PARAM_API_TYPE: c_int = 1;
+    const PARAM_SW_SIZE: c_int = 17;
+    const PARAM_SW_FORMAT: c_int = 18;
+    const PARAM_SW_STRIDE: c_int = 19;
+    const PARAM_SW_POINTER: c_int = 20;
+
+    impl Api {
+        fn get() -> Option<&'static Self> {
+            static API: OnceLock<Option<Api>> = OnceLock::new();
+            API.get_or_init(|| unsafe {
+                let library = libloading::Library::new("libmpv.so.2").ok()?;
+                Some(Api {
+                    create: *library.get(b"mpv_create\0").ok()?,
+                    initialize: *library.get(b"mpv_initialize\0").ok()?,
+                    terminate_destroy: *library.get(b"mpv_terminate_destroy\0").ok()?,
+                    set_option_string: *library.get(b"mpv_set_option_string\0").ok()?,
+                    command: *library.get(b"mpv_command\0").ok()?,
+                    set_property: *library.get(b"mpv_set_property\0").ok()?,
+                    get_property: *library.get(b"mpv_get_property\0").ok()?,
+                    render_context_create: *library.get(b"mpv_render_context_create\0").ok()?,
+                    render_context_set_update_callback: *library
+                        .get(b"mpv_render_context_set_update_callback\0")
+                        .ok()?,
+                    render_context_update: *library.get(b"mpv_render_context_update\0").ok()?,
+                    render_context_render: *library.get(b"mpv_render_context_render\0").ok()?,
+                    render_context_free: *library.get(b"mpv_render_context_free\0").ok()?,
+                    _library: library,
+                })
+            })
+            .as_ref()
+        }
+    }
+
+    struct Mpv {
+        api: &'static Api,
+        handle: *mut c_void,
+    }
+
+    // SAFETY: libmpv's client API is thread-safe.
+    unsafe impl Send for Mpv {}
+    // SAFETY: as above.
+    unsafe impl Sync for Mpv {}
+
+    impl Mpv {
+        fn new() -> Option<Self> {
+            let api = Api::get()?;
+            // SAFETY: plain constructor.
+            let handle = unsafe { (api.create)() };
+            (!handle.is_null()).then_some(Self { api, handle })
+        }
+
+        fn initialize(&self) -> Option<()> {
+            // SAFETY: live handle, initialized once.
+            (unsafe { (self.api.initialize)(self.handle) } >= 0).then_some(())
+        }
+
+        fn option(&self, name: &CStr, value: &CStr) {
+            // SAFETY: live handle and NUL-terminated strings.
+            unsafe { (self.api.set_option_string)(self.handle, name.as_ptr(), value.as_ptr()) };
+        }
+
+        fn command(&self, args: &[&CStr]) {
+            let mut args: Vec<*const c_char> = args.iter().map(|arg| arg.as_ptr()).collect();
+            args.push(std::ptr::null());
+            // SAFETY: live handle and NULL-terminated array of strings.
+            unsafe { (self.api.command)(self.handle, args.as_mut_ptr()) };
+        }
+
+        fn set_flag(&self, name: &CStr, value: bool) {
+            let mut value = c_int::from(value);
+            // SAFETY: live handle and c_int for FORMAT_FLAG.
+            unsafe {
+                (self.api.set_property)(
+                    self.handle,
+                    name.as_ptr(),
+                    FORMAT_FLAG,
+                    (&raw mut value).cast(),
+                )
+            };
+        }
+
+        fn set_string(&self, name: &CStr, value: &CStr) {
+            let mut value = value.as_ptr();
+            // SAFETY: live handle and char* for FORMAT_STRING.
+            unsafe {
+                (self.api.set_property)(
+                    self.handle,
+                    name.as_ptr(),
+                    FORMAT_STRING,
+                    (&raw mut value).cast(),
+                )
+            };
+        }
+
+        fn flag(&self, name: &CStr) -> Option<bool> {
+            get_flag(self.api, self.handle, name)
+        }
+
+        fn double(&self, name: &CStr) -> Option<f64> {
+            let mut value = 0.0f64;
+            // SAFETY: live handle and f64 for FORMAT_DOUBLE.
+            let status = unsafe {
+                (self.api.get_property)(
+                    self.handle,
+                    name.as_ptr(),
+                    FORMAT_DOUBLE,
+                    (&raw mut value).cast(),
+                )
+            };
+            (status >= 0 && value.is_finite()).then_some(value)
+        }
+    }
+
+    impl Drop for Mpv {
+        fn drop(&mut self) {
+            // SAFETY: render context is already freed.
+            unsafe { (self.api.terminate_destroy)(self.handle) };
+        }
+    }
+
+    struct RenderContext {
+        api: &'static Api,
+        context: *mut c_void,
+        _frames: Arc<Frames>,
+    }
+
+    // SAFETY: created on one thread and used only on the render thread.
+    unsafe impl Send for RenderContext {}
+
+    impl RenderContext {
+        fn new(mpv: &Mpv, frames: &Arc<Frames>) -> Option<Self> {
+            let mut params = [
+                RenderParam {
+                    kind: PARAM_API_TYPE,
+                    data: c"sw".as_ptr().cast_mut().cast(),
+                },
+                RenderParam {
+                    kind: PARAM_INVALID,
+                    data: std::ptr::null_mut(),
+                },
+            ];
+            let mut context = std::ptr::null_mut();
+            // SAFETY: live initialized mpv handle and terminated param list.
+            let status = unsafe {
+                (mpv.api.render_context_create)(&raw mut context, mpv.handle, params.as_mut_ptr())
+            };
+            if status < 0 {
+                return None;
+            }
+            // SAFETY: `frames` is kept alive by `_frames`, dropped after `render_context_free`.
+            unsafe {
+                (mpv.api.render_context_set_update_callback)(
+                    context,
+                    on_update,
+                    Arc::as_ptr(frames).cast_mut().cast(),
+                );
+            }
+            Some(Self {
+                api: mpv.api,
+                context,
+                _frames: frames.clone(),
+            })
+        }
+
+        fn update(&self) {
+            // SAFETY: on render thread.
+            unsafe { (self.api.render_context_update)(self.context) };
+        }
+
+        fn render(&self, target: (i32, i32), quarters: u32) -> Option<(u32, u32, Vec<u8>)> {
+            let (width, height) = if quarters % 2 == 1 {
+                (target.1, target.0)
+            } else {
+                target
+            };
+            if width <= 0 || height <= 0 {
+                return None;
+            }
+            let mut stride = width as usize * 4;
+            let mut pixels = vec![0u8; stride * height as usize];
+            let mut size = [width, height];
+            let mut params = [
+                RenderParam {
+                    kind: PARAM_SW_SIZE,
+                    data: size.as_mut_ptr().cast(),
+                },
+                RenderParam {
+                    kind: PARAM_SW_FORMAT,
+                    data: c"rgb0".as_ptr().cast_mut().cast(),
+                },
+                RenderParam {
+                    kind: PARAM_SW_STRIDE,
+                    data: (&raw mut stride).cast(),
+                },
+                RenderParam {
+                    kind: PARAM_SW_POINTER,
+                    data: pixels.as_mut_ptr().cast(),
+                },
+                RenderParam {
+                    kind: PARAM_INVALID,
+                    data: std::ptr::null_mut(),
+                },
+            ];
+            // SAFETY: on render thread with valid buffer of `stride * height` bytes.
+            let status =
+                unsafe { (self.api.render_context_render)(self.context, params.as_mut_ptr()) };
+            if status < 0 {
+                return None;
+            }
+            for pixel in pixels.as_chunks_mut::<4>().0 {
+                pixel[3] = u8::MAX;
+            }
+            if quarters == 0 {
+                return Some((width as u32, height as u32, pixels));
+            }
+            let img = image::RgbaImage::from_raw(width as u32, height as u32, pixels)?;
+            let rotated = match quarters {
+                1 => image::imageops::rotate90(&img),
+                2 => image::imageops::rotate180(&img),
+                3 => image::imageops::rotate270(&img),
+                _ => img,
+            };
+            let (rw, rh) = rotated.dimensions();
+            Some((rw, rh, rotated.into_raw()))
+        }
+    }
+
+    impl Drop for RenderContext {
+        fn drop(&mut self) {
+            // SAFETY: on render thread before mpv is destroyed.
+            unsafe { (self.api.render_context_free)(self.context) };
+        }
+    }
+
+    unsafe extern "C" fn on_update(frames: *mut c_void) {
+        // SAFETY: `frames` is kept alive by `RenderContext._frames`.
+        let frames = unsafe { &*frames.cast::<Frames>() };
+        frames.lock().due = true;
+        frames.changed.notify_one();
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod platform {
+    use super::{MediaState, VideoFrame};
+    use crate::service::{Event, Sender};
+    use objc2::rc::Retained;
+    use objc2::runtime::AnyObject;
+    use objc2_av_foundation::{AVPlayer, AVPlayerItem, AVPlayerItemVideoOutput};
+    use objc2_core_media::{CMTime, kCMTimeInvalid};
+    use objc2_core_video::{
+        CVPixelBufferGetBaseAddress, CVPixelBufferGetBytesPerRow, CVPixelBufferGetHeight,
+        CVPixelBufferGetWidth, CVPixelBufferLockBaseAddress, CVPixelBufferLockFlags,
+        CVPixelBufferUnlockBaseAddress, kCVPixelBufferPixelFormatTypeKey,
+        kCVPixelFormatType_32BGRA,
+    };
+    use objc2_foundation::{NSDictionary, NSNumber, NSString, NSURL};
+    use std::path::Path;
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+    use std::sync::{Arc, Condvar, Mutex};
+    use std::thread::JoinHandle;
+    use std::time::Duration;
+
+    const FRAME_PACE: Duration = Duration::from_millis(16);
+
+    pub(super) fn available() -> bool {
+        true
+    }
+
+    pub(super) struct Player {
+        player: Retained<AVPlayer>,
+        video: Option<VideoPump>,
+        muted: bool,
+        silenced: bool,
+    }
+
+    struct VideoPump {
+        state: Arc<PumpState>,
+        thread: Option<JoinHandle<()>>,
+    }
+
+    struct PumpState {
+        wake: Mutex<PumpFlags>,
+        cond: Condvar,
+        ready: AtomicBool,
+        width: AtomicU32,
+        height: AtomicU32,
+    }
+
+    struct PumpFlags {
+        playing: bool,
+        one_shot: bool,
+        stopped: bool,
+    }
+
+    impl Player {
+        pub(super) fn open(
+            path: &Path,
+            video: bool,
+            window: u64,
+            _max_box: (u32, u32),
+            tx: &Sender,
+        ) -> Result<Option<Self>, String> {
+            let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
+            // SAFETY: valid local file URL; AVPlayerItem/AVPlayer are thread-safe to create.
+            let item = unsafe { AVPlayerItem::playerItemWithURL(&url) };
+            let output = if video {
+                // SAFETY: standard CoreVideo pixel buffer attribute key/value.
+                let attrs = unsafe {
+                    let key: &NSString =
+                        &*(kCVPixelBufferPixelFormatTypeKey as *const _ as *const NSString);
+                    let val = NSNumber::numberWithUnsignedInt(kCVPixelFormatType_32BGRA);
+                    NSDictionary::<NSString, AnyObject>::from_slices(&[key], &[val.as_ref()])
+                };
+                // SAFETY: valid pixel buffer attributes dictionary.
+                let out = unsafe {
+                    AVPlayerItemVideoOutput::initWithPixelBufferAttributes(
+                        AVPlayerItemVideoOutput::alloc(),
+                        Some(&attrs),
+                    )
+                };
+                // SAFETY: attaching output to the newly created item.
+                unsafe { item.addOutput(&out) };
+                Some(out)
+            } else {
+                None
+            };
+            // SAFETY: creating AVPlayer from valid AVPlayerItem.
+            let player = unsafe { AVPlayer::playerWithPlayerItem(Some(&item)) };
+            let pump = output.map(|out| {
+                let state = Arc::new(PumpState {
+                    wake: Mutex::new(PumpFlags {
+                        playing: false,
+                        one_shot: true,
+                        stopped: false,
+                    }),
+                    cond: Condvar::new(),
+                    ready: AtomicBool::new(false),
+                    width: AtomicU32::new(0),
+                    height: AtomicU32::new(0),
+                });
+                let pump_state = state.clone();
+                let pump_player = player.clone();
+                let pump_tx = tx.clone();
+                let thread = std::thread::Builder::new()
+                    .name("avplayer-frames".into())
+                    .spawn(move || pump_loop(pump_player, out, pump_state, window, pump_tx))
+                    .ok();
+                VideoPump { state, thread }
+            });
+            Ok(Some(Self {
+                player,
+                video: pump,
+                muted: false,
+                silenced: false,
+            }))
+        }
+
+        pub(super) fn resize(&mut self, _max_w: u32, _max_h: u32) {}
+
+        pub(super) fn playing(&self) -> bool {
+            // SAFETY: reading rate property on AVPlayer.
+            unsafe { self.player.rate() > 0.0 }
+        }
+
+        pub(super) fn duration(&self) -> Option<f64> {
+            // SAFETY: reading item duration.
+            let seconds = unsafe { self.player.currentItem()?.duration().seconds() };
+            (seconds.is_finite() && seconds > 0.0).then_some(seconds)
+        }
+
+        pub(super) fn position(&self) -> f64 {
+            // SAFETY: reading current time.
+            let seconds = unsafe { self.player.currentTime().seconds() };
+            if seconds.is_finite() { seconds } else { 0.0 }
+        }
+
+        pub(super) fn toggle(&mut self, range: Option<(f64, f64)>) {
+            if self.playing() {
+                self.pause();
+                return;
+            }
+            let Some((from, to)) = range.or_else(|| Some((0.0, self.duration()?))) else {
+                return;
+            };
+            let at = self.position();
+            if at < from || at >= to - 0.05 {
+                self.seek(from);
+            }
+            // SAFETY: setting playback end time and starting playback.
+            unsafe {
+                if let Some(item) = self.player.currentItem() {
+                    item.setForwardPlaybackEndTime(
+                        range.map_or(kCMTimeInvalid, |(_, end)| CMTime::with_seconds(end, 600)),
+                    );
+                }
+                self.player.play();
+            }
+            self.notify_pump(true, true);
+        }
+
+        pub(super) fn pause(&mut self) {
+            // SAFETY: pausing playback.
+            unsafe { self.player.pause() };
+            self.notify_pump(false, false);
+        }
+
+        pub(super) fn seek(&mut self, seconds_in: f64) {
+            // SAFETY: exact seek on AVPlayer.
+            unsafe {
+                let exact = CMTime::with_seconds(0.0, 600);
+                self.player.seekToTime_toleranceBefore_toleranceAfter(
+                    CMTime::with_seconds(seconds_in, 600),
+                    exact,
+                    exact,
+                );
+            }
+            self.notify_pump(self.playing(), true);
+        }
+
+        pub(super) fn set_muted(&mut self, muted: bool) {
+            self.muted = muted;
+            // SAFETY: setting muted property.
+            unsafe { self.player.setMuted(self.muted || self.silenced) };
+        }
+
+        pub(super) fn set_silenced(&mut self, silenced: bool) {
+            self.silenced = silenced;
+            // SAFETY: setting muted property.
+            unsafe { self.player.setMuted(self.muted || self.silenced) };
+        }
+
+        fn notify_pump(&self, playing: bool, one_shot: bool) {
+            if let Some(video) = &self.video {
+                let mut flags = video.state.wake.lock().unwrap_or_else(|e| e.into_inner());
+                flags.playing = playing;
+                if one_shot {
+                    flags.one_shot = true;
+                }
+                video.state.cond.notify_one();
+            }
+        }
+
+        pub(super) fn state(&self) -> MediaState {
+            let (frame_ready, width, height) = match &self.video {
+                Some(video) => (
+                    video.state.ready.load(Ordering::Acquire),
+                    video.state.width.load(Ordering::Acquire),
+                    video.state.height.load(Ordering::Acquire),
+                ),
+                None => (false, 0, 0),
+            };
+            MediaState {
+                available: true,
+                video: self.video.is_some(),
+                playing: self.playing(),
+                muted: self.muted || self.silenced,
+                frame_ready,
+                position: self.position(),
+                duration: self.duration(),
+                width,
+                height,
+            }
+        }
+    }
+
+    impl Drop for Player {
+        fn drop(&mut self) {
+            // SAFETY: stop sound immediately.
+            unsafe { self.player.pause() };
+            if let Some(video) = &mut self.video {
+                {
+                    let mut flags = video.state.wake.lock().unwrap_or_else(|e| e.into_inner());
+                    flags.stopped = true;
+                    video.state.cond.notify_one();
+                }
+                if let Some(handle) = video.thread.take() {
+                    let _ = handle.join();
+                }
+            }
+        }
+    }
+
+    fn pump_loop(
+        player: Retained<AVPlayer>,
+        output: Retained<AVPlayerItemVideoOutput>,
+        state: Arc<PumpState>,
+        window: u64,
+        tx: Sender,
+    ) {
+        loop {
+            let playing = {
+                let mut flags = state.wake.lock().unwrap_or_else(|e| e.into_inner());
+                while !flags.playing && !flags.one_shot && !flags.stopped {
+                    flags = state.cond.wait(flags).unwrap_or_else(|e| e.into_inner());
+                }
+                if flags.stopped {
+                    return;
+                }
+                flags.one_shot = false;
+                flags.playing
+            };
+            // SAFETY: querying AVPlayer time and copying new pixel buffer from video output.
+            unsafe {
+                let now = player.currentTime();
+                if output.hasNewPixelBufferForItemTime(now)
+                    && let Some(buf) = output
+                        .copyPixelBufferForItemTime_itemTimeForDisplay(now, std::ptr::null_mut())
+                {
+                    CVPixelBufferLockBaseAddress(&buf, CVPixelBufferLockFlags::ReadOnly);
+                    let w = CVPixelBufferGetWidth(&buf);
+                    let h = CVPixelBufferGetHeight(&buf);
+                    let stride = CVPixelBufferGetBytesPerRow(&buf);
+                    let base = CVPixelBufferGetBaseAddress(&buf).cast::<u8>();
+                    if !base.is_null() && w > 0 && h > 0 && w <= 4096 && h <= 4096 {
+                        let mut rgba = Vec::with_capacity(w * h * 4);
+                        for row in 0..h {
+                            let src = std::slice::from_raw_parts(base.add(row * stride), w * 4);
+                            for px in src.chunks_exact(4) {
+                                rgba.extend_from_slice(&[px[2], px[1], px[0], 255]);
+                            }
+                        }
+                        state.width.store(w as u32, Ordering::Release);
+                        state.height.store(h as u32, Ordering::Release);
+                        state.ready.store(true, Ordering::Release);
+                        tx.post(
+                            0,
+                            Event::VideoFrame(VideoFrame {
+                                window,
+                                width: w as u32,
+                                height: h as u32,
+                                rgba,
+                            }),
+                        );
+                    }
+                    CVPixelBufferUnlockBaseAddress(&buf, CVPixelBufferLockFlags::ReadOnly);
+                }
+                if playing && player.rate() <= 0.0 {
+                    let mut flags = state.wake.lock().unwrap_or_else(|e| e.into_inner());
+                    flags.playing = false;
+                }
+            }
+            if playing {
+                let flags = state.wake.lock().unwrap_or_else(|e| e.into_inner());
+                let (flags, _) = state
+                    .cond
+                    .wait_timeout(flags, FRAME_PACE)
+                    .unwrap_or_else(|e| e.into_inner());
+                if flags.stopped {
+                    return;
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn media_controller_reports_clean_state_when_idle() {
+        let mut ctrl = Controller::default();
+        let tx = Sender::new(|_, _| {});
+        let ev = ctrl.handle(MediaTask::Poll, &tx).unwrap();
+        let Event::Media { state } = ev else {
+            panic!("expected Media event");
+        };
+        assert!(!state.playing);
+        assert_eq!(state.position, 0.0);
+        assert_eq!(state.available, available());
+    }
+}

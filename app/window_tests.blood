@@ -281,22 +281,23 @@ test "preview scroll keys leave the file selected until Escape returns to the li
     route(mut scene, mut a, .Key { key: .Down })
     route(mut scene, mut a, .Key { key: .Space })
     assert a.windows[0].tabs[0].panes[0].preview
-    let lines: Vec<str> = []
-    for _ in 0..100 { lines.push("line") }
-    let request = a.windows[0].tabs[0].panes[0].detail_request
+    let lines: Vec<StyledLine> = []
+    for _ in 0..100 { lines.push(StyledLine { text: "line" }) }
+    let request = a.windows[0].viewer.preview.request
     a.windows[0].reply(request, .Details { details: Details {
-        kind: "Text", owner: "", mode: "", volume: "", lines: move lines, picture: false, cut: false
+        kind: "Text", body: .Text { lines: move lines, cut: false, cut_label: "" }
     } })
     scene.invalidate()
     route(mut scene, mut a, .Key { key: .PageDown })
     assert a.windows[0].tabs[0].panes[0].selection.cursor == .Some(0)
-    assert a.windows[0].tabs[0].panes[0].detail_scroll > 0.0
+    assert a.windows[0].viewer.preview.scroll > 0.0
     route(mut scene, mut a, .Key { key: .Home })
-    assert a.windows[0].tabs[0].panes[0].detail_scroll == 0.0
+    assert a.windows[0].viewer.preview.scroll == 0.0
     route(mut scene, mut a, .Key { key: .Down })
-    assert a.windows[0].tabs[0].panes[0].detail_scroll > 0.0
+    assert a.windows[0].viewer.preview.scroll > 0.0
     route(mut scene, mut a, .Key { key: .Char { ch: 'a' }, mods: ui.Mods { cmd: true } })
     assert a.windows[0].tabs[0].panes[0].paths() == ["/projects/First.md"]
+    assert a.windows[0].preview_selected_text().is_some()
     route(mut scene, mut a, .Key { key: .Escape })
     route(mut scene, mut a, .Key { key: .Down })
     assert a.windows[0].tabs[0].panes[0].selection.cursor == .Some(1)
@@ -472,4 +473,38 @@ test "editing moves, hides and renames a location, and Escape ends it" {
     assert b.outbox.pop()?.task is .EditSidebar { edit: .Rename { id, name, own } } && id == "box" && name == "Studio" && own == "box"
     b.escape()
     assert !b.sidebar.editing_places
+}
+
+test "a preview's text scrolls under the wheel and selects across lines" {
+    let lines: Vec<StyledLine> = []
+    let blocks: Vec<MdBlock> = []
+    for i in 0..200u64 {
+        lines.push(StyledLine { text: "line $i" })
+        blocks.push(.Paragraph { inline: MdInline { text: "line $i" } })
+    }
+    let bodies: [PreviewBody; 2] = [
+        .Text { lines: lines.clone(), cut: false, cut_label: "" }
+        .Rich { blocks: move blocks, source: move lines, is_html: false, cut: false }
+    ]
+    for sample in bodies {
+        let body = sample.clone()
+        let b = browser(1, "/work", "/", Settings {})
+        b.tabs[0].panes[0].accept(Listing { folder: "/work", rows: [Entry { name: "a.md", path: "/work/a.md", kind: "file", bytes: 9 }] })
+        b.choose(0, 0, ui.Mods {})
+        b.action(.QuickLook)
+        b.reply(b.viewer.preview.request, .Details { details: Details { kind: "Text", body } })
+        let a = App { windows: [move b] }
+        let scene = ui.Scene.open<Msg>(4096, 1100.0, 700.0)
+        defer scene.close()
+        route(mut scene, mut a, .Down { x: 330.0, y: 100.0 })
+        route(mut scene, mut a, .Move { x: 420.0, y: 170.0 })
+        route(mut scene, mut a, .Up { x: 420.0, y: 170.0 })
+        let copied = a.windows[0].preview_selected_text() ?? ""
+        assert copied.contains("\n") && copied.contains("line 1")
+        route(mut scene, mut a, .Wheel { x: 420.0, y: 300.0, dy: 100.0 })
+        assert a.windows[0].viewer.preview.scroll == 100.0
+        route(mut scene, mut a, .Key { key: .End })
+        let end = a.windows[0].viewer.preview.scroll
+        assert end == a.windows[0].preview_limit() && end > 1000.0
+    }
 }

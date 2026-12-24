@@ -1,149 +1,1255 @@
 namespace monodrive
 
-fn Pane.inspected(p: Pane) -> Option<Entry> {
-    if p.selection.indices.is_empty() && p.folder() && !p.preview {
-        return .Some(Entry { name: p.history.here.title(), path: p.history.here.path.clone(), kind: "dir" })
-    }
-    if !p.preview && p.selection.indices.len() != 1 { return .None }
-    if p.selection.cursor is .Some(i) && i < p.listing.len() { return .Some(p.inspect_entry(i)) }
-    .None
+const PREVIEW_LINE_H: f32 = 20.0
+const PREVIEW_ROW_H: f32 = 28.0
+const PREVIEW_MAX_ZOOM: f32 = 8.0
+const PREVIEW_TEXT_SIZE: f32 = 13.0
+
+priv fn umin(a: u64, b: u64) -> u64 { if a < b { a } else { b } }
+priv fn umax(a: u64, b: u64) -> u64 { if a > b { a } else { b } }
+
+struct ViewerState {
+    inspector: InspectorState = InspectorState {}
+    preview: PreviewState = PreviewState {}
+    media: MediaState = MediaState {}
+    edit: EditModeState = EditModeState {}
 }
 
-fn Browser.read_details(mut b: Browser, k: u64, mode: DetailMode) {
+enum ViewerIntent {
+    Inspector(InspectorIntent)
+    Preview(PreviewIntent)
+    Media(MediaIntent)
+    Edit(EditIntent)
+}
+
+@derive(Copy)
+enum ViewerMsg {
+    InspectorRest(u64)
+    InspectorPatience(u64)
+    MediaTick
+}
+
+struct PreviewState {
+    pane: u64 = 0
+    path: str = ""
+    mode: DetailMode = .Preview
+    rich_source: bool = false
+    scroll: f32 = 0.0
+    request: u64 = 0
+    details: Option<Details> = .None
+    /// Counts what has landed, so its layout is known to be its own.
+    stamp: u64 = 0
+    advances: Advances = Advances {}
+    plan: TextPlan = TextPlan {}
+    // Image / PDF zoom and pan state.
+    zoom_level: f32 = 1.0
+    pan_x: f32 = 0.0
+    pan_y: f32 = 0.0
+    panning: bool = false
+    pan_start_x: f32 = 0.0
+    pan_start_y: f32 = 0.0
+    pan_orig_x: f32 = 0.0
+    pan_orig_y: f32 = 0.0
+    // PDF page rendering state.
+    pdf_page: u64 = 0
+    pdf_image: ui.ImageId = ui.ImageId.none()
+    pdf_img_w: u64 = 0
+    pdf_img_h: u64 = 0
+    pdf_request: u64 = 0
+    pdf_loaded_path: str = ""
+    pdf_loaded_page: u64 = 0
+    pdf_loaded_edge: u64 = 0
+    // Pointer text selection across logical lines or rendered rich blocks.
+    sel_anchor: Option<(u64, u64)> = .None
+    sel_head: Option<(u64, u64)> = .None
+    selecting: bool = false
+}
+
+enum PreviewIntent {
+    Close(u64)
+    SetMode { pane: u64, mode: DetailMode }
+    ToggleRichSource
+    Scroll(f32)
+    PdfStep(i64)
+    OpenLink(str)
+    Download(str)
+    ImageWheel { dx: f32, dy: f32, x: f32, y: f32, w: f32, h: f32, cmd: bool }
+    ImageDown { x: f32, y: f32, w: f32, h: f32, clicks: u32 }
+    ImageMove { x: f32, y: f32, w: f32, h: f32 }
+    ImageUp
+    ZoomKey { delta: i64, w: f32, h: f32 }
+    ZoomToggle { w: f32, h: f32 }
+    TextDown { x: f32, y: f32, clicks: u32, shift: bool }
+    TextDrag { x: f32, y: f32 }
+    TextUp
+}
+
+@derive(Copy)
+struct WrapRow {
+    line: u64
+    start: u64
+    end: u64
+    first: bool
+}
+
+/// Computes image placement `(ox, oy, scale)` inside `(box_w, box_h)` matching GPUI's `zoom.rs`.
+fn place_image(box_w: f32, box_h: f32, img_w: f32, img_h: f32, level: f32, pan_x: f32, pan_y: f32) -> (f32, f32, f32) {
+    if box_w <= 0.0 || box_h <= 0.0 || img_w <= 0.0 || img_h <= 0.0 {
+        return (0.0, 0.0, 1.0)
+    }
+    let fit = (box_w / img_w).min(box_h / img_h).min(1.0)
+    let lv = level.clamp(1.0, PREVIEW_MAX_ZOOM)
+    let scale = fit * lv
+    let drawn_w = img_w * scale
+    let drawn_h = img_h * scale
+    let max_x = ((drawn_w - box_w) * 0.5).max(0.0)
+    let max_y = ((drawn_h - box_h) * 0.5).max(0.0)
+    let px = if lv <= 1.001 { 0.0f32 } else { pan_x.clamp(-max_x, max_x) }
+    let py = if lv <= 1.001 { 0.0f32 } else { pan_y.clamp(-max_y, max_y) }
+    ((box_w - drawn_w) * 0.5 + px, (box_h - drawn_h) * 0.5 + py, scale)
+}
+
+priv fn actual_zoom_level(box_w: f32, box_h: f32, img_w: f32, img_h: f32) -> f32 {
+    if box_w <= 0.0 || box_h <= 0.0 || img_w <= 0.0 || img_h <= 0.0 { return 2.0 }
+    let fit = (box_w / img_w).min(box_h / img_h).min(1.0)
+    if fit < 0.999 { (1.0 / fit).clamp(1.0, PREVIEW_MAX_ZOOM) } else { 2.0 }
+}
+
+priv fn clamp_pan(box_w: f32, box_h: f32, img_w: f32, img_h: f32, level: f32, pan_x: f32, pan_y: f32) -> (f32, f32) {
+    if level <= 1.001 || img_w <= 0.0 || img_h <= 0.0 { return (0.0, 0.0) }
+    let fit = (box_w / img_w).min(box_h / img_h).min(1.0)
+    let scale = fit * level
+    let max_x = ((img_w * scale - box_w) * 0.5).max(0.0)
+    let max_y = ((img_h * scale - box_h) * 0.5).max(0.0)
+    (pan_x.clamp(-max_x, max_x), pan_y.clamp(-max_y, max_y))
+}
+
+priv fn zoom_around_point(
+    cur_level: f32, cur_pan_x: f32, cur_pan_y: f32,
+    box_w: f32, box_h: f32, img_w: f32, img_h: f32,
+    px: f32, py: f32, next_level: f32
+) -> (f32, f32, f32) {
+    let clamped = next_level.clamp(1.0, PREVIEW_MAX_ZOOM)
+    if clamped <= 1.001 { return (1.0, 0.0, 0.0) }
+    let (ox0, oy0, sc0) = place_image(box_w, box_h, img_w, img_h, cur_level, cur_pan_x, cur_pan_y)
+    let ix = if sc0 > 0.0 { (px - ox0) / sc0 } else { img_w * 0.5 }
+    let iy = if sc0 > 0.0 { (py - oy0) / sc0 } else { img_h * 0.5 }
+    let fit = (box_w / img_w).min(box_h / img_h).min(1.0)
+    let sc1 = fit * clamped
+    let base_ox = (box_w - img_w * sc1) * 0.5
+    let base_oy = (box_h - img_h * sc1) * 0.5
+    let want_pan_x = (px - ix * sc1) - base_ox
+    let want_pan_y = (py - iy * sc1) - base_oy
+    let (cx, cy) = clamp_pan(box_w, box_h, img_w, img_h, clamped, want_pan_x, want_pan_y)
+    (clamped, cx, cy)
+}
+
+priv fn Browser.preview_image_dims(b: Browser) -> (f32, f32) {
+    if b.viewer.edit.active {
+        let (ew, eh) = edit_dims(b)
+        if ew > 0.0 && eh > 0.0 { return (ew, eh) }
+    }
+    if b.viewer.preview.details is .Some(d) {
+        match d.body {
+            .Picture { width, height, .. } => {
+                if width > 0 && height > 0 { return (width.to_f32(), height.to_f32()) }
+            }
+            .Pdf { width, height, .. } => {
+                if b.viewer.preview.pdf_img_w > 0 && b.viewer.preview.pdf_img_h > 0 {
+                    return (b.viewer.preview.pdf_img_w.to_f32(), b.viewer.preview.pdf_img_h.to_f32())
+                }
+                if width > 0 && height > 0 { return (width.to_f32(), height.to_f32()) }
+            }
+            _ => {}
+        }
+    }
+    let path = b.viewer.preview.path
+    for tex in b.textures {
+        if tex.path == path && !tex.image.is_none() && tex.width > 0 && tex.height > 0 {
+            return (tex.width.to_f32(), tex.height.to_f32())
+        }
+    }
+    (0.0, 0.0)
+}
+
+priv fn Browser.preview_reset_view(mut b: Browser) {
+    b.viewer.preview.scroll = 0.0
+    b.viewer.preview.zoom_level = 1.0
+    b.viewer.preview.pan_x = 0.0
+    b.viewer.preview.pan_y = 0.0
+    b.viewer.preview.panning = false
+    b.viewer.preview.sel_anchor = .None
+    b.viewer.preview.sel_head = .None
+    b.viewer.preview.selecting = false
+    b.viewer.preview.rich_source = false
+    b.viewer.preview.pdf_page = 0
+}
+
+fn Browser.preview_open(mut b: Browser, k: u64) {
     let t = b.active
-    b.tabs[t].panes[k].details = .None
-    b.tabs[t].panes[k].detail_request = 0
-    b.tabs[t].panes[k].detail_scroll = 0.0
-    if mode == .Info && (!b.prefs.show_inspector || b.picker.is_some() || b.tabs[t].panes[k].remote()) { return }
-    let entry = b.tabs[t].panes[k].inspected() ?? { return }
+    if k >= b.tabs[t].panes.len() { return }
+    if b.tabs[t].panes[k].selection.cursor.is_none() { return }
+    b.tabs[t].panes[k].preview = true
+    b.viewer.preview.pane = k
+    b.preview_load(k, .Preview)
+    b.sync_inspector(false)
+}
+
+fn Browser.preview_close(mut b: Browser, k: u64) {
+    let t = b.active
+    b.media_close()
+    b.edit_leave()
+    if k < b.tabs[t].panes.len() {
+        b.tabs[t].panes[k].preview = false
+        b.tabs[t].panes[k].details = .None
+        b.tabs[t].panes[k].detail_request = 0
+    }
+    b.viewer.preview.path = ""
+    b.viewer.preview.request = 0
+    b.viewer.preview.details = .None
+    b.viewer.preview.pdf_request = 0
+    b.preview_reset_view()
+    b.sync_inspector(false)
+}
+
+fn Browser.preview_follow(mut b: Browser) {
+    let (t, k) = b.focused()
+    if !b.tabs[t].panes[k].preview {
+        if b.viewer.media.active { b.media_close() }
+        if b.viewer.edit.active { b.edit_leave() }
+        return
+    }
+    let .Some(i) = b.tabs[t].panes[k].selection.cursor else {
+        b.preview_close(k)
+        return
+    }
+    if i >= b.tabs[t].panes[k].listing.len() {
+        b.preview_close(k)
+        return
+    }
+    let entry = b.tabs[t].panes[k].inspect_entry(i)
     if entry.path == "" { return }
-    let id = b.send(.Details { path: move entry.path, mode })
+    if entry.path != b.viewer.preview.path || b.viewer.preview.pane != k {
+        b.media_close()
+        b.edit_leave()
+        b.preview_load(k, .Preview)
+    }
+}
+
+fn Browser.preview_load(mut b: Browser, k: u64, mode: DetailMode) {
+    let t = b.active
+    if k >= b.tabs[t].panes.len() { return }
+    let .Some(i) = b.tabs[t].panes[k].selection.cursor else { return }
+    if i >= b.tabs[t].panes[k].listing.len() { return }
+    let entry = b.tabs[t].panes[k].inspect_entry(i)
+    if entry.path == "" { return }
+    let switched = entry.path != b.viewer.preview.path
+    b.viewer.preview.pane = k
+    b.viewer.preview.path = entry.path.clone()
+    b.viewer.preview.mode = mode
+    if switched {
+        b.preview_reset_view()
+        b.viewer.preview.pdf_request = 0
+        b.viewer.preview.pdf_loaded_path = ""
+    } else {
+        b.viewer.preview.sel_anchor = .None
+        b.viewer.preview.sel_head = .None
+        b.viewer.preview.selecting = false
+    }
+    let id = b.send(.Details { path: entry.path.clone(), mode })
+    b.viewer.preview.request = id
     b.tabs[t].panes[k].detail_request = id
 }
 
-fn property(mut v: ui.View<Intent>, t: Theme, name: str, value: str) {
-    if value == "" { return }
-    v.row(name, ui.Box { h: .Fixed(24.0), gap: 8.0, align: .Center }) { mut v =>
-        label(mut v, "name", name, t.muted, 12.0)
-        fitted(mut v, "value", value, t.ink, .Fill, 12.0, .Right)
+fn Browser.preview_request_pdf_page(mut b: Browser) {
+    let path = b.viewer.preview.path.clone()
+    if path == "" { return }
+    let page = b.viewer.preview.pdf_page
+    let edge = if b.viewer.preview.zoom_level > 1.05 { 3072u64 } else { 1536u64 }
+    if b.viewer.preview.pdf_loaded_path == path && b.viewer.preview.pdf_loaded_page == page && b.viewer.preview.pdf_loaded_edge >= edge {
+        return
     }
+    let id = b.send(.PdfPage { path: move path, page, edge })
+    b.viewer.preview.pdf_request = id
 }
 
-const INSPECTOR_WIDTH: f32 = 260.0
-
-fn Browser.inspector_open(b: Browser) -> bool {
+fn Browser.preview_land_details(mut b: Browser, id: u64, move details: Details) -> bool {
+    if id == 0 || id != b.viewer.preview.request { return false }
+    b.viewer.preview.request = 0
     let (t, k) = b.focused()
-    let p = b.tabs[t].panes[k]
-    b.prefs.show_inspector && b.picker is .None && !p.preview && !p.remote() &&
-        b.width - b.sidebar_width() >= INSPECTOR_WIDTH + b.tabs[t].panes.len().to_f32() * 208.0
+    if k < b.tabs[t].panes.len() && b.tabs[t].panes[k].detail_request == id {
+        b.tabs[t].panes[k].detail_request = 0
+        b.tabs[t].panes[k].details = .Some(details.clone())
+    }
+    let path = b.viewer.preview.path.clone()
+    match details.body {
+        .Media { video, available, .. } => {
+            if available && path != "" {
+                let layout = b.layout(b.viewer.preview.pane)
+                b.media_open(path, video, layout)
+            } else {
+                b.media_close()
+            }
+        }
+        .Pdf { pages, .. } => {
+            b.media_close()
+            if pages > 0 {
+                if b.viewer.preview.pdf_page >= pages { b.viewer.preview.pdf_page = 0 }
+                b.preview_request_pdf_page()
+            }
+        }
+        _ => b.media_close()
+    }
+    b.viewer.preview.details = .Some(move details)
+    b.viewer.preview.stamp += 1
+    let _ = b.plan_text()
+    true
 }
 
-fn inspector(mut v: ui.View<Intent>, t: Theme, p: Pane, textures: Vec<Texture>) {
-    let style = v.style(ui.Style { border: .Some(t.line), border_w: 1.0, radius: t.card_radius, clip_children: true, bg: t.pane_fill() })
-    v.col("inspector", ui.Box { w: .Fixed(INSPECTOR_WIDTH), h: .Fill, style, pad: ui.Insets.xy(13.0, 7.0) }) { mut v =>
-        v.row("toolbar", ui.Box { align: .Center, justify: .End, h: .Fixed(24.0) }) { mut v =>
-            tool(mut v, t, "close", .Cancel, "Close Inspector", .Run(.ToggleInspector))
+fn Browser.preview_land_failed(mut b: Browser, id: u64, move error: str) -> bool {
+    if id == 0 { return false }
+    if id == b.viewer.preview.request {
+        b.viewer.preview.request = 0
+        b.viewer.preview.details = .Some(Details {
+            body: .Notice { message: move error }
+        })
+        return true
+    }
+    if id == b.viewer.preview.pdf_request {
+        b.viewer.preview.pdf_request = 0
+        return true
+    }
+    false
+}
+
+fn Browser.preview_picture_reply(mut b: Browser, host: u64, id: u64, w: u64, h: u64, rgba: [u8]) -> bool needs { ui.WindowHost } {
+    if id == 0 || id != b.viewer.preview.pdf_request { return false }
+    b.viewer.preview.pdf_request = 0
+    if host == 0 || w == 0 || h == 0 { return true }
+    let reuse = b.viewer.preview.pdf_image.raw.to_u64()
+    let raw = ui.WindowHost.image(host, reuse, rgba, w, h)
+    b.viewer.preview.pdf_image = ui.ImageId { raw: raw.to_u32() }
+    b.viewer.preview.pdf_img_w = w
+    b.viewer.preview.pdf_img_h = h
+    b.viewer.preview.pdf_loaded_path = b.viewer.preview.path.clone()
+    b.viewer.preview.pdf_loaded_page = b.viewer.preview.pdf_page
+    b.viewer.preview.pdf_loaded_edge = if b.viewer.preview.zoom_level > 1.05 { 3072u64 } else { 1536u64 }
+    true
+}
+
+fn Browser.preview_has_text(b: Browser) -> bool {
+    let (t, k) = b.focused()
+    if !b.tabs[t].panes[k].preview || b.viewer.edit.active { return false }
+    let .Some(d) = b.viewer.preview.details else { return false }
+    match d.body {
+        .Text { lines, .. } => !lines.is_empty()
+        .Rich { blocks, source, .. } => if b.viewer.preview.rich_source { !source.is_empty() } else { !blocks.is_empty() }
+        _ => false
+    }
+}
+
+/// How many lines, or blocks once rendered, the previewed text has.
+priv fn plain_count(d: Details, rich_source: bool) -> u64 {
+    match d.body {
+        .Text { lines, .. } => lines.len()
+        .Rich { blocks, source, .. } => if rich_source { source.len() } else { blocks.len() }
+        _ => 0
+    }
+}
+
+priv fn plain_line(d: Details, rich_source: bool, at: u64) -> str {
+    match d.body {
+        .Text { lines, .. } => lines[at].text.clone()
+        .Rich { blocks, source, .. } => if rich_source { source[at].text.clone() } else {
+            match blocks[at] {
+                .Heading { inline, .. } | .Paragraph { inline } | .Item { inline, .. } | .Quote { inline } => inline.text.clone()
+                .Code { text, .. } => text.clone()
+                .Image { path } => path.clone()
+                .Rule => "---"
+            }
         }
-        let entry = p.inspected() ?? {
-            let count = p.selection.indices.len()
-            v.col("number", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
-                label(mut v, "title", if count == 0 { "No selection" } else { "$count items selected" }, t.muted)
-            }
-            return
+        _ => ""
+    }
+}
+
+fn Browser.preview_select_all(mut b: Browser) {
+    let .Some(d) = b.viewer.preview.details else { return }
+    let count = plain_count(d, b.viewer.preview.rich_source)
+    if count == 0 { return }
+    let end = plain_line(d, b.viewer.preview.rich_source, count - 1).len()
+    b.viewer.preview.sel_anchor = .Some((0u64, 0u64))
+    b.viewer.preview.sel_head = .Some((count - 1, end))
+}
+
+priv fn ordered_selection(a: (u64, u64), b: (u64, u64)) -> ((u64, u64), (u64, u64)) {
+    if a.0 < b.0 || (a.0 == b.0 && a.1 <= b.1) { (a, b) } else { (b, a) }
+}
+
+fn Browser.preview_selected_text(b: Browser) -> Option<str> {
+    let .Some(a) = b.viewer.preview.sel_anchor else { return .None }
+    let .Some(h) = b.viewer.preview.sel_head else { return .None }
+    if a.0 == h.0 && a.1 == h.1 { return .None }
+    let .Some(d) = b.viewer.preview.details else { return .None }
+    let source = b.viewer.preview.rich_source
+    let count = plain_count(d, source)
+    if count == 0 { return .None }
+    let ((first, from), (last, to)) = ordered_selection(a, h)
+    let parts: Vec<str> = []
+    for i in first..umin(last + 1, count) {
+        let text = plain_line(d, source, i)
+        let start = if i == first { umin(from, text.len()) } else { 0u64 }
+        let end = if i == last { umin(to, text.len()) } else { text.len() }
+        parts.push(text[start..end].clone())
+    }
+    .Some(std.text.join(parts, "\n"))
+}
+
+priv fn is_word_byte(b: u8) -> bool {
+    (b >= 48u8 && b <= 57u8) || (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || b == 95u8 || b >= 128u8
+}
+
+priv fn word_bounds(text: str, at: u64) -> (u64, u64) {
+    let n = text.len()
+    if n == 0 { return (0, 0) }
+    let pos = umin(at, n - 1)
+    let want = is_word_byte(text.byte(pos))
+    let start = pos
+    while start > 0 && is_word_byte(text.byte(start - 1)) == want { start -= 1 }
+    let end = pos + 1
+    while end < n && is_word_byte(text.byte(end)) == want { end += 1 }
+    (start, end)
+}
+
+fn Browser.handle_preview(mut b: Browser, move intent: PreviewIntent) {
+    match move intent {
+        .Close(k) => b.preview_close(k)
+        .SetMode { pane, mode } => b.preview_load(pane, mode)
+        .ToggleRichSource => {
+            b.viewer.preview.rich_source = !b.viewer.preview.rich_source
+            b.viewer.preview.scroll = 0.0
+            b.viewer.preview.sel_anchor = .None
+            b.viewer.preview.sel_head = .None
+            b.viewer.preview.selecting = false
         }
-        v.scroll("details", ui.Box { h: .Fill, gap: 5.0 }) { mut v =>
-            v.col("identity", ui.Box { gap: 7.0, align: .Center, pad: ui.Insets { bottom: 18.0 } }) { mut v =>
-                artwork(mut v, entry, textures, 384, 190.0, 100.0)
-                fitted(mut v, "name", entry.name, t.ink, .Fill, 14.0, .Center)
-                fitted(mut v, "kind", entry.label, t.muted, .Fill, 12.0, .Center)
+        .Scroll(delta) => b.scroll_preview(delta)
+        .PdfStep(delta) => {
+            let pages = match b.viewer.preview.details {
+                .Some(d) => match d.body { .Pdf { pages, .. } => pages, _ => 0u64 }
+                .None => 0u64
             }
-            v.row("header", ui.Box { h: .Fixed(26.0), align: .Center, gap: 6.0 }) { mut v =>
-                icon(mut v, "info", .Bell, 13.0, t.glyph)
-                label(mut v, "title", "Details", t.muted, 12.0, ui.FACE_MEDIUM)
+            if pages <= 1 { return }
+            let cur = b.viewer.preview.pdf_page.to_i64() + delta
+            let next = if cur < 0 { 0u64 } else if cur >= pages.to_i64() { pages - 1 } else { cur.to_u64() }
+            if next != b.viewer.preview.pdf_page {
+                b.viewer.preview.pdf_page = next
+                b.viewer.preview.zoom_level = 1.0
+                b.viewer.preview.pan_x = 0.0
+                b.viewer.preview.pan_y = 0.0
+                b.preview_request_pdf_page()
             }
-            if entry.kind != "dir" { property(mut v, t, "Size", size_text(entry.bytes)) }
-            property(mut v, t, "Modified", entry.date)
-            property(mut v, t, "Where", std.path.parent(entry.path) ?? "/")
-            if p.details is .Some(d) {
-                property(mut v, t, "Kind", d.kind)
-                property(mut v, t, "Volume", d.volume)
-                property(mut v, t, "Permissions", d.mode)
-                property(mut v, t, "Owner", d.owner)
+        }
+        .OpenLink(url) => { let _ = b.send(.OpenUrl { url: move url }) }
+        .Download(path) => {
+            let _ = b.send(.Cloud { path: move path, download: true })
+            b.message = "Requested download"
+        }
+        .ImageWheel { dx, dy, x, y, w, h, cmd } => {
+            let (iw, ih) = b.preview_image_dims()
+            if iw <= 0.0 || ih <= 0.0 { return }
+            if cmd {
+                let factor = (-dy * 0.0045).exp()
+                let next = b.viewer.preview.zoom_level * factor
+                let (lv, px, py) = zoom_around_point(
+                    b.viewer.preview.zoom_level, b.viewer.preview.pan_x, b.viewer.preview.pan_y,
+                    w, h, iw, ih, x, y, next
+                )
+                b.viewer.preview.zoom_level = lv
+                b.viewer.preview.pan_x = px
+                b.viewer.preview.pan_y = py
+                if b.viewer.preview.details is .Some(d) && d.body is .Pdf { .. } { b.preview_request_pdf_page() }
+            } else if b.viewer.preview.zoom_level > 1.001 {
+                let (px, py) = clamp_pan(
+                    w, h, iw, ih, b.viewer.preview.zoom_level,
+                    b.viewer.preview.pan_x - dx, b.viewer.preview.pan_y - dy
+                )
+                b.viewer.preview.pan_x = px
+                b.viewer.preview.pan_y = py
+            }
+        }
+        .ImageDown { x, y, w, h, clicks } => {
+            let (iw, ih) = b.preview_image_dims()
+            if iw <= 0.0 || ih <= 0.0 { return }
+            if clicks >= 2 {
+                let target = if b.viewer.preview.zoom_level > 1.05 { 1.0f32 } else { actual_zoom_level(w, h, iw, ih) }
+                let (lv, px, py) = zoom_around_point(
+                    b.viewer.preview.zoom_level, b.viewer.preview.pan_x, b.viewer.preview.pan_y,
+                    w, h, iw, ih, x, y, target
+                )
+                b.viewer.preview.zoom_level = lv
+                b.viewer.preview.pan_x = px
+                b.viewer.preview.pan_y = py
+                b.viewer.preview.panning = false
+                if b.viewer.preview.details is .Some(d) && d.body is .Pdf { .. } { b.preview_request_pdf_page() }
+                return
+            }
+            if b.viewer.preview.zoom_level > 1.001 {
+                b.viewer.preview.panning = true
+                b.viewer.preview.pan_start_x = x
+                b.viewer.preview.pan_start_y = y
+                b.viewer.preview.pan_orig_x = b.viewer.preview.pan_x
+                b.viewer.preview.pan_orig_y = b.viewer.preview.pan_y
+            }
+        }
+        .ImageMove { x, y, w, h } => {
+            if !b.viewer.preview.panning { return }
+            let (iw, ih) = b.preview_image_dims()
+            let nx = b.viewer.preview.pan_orig_x + (x - b.viewer.preview.pan_start_x)
+            let ny = b.viewer.preview.pan_orig_y + (y - b.viewer.preview.pan_start_y)
+            let (px, py) = clamp_pan(w, h, iw, ih, b.viewer.preview.zoom_level, nx, ny)
+            b.viewer.preview.pan_x = px
+            b.viewer.preview.pan_y = py
+        }
+        .ImageUp => b.viewer.preview.panning = false
+        .ZoomKey { delta, w, h } => {
+            let (iw, ih) = b.preview_image_dims()
+            if iw <= 0.0 || ih <= 0.0 { return }
+            let next = if delta == 0 { 1.0f32 }
+                else if delta > 0 { b.viewer.preview.zoom_level * 1.25 }
+                else { b.viewer.preview.zoom_level / 1.25 }
+            let (lv, px, py) = zoom_around_point(
+                b.viewer.preview.zoom_level, b.viewer.preview.pan_x, b.viewer.preview.pan_y,
+                w, h, iw, ih, w * 0.5, h * 0.5, next
+            )
+            b.viewer.preview.zoom_level = lv
+            b.viewer.preview.pan_x = px
+            b.viewer.preview.pan_y = py
+            if b.viewer.preview.details is .Some(d) && d.body is .Pdf { .. } { b.preview_request_pdf_page() }
+        }
+        .ZoomToggle { w, h } => {
+            let (iw, ih) = b.preview_image_dims()
+            if iw <= 0.0 || ih <= 0.0 { return }
+            let next = if b.viewer.preview.zoom_level > 1.05 { 1.0f32 } else { actual_zoom_level(w, h, iw, ih) }
+            let (lv, px, py) = zoom_around_point(
+                b.viewer.preview.zoom_level, b.viewer.preview.pan_x, b.viewer.preview.pan_y,
+                w, h, iw, ih, w * 0.5, h * 0.5, next
+            )
+            b.viewer.preview.zoom_level = lv
+            b.viewer.preview.pan_x = px
+            b.viewer.preview.pan_y = py
+            if b.viewer.preview.details is .Some(d) && d.body is .Pdf { .. } { b.preview_request_pdf_page() }
+        }
+        .TextDown { x, y, clicks, shift } => {
+            let (line, col) = b.text_at(x, y).get() ?? { return }
+            let .Some(d) = b.viewer.preview.details else { return }
+            let text = plain_line(d, b.viewer.preview.rich_source, line)
+            let clamped = umin(col, text.len())
+            if clicks >= 3 {
+                b.viewer.preview.sel_anchor = .Some((line, 0u64))
+                b.viewer.preview.sel_head = .Some((line, text.len()))
+                b.viewer.preview.selecting = false
+                return
+            }
+            if clicks == 2 {
+                let (lo, hi) = word_bounds(text, clamped)
+                b.viewer.preview.sel_anchor = .Some((line, lo))
+                b.viewer.preview.sel_head = .Some((line, hi))
+                b.viewer.preview.selecting = false
+                return
+            }
+            if shift && b.viewer.preview.sel_anchor.is_some() {
+                b.viewer.preview.sel_head = .Some((line, clamped))
+                b.viewer.preview.selecting = true
+                return
+            }
+            b.viewer.preview.sel_anchor = .Some((line, clamped))
+            b.viewer.preview.sel_head = .Some((line, clamped))
+            b.viewer.preview.selecting = true
+        }
+        .TextDrag { x, y } => {
+            if !b.viewer.preview.selecting { return }
+            if b.text_at(x, y) is .Some(at) { b.viewer.preview.sel_head = .Some(at) }
+        }
+        .TextUp => b.viewer.preview.selecting = false
+    }
+}
+
+fn Browser.handle_viewer(mut b: Browser, move intent: ViewerIntent) {
+    match move intent {
+        .Inspector(i) => b.handle_inspector(move i)
+        .Preview(i) => b.handle_preview(move i)
+        .Media(i) => b.handle_media(move i)
+        .Edit(i) => b.handle_edit(move i)
+    }
+}
+
+/// Resolves syntax color index `0..11` from the active palette's `syntax` table
+/// (or the Omarchy theme when active), falling back to `t.ink`.
+priv fn syntax_color(b: Browser, t: Theme, kind: u64) -> ui.Color {
+    if kind >= 11 { return t.ink }
+    if b.prefs.palette == "omarchy" && b.omarchy is .Some(om) && om.syntax.len() == 11 {
+        return rgb(om.syntax[kind])
+    }
+    let sw = preset(b.prefs.palette, b.light())
+    rgb(sw.syntax[kind])
+}
+
+/// Safe UTF-8 boundary clamp (walks backward until `s[i]` is not a continuation byte).
+priv fn utf8_floor(text: str, at: u64) -> u64 {
+    let n = text.len()
+    let i = umin(at, n)
+    while i > 0 && i < n && (text.byte(i) & 0xc0u8) == 0x80u8 { i -= 1 }
+    i
+}
+
+/// Safe UTF-8 step forward by one code point.
+priv fn utf8_next(text: str, at: u64) -> u64 {
+    let n = text.len()
+    if at >= n { return n }
+    let i = at + 1
+    while i < n && (text.byte(i) & 0xc0u8) == 0x80u8 { i += 1 }
+    i
+}
+
+/// Wraps logical `StyledLine`s into visual rows of at most `cols` characters.
+priv fn wrap_styled_lines(lines: [StyledLine], cols: u64) -> Vec<WrapRow> {
+    let limit = umax(cols, 16u64)
+    let out: Vec<WrapRow> = []
+    for li in 0..lines.len() {
+        let text = lines[li].text
+        let n = text.len()
+        if n == 0 {
+            out.push(WrapRow { line: li, start: 0, end: 0, first: true })
+            continue
+        }
+        let pos = 0u64
+        let first = true
+        while pos < n {
+            let cur = pos
+            let count = 0u64
+            let last_space: Option<u64> = .None
+            while cur < n && count < limit {
+                let b = text.byte(cur)
+                if b == 32u8 || b == 9u8 { last_space = .Some(cur + 1) }
+                cur = utf8_next(text, cur)
+                count += 1
+            }
+            let end = if cur < n && last_space is .Some(sp) && sp > pos { sp } else { cur }
+            let safe_end = if end <= pos { utf8_next(text, pos) } else { end }
+            out.push(WrapRow { line: li, start: pos, end: safe_end, first })
+            pos = safe_end
+            first = false
+        }
+    }
+    move out
+}
+
+/// Deterministic blurred-text stand-in for hidden `.env` values (never exposes secret characters).
+@overflow(wrap)
+priv fn hidden_value_pill(mut v: ui.View<Intent>, t: Theme, seed: u64, key: str) {
+    let count = 6u64 + (seed % 8u64)
+    let pill_w = (count.to_f32() * 6.5 + 14.0).clamp(52.0, 128.0)
+    let pill_h = 14.0f32
+    let ink = t.muted
+    let fill = t.hover
+    v.row(key, ui.Box { w: .Fixed(pill_w), h: .Fixed(PREVIEW_LINE_H), align: .Center, pad: ui.Insets { left: 4.0 } }) { mut v =>
+        v.canvas_static("blur", ui.Size { w: pill_w - 4.0, h: pill_h }) { mut c =>
+            let cw = pill_w - 4.0
+            let bg_st = ui.canvas.StrokeStyle { width: pill_h, ink: fill, caps: ui.CAP_ROUND }
+            c.line(ui.canvas.Pt.new(pill_h * 0.5, pill_h * 0.5), ui.canvas.Pt.new(cw - pill_h * 0.5, pill_h * 0.5), bg_st)
+            let x = 8.0f32
+            let h = seed ^ 0x9e3779b97f4a7c15u64
+            while x + 8.0 < cw - 4.0 {
+                h = h * 6364136223846793005u64 + 1442695040888963407u64
+                let seg = 4.0 + ((h >> 32) % 9u64).to_f32()
+                let a = 0.24 + ((h >> 48) % 14u64).to_f32() * 0.015
+                let st = ui.canvas.StrokeStyle { width: 5.5, ink: ink.with_alpha(a), caps: ui.CAP_ROUND }
+                c.line(ui.canvas.Pt.new(x, pill_h * 0.5), ui.canvas.Pt.new((x + seg).min(cw - 8.0), pill_h * 0.5), st)
+                x += seg + 5.0
             }
         }
     }
 }
 
-fn preview_height(layout: Layout, d: Details) -> f32 {
-    (layout.height - 16.0 - if d.cut { 20.0f32 } else { 0.0f32 }).max(21.0)
+/// Computes the byte selection range on logical `line`, if any.
+priv fn line_selection(pr: PreviewState, line: u64, line_len: u64) -> Option<(u64, u64)> {
+    let .Some(a) = pr.sel_anchor else { return .None }
+    let .Some(h) = pr.sel_head else { return .None }
+    if a.0 == h.0 && a.1 == h.1 { return .None }
+    let ((s_line, s_col), (e_line, e_col)) = ordered_selection(a, h)
+    if line < s_line || line > e_line { return .None }
+    let lo = if line == s_line { umin(s_col, line_len) } else { 0u64 }
+    let hi = if line == e_line { umin(e_col, line_len) } else { line_len }
+    if lo < hi { .Some((lo, hi)) } else { .None }
 }
 
-fn Details.max_scroll(d: Details, layout: Layout) -> f32 {
-    (d.lines.len().to_f32() * 21.0 - preview_height(layout, d)).max(0.0)
-}
-
-fn preview_keys(mut v: ui.View<Intent>, p: Pane, k: u64, layout: Layout) {
-    if p.details is .Some(d) && !d.lines.is_empty() {
-        let page = (preview_height(layout, d) - 21.0).max(21.0)
-        let last = d.max_scroll(layout)
-        let mods = ui.Mods {}
-        v.key(.Down, mods, .ScrollPreview { pane: k, delta: 21.0 })
-        v.key(.Up, mods, .ScrollPreview { pane: k, delta: -21.0 })
-        v.key(.PageDown, mods, .ScrollPreview { pane: k, delta: page })
-        v.key(.PageUp, mods, .ScrollPreview { pane: k, delta: -page })
-        v.key(.End, mods, .ScrollPreview { pane: k, delta: last })
-        v.key(.Home, mods, .ScrollPreview { pane: k, delta: -last })
+/// Maps an x offset inside a monospace text chunk to a byte offset in `text`.
+fn col_at_x(text: str, start: u64, end: u64, x: f32, char_w: f32) -> u64 {
+    if x <= 0.0 || char_w <= 0.0 { return start }
+    let target = (x / char_w + 0.4).floor().to_u64()
+    let cur = start
+    let n = 0u64
+    while cur < end && n < target {
+        cur = utf8_next(text, cur)
+        n += 1
     }
-    v.key(.Left, ui.Mods {}, .Step { distance: -1, extend: false })
-    v.key(.Right, ui.Mods {}, .Step { distance: 1, extend: false })
+    cur
 }
 
-fn preview_page(mut v: ui.View<Intent>, t: Theme, p: Pane, k: u64, layout: Layout, textures: Vec<Texture>) {
-    let i = p.selection.cursor.get() ?? { return }
-    let entry = p.inspect_entry(i)
-    v.row("toolbar", ui.Box { h: .Fixed(40.0), align: .Center, gap: 8.0, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
-        file_icon(mut v, "file", file_glyph(entry), 16.0)
-        fitted(mut v, "name", entry.name, t.ink)
-        if layout.width > 430.0 { label(mut v, "size", size_text(entry.bytes), t.muted, 12.0) }
-        if p.details is .Some(d) && d.control is .Some(control) {
-            let (title, mode) = match control {
-                .Hidden => ("Show Values", DetailMode.Reveal)
-                .Revealed => ("Hide Values", DetailMode.Preview)
-                .Source => ("Format", DetailMode.Format)
-                .Formatted => ("Show Source", DetailMode.Preview)
+/// Text over a tint, which a text's own style doesn't paint.
+priv fn tinted(mut v: ui.View<Intent>, key: str, text: str, high: f32, style: ui.StyleId, bg: Option<ui.Color>) {
+    if bg is .None { v.text_box(key, text, .Hug, .Fixed(high), style); return }
+    v.row(key, ui.Box { w: .Hug, h: .Fixed(high), align: .Center, style: v.style(ui.Style { bg }) }) { mut v =>
+        v.text_box("text", text, .Hug, .Fixed(high), style)
+    }
+}
+
+/// Draws one wrapped text chunk with syntax colors and selection highlight.
+priv fn draw_styled_chunk(
+    mut v: ui.View<Intent>, b: Browser, t: Theme,
+    text: str, spans: [ColorSpan], start: u64, end: u64, sel: Option<(u64, u64)>
+    size: f32 = PREVIEW_TEXT_SIZE, high: f32 = PREVIEW_LINE_H
+) {
+    let s0 = utf8_floor(text, start)
+    let e0 = utf8_floor(text, end)
+    if s0 >= e0 { return }
+
+    let first = 0u64
+    let last = spans.len()
+    while first < last {
+        let middle = (first + last) / 2
+        if spans[middle].end <= s0 { first = middle + 1 } else { last = middle }
+    }
+    let cuts: Vec<u64> = [s0, e0]
+    for i in first..spans.len() {
+        let sp = spans[i]
+        if sp.start >= e0 { break }
+        if sp.start > s0 { cuts.push(utf8_floor(text, sp.start)) }
+        if sp.end < e0 { cuts.push(utf8_floor(text, sp.end)) }
+    }
+    if sel is .Some((from, to)) { for at in [from, to] { if at > s0 && at < e0 { cuts.push(utf8_floor(text, at)) } } }
+    cuts.sort()
+
+    let seg_idx = 0u64
+    for ci in 1..cuts.len() {
+        let a = cuts[ci - 1]
+        let z = cuts[ci]
+        if z <= a { continue }
+        let color = t.ink
+        for si in first..spans.len() {
+            let sp = spans[si]
+            if sp.start > a { break }
+            if sp.end >= z {
+                color = syntax_color(b, t, sp.kind)
+                break
             }
-            button(mut v, t, "display", title, .ShowPreview { pane: k, mode })
         }
-        tool(mut v, t, "close", .Cancel, "Close Preview", .RunIn { pane: k, action: .QuickLook })
+        let highlighted = if sel is .Some(pair) { a >= pair.0 && z <= pair.1 } else { false }
+        let piece = text[a..z].clone()
+        let style = v.style(ui.Style {
+            font: ui.Font.sized(size, ui.FACE_MONO)
+            color: .Some(color)
+        })
+        tinted(mut v, "s-$seg_idx", piece, high, style, if highlighted { .Some(ui.Color.over_srgb(t.base, t.accent, 0.35)) } else { .None })
+        seg_idx += 1
     }
-    line(mut v, t)
-    let height = layout.height.max(28.0)
-    if p.details is .Some(d) && !d.lines.is_empty() {
-        let row = 21.0f32
-        let at = visible(d.lines.len(), p.detail_scroll.min(d.max_scroll(layout)), preview_height(layout, d), row)
-        let style = text_style(mut v, t.ink, 13.0, ui.FACE_MONO)
-        v.col("body", ui.Box { h: .Fill, pad: ui.Insets.xy(14.0, 8.0) }) { mut v =>
+}
+
+priv fn preview_text_view(
+    mut v: ui.View<Intent>, b: Browser, t: Theme,
+    lines: [StyledLine], cut: bool, cut_label: str, layout: Layout
+) {
+    let pr = b.viewer.preview
+    if pr.plan.stamp != pr.stamp || pr.plan.source != pr.rich_source { return }
+    let char_w = pr.advances.mono * PREVIEW_TEXT_SIZE
+    let (gutter_w, _) = text_columns(lines.len(), layout.width, char_w)
+    let wrapped = pr.plan.wraps
+    let foot_h = if cut && cut_label != "" { 26.0f32 } else { 0.0f32 }
+    let body_h = (layout.height - 20.0 - foot_h).max(PREVIEW_LINE_H)
+    let scroll = pr.scroll.clamp(0.0, b.preview_limit())
+    let at = visible(wrapped.len(), scroll, body_h, PREVIEW_LINE_H)
+
+    v.col("text-body", ui.Box { h: .Fill }) { mut v =>
+        v.col("pad", ui.Box { h: .Fixed(body_h + 20.0), pad: ui.Insets.xy(16.0, 10.0) }) { mut v =>
             v.list("lines", ui.Box.fill(), at) { mut v =>
-                for i in at.first..at.end {
-                    v.row_ix(i, ui.Box { h: .Fixed(row), align: .Center, gap: 12.0 }) { mut v =>
-                        let number = i + 1
-                        fitted(mut v, "number", "$number", t.disabled, .Fixed(32.0), 12.0, .Right)
-                        v.text_box("text", d.lines[i], .Fill, .Fixed(row), style)
+                for idx in at.first..at.end {
+                    let wr = wrapped[idx]
+                    let ln = lines[wr.line]
+                    let sel = line_selection(b.viewer.preview, wr.line, ln.text.len())
+                    v.row_ix(idx, ui.Box { h: .Fixed(PREVIEW_LINE_H), align: .Center, gap: 14.0 }) { mut v =>
+                        let num = if wr.first { "${wr.line + 1}" } else { "" }
+                        fitted(mut v, "num", num, t.disabled, .Fixed(gutter_w), TEXT_SMALL, .Right)
+                        v.row("code", ui.Box { h: .Fixed(PREVIEW_LINE_H), align: .Center }) { mut v =>
+                            draw_styled_chunk(mut v, b, t, ln.text, ln.spans.view_of(), wr.start, wr.end, sel)
+                            if wr.first && ln.hidden != 0 {
+                                hidden_value_pill(mut v, t, ln.hidden, "hidden")
+                            }
+                        }
                     }
                 }
             }
         }
-        v.on_input { move e =>
-            match e.kind {
-                .Wheel { dy, .. } => .Send(.ScrollPreview { pane: k, delta: dy })
+        text_input(mut v)
+        if cut && cut_label != "" {
+            line(mut v, t, "cut-rule")
+            v.row("cut-bar", ui.Box { h: .Fixed(25.0), align: .Center, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
+                label(mut v, "cut", cut_label, t.muted, TEXT_SMALL)
+            }
+        }
+    }
+}
+
+priv fn in_ranges(ranges: [TextRange], at: u64) -> bool {
+    for r in ranges {
+        if at >= r.start && at < r.end { return true }
+    }
+    false
+}
+
+priv fn link_at(links: [TextLink], at: u64) -> Option<str> {
+    for l in links {
+        if at >= l.start && at < l.end { return .Some(l.url.clone()) }
+    }
+    .None
+}
+
+/// Renders one `MdInline` paragraph/heading/quote wrapped into lines at `max_w`.
+/// One line of rendered text, `start..end` of `inline`'s, with its styles.
+priv fn rich_row(
+    mut v: ui.View<Intent>, b: Browser, t: Theme, inline: MdInline, block: u64, row: u64,
+    start: u64, end: u64, size: f32, heading: bool, ink: ui.Color, sel: Option<(u64, u64)>
+) {
+    let text = inline.text
+    let cuts: Vec<u64> = [start, end]
+    for ranges in [inline.bold.view_of(), inline.italic.view_of(), inline.code.view_of()] {
+        for r in ranges { for at in [r.start, r.end] { if at > start && at < end { cuts.push(utf8_floor(text, at)) } } }
+    }
+    for l in inline.links { for at in [l.start, l.end] { if at > start && at < end { cuts.push(utf8_floor(text, at)) } } }
+    if sel is .Some((from, to)) { for at in [from, to] { if at > start && at < end { cuts.push(utf8_floor(text, at)) } } }
+    cuts.sort()
+    let high = rich_line(size)
+    v.row("row-$row", ui.Box { w: .Fill, h: .Fixed(high), align: .Center }) { mut v =>
+        for i in 1..cuts.len() {
+            let a = cuts[i - 1]
+            let z = cuts[i]
+            if z <= a { continue }
+            let url = link_at(inline.links.view_of(), a)
+            let chosen = sel is .Some((from, to)) && a >= from && z <= to
+            let face = if heading || in_ranges(inline.bold.view_of(), a) { ui.FACE_SEMIBOLD }
+                else if in_ranges(inline.italic.view_of(), a) { ui.FACE_LIGHT } else { ui.FACE_REGULAR }
+            let style = v.style(ui.Style { font: ui.Font.sized(size, face), color: .Some(if url.is_some() { t.accent } else { ink }) })
+            let bg: Option<ui.Color> = if chosen { .Some(ui.Color.over_srgb(t.base, t.accent, 0.35)) } else if in_ranges(inline.code.view_of(), a) { .Some(t.hover) } else { .None }
+            tinted(mut v, "p-$i", text[a..z], high, style, bg)
+            if url is .Some(href) { v.on_click(.Viewer(.Preview(.OpenLink(move href)))) }
+        }
+    }
+}
+
+priv fn rich_rows(mut v: ui.View<Intent>, b: Browser, t: Theme, inline: MdInline, block: u64, place: RichBlock, heading: bool, ink: ui.Color) {
+    let sel = line_selection(b.viewer.preview, block, inline.text.len())
+    for i in 0..place.rows.len() {
+        let (start, end) = place.rows[i]
+        rich_row(mut v, b, t, inline, block, i, start, end, place.size, heading, ink, sel)
+    }
+}
+
+/// The pointer over a preview's text, for the node just drawn.
+priv fn text_input(mut v: ui.View<Intent>) {
+    v.on_input { move ev =>
+        match ev.kind {
+            .Wheel { dy, .. } => .Send(.Viewer(.Preview(.Scroll(dy))))
+            .Down { button: .Left, clicks } => .Send(.Viewer(.Preview(.TextDown { x: ev.x, y: ev.y, clicks, shift: ev.mods.shift })))
+            .Move => if ev.captured_over.is_some() { .Send(.Viewer(.Preview(.TextDrag { x: ev.x, y: ev.y }))) } else { .Pass }
+            .Up { button: .Left } => .Send(.Viewer(.Preview(.TextUp)))
+            _ => .Pass
+        }
+    }
+}
+
+/// Rendered Markdown or HTML: the blocks on screen, each where the plan has it.
+priv fn preview_rich_view(mut v: ui.View<Intent>, b: Browser, t: Theme, blocks: [MdBlock], cut: bool, layout: Layout) {
+    let pr = b.viewer.preview
+    if pr.plan.stamp != pr.stamp || pr.plan.source || pr.plan.blocks.len() != blocks.len() { return }
+    let plan = pr.plan
+    let foot = if cut { 26.0f32 } else { 0.0f32 }
+    let height = layout.height - foot
+    let scroll = pr.scroll.clamp(0.0, b.preview_limit())
+    let first = 0u64
+    let last = plan.blocks.len()
+    while first < last {
+        let middle = (first + last) / 2
+        if plan.blocks[middle].y + plan.blocks[middle].h <= scroll { first = middle + 1 } else { last = middle }
+    }
+    let end = first
+    while end < blocks.len() && plan.blocks[end].y <= scroll + height { end += 1 }
+    let at = ui.ListAt { first, end, anchor: first, top: if first < end { plan.blocks[first].y - scroll } else { 0.0 }, sticky: .None, count: blocks.len() }
+    let width = layout.width - 2.0 * RICH_INSET
+    v.col("rich", ui.Box { h: .Fixed(height), pad: ui.Insets.xy(RICH_INSET, 0.0), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+        v.list("blocks", ui.Box.fill(), at) { mut v =>
+            for bi in first..end {
+                let place = plan.blocks[bi]
+                let pad = match blocks[bi] {
+                    .Heading { .. } => ui.Insets { top: 12.0, bottom: 4.0 }
+                    .Rule => ui.Insets.xy(0.0, 8.0)
+                    _ => ui.Insets { bottom: 0.0 }
+                }
+                v.col_ix(bi, ui.Box { w: .Fixed(width), h: .Fixed(place.h), pad }) { mut v =>
+                    match blocks[bi] {
+                        .Heading { inline, .. } => rich_rows(mut v, b, t, inline, bi, place, true, t.ink)
+                        .Paragraph { inline } => rich_rows(mut v, b, t, inline, bi, place, false, t.ink)
+                        .Quote { inline } => v.row("quote", ui.Box { h: .Fixed(place.h - 8.0), gap: 12.0 }) { mut v =>
+                            v.rect("bar", ui.Box { w: .Fixed(2.0), h: .Fill, style: v.style(ui.Style { bg: .Some(t.outline) }) })
+                            v.col("text", ui.Box {}) { mut v => rich_rows(mut v, b, t, inline, bi, place, false, t.muted) }
+                        }
+                        .Item { marker, depth, inline } => {
+                            let indent = depth.to_f32() * 16.0
+                            v.row("item", ui.Box { pad: ui.Insets { left: indent } }) { mut v =>
+                                v.text_box("mark", marker, .Fixed(place.left - indent), .Fixed(rich_line(TEXT_BODY)), text_style(mut v, t.muted, TEXT_BODY))
+                                v.col("text", ui.Box {}) { mut v => rich_rows(mut v, b, t, inline, bi, place, false, t.ink) }
+                            }
+                        }
+                        .Code { text, spans } => {
+                            let sel = line_selection(pr, bi, text.len())
+                            v.col("code", ui.Box { h: .Fixed(place.h - 8.0), pad: ui.Insets.all(8.0), style: v.style(ui.Style { radius: t.row_radius, bg: .Some(t.line), clip_children: true }) }) { mut v =>
+                                for i in 0..place.rows.len() {
+                                    let (start, end) = place.rows[i]
+                                    let high = rich_line(TEXT_SMALL)
+                                    // A long block draws only its lines on screen.
+                                    let at = place.y - scroll + 8.0 + i.to_f32() * high
+                                    if at > height { break }
+                                    if at + high < 0.0 { v.spacer("off-$i", .Fill, .Fixed(high)); continue }
+                                    v.row("row-$i", ui.Box { h: .Fixed(high), align: .Center }) { mut v => draw_styled_chunk(mut v, b, t, text, spans.view_of(), start, end, sel, TEXT_SMALL, high) }
+                                }
+                            }
+                        }
+                        .Image { path } => {
+                            for tex in b.textures {
+                                if tex.path != path || tex.image.is_none() || tex.width == 0 || tex.height == 0 { continue }
+                                let fit = (width / tex.width.to_f32()).min(480.0 / tex.height.to_f32()).min(1.0)
+                                v.image("picture", ui.Size { w: tex.width.to_f32() * fit, h: tex.height.to_f32() * fit }, tex.image)
+                                break
+                            }
+                        }
+                        .Rule => v.rect("rule", ui.Box { h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(t.outline) }) })
+                    }
+                }
+            }
+        }
+    }
+    text_input(mut v)
+    if cut {
+        line(mut v, t, "cut-rule")
+        v.row("cut-bar", ui.Box { h: .Fixed(25.0), align: .Center, pad: ui.Insets.xy(16.0, 0.0) }) { mut v => label(mut v, "cut", "Preview truncated", t.muted, TEXT_SMALL) }
+    }
+}
+
+priv fn preview_picture_view(
+    mut v: ui.View<Intent>, b: Browser, t: Theme,
+    entry: Entry, img_id: ui.ImageId, iw: f32, ih: f32, layout: Layout
+) {
+    let box_w = layout.width.max(40.0)
+    let box_h = layout.height.max(40.0)
+    let pr = b.viewer.preview
+    let zoomed = pr.zoom_level > 1.001
+    let (ox, oy, scale) = place_image(box_w, box_h, iw, ih, pr.zoom_level, pr.pan_x, pr.pan_y)
+    let legend = if std.os.target() is .MacOs {
+        if zoomed { "Drag to move · ⌘ scroll to zoom" } else { "⌘ scroll to zoom" }
+    } else {
+        if zoomed { "Drag to move · Ctrl+scroll to zoom" } else { "Ctrl+scroll to zoom" }
+    }
+
+    v.stack("pic-stage", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+        if !img_id.is_none() && iw > 0.0 && ih > 0.0 {
+            v.col("pos", ui.Box { h: .Fill, pad: ui.Insets { left: ox, top: oy } }) { mut v =>
+                v.image("picture", ui.Size { w: iw * scale, h: ih * scale }, img_id)
+            }
+        } else {
+            v.col("fallback", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                artwork(mut v, entry, b.textures, 1536, box_w - 32.0, (box_h - 32.0).max(32.0))
+            }
+        }
+        // Legend pill at bottom-center.
+        let pill_style = v.style(ui.Style {
+            radius: t.pill(22.0), bg: .Some(t.sheet.with_alpha(0.82))
+            border: .Some(t.line), border_w: 1.0
+            pad: ui.Insets.xy(10.0, 0.0)
+        })
+        v.col("legend-pos", ui.Box {
+            h: .Fill, align: .Center, justify: .End, pad: ui.Insets { bottom: 12.0 }
+            style: v.style(ui.Style { overlay: true, blocks_input: false })
+        }) { mut v =>
+            v.decorative()
+            v.row("legend", ui.Box { w: .Hug, h: .Fixed(22.0), align: .Center, style: pill_style }) { mut v =>
+                label(mut v, "hint", legend, t.muted, TEXT_CAPTION)
+            }
+        }
+    }
+    v.on_input { move ev =>
+        match ev.kind {
+            .Wheel { dx, dy, .. } => .Send(.Viewer(.Preview(.ImageWheel { dx, dy, x: ev.x, y: ev.y, w: box_w, h: box_h, cmd: ev.mods.cmd || ev.mods.ctrl })))
+            .Down { button: .Left, clicks } => .Send(.Viewer(.Preview(.ImageDown { x: ev.x, y: ev.y, w: box_w, h: box_h, clicks })))
+            .Move => if ev.captured_over.is_some() { .Send(.Viewer(.Preview(.ImageMove { x: ev.x, y: ev.y, w: box_w, h: box_h }))) } else { .Pass }
+            .Up { button: .Left } => .Send(.Viewer(.Preview(.ImageUp)))
+            _ => .Pass
+        }
+    }
+}
+
+priv fn preview_list_view(
+    mut v: ui.View<Intent>, b: Browser, t: Theme,
+    summary: str, entries: [str], cut: bool, layout: Layout
+) {
+    let body_h = (layout.height - 29.0).max(PREVIEW_ROW_H)
+    let scroll = b.viewer.preview.scroll.clamp(0.0, b.preview_limit())
+    let at = visible(entries.len(), scroll, body_h, PREVIEW_ROW_H)
+
+    v.col("list-body", ui.Box { h: .Fill }) { mut v =>
+        v.row("summary-bar", ui.Box { h: .Fixed(28.0), align: .Center, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
+            let msg = if cut { "$summary (truncated)" } else { summary.clone() }
+            label(mut v, "sum", msg, t.muted, TEXT_SMALL)
+        }
+        line(mut v, t, "sum-rule")
+        v.col("rows", ui.Box { h: .Fill, pad: ui.Insets.xy(12.0, 4.0) }) { mut v =>
+            if entries.is_empty() {
+                v.col("empty", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                    label(mut v, "msg", "Empty", t.muted)
+                }
+            } else {
+                v.list("items", ui.Box.fill(), at) { mut v =>
+                    for i in at.first..at.end {
+                        let name = entries[i]
+                        let is_dir = name.ends_with("/")
+                        let display = if is_dir && name.len() > 1 { name[0..(name.len() - 1)].clone() } else { name.clone() }
+                        let glyph: Icon = if is_dir { .Folder } else { file_glyph(Entry { name: display.clone(), path: "", kind: "file" }) }
+                        v.row_ix(i, ui.Box { h: .Fixed(PREVIEW_ROW_H), align: .Center, gap: 8.0, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
+                            file_icon(mut v, "ic", glyph, 15.0)
+                            fitted(mut v, "n", display, t.ink, .Fill, TEXT_BODY)
+                        }
+                    }
+                }
+            }
+        }
+        v.on_input { move ev =>
+            match ev.kind {
+                .Wheel { dy, .. } => .Send(.Viewer(.Preview(.Scroll(dy))))
                 _ => .Pass
             }
         }
-        if d.cut { label(mut v, "cut", "Preview truncated", t.muted, 12.0) }
-    } else {
-        v.col("hero", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 12.0 }) { mut v =>
-            artwork(mut v, entry, textures, 1536, layout.width - 32.0, (height - 42.0).max(32.0))
-            fitted(mut v, "type", if p.detail_request != 0 { "Loading…" } else { entry.label.clone() }, t.muted, .Fill, 13.0, .Center)
+    }
+}
+
+fn preview_keys(mut v: ui.View<Intent>, b: Browser, p: Pane, k: u64, layout: Layout) {
+    let mods = ui.Mods {}
+    if b.viewer.edit.active {
+        if b.viewer.edit.note.is_some() || b.viewer.edit.save_as.is_some() { return }
+        if b.viewer.edit.cropping.is_some() {
+            v.key(.Enter, mods, .Viewer(.Edit(.ApplyCrop)))
+        } else if b.viewer.edit.trimming.is_some() {
+            v.key(.Enter, mods, .Viewer(.Edit(.ApplyTrim)))
+            v.key(.Space, mods, .Viewer(.Media(.TogglePlay)))
+        } else {
+            if b.viewer.edit.selected_mark.is_some() {
+                v.key(.Backspace, mods, .Viewer(.Edit(.DeleteMark)))
+                v.key(.Delete, mods, .Viewer(.Edit(.DeleteMark)))
+            }
+            if b.viewer.media.active {
+                v.key(.Space, mods, .Viewer(.Media(.TogglePlay)))
+            }
+        }
+        let cmd_m = ui.Mods { cmd: true }
+        let shift_cmd = ui.Mods { cmd: true, shift: true }
+        v.key(.Char { ch: 122u32 }, cmd_m, .Viewer(.Edit(.Undo)))
+        v.key(.Char { ch: 122u32 }, shift_cmd, .Viewer(.Edit(.Redo)))
+        return
+    }
+
+    let d_opt = b.viewer.preview.details
+    let body_w = layout.width.max(40.0)
+    let body_h = layout.height.max(40.0)
+    let editable = if d_opt is .Some(d) {
+        match d.body {
+            .Picture { .. } => true
+            .Media { available, .. } => available
+            _ => false
+        }
+    } else { false }
+    if editable && !p.remote() {
+        v.key(.Char { ch: 101u32 }, mods, .Viewer(.Edit(.Toggle)))
+    }
+
+    let zooms = if d_opt is .Some(d) {
+        match d.body { .Picture { .. } | .Pdf { .. } => true, _ => false }
+    } else { false }
+    if zooms {
+        let cmd_m = ui.Mods { cmd: true }
+        v.key(.Char { ch: 61u32 }, cmd_m, .Viewer(.Preview(.ZoomKey { delta: 1, w: body_w, h: body_h })))
+        v.key(.Char { ch: 43u32 }, cmd_m, .Viewer(.Preview(.ZoomKey { delta: 1, w: body_w, h: body_h })))
+        v.key(.Char { ch: 45u32 }, cmd_m, .Viewer(.Preview(.ZoomKey { delta: -1, w: body_w, h: body_h })))
+        v.key(.Char { ch: 48u32 }, cmd_m, .Viewer(.Preview(.ZoomKey { delta: 0, w: body_w, h: body_h })))
+    }
+
+    if d_opt is .Some(d) {
+        match d.body {
+            .Pdf { pages, .. } => {
+                if pages > 1 {
+                    v.key(.PageDown, mods, .Viewer(.Preview(.PdfStep(1))))
+                    v.key(.PageUp, mods, .Viewer(.Preview(.PdfStep(-1))))
+                    if b.viewer.preview.zoom_level <= 1.001 {
+                        v.key(.Down, mods, .Viewer(.Preview(.PdfStep(1))))
+                        v.key(.Up, mods, .Viewer(.Preview(.PdfStep(-1))))
+                    }
+                }
+            }
+            .Text { .. } | .Rich { .. } | .Archive { .. } | .Folder { .. } => {
+                let page = (body_h - PREVIEW_LINE_H * 2.0).max(PREVIEW_LINE_H)
+                let big = 100000000.0f32
+                v.key(.Down, mods, .Viewer(.Preview(.Scroll(PREVIEW_LINE_H * 2.0))))
+                v.key(.Up, mods, .Viewer(.Preview(.Scroll(-PREVIEW_LINE_H * 2.0))))
+                v.key(.PageDown, mods, .Viewer(.Preview(.Scroll(page))))
+                v.key(.PageUp, mods, .Viewer(.Preview(.Scroll(-page))))
+                v.key(.Home, mods, .Viewer(.Preview(.Scroll(-big))))
+                v.key(.End, mods, .Viewer(.Preview(.Scroll(big))))
+            }
+            _ => {}
+        }
+    }
+    v.key(.Left, mods, .Step { distance: -1, extend: false })
+    v.key(.Right, mods, .Step { distance: 1, extend: false })
+}
+
+fn preview_page(mut v: ui.View<Intent>, t: Theme, b: Browser, p: Pane, k: u64, layout: Layout) {
+    let i = p.selection.cursor.get() ?? { return }
+    if i >= p.listing.len() { return }
+    let entry = p.inspect_entry(i)
+    let pr = b.viewer.preview
+    let body_layout = layout
+
+    if b.viewer.edit.active {
+        edit_bar(mut v, t, b, entry.name, layout)
+        if b.viewer.edit.kind == .Picture || b.viewer.edit.cropping.is_some() {
+            edit_surface(mut v, t, b, entry, body_layout)
+        } else {
+            media_view(mut v, t, b, entry, body_layout)
+        }
+        return
+    }
+
+    let d_opt = pr.details
+    let of = p.listing.len()
+    v.row("toolbar", ui.Box { h: .Fixed(TITLE_BAR - 1.0), align: .Center, gap: 8.0, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
+        label(mut v, "name", entry.name, t.ink, TEXT_BODY, ui.FACE_MEDIUM)
+        if of > 1 && layout.width > 360.0 {
+            label(mut v, "pos", "${i + 1} of $of", t.muted, TEXT_SMALL)
+        }
+        v.spacer("gap", .Fill, .Fixed(1.0))
+
+        if d_opt is .Some(d) {
+            match d.body {
+                .Rich { .. } => {
+                    let title = if pr.rich_source { "Preview" } else { "Source" }
+                    button(mut v, t, "source", title, .Viewer(.Preview(.ToggleRichSource)), .Ghost)
+                }
+                .Text { .. } => {
+                    if d.control is .Some(ctrl) {
+                        match ctrl {
+                            .Hidden => button(mut v, t, "reveal", "Reveal Values", .Viewer(.Preview(.SetMode { pane: k, mode: .Reveal })), .Ghost)
+                            .Revealed => button(mut v, t, "hide", "Hide Values", .Viewer(.Preview(.SetMode { pane: k, mode: .Preview })), .Plain)
+                            .Source => button(mut v, t, "pretty", "Prettify", .Viewer(.Preview(.SetMode { pane: k, mode: .Format })), .Ghost)
+                            .Formatted => button(mut v, t, "raw", "Prettify", .Viewer(.Preview(.SetMode { pane: k, mode: .Preview })), .Plain)
+                        }
+                    }
+                }
+                .Pdf { pages, .. } => {
+                    if pages > 1 {
+                        let pg = pr.pdf_page
+                        tool(mut v, t, "prev-pg", .ChevronLeft, "Previous Page", .Viewer(.Preview(.PdfStep(-1))), if pg > 0 { .Normal } else { .Disabled }, .Below)
+                        label(mut v, "pg", "Page ${pg + 1} of $pages", t.muted, TEXT_SMALL)
+                        tool(mut v, t, "next-pg", .ChevronRight, "Next Page", .Viewer(.Preview(.PdfStep(1))), if pg + 1 < pages { .Normal } else { .Disabled }, .Below)
+                    }
+                    let zoomed = pr.zoom_level > 1.05
+                    tool(mut v, t, "zoom", .ToolZoom, if zoomed { "Fit" } else { "Actual Size" }, .Viewer(.Preview(.ZoomToggle { w: body_layout.width, h: body_layout.height })), if zoomed { .Selected } else { .Normal }, .Below)
+                }
+                .Picture { .. } => {
+                    let zoomed = pr.zoom_level > 1.05
+                    tool(mut v, t, "zoom", .ToolZoom, if zoomed { "Fit" } else { "Actual Size" }, .Viewer(.Preview(.ZoomToggle { w: body_layout.width, h: body_layout.height })), if zoomed { .Selected } else { .Normal }, .Below)
+                    if !p.remote() {
+                        tool(mut v, t, "edit", .Pencil, "Edit", .Viewer(.Edit(.Toggle)), .Normal, .Below, "E")
+                    }
+                }
+                .Media { available, .. } => {
+                    if available && !p.remote() {
+                        tool(mut v, t, "edit", .Pencil, "Edit", .Viewer(.Edit(.Toggle)), .Normal, .Below, "E")
+                    }
+                }
+                _ => {}
+            }
+        }
+        if layout.width > 420.0 {
+            button(mut v, t, "open", "Open", .RunIn { pane: k, action: .Open })
+        }
+        tool(mut v, t, "close", .Cancel, "Close Preview", .Viewer(.Preview(.Close(k))), .Normal, .Below, "Esc")
+    }
+    line(mut v, t, "toolbar-rule")
+
+    let .Some(d) = d_opt else {
+        v.col("loading", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 12.0 }) { mut v =>
+            artwork(mut v, entry, b.textures, 1536, body_layout.width - 32.0, (body_layout.height - 42.0).max(32.0))
+            label(mut v, "state", if pr.request != 0 { "Loading…" } else { entry.label.clone() }, t.muted)
+        }
+        return
+    }
+
+    match d.body {
+        .Text { lines, cut, cut_label } => preview_text_view(mut v, b, t, lines.view_of(), cut, cut_label, body_layout)
+        .Rich { blocks, source, cut, .. } => {
+            if pr.rich_source {
+                preview_text_view(mut v, b, t, source.view_of(), cut, if cut { "Preview truncated" } else { "" }, body_layout)
+            } else {
+                preview_rich_view(mut v, b, t, blocks.view_of(), cut, body_layout)
+            }
+        }
+        .Picture { width, height, .. } => {
+            let best_img = ui.ImageId.none()
+            let best_w = width.to_f32()
+            let best_h = height.to_f32()
+            let best_edge = 0u64
+            for tex in b.textures {
+                if tex.path == entry.path && !tex.image.is_none() && tex.edge >= best_edge {
+                    best_img = tex.image
+                    best_w = tex.width.to_f32()
+                    best_h = tex.height.to_f32()
+                    best_edge = tex.edge
+                }
+            }
+            preview_picture_view(mut v, b, t, entry, best_img, best_w, best_h, body_layout)
+        }
+        .Pdf { width, height, .. } => {
+            let iw = if pr.pdf_img_w > 0 { pr.pdf_img_w.to_f32() } else { width.to_f32() }
+            let ih = if pr.pdf_img_h > 0 { pr.pdf_img_h.to_f32() } else { height.to_f32() }
+            let img = if pr.pdf_loaded_path == pr.path && pr.pdf_loaded_page == pr.pdf_page { pr.pdf_image } else { ui.ImageId.none() }
+            preview_picture_view(mut v, b, t, entry, img, iw, ih, body_layout)
+        }
+        .Media { .. } => media_view(mut v, t, b, entry, body_layout)
+        .Archive { summary, entries, cut } => preview_list_view(mut v, b, t, summary, entries.view_of(), cut, body_layout)
+        .Folder { summary, entries, cut } => preview_list_view(mut v, b, t, summary, entries.view_of(), cut, body_layout)
+        .NotDownloaded { name } => {
+            v.col("cloud", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 10.0, pad: ui.Insets.all(24.0) }) { mut v =>
+                icon(mut v, "ic", .CloudDownload, 36.0, t.glyph)
+                fitted(mut v, "title", "“$name” isn’t downloaded.", t.ink, .Fill, TEXT_TITLE, .Center)
+                fitted(mut v, "sub", "Download it to preview it.", t.muted, .Fill, TEXT_BODY, .Center)
+                button(mut v, t, "dl", "Download", .Viewer(.Preview(.Download(entry.path.clone()))), .Primary)
+            }
+        }
+        .Notice { message } => {
+            v.col("notice", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 12.0, pad: ui.Insets.all(24.0) }) { mut v =>
+                artwork(mut v, entry, b.textures, 1536, 128.0, 128.0)
+                fitted(mut v, "msg", message, t.muted, .Fill, TEXT_BODY, .Center)
+            }
+        }
+        .None => {
+            v.col("none", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 12.0 }) { mut v =>
+                artwork(mut v, entry, b.textures, 1536, 128.0, 128.0)
+                label(mut v, "kind", entry.label, t.muted)
+            }
         }
     }
 }

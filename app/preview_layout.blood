@@ -1,0 +1,267 @@
+namespace monodrive
+
+/// How wide each printable ASCII character is, as a share of the type size.
+struct Advances {
+    regular: [f32; 95] = [0.55; 95]
+    semibold: [f32; 95] = [0.58; 95]
+    mono: f32 = 0.6
+    read: bool = false
+}
+
+priv fn Advances.of(a: Advances, ch: u32, bold: bool) -> f32 {
+    if ch < 32u32 { return 0.0 }
+    if ch < 127u32 { return if bold { a.semibold[(ch - 32u32).to_u64()] } else { a.regular[(ch - 32u32).to_u64()] } }
+    // Past Latin and its neighbors, writing is mostly as wide as it's tall.
+    if ch < 0x1100u32 { 0.6 } else { 1.0 }
+}
+
+/// A block of rendered text: where it starts down the page, how tall it is,
+/// and each of its lines, as ranges of its text.
+struct RichBlock {
+    y: f32
+    h: f32
+    left: f32 = 0.0
+    size: f32 = TEXT_BODY
+    rows: Vec<(u64, u64)> = []
+}
+
+/// Where a preview's text goes, worked out when the text or the width it has
+/// changes rather than for each frame.
+struct TextPlan {
+    stamp: u64 = 0
+    source: bool = false
+    width: f32 = 0.0
+    wraps: Vec<WrapRow> = []
+    blocks: Vec<RichBlock> = []
+    total: f32 = 0.0
+}
+
+const RICH_INSET: f32 = 16.0
+
+fn rich_line(size: f32) -> f32 { (size * 1.618).round() }
+
+fn heading_size(level: u64) -> f32 {
+    if level <= 1 { TEXT_TITLE + 4.0 } else if level == 2 { TEXT_TITLE + 2.0 } else { TEXT_TITLE }
+}
+
+/// Breaks `text` where it would wrap in `width` points, at a space when it can.
+priv fn wrap_measured(text: str, bold: [TextRange], all_bold: bool, size: f32, width: f32, a: Advances) -> Vec<(u64, u64)> {
+    let rows: Vec<(u64, u64)> = []
+    let n = text.len()
+    let room = width / size
+    let start = 0u64
+    let at = 0u64
+    let used = 0.0f32
+    let space: Option<(u64, f32)> = .None
+    while at < n {
+        let (ch, step) = ui.utf8_scalar(std.bytes.of_str(text).view_of(), at, n)
+        let size_of = if step == 0 { 1u64 } else { step }
+        if ch == 10u32 {
+            rows.push((start, at))
+            at += size_of
+            start = at
+            used = 0.0
+            space = .None
+            continue
+        }
+        let wide = a.of(ch, all_bold || in_ranges(bold, at))
+        if used + wide > room && at > start && ch != 32u32 {
+            if space is .Some((after, before)) { rows.push((start, after)); start = after; used -= before }
+            else { rows.push((start, at)); start = at; used = 0.0 }
+            space = .None
+        }
+        used += wide
+        at += size_of
+        if ch == 32u32 { space = .Some((at, used)) }
+    }
+    if start < n || rows.is_empty() { rows.push((start, n)) }
+    move rows
+}
+
+/// The byte of `text` a press `x` points into the row from `start` lands on.
+fn byte_at(text: str, bold: [TextRange], all_bold: bool, size: f32, a: Advances, start: u64, end: u64, x: f32) -> u64 {
+    let at = start
+    let used = 0.0f32
+    while at < end {
+        let (ch, step) = ui.utf8_scalar(std.bytes.of_str(text).view_of(), at, end)
+        let wide = a.of(ch, all_bold || in_ranges(bold, at)) * size
+        if used + wide / 2.0 > x { return at }
+        used += wide
+        at += if step == 0 { 1u64 } else { step }
+    }
+    end
+}
+
+priv fn plan_blocks(blocks: [MdBlock], width: f32, a: Advances) -> (Vec<RichBlock>, f32) {
+    let out: Vec<RichBlock> = []
+    let y = 8.0f32
+    let body = rich_line(TEXT_BODY)
+    for blk in blocks {
+        let next = match blk {
+            .Heading { level, inline } => {
+                let size = heading_size(level)
+                let rows = wrap_measured(inline.text, inline.bold.view_of(), true, size, width, a)
+                RichBlock { y, h: rows.len().to_f32() * rich_line(size) + 16.0, size, rows }
+            }
+            .Paragraph { inline } => {
+                let rows = wrap_measured(inline.text, inline.bold.view_of(), false, TEXT_BODY, width, a)
+                RichBlock { y, h: rows.len().to_f32() * body + 8.0, rows }
+            }
+            .Quote { inline } => {
+                let rows = wrap_measured(inline.text, inline.bold.view_of(), false, TEXT_BODY, width - 14.0, a)
+                RichBlock { y, h: rows.len().to_f32() * body + 8.0, left: 14.0, rows }
+            }
+            .Item { marker, depth, inline } => {
+                let mark = 0.0f32
+                for i in 0..marker.len() { mark += a.of(marker.byte(i).to_u32(), false) * TEXT_BODY }
+                let left = depth.to_f32() * 16.0 + mark.clamp(6.0, 40.0) + 8.0
+                let rows = wrap_measured(inline.text, inline.bold.view_of(), false, TEXT_BODY, (width - left).max(60.0), a)
+                RichBlock { y, h: rows.len().to_f32() * body + 4.0, left, rows }
+            }
+            .Code { text, .. } => {
+                let rows = wrap_mono(text, ((width - 16.0) / (a.mono * TEXT_SMALL)).max(8.0).to_u64())
+                RichBlock { y, h: rows.len().to_f32() * rich_line(TEXT_SMALL) + 24.0, left: 8.0, size: TEXT_SMALL, rows }
+            }
+            .Image { .. } => RichBlock { y, h: 488.0 }
+            .Rule => RichBlock { y, h: 17.0 }
+        }
+        y += next.h
+        out.push(move next)
+    }
+    (move out, y + 8.0)
+}
+
+/// Lines of code, cut where they pass `cols` characters.
+priv fn wrap_mono(text: str, cols: u64) -> Vec<(u64, u64)> {
+    let rows: Vec<(u64, u64)> = []
+    let start = 0u64
+    let count = 0u64
+    let n = text.len()
+    let at = 0u64
+    while at < n {
+        if text.byte(at) == 10u8 { rows.push((start, at)); at += 1; start = at; count = 0; continue }
+        if count == cols { rows.push((start, at)); start = at; count = 0 }
+        at = utf8_next(text, at)
+        count += 1
+    }
+    if start < n || rows.is_empty() { rows.push((start, n)) }
+    move rows
+}
+
+priv fn measured(host: u64, text: str, face: u8) -> f32 needs { ui.WindowHost } {
+    let bytes = std.bytes.of_str(text)
+    ui.WindowHost.measure_text(host, bytes.view_of(), 100.0, face.to_u64(), []) / 100.0
+}
+
+fn Browser.read_advances(mut b: Browser, host: u64) needs { ui.WindowHost } {
+    if host == 0 || b.viewer.preview.advances.read { return }
+    let a = Advances { read: true }
+    let around = [measured(host, "nn", ui.FACE_REGULAR), measured(host, "nn", ui.FACE_SEMIBOLD)]
+    for i in 0..95u64 {
+        let ch = ""
+        std.text.push_char(mut ch, std.text.Char(32u32 + i.to_u32()))
+        // Between letters, so a space measures what it adds.
+        a.regular[i] = (measured(host, "n${ch}n", ui.FACE_REGULAR) - around[0]).max(0.1)
+        a.semibold[i] = (measured(host, "n${ch}n", ui.FACE_SEMIBOLD) - around[1]).max(0.1)
+    }
+    a.mono = measured(host, "MMMMMMMMMM", ui.FACE_MONO) / 10.0
+    b.viewer.preview.advances = a
+    b.viewer.preview.plan = TextPlan {}
+}
+
+/// How many characters fit beside the line numbers of a file of `lines`.
+fn text_columns(lines: u64, width: f32, char_w: f32) -> (f32, u64) {
+    let digits = if lines >= 10000 { 5.0f32 } else if lines >= 1000 { 4.0f32 } else if lines >= 100 { 3.0f32 } else { 2.0f32 }
+    let gutter = (digits * char_w + 10.0).max(28.0)
+    (gutter, ((width - 32.0 - gutter - 14.0).max(120.0) / char_w).floor().max(20.0).to_u64())
+}
+
+/// Lays out the previewed text again if it, or the width it has, changed.
+/// Says whether it did.
+fn Browser.plan_text(mut b: Browser) -> bool {
+    let (t, k) = b.focused()
+    if !b.tabs[t].panes[k].preview { return false }
+    let width = b.layout(k).width
+    let pr = b.viewer.preview
+    if pr.plan.stamp == pr.stamp && pr.plan.width == width && pr.plan.source == pr.rich_source { return false }
+    let .Some(d) = pr.details else { return false }
+    let plan = TextPlan { stamp: pr.stamp, source: pr.rich_source, width }
+    let char_w = pr.advances.mono * PREVIEW_TEXT_SIZE
+    match d.body {
+        .Text { lines, .. } => plan.wraps = wrap_styled_lines(lines.view_of(), text_columns(lines.len(), width, char_w).1)
+        .Rich { blocks, source, .. } => {
+            if pr.rich_source { plan.wraps = wrap_styled_lines(source.view_of(), text_columns(source.len(), width, char_w).1) }
+            else {
+                let (placed, total) = plan_blocks(blocks.view_of(), width - 2.0 * RICH_INSET, pr.advances)
+                plan.blocks = move placed
+                plan.total = total
+            }
+        }
+        _ => {}
+    }
+    b.viewer.preview.plan = move plan
+    true
+}
+
+/// How far the preview scrolls.
+fn Browser.preview_limit(b: Browser) -> f32 {
+    let (_, k) = b.focused()
+    let height = b.layout(k).height
+    let pr = b.viewer.preview
+    let .Some(d) = pr.details else { return 0.0 }
+    let foot = if d.cut { 26.0f32 } else { 0.0f32 }
+    let over = match d.body {
+        .Text { .. } => pr.plan.wraps.len().to_f32() * PREVIEW_LINE_H + 20.0 + foot - height
+        .Rich { .. } => if pr.rich_source { pr.plan.wraps.len().to_f32() * PREVIEW_LINE_H + 20.0 - height } else { pr.plan.total + foot - height }
+        .Archive { entries, .. } | .Folder { entries, .. } => entries.len().to_f32() * PREVIEW_ROW_H + 29.0 - height
+        _ => 0.0
+    }
+    over.max(0.0)
+}
+
+fn Browser.scroll_preview(mut b: Browser, delta: f32) {
+    let limit = b.preview_limit()
+    b.viewer.preview.scroll = (b.viewer.preview.scroll.min(limit) + delta).clamp(0.0, limit)
+}
+
+/// The line, or rendered block, and the byte in it at a point of the text's area.
+fn Browser.text_at(b: Browser, x: f32, y: f32) -> Option<(u64, u64)> {
+    let pr = b.viewer.preview
+    let .Some(d) = pr.details else { return .None }
+    let down = y + pr.scroll.clamp(0.0, b.preview_limit())
+    let lines: [StyledLine] = match d.body {
+        .Text { lines, .. } => lines.view_of()
+        .Rich { blocks, source, .. } => {
+            if !pr.rich_source { return block_at(blocks.view_of(), pr.plan, pr.advances, x, down) }
+            source.view_of()
+        }
+        _ => return .None
+    }
+    if pr.plan.wraps.is_empty() { return .None }
+    let row = pr.plan.wraps[umin(((down - 10.0) / PREVIEW_LINE_H).max(0.0).to_u64(), pr.plan.wraps.len() - 1)]
+    let char_w = pr.advances.mono * PREVIEW_TEXT_SIZE
+    let (gutter, _) = text_columns(lines.len(), pr.plan.width, char_w)
+    .Some((row.line, col_at_x(lines[row.line].text, row.start, row.end, x - 30.0 - gutter, char_w)))
+}
+
+priv fn block_at(blocks: [MdBlock], plan: TextPlan, a: Advances, x: f32, y: f32) -> Option<(u64, u64)> {
+    if plan.blocks.is_empty() { return .None }
+    let first = 0u64
+    let last = plan.blocks.len() - 1
+    while first < last {
+        let middle = (first + last) / 2
+        if plan.blocks[middle].y + plan.blocks[middle].h <= y { first = middle + 1 } else { last = middle }
+    }
+    let place = plan.blocks[first]
+    if place.rows.is_empty() { return .Some((first, 0)) }
+    let top = match blocks[first] { .Heading { .. } => 12.0f32, .Code { .. } => 8.0f32, _ => 0.0f32 }
+    let (start, end) = place.rows[umin(((y - place.y - top) / rich_line(place.size)).max(0.0).to_u64(), place.rows.len() - 1)]
+    let across = x - RICH_INSET - place.left
+    let col = match blocks[first] {
+        .Heading { inline, .. } => byte_at(inline.text, inline.bold.view_of(), true, place.size, a, start, end, across)
+        .Paragraph { inline } | .Quote { inline } | .Item { inline, .. } => byte_at(inline.text, inline.bold.view_of(), false, place.size, a, start, end, across)
+        .Code { text, .. } => col_at_x(text, start, end, across, a.mono * place.size)
+        _ => 0
+    }
+    .Some((first, col))
+}

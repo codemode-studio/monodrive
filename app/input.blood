@@ -50,7 +50,6 @@ enum Intent {
     Wheel { pane: u64, delta: f32 }
     Column { pane: u64, row: u64, clicks: u32 }
     ScrollColumn { pane: u64, delta: f32 }
-    ScrollPreview { pane: u64, delta: f32 }
     ShowPreview { pane: u64, mode: DetailMode }
     Consent(u64)
     Side(SideIntent)
@@ -99,6 +98,7 @@ enum Intent {
     Agents
     ConfigureAgent { name: str, add: bool }
     CopySetup(u64)
+    Viewer(ViewerIntent)
     None
 }
 
@@ -291,7 +291,9 @@ fn Browser.escape(mut b: Browser) {
     if b.dialog.sheet != .Closed { b.dismiss() }
     else if b.stop_side_edit() {}
     else if b.sidebar.cursor.is_some() { b.sidebar.cursor = .None }
-    else if b.tabs[t].panes[k].preview { b.tabs[t].panes[k].preview = false; b.inspect() }
+    else if b.viewer.inspector.rename.is_some() { b.handle_inspector(.CancelRename) }
+    else if b.viewer.edit.active { let _ = b.edit_ask_leave() }
+    else if b.tabs[t].panes[k].preview { b.preview_close(k) }
     else if b.searching || b.tabs[t].panes[k].query != (Query {}) { b.searching = false; b.search(Query {}) }
     else if b.picker.is_some() { b.cancel_picker() }
     else if b.error != "" { b.error = "" }
@@ -360,6 +362,7 @@ fn Browser.update(mut b: Browser, move intent: Intent) {
                 b.reveal_active_tab()
                 b.save_window = true
                 b.searching = false
+                b.inspect()
             }
         }
         .CloseTab(tab) => b.close_tab(tab)
@@ -462,13 +465,7 @@ fn Browser.update(mut b: Browser, move intent: Intent) {
         }
         .ShowPreview { pane, mode } => {
             b.tabs[t].active = pane
-            if b.tabs[t].panes[pane].preview { b.read_details(pane, mode) }
-        }
-        .ScrollPreview { pane, delta } => {
-            if b.tabs[t].panes[pane].details is .Some(d) {
-                let limit = d.max_scroll(b.layout(pane))
-                b.tabs[t].panes[pane].detail_scroll = (b.tabs[t].panes[pane].detail_scroll + delta).clamp(0.0, limit)
-            }
+            if b.tabs[t].panes[pane].preview { b.preview_load(pane, mode) }
         }
         .Wheel { pane, delta } => {
             if pane >= b.tabs[t].panes.len() { return }
@@ -605,6 +602,7 @@ fn Browser.update(mut b: Browser, move intent: Intent) {
                 b.clipboard_write = .Some(b.dialog.agents[i].manual.clone())
             }
         }
+        .Viewer(v) => b.handle_viewer(move v)
         .None => {}
     }
 }

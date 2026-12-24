@@ -162,16 +162,195 @@ enum DetailMode { Info, Preview, Reveal, Format }
 @derive(std.Json, Eq, Copy)
 enum DetailControl { Hidden, Revealed, Source, Formatted }
 
+@derive(std.Json, Copy, Eq)
+struct ColorSpan {
+    start: u64
+    end: u64
+    kind: u64
+}
+
+@derive(std.Json)
+struct StyledLine {
+    text: str
+    spans: Vec<ColorSpan> = []
+    hidden: u64 = 0
+}
+
+@derive(std.Json, Copy, Eq)
+struct TextRange {
+    start: u64
+    end: u64
+}
+
+@derive(std.Json)
+struct TextLink {
+    start: u64
+    end: u64
+    url: str
+}
+
+@derive(std.Json)
+struct MdInline {
+    text: str = ""
+    bold: Vec<TextRange> = []
+    italic: Vec<TextRange> = []
+    code: Vec<TextRange> = []
+    links: Vec<TextLink> = []
+}
+
+@derive(std.Json)
+enum MdBlock {
+    Heading { level: u64, inline: MdInline }
+    Paragraph { inline: MdInline }
+    Item { marker: str, depth: u64, inline: MdInline }
+    Quote { inline: MdInline }
+    Code { text: str, spans: Vec<ColorSpan> = [] }
+    Image { path: str }
+    Rule
+}
+
+@derive(std.Json, Copy, Eq)
+struct FolderSizeDto {
+    bytes: u64 = 0
+    files: u64 = 0
+    folders: u64 = 0
+    unreadable: u64 = 0
+}
+
+@derive(std.Json)
+enum PreviewBody {
+    None
+    Notice { message: str }
+    NotDownloaded { name: str }
+    Text { lines: Vec<StyledLine>, cut: bool, cut_label: str }
+    Rich { blocks: Vec<MdBlock>, source: Vec<StyledLine>, is_html: bool, cut: bool }
+    Picture { width: u64, height: u64, modified: u64 }
+    Pdf { pages: u64, width: u64, height: u64 }
+    Media { video: bool, available: bool, modified: u64 }
+    Archive { summary: str, entries: Vec<str>, cut: bool }
+    Folder { summary: str, entries: Vec<str>, cut: bool }
+}
+
 @derive(std.Json)
 struct Details {
+    kind: str = ""
+    size_bytes: Option<u64> = .None
+    dimensions: Option<str> = .None
+    created: str = ""
+    modified: str = ""
+    opened: str = ""
+    added: str = ""
+    where_path: str = ""
+    volume: str = ""
+    permissions: str = ""
+    owner: str = ""
+    mode: str = ""
+    link: Option<str> = .None
+    package: bool = false
+    in_cloud: bool = false
+    availability: str = "local"
+    partly_downloaded: bool = false
+    download_error: Option<str> = .None
+    gated: bool = false
+    folder_size: Option<FolderSizeDto> = .None
+    body: PreviewBody = .None
+    picture: bool = false
+    cut: bool = false
     control: Option<DetailControl> = .None
-    kind: str
-    owner: str
-    mode: str
-    volume: str
-    lines: Vec<str>
-    picture: bool
-    cut: bool
+}
+
+@derive(std.Json)
+enum MediaTask {
+    Open { window: u64, path: str, video: bool, max_w: u64, max_h: u64 }
+    Toggle { start: Option<f64>, end: Option<f64> }
+    Pause
+    Seek { seconds: f64 }
+    SetMuted { muted: bool }
+    Silence { silenced: bool }
+    Resize { max_w: u64, max_h: u64 }
+    Poll
+    Close
+}
+
+@derive(std.Json, Copy)
+struct MediaStateDto {
+    available: bool = false
+    video: bool = false
+    playing: bool = false
+    muted: bool = false
+    frame_ready: bool = false
+    position: f64 = 0.0
+    duration: Option<f64> = .None
+    width: u64 = 0
+    height: u64 = 0
+}
+
+@derive(std.Json, Copy)
+struct EditRect {
+    x: f64
+    y: f64
+    width: f64
+    height: f64
+}
+
+@derive(std.Json, Copy)
+struct EditPt {
+    x: f64
+    y: f64
+}
+
+@derive(std.Json, Copy)
+struct EditColor {
+    r: f64
+    g: f64
+    b: f64
+    a: f64
+}
+
+@derive(std.Json)
+enum EditStep {
+    Crop { rect: EditRect }
+    Rotate { quarter_turns: i64 }
+    Flip { vertical: bool }
+    Pen { points: Vec<EditPt>, color: EditColor, width: f64, rotation: f64 }
+    Highlighter { points: Vec<EditPt>, color: EditColor, width: f64, rotation: f64 }
+    Arrow { from: EditPt, to: EditPt, color: EditColor, width: f64 }
+    Rectangle { rect: EditRect, color: EditColor, width: f64, rotation: f64 }
+    Ellipse { rect: EditRect, color: EditColor, width: f64, rotation: f64 }
+    Text { at: EditPt, text: str, size: f64, color: EditColor, wrap: Option<f64>, rotation: f64 }
+    Redact { rect: EditRect, rotation: f64 }
+}
+
+@derive(std.Json, Copy)
+enum EditClip {
+    Trim { start: f64, end: f64 }
+    Crop { rect: EditRect }
+    Rotate { quarter_turns: i64 }
+    Mute
+}
+
+@derive(std.Json)
+enum SaveTarget {
+    Copy
+    Replace
+    As { path: str }
+}
+
+@derive(std.Json)
+enum EditTask {
+    Open { path: str }
+    Render { path: str, steps: Vec<EditStep>, max_edge: u64 }
+    SavePicture { path: str, opened: str, steps: Vec<EditStep>, save: SaveTarget }
+    SaveMedia { path: str, opened: str, clips: Vec<EditClip>, audio_only: bool, save: SaveTarget }
+    SaveFrame { path: str, opened: str, seconds: f64 }
+    FreezeFrame { path: str, seconds: f64, turns: i64 }
+    Filmstrip { path: str, count: u64, height: u64 }
+}
+
+@derive(std.Json)
+enum EditEvent {
+    Opened { opened: str, width: u64, height: u64 }
+    Saved { changed: Changed }
 }
 
 @derive(std.Json)
@@ -252,7 +431,13 @@ enum Task {
     Go { input: str, base: str }
     Complete { input: str, hidden: bool }
     Picture { path: str, edge: u64 }
+    PdfPage { path: str, page: u64, edge: u64 }
     Details { path: str, mode: DetailMode }
+    MeasureFolder { path: str }
+    ForgetSizes
+    OpenUrl { url: str }
+    Media { task: MediaTask }
+    Edit { task: EditTask }
     Suggest { path: str }
     Eject { mount: str }
     Pin { path: str, add: bool }
@@ -303,7 +488,11 @@ enum Event {
     Destination { path: str, select: Option<str> }
     Completions { paths: Vec<str> }
     Picture { width: u64, height: u64 }
+    VideoFrame { width: u64, height: u64 }
     Details { details: Details }
+    FolderSize { size: FolderSizeDto }
+    Media { state: MediaStateDto }
+    Edit { event: EditEvent }
     Suggested { name: str }
     Changed { changed: Changed }
     Device { device: Option<u64> }
@@ -384,13 +573,17 @@ fn decode_reply(mut desktop: Desktop, size: u64) -> Option<Reply> {
         }
         return .Some(Reply { id: h.id, event: .Listed { listing: move listing } })
     }
-    if size >= 17 && desktop.buffer[0] == 0u8 {
+    if size >= 17 && (desktop.buffer[0] == 0u8 || desktop.buffer[0] == 2u8) {
+        let tag = desktop.buffer[0]
         let r = std.bytes.Reader.new(desktop.buffer.view_range(1, size))
         let id = r.u64_le().unwrap_or(0)
         let width = r.u32_le().unwrap_or(0).to_u64()
         let height = r.u32_le().unwrap_or(0).to_u64()
-        if width > 2048 || height > 2048 || width * height * 4 != r.remaining() {
+        if width > 4096 || height > 4096 || width * height * 4 != r.remaining() {
             return .Some(Reply { id, event: .Failed { error: "Invalid image dimensions." } })
+        }
+        if tag == 2u8 {
+            return .Some(Reply { id, event: .VideoFrame { width, height } })
         }
         return .Some(Reply { id, event: .Picture { width, height } })
     }

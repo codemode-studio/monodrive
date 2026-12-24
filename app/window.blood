@@ -13,6 +13,8 @@ fn bindings(mut v: ui.View<Intent>, b: Browser, p: Pane, k: u64) {
         v.key(.Enter, mods, .Pick)
         if b.editing_name { return }
     }
+    if b.viewer.inspector.rename.is_some() { return }
+    if b.viewer.edit.active && (b.viewer.edit.note.is_some() || b.viewer.edit.save_as.is_some()) { return }
     for command in b.commands {
         if (command.context == "Sidebar" && b.sidebar.cursor.is_none()) || !enabled(command.action, b, p) { continue }
         if b.searching && command.action != .Search && command.action != .SearchContents && command.action != .SearchMenu && command.action != .Palette { continue }
@@ -40,7 +42,7 @@ fn bindings(mut v: ui.View<Intent>, b: Browser, p: Pane, k: u64) {
     }
     let layout = b.layout(k)
     if p.preview {
-        preview_keys(mut v, p, k, layout)
+        preview_keys(mut v, b, p, k, layout)
         return
     }
     let across = layout.across.to_i64()
@@ -114,7 +116,8 @@ fn pane_view(mut v: ui.View<Intent>, b: Browser, p: Pane, k: u64, t: Theme) {
     })
     v.col_ix(k, ui.Box { w: .Fixed(b.pane_width(k)), h: .Fill, pad: ui.Insets.all(1.0), style }) { mut v =>
         if p.preview && p.selection.cursor.is_some() {
-            preview_page(mut v, t, p, k, layout, b.textures)
+            v.col("preview", ui.Box { h: .Fill }) { mut v => preview_page(mut v, t, b, p, k, layout) }
+            if b.prefs.show_path_bar { footer(mut v, t, p, layout, k) }
             return
         }
         if p.query.text == "" && p.error == "" {
@@ -197,8 +200,8 @@ fn draw(b: Browser, mut v: ui.View<Intent>) {
                         pane_view(mut v, b, b.tabs[at].panes[i], i, t)
                     }
                     if b.inspector_open() {
-                        v.spacer("inspector-gap", .Fixed(gap), .Fill)
-                        inspector(mut v, t, b.tabs[at].panes[k], b.textures)
+                        if gap > 0.0 { v.spacer("inspector-gap", .Fixed(gap), .Fill) }
+                        inspector(mut v, b, t, b.tabs[at].panes[k])
                     }
                 }
                 if b.picker is .Some(picker) { chooser_bar(mut v, b, b.tabs[at].panes[k], picker, t) }
@@ -218,7 +221,7 @@ fn draw(b: Browser, mut v: ui.View<Intent>) {
             pointer_card(mut v, b, t.on(t.sheet), tab.panes[tab.active].history.here.title(), d.x, d.y, t.ink)
         }
     }
-    if b.dialog.sheet == .Closed && b.picker is .None {
+    if b.dialog.sheet == .Closed && b.picker is .None && !b.tabs[at].panes[k].preview && b.viewer.inspector.rename.is_none() && !b.viewer.edit.active {
         v.on_input { move event =>
             match event.kind {
                 .Text { text } => .Send(.TypeSearch(text.clone()))
