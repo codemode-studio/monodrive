@@ -16,6 +16,8 @@ struct SidePlace {
     read_only: bool = false
     ejects: bool = false
     used: Option<f32> = .None
+    free: u64 = 0
+    total: u64 = 0
     reports: bool = false
 }
 
@@ -379,7 +381,7 @@ priv fn side_opens(mut v: ui.View<Intent>, row: SideRow, look: SideLook, title: 
 priv fn side_input(mut v: ui.View<Intent>, row: SideRow) {
     v.on_input { move e =>
         match e.kind {
-            .Down { button: .Right, .. } => .Send(.SideMenu { row, x: e.rect.x + e.x, y: e.rect.y + e.y })
+            .Down { button: .Right, .. } => .Send(.Overlay(.Menu(.OpenSidebar { row, x: e.rect.x + e.x, y: e.rect.y + e.y })))
             .Down { button: .Middle, .. } => .Send(.SideTab(row))
             _ => .Pass
         }
@@ -619,6 +621,8 @@ fn Browser.side_enabled(b: Browser, action: Action) -> Option<bool> {
         .RenamePlace => .Some(place is .Some(p) && p.kind != .AirDrop && p.kind != .LocalSend)
         .HidePlace => .Some(place is .Some(p) && !p.hidden && (p.kind == .Drive || p.kind == .Cloud))
         .Eject => .Some(place is .Some(p) && (p.ejects || (p.kind == .Server && b.link(p.own) is .Some((.Connected, _)))))
+        .ClearRecents => .Some(row is .Recents)
+        .AddFavorite => .Some(false)
         _ => .None
     }
 }
@@ -637,6 +641,7 @@ fn Browser.side_action(mut b: Browser, action: Action) -> bool {
         }
         .RenamePlace => if row is .Place(i) { b.name_place(i) }
         .HidePlace => if row is .Place(i) { b.hide_place(i) }
+        .ClearRecents => { let _ = b.send(.ClearRecents) }
         .Eject => if row is .Place(i) {
             let place = b.side.locations[i].clone()
             let _ = if place.kind == .Server { b.send(.Disconnect { source: place.own }) } else { b.send(.Eject { mount: place.path }) }

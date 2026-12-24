@@ -173,11 +173,14 @@ test "opening several files handles every file and large selections require conf
 test "closing Connect cancels the pending request and ignores a late success" {
     let b = browser(1, "/work", "/home", Settings {})
     b.action(.Connect)
-    b.update(.SheetText("sftp://build/work"))
+    if b.overlays.connect.take() is .Some(c) {
+        c.field.set("sftp://build/work")
+        b.overlays.connect = .Some(move c)
+    }
     b.accept()
     let request = b.outbox.pop()?
     assert request.task is .Connect { host } && host == "sftp://build/work"
-    assert b.dialog.request == request.id
+    assert b.overlays.connect is .Some(c) && c.request == request.id
     b.escape()
     assert b.outbox.pop()?.task is .Dismiss { token } && token == request.id
     b.reply(request.id, .Connected { server: .Sftp { source: "build" } })

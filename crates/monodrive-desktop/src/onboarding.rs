@@ -189,6 +189,11 @@ impl IndexGate {
         self.start().as_ref().map_err(Clone::clone)
     }
 
+    /// The index, if it runs already.
+    pub(crate) fn running(&self) -> Option<&Index> {
+        self.index.get()?.as_ref().ok()
+    }
+
     pub(crate) fn index_lacks_access(&self) -> bool {
         self.index
             .get()

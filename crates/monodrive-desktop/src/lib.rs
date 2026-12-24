@@ -17,6 +17,7 @@ mod notify;
 #[cfg(target_os = "linux")]
 mod omarchy;
 mod onboarding;
+mod palette_search;
 mod plans;
 mod platform;
 mod quick_look;

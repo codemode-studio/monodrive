@@ -1,0 +1,149 @@
+namespace monodrive
+
+test "context menu groups, submenus, checks, and Trash items match GPUI" {
+    let b = browser(1, "/work", "/home", Settings {})
+    b.tabs[0].panes[0].accept(Listing { folder: "/work", rows: [
+        Entry { name: "notes.md", path: "/work/notes.md", kind: "file", bytes: 42 }
+        Entry { name: "docs", path: "/work/docs", kind: "dir" }
+    ] })
+    // File context menu
+    b.open_pane_menu(0, .Some(0), 200.0, 120.0)
+    let .Some(m) = b.overlays.menu else { assert false; return }
+    let titles: Vec<str> = []
+    let open_with_ix: Option<u64> = .None
+    let trash_destructive = false
+    for i in 0..m.rows.len() {
+        titles.push(m.rows[i].title.clone())
+        if m.rows[i].title == "Open With" && m.rows[i].submenu == .OpenWith { open_with_ix = .Some(i) }
+        if m.rows[i].title == "Move to Trash" && m.rows[i].destructive { trash_destructive = true }
+    }
+    assert titles.contains("Open")
+    assert open_with_ix.is_some()
+    assert titles.contains("Rename")
+    assert titles.contains("Compress")
+    assert trash_destructive
+    assert titles.contains("Copy") && titles.contains("Copy Path")
+    assert !titles.contains("Show in Enclosing Folder")
+
+    // Hovering Open With opens submenu and requests handlers; Always Open With sets default
+    let ow = open_with_ix.get()?
+    b.handle_menu(.HoverRow(ow))
+    let req = b.outbox.pop()?
+    assert req.task is .Handlers { paths } && paths == ["/work/notes.md"]
+    assert b.menu_handlers_loaded(req.id, Handlers {
+        apps: [
+            Handler { name: "Zed", path: "/usr/bin/zed" }
+            Handler { name: "Code", path: "/usr/bin/code" }
+        ]
+        has_default: true
+        kind: "Markdown"
+    })
+    let .Some(m2) = b.overlays.menu else { assert false; return }
+    assert m2.submenu is .Some(sub) && sub.parent == ow
+    let sub_rows = m2.sub_rows(b)
+    assert sub_rows.len() == 3 && sub_rows[0].title == "Zed (default)" && sub_rows[2].title == "Always Open With…"
+    // Enter "Always Open With…" -> choose Code -> sends MakeDefault
+    b.handle_menu(.ClickSub(2))
+    let .Some(m3) = b.overlays.menu else { assert false; return }
+    assert m3.submenu is .Some(s3) && s3.always
+    let always_rows = m3.sub_rows(b)
+    assert always_rows[0].title == "Always open .md with" && always_rows[2].title == "Code"
+    b.handle_menu(.ClickSub(2))
+    assert b.overlays.menu.is_none()
+    assert b.outbox.pop()?.task is .MakeDefault { path, app } && path == "/work/notes.md" && app == "/usr/bin/code"
+
+    // Blank-space menu has Sort by and Group by submenus with checked active sort
+    b.open_pane_menu(0, .None, 300.0, 200.0)
+    let .Some(bm) = b.overlays.menu else { assert false; return }
+    let sort_ix: Option<u64> = for i in 0..bm.rows.len() {
+        if bm.rows[i].title == "Sort by" { break .Some(i) }
+    } else { .None }
+    assert sort_ix.is_some()
+    let sx = sort_ix.get()?
+    b.handle_menu(.HoverRow(sx))
+    let .Some(bm2) = b.overlays.menu else { assert false; return }
+    assert bm2.submenu is .Some(ss) && ss.parent == sx
+    let sort_rows = bm2.sub_rows(b)
+    assert sort_rows.len() == 4 && sort_rows[0].title == "Name" && sort_rows[0].checked
+
+    // Trash menu exposes Put Back when restorable
+    b.tabs[0].panes[0].history.here = Location { page: .Trash, path: "/home" }
+    b.tabs[0].panes[0].accept(Listing { folder: "", rows: [
+        Entry { name: "old.txt", path: "/trash/old.txt", kind: "file" }
+    ] })
+    b.choose(0, 0, ui.Mods {})
+    b.tabs[0].panes[0].selection.restorable = ["/trash/old.txt"]
+    b.open_pane_menu(0, .Some(0), 220.0, 140.0)
+    let .Some(tm) = b.overlays.menu else { assert false; return }
+    let has_put_back = for r in tm.rows { if r.title == "Put Back" { break true } } else { false }
+    assert has_put_back
+}
+
+test "context menu 200ms hover grace, keyboard nav, letter jump, and edge placement" {
+    let b = browser(1, "/work", "/home", Settings {})
+    b.tabs[0].panes[0].accept(Listing { folder: "/work", rows: [
+        Entry { name: "a.txt", path: "/work/a.txt", kind: "file" }
+    ] })
+    // Placement flips left and up near bottom-right window edge
+    let (mx, my) = place_menu(1080.0, 680.0, 240.0, 300.0, 1100.0, 700.0)
+    assert mx + 240.0 <= 1100.0 && my + 300.0 <= 700.0 && mx >= MENU_MARGIN && my >= MENU_MARGIN
+    let (sx, sy) = place_submenu(900.0, 500.0, 180.0, 200.0, 250.0, 1100.0, 700.0)
+    assert sx < 900.0 && sy + 250.0 <= 700.0
+
+    // Blank-space menu: hover Sort by -> hover another row -> closing=true (grace) -> HoverSub cancels -> GraceTick closes
+    b.open_pane_menu(0, .None, 200.0, 100.0)
+    let sort_ix: u64 = if b.overlays.menu is .Some(m) {
+        for i in 0..m.rows.len() { if m.rows[i].title == "Sort by" { break i } } else { 0u64 }
+    } else { 0u64 }
+    b.handle_menu(.HoverRow(sort_ix))
+    assert b.overlays.menu is .Some(m1) && m1.submenu.is_some() && !m1.closing
+    b.handle_menu(.HoverRow(0))
+    assert b.overlays.menu is .Some(m2) && m2.submenu.is_some() && m2.closing
+    b.handle_menu(.HoverSub(1))
+    assert b.overlays.menu is .Some(m3) && !m3.closing && m3.submenu is .Some(s) && s.active == .Some(1)
+    b.handle_menu(.HoverRow(0))
+    assert b.overlays.menu is .Some(m4) && m4.closing
+    b.handle_menu(.GraceTick)
+    assert b.overlays.menu is .Some(m5) && m5.submenu.is_none() && !m5.closing
+
+    // Keyboard: Step, Right enters submenu, Left leaves, letter jump cycles
+    b.handle_menu(.Jump("s"))
+    assert b.overlays.menu is .Some(mk) && mk.active is .Some(ai) && std.text.lower(mk.rows[ai].title).starts_with("s")
+    b.handle_menu(.HoverRow(sort_ix))
+    b.handle_menu(.EnterSubmenu)
+    assert b.overlays.menu is .Some(ms) && ms.submenu is .Some(s2) && s2.has_keys
+    b.handle_menu(.LeaveSubmenu)
+    assert b.overlays.menu is .Some(ml) && ml.submenu.is_none()
+    b.handle_menu(.Dismiss)
+    assert b.overlays.menu.is_none()
+}
+
+test "sidebar and tab context menus expose target-specific actions" {
+    let b = browser(1, "/work", "/home", Settings {})
+    b.side.favorites = [Place { name: "Docs", path: "/home/Docs" }]
+    b.side.locations = [SidePlace { id: "backup", kind: .Drive, name: "Backup", own: "Backup", path: "/media/Backup", ejects: true }]
+    b.tab(Location { path: "/other" })
+    b.outbox.clear()
+
+    b.open_sidebar_menu(.Favorite(0), 80.0, 120.0)
+    assert b.overlays.menu is .Some(fm) && fm.rows.len() == 3 && fm.rows[2].title == "Remove from Sidebar"
+    b.handle_menu(.ClickRow(2))
+    assert b.outbox.pop()?.task is .Pin { path, add } && path == "/home/Docs" && !add
+
+    b.open_sidebar_menu(.Place(0), 80.0, 260.0)
+    let .Some(lm) = b.overlays.menu else { assert false; return }
+    let titles: Vec<str> = []
+    for row in lm.rows { titles.push(row.title.clone()) }
+    assert titles == ["Open", "Open in New Tab", "Rename Location", "Hide from Sidebar", "Eject"]
+    b.handle_menu(.ClickRow(4))
+    assert b.outbox.pop()?.task is .Eject { mount } && mount == "/media/Backup"
+
+    b.open_sidebar_menu(.Place(0), 80.0, 260.0)
+    b.escape()
+    assert b.sidebar.cursor.is_none()
+
+    b.open_tab_menu(0, 320.0, 20.0)
+    assert b.overlays.menu is .Some(tm) && tm.rows[0].title == "New Tab" && tm.rows[2].title == "Close Other Tabs" && tm.rows[2].enabled
+    b.handle_menu(.ClickRow(2))
+    assert b.tabs.len() == 1 && b.tabs[0].panes[0].history.here.path == "/work"
+}

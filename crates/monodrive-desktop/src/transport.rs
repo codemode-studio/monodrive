@@ -212,6 +212,7 @@ impl Desktop {
             | Task::Resolve { .. }
             | Task::Go { .. }
             | Task::Complete { .. }
+            | Task::PaletteRecents
             | Task::Sidebar => &self.browse,
             Task::Handlers { .. }
             | Task::OpenWith { .. }
@@ -265,7 +266,9 @@ impl Desktop {
                     | PagesTask::PreviewBatch { .. }
                     | PagesTask::SuggestBatch { .. },
             } => &self.preview,
-            Task::Search { .. } | Task::Onboarding { .. } => &self.search,
+            Task::Search { .. } | Task::PaletteFiles { .. } | Task::Onboarding { .. } => {
+                &self.search
+            }
             Task::Overview { .. }
             | Task::Cleanup { .. }
             | Task::Worktrees
@@ -303,6 +306,7 @@ impl Desktop {
             | Task::NewRemoteFolder { .. }
             | Task::RenameRemote { .. }
             | Task::OpenRemote { .. }
+            | Task::AddRemote { .. }
             | Task::ForgetServer { .. }
             | Task::Updates { .. } => &self.network,
             _ => &self.operations,

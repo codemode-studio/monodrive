@@ -59,7 +59,7 @@ fn Browser.layout(b: Browser, k: u64) -> Layout {
     let across = if grid { (room / (side + 48.0)).floor().max(1.0).to_u64() } else { 1u64 }
     let view = Layout {
         width, height: 0.0, across, max_scroll: 0.0
-        row: if grid { side + 60.0 } else if p.content_results() { 60.0 } else { sizes.height }
+        row: if grid { side + 60.0 } else { sizes.height }
         icon: if grid { side } else { sizes.icon }
         text: if grid { TEXT_BODY } else { sizes.text }
         head: if grid { 36.0 } else { sizes.height }
@@ -72,7 +72,8 @@ fn Browser.layout(b: Browser, k: u64) -> Layout {
             + batch_bar_height(p, width)
             + 2.0 * CARD_PADDING
     }
-    let foot = if b.prefs.show_path_bar { PATH_BAR } else { 0.0f32 }
+    let showing_addr = b.overlays.address is .Some(a) && a.pane == k
+    let foot = if b.prefs.show_path_bar || showing_addr { PATH_BAR } else { 0.0f32 }
     view.height = (b.height - TITLE_BAR - b.gap() - 2.0 - tray - bars - foot).max(28.0)
     let total = p.listing.offset(p.listing.len(), view)
     Layout { max_scroll: (total - view.height).max(0.0), ..view }

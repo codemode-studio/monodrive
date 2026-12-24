@@ -12,7 +12,7 @@ priv fn find_command(list: Vec<Command>, action: Action) -> Option<Command> {
 test "the command registry binds each action once and limits Finder and cloud commands to macOS" {
     let mac = commands_for(.MacOs)
     let linux = commands_for(.Linux)
-    for action in [Action.Reveal, .Applications, .ShowPackage, .Download, .RemoveDownload] {
+    for action in [Action.Reveal, .Applications, .ShowPackage, .Download, .RemoveDownload, .AirDrop, .Share, .OpenInQuickLook, .EditPreview, .HideApp, .HideOthers, .ShowAll] {
         assert find_command(mac, action).is_some()
         assert find_command(linux, action).is_none()
     }
@@ -55,8 +55,8 @@ test "no two commands in the same context share a shortcut on Linux" {
 
 test "platform shortcut labels match macOS and Linux conventions" {
     let hidden = find_command(commands_for(.MacOs), .ToggleHidden).get()?
-    assert shortcut_for(hidden.shortcuts[0], .MacOs) == .Some((ui.KeyIn.Char { ch: '.' }, ui.Mods { cmd: true, shift: true }))
-    assert shortcut_label_for(hidden.shortcuts[0], .Linux) == "Ctrl+Shift+."
+    assert shortcut_for(hidden.shortcuts[0], .MacOs) == .Some((ui.KeyIn.Char { ch: '>' }, ui.Mods { cmd: true }))
+    assert shortcut_label_for(hidden.shortcuts[0], .Linux) == "Ctrl+>"
     assert shortcut_label_for("cmd-shift-p", .MacOs) == "⇧⌘P"
     assert shortcut_label_for("cmd-shift-p", .Linux) == "Ctrl+Shift+P"
     assert shortcut_label_for("ctrl-shift-tab", .MacOs) == "⌃⇧⇥"

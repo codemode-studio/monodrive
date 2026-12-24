@@ -202,7 +202,7 @@
 +                        if (!handled && !over_overlay) {
                              end_shell_borrow(dst);
                              dst = NULL;
-@@ -3615,4 +3732,72 @@
+@@ -3615,4 +3732,81 @@
      }
  }
 +
@@ -216,6 +216,15 @@
 +// Every Mac blurs what shows through a window, which the framework's own glass asks AppKit for.
 +uint64_t monodrive_desktop_blurs(void) { return 1uLL; }
 +void monodrive_window_glass(uint64_t host, uint64_t on) { (void)host; (void)on; }
++
++// Minimizes the window, or hides this app, hides the others or shows them all.
++void monodrive_window_act(uint64_t host, uint64_t act) {
++    BORROW_SHELL(s, host);
++    if (act == 0uLL) { if (s && s->window) [s->window miniaturize:nil]; }
++    else if (act == 1uLL) [NSApp hide:nil];
++    else if (act == 2uLL) [NSApp hideOtherApplications:nil];
++    else [NSApp unhideAllApplications:nil];
++}
 +
 +// Hands the window's drag of files to AppKit, which runs it from here on, as Finder's is.
 +void monodrive_drag_hold(uint64_t host, uint64_t held, const uint8_t *uris, size_t len) {

@@ -20,6 +20,18 @@ fn Listing.is_empty(listing: Listing) -> bool {
     listing.len() == 0
 }
 
+fn Listing.has_match_lines(listing: Listing) -> bool {
+    if !listing.block.is_empty() { return false }
+    for row in listing.rows {
+        if !row.lines.is_empty() { return true }
+    }
+    false
+}
+
+fn Listing.entry_span(listing: Listing, i: u64) -> u64 {
+    if listing.block.is_empty() && i < listing.rows.len() { 1 + listing.rows[i].lines.len() } else { 1 }
+}
+
 priv fn read_string(mut reader: std.bytes.Reader) -> str {
     let size = reader.u32_le().unwrap_or(0).to_u64()
     let data = reader.take(size).get() ?? { return "" }

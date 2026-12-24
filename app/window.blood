@@ -8,6 +8,7 @@ fn bindings(mut v: ui.View<Intent>, b: Browser, p: Pane, k: u64) {
         return
     }
     if b.pages.activity.open { return }
+    if b.has_overlay() || b.overlays.address.is_some() { return }
     if b.dialog.sheet != .Closed {
         if b.dialog.sheet.enter_confirms() { v.key(.Enter, mods, .Accept) }
         v.key(.Up, mods, .NavigateDialog(-1))
@@ -27,7 +28,7 @@ fn bindings(mut v: ui.View<Intent>, b: Browser, p: Pane, k: u64) {
     if b.viewer.edit.active && (b.viewer.edit.note.is_some() || b.viewer.edit.save_as.is_some()) { return }
     for command in b.commands {
         if (command.context == "Sidebar" && b.sidebar.cursor.is_none()) || !enabled(command.action, b, p) { continue }
-        if b.searching && command.action != .Search && command.action != .SearchContents && command.action != .SearchMenu && command.action != .Palette { continue }
+        if b.searching && command.action != .Search && command.action != .SearchContents && command.action != .SearchMenu && command.action != .Palette && command.action != .SaveSearch { continue }
         for key in command.effective_shortcuts(b.prefs.shortcuts) {
             if shortcut(key) is .Some(pair) {
                 let (input, mods) = pair
@@ -36,8 +37,10 @@ fn bindings(mut v: ui.View<Intent>, b: Browser, p: Pane, k: u64) {
         }
     }
     if b.searching {
-        if b.dialog.sheet.enter_confirms() { v.key(.Enter, mods, .Accept) }
-        v.key(.Down, mods, .Step { distance: 1, extend: false })
+        if !b.overlays.search_bar.show_completions(true) && b.overlays.search_bar.chip_menu.is_none() {
+            v.key(.Enter, mods, .Accept)
+            v.key(.Down, mods, .Step { distance: 1, extend: false })
+        }
         return
     }
     if b.sidebar.cursor is .Some(row) && b.sidebar.naming.is_none() {
@@ -81,14 +84,20 @@ fn bindings(mut v: ui.View<Intent>, b: Browser, p: Pane, k: u64) {
     v.key(.Down, ui.Mods { opt: true }, .Edge { end: true, extend: false })
     v.key(.Tab, mods, if b.tabs[b.active].panes.len() == 2 && b.tabs[b.active].active == 0 { .Run(.SwitchPane) } else { .FocusSidebar })
     v.key(.F { n: 5 }, mods, .Run(.Refresh))
+    v.key(.F { n: 10 }, ui.Mods { shift: true }, .Overlay(.Menu(.OpenKeyboard)))
 }
 
-fn empty(mut v: ui.View<Intent>, t: Theme, p: Pane, k: u64) {
+fn empty(mut v: ui.View<Intent>, b: Browser, t: Theme, p: Pane, k: u64) {
+    let dym: Option<DidYouMean> = if p.query.text != "" { search_did_you_mean(b.overlays.search_bar.field.value) } else { .None }
     v.col("empty", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 12.0, pad: ui.Insets.all(20.0) }) { mut v =>
         if p.error != "" {
             icon(mut v, "warning", .CloudAlert, 26.0, t.glyph)
             fitted(mut v, "error", p.error, t.muted, .Fill, 13.0, .Center)
-            button(mut v, t, "retry", "Try Again", .Run(.Refresh))
+            if dym is .Some(s) && s.suggested != "" {
+                button(mut v, t, "did-you-mean", "Did you mean ${s.suggested}?", .Overlay(.SearchBar(.ApplySuggestion { bad: s.bad.clone(), suggested: s.suggested.clone() })))
+            } else {
+                button(mut v, t, "retry", "Try Again", .Run(.Refresh))
+            }
         } else if p.access {
             icon(mut v, "folder", .Folder, 26.0, t.glyph)
             button(mut v, t, "grant", "Open Folder", .Consent(k), .Primary)
@@ -100,6 +109,9 @@ fn empty(mut v: ui.View<Intent>, t: Theme, p: Pane, k: u64) {
                 else if p.history.here.page == .Recents { "No recent files" }
                 else { "This folder is empty" }
             label(mut v, "message", text, t.muted)
+            if dym is .Some(s) && s.suggested != "" {
+                button(mut v, t, "did-you-mean", "Did you mean ${s.suggested}?", .Overlay(.SearchBar(.ApplySuggestion { bad: s.bad.clone(), suggested: s.suggested.clone() })))
+            }
         }
     }
     v.on_input { move event =>
@@ -182,9 +194,10 @@ fn pane_view(mut v: ui.View<Intent>, b: Browser, p: Pane, k: u64, t: Theme) {
                 v.text_box("msg", p.error, .Fixed(460.0), .Hug, err_style)
             }
         } else if p.columns() && (!p.listing.is_empty() || !p.trail.is_empty()) { columns_view(mut v, b, t, p, k, layout) }
-        else if p.listing.is_empty() { empty(mut v, t, p, k) }
+        else if p.listing.is_empty() { empty(mut v, b, t, p, k) }
         else { files(mut v, b, t, p, k, layout) }
-        if b.prefs.show_path_bar { footer(mut v, t, p, layout, k) }
+        if b.overlays.address is .Some(addr) && addr.pane == k { draw_address_bar(mut v, t, addr) }
+        else if b.prefs.show_path_bar { footer(mut v, t, p, layout, k) }
         }
     }
 }
@@ -269,9 +282,16 @@ fn draw(b: Browser, mut v: ui.View<Intent>) {
         tip(mut v, b, t.on(t.sheet))
         activity_popover(mut v, b, t.on(t.sheet))
         updates_overlay(mut v, b, t.on(t.sheet))
-        dialog(mut v, b, b.tabs[at].panes[k], t.on(t.sheet))
+        dialog(mut v, b, t.on(t.sheet))
         localsend_overlays(mut v, b, t.on(t.sheet))
         page_modal(mut v, b, t.on(t.sheet))
+        let overlay_theme = t.on(t.sheet)
+        draw_address_popover(mut v, b, overlay_theme)
+        draw_search_popovers(mut v, b, b.tabs[at].panes[k], overlay_theme)
+        draw_context_menu(mut v, b, overlay_theme)
+        draw_palette(mut v, b, overlay_theme)
+        draw_goto(mut v, b, overlay_theme)
+        draw_connect(mut v, b, overlay_theme)
         if b.drag.is_some() { drag_label(mut v, b, t.on(t.sheet)) }
         if b.tab_drag is .Some(d) && d.moved && d.from < b.tabs.len() {
             let tab = b.tabs[d.from]
@@ -280,6 +300,7 @@ fn draw(b: Browser, mut v: ui.View<Intent>) {
     }
     let active_pane = b.tabs[at].panes[k]
     let type_search = b.dialog.sheet == .Closed
+        && !b.has_overlay() && b.overlays.address.is_none()
         && b.pages.modal is .None
         && !b.pages.activity.open
         && b.picker is .None

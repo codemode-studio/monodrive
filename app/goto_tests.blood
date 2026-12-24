@@ -1,0 +1,72 @@
+namespace monodrive
+
+test "Go to Folder prefills path, completes with Tab, records history, and shows errors" {
+    let b = browser(1, "/home/work", "/home", Settings {})
+    b.open_goto()
+    assert b.overlays.goto is .Some(g) && g.field.value == "~/work/" && g.prefill == "~/work/"
+    let creq = b.outbox.pop()?
+    assert creq.task is .Complete { .. }
+
+    assert b.goto_completions_arrived(creq.id, ["/home/work/alpha/", "/home/work/assets/"])
+    assert b.overlays.goto is .Some(g2) && g2.completions.len() == 2
+
+    // Step selects first completion, Tab completes it into the field
+    b.handle_goto(.Step(true))
+    b.handle_goto(.Complete)
+    assert b.overlays.goto is .Some(g3) && g3.field.value == "~/work/alpha/"
+
+    // Submit sends Go; error stays open and displays inline; Destination visits and remembers history
+    b.outbox.clear()
+    b.handle_goto(.Go)
+    let greq = b.outbox.pop()?
+    assert greq.task is .Go { input, .. } && input == "~/work/alpha/"
+    assert b.goto_or_connect_failed(greq.id, "Not found")
+    assert b.overlays.goto is .Some(g4) && g4.error == "Not found"
+
+    b.handle_goto(.Go)
+    let greq2 = b.outbox.pop()?
+    assert b.goto_destination_arrived(greq2.id, "/home/work/alpha", .None)
+    assert b.overlays.goto.is_none()
+    assert b.tabs[0].panes[0].history.here.path == "/home/work/alpha"
+    assert b.overlays.goto_history == ["~/work/alpha"]
+}
+
+test "inline path bar opens even when path bar is hidden, completes, and closes on Escape" {
+    let b = browser(1, "/home/work", "/home", Settings { show_path_bar: false })
+    b.action(.EditPath)
+    assert b.overlays.address is .Some(a) && a.pane == 0 && a.field.value == "~/work/"
+    let creq = b.outbox.pop()?
+    assert creq.task is .Complete { .. }
+    assert b.goto_completions_arrived(creq.id, ["/home/work/docs"])
+    assert b.overlays.address is .Some(a2) && a2.completions == ["/home/work/docs"]
+    b.escape()
+    assert b.overlays.address.is_none()
+    assert !b.prefs.show_path_bar
+}
+
+test "Connect to Server lists saved servers, fills on step, forgets, and connects" {
+    let b = browser(1, "/home/work", "/home", Settings {})
+    b.side.shares = ["smb://nas.local/Media"]
+    b.side.remote_sources = [RemoteSource { id: "build", host: "dev@build", start: .Some("/srv") }]
+    b.open_connect()
+    assert b.overlays.connect is .Some(c) && c.saved.len() == 2
+
+    // Arrow down fills field with first saved server
+    b.handle_connect(.Step(true))
+    assert b.overlays.connect is .Some(c2) && c2.selected == .Some(0) && c2.field.value == "smb://nas.local/Media"
+
+    // Forget removes row and sends ForgetServer
+    b.outbox.clear()
+    b.handle_connect(.ForgetRow(0))
+    assert b.outbox.pop()?.task is .ForgetServer { target } && target == "smb://nas.local/Media"
+    assert b.overlays.connect is .Some(c3) && c3.saved.len() == 1
+
+    // Submitting sends Connect; failure shows inline; Connected visits server
+    b.handle_connect(.Step(true))
+    b.handle_connect(.Go)
+    let req = b.outbox.pop()?
+    assert req.task is .Connect { host } && host == "sftp://dev@build/srv"
+    assert b.connect_succeeded(req.id, .Sftp { source: "build" })
+    assert b.overlays.connect.is_none()
+    assert b.tabs[0].panes[0].history.here.page == .Remote && b.tabs[0].panes[0].history.here.source == "build"
+}

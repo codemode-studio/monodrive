@@ -1,0 +1,1764 @@
+namespace monodrive
+
+const SEARCH_TYPING_ROOM: f32 = 56.0
+const SEARCH_CHIP_HEIGHT: f32 = 20.0
+const SEARCH_CHIP_MENU_WIDTH: f32 = 240.0
+const SEARCH_COMPLETIONS_WIDTH: f32 = 280.0
+const SEARCH_MENU_WIDTH: f32 = 360.0
+const SEARCH_LINE_NUMBERS: f32 = 40.0
+
+@derive(Copy, Eq, Show)
+enum FilterKind {
+    Image, Video, Audio, Document, Code, Archive, Font, App, Folder, File, Link
+}
+
+fn all_filter_kinds() -> Vec<FilterKind> {
+    [.Image, .Video, .Audio, .Document, .Code, .Archive, .Font, .App, .Folder, .File, .Link]
+}
+
+fn FilterKind.name(k: FilterKind) -> str {
+    match k {
+        .Image => "image", .Video => "video", .Audio => "audio", .Document => "document"
+        .Code => "code", .Archive => "archive", .Font => "font", .App => "app"
+        .Folder => "folder", .File => "file", .Link => "link"
+    }
+}
+
+fn FilterKind.label(k: FilterKind) -> str {
+    match k {
+        .Image => "Images", .Video => "Videos", .Audio => "Audio", .Document => "Documents"
+        .Code => "Code", .Archive => "Archives", .Font => "Fonts", .App => "Apps"
+        .Folder => "Folders", .File => "Files", .Link => "Links"
+    }
+}
+
+fn FilterKind.alone(k: FilterKind) -> bool {
+    match k { .App | .Folder | .File | .Link => true, _ => false }
+}
+
+fn parse_filter_kind(raw: str) -> Option<FilterKind> {
+    let s = std.text.lower(raw)
+    if s == "doc" || s == "docs" { return .Some(.Document) }
+    if s == "dir" || s == "directory" { return .Some(.Folder) }
+    if s == "symlink" { return .Some(.Link) }
+    for k in all_filter_kinds() { if k.name() == s { return .Some(k) } }
+    .None
+}
+
+fn toggle_filter_kind(kinds: Vec<FilterKind>, kind: FilterKind) -> Vec<FilterKind> {
+    let has = for k in kinds { if k == kind { break true } } else { false }
+    if has {
+        let out: Vec<FilterKind> = []
+        for k in kinds { if k != kind { out.push(k) } }
+        return move out
+    }
+    if kind.alone() { return [kind] }
+    let out: Vec<FilterKind> = []
+    for k in kinds { if !k.alone() { out.push(k) } }
+    out.push(kind)
+    move out
+}
+
+@derive(Copy, Eq, Show)
+enum FilterGroup { Kind, Size, Modified }
+
+fn FilterGroup.title(g: FilterGroup) -> str {
+    match g { .Kind => "Kind", .Size => "Size", .Modified => "Date Modified" }
+}
+
+fn FilterGroup.key(g: FilterGroup) -> str {
+    match g { .Kind => "kind", .Size => "size", .Modified => "modified" }
+}
+
+fn filter_group_of(key: str) -> Option<FilterGroup> {
+    match std.text.lower(key) {
+        "kind" | "type" => .Some(.Kind)
+        "size" => .Some(.Size)
+        "modified" | "mtime" => .Some(.Modified)
+        _ => .None
+    }
+}
+
+fn size_presets() -> Vec<(str, str)> {
+    [(">1mb", "Over 1 MB"), (">100mb", "Over 100 MB"), (">1gb", "Over 1 GB"), ("<100kb", "Under 100 KB")]
+}
+
+fn date_presets() -> Vec<(str, str)> {
+    [
+        ("today", "Today"), ("yesterday", "Yesterday"), ("7d", "Last 7 days")
+        ("30d", "Last 30 days"), ("1y", "Last year"), (">1y", "Over a year ago")
+    ]
+}
+
+@derive(Eq)
+enum FilterTerm {
+    Kind(Vec<FilterKind>)
+    Ext(Vec<str>)
+    Size { value: str, label: str }
+    Modified { value: str, label: str }
+    In(str)
+    Contains(str)
+}
+
+fn FilterTerm.to_text(term: FilterTerm) -> str {
+    match term {
+        .Kind(ks) => {
+            let names: Vec<str> = []
+            for k in ks { names.push(k.name()) }
+            "kind:${std.text.join(names, ",")}"
+        }
+        .Ext(es) => {
+            let joined = std.text.join(es, ",")
+            if joined.contains(" ") { "ext:\"$joined\"" } else { "ext:$joined" }
+        }
+        .Size { value, .. } => "size:$value"
+        .Modified { value, .. } => "modified:$value"
+        .In(path) => if path.contains(" ") { "in:\"$path\"" } else { "in:$path" }
+        .Contains(text) => if text.contains(" ") { "contains:\"$text\"" } else { "contains:$text" }
+    }
+}
+
+fn FilterTerm.label(term: FilterTerm) -> str {
+    match term {
+        .Kind(ks) => {
+            let labels: Vec<str> = []
+            for k in ks { labels.push(k.label()) }
+            std.text.join(labels, ", ")
+        }
+        .Ext(es) => {
+            let parts: Vec<str> = []
+            for e in es { parts.push(".$e") }
+            std.text.join(parts, ", ")
+        }
+        .Size { label, .. } => label.clone()
+        .Modified { label, .. } => label.clone()
+        .In(path) => "In ${std.path.file_name(path) ?? path.clone()}"
+        .Contains(text) => "Contains “$text”"
+    }
+}
+
+priv fn split_char(s: str, sep: u8) -> Vec<str> {
+    let out: Vec<str> = []
+    let start = 0u64
+    for i in 0..s.len() {
+        if s.byte(i) == sep {
+            out.push(s[start..i].clone())
+            start = i + 1
+        }
+    }
+    out.push(s[start..s.len()].clone())
+    move out
+}
+
+priv fn split_once_char(s: str, sep: u8) -> Option<(str, str)> {
+    for i in 0..s.len() {
+        if s.byte(i) == sep {
+            return .Some((s[0..i].clone(), s[i + 1..s.len()].clone()))
+        }
+    }
+    .None
+}
+
+priv fn parse_amount(raw: str) -> Option<(str, str)> {
+    let s = std.text.lower(raw)
+    if s == "" { return .None }
+    let digits = 0u64
+    let dots = 0u64
+    while digits < s.len() {
+        let b = s.byte(digits)
+        if b >= '0' && b <= '9' { digits += 1 }
+        else if b == '.' && dots == 0 { dots += 1; digits += 1 }
+        else { break }
+    }
+    if digits == 0 || (digits == 1 && dots == 1) { return .None }
+    let num = s[0..digits].clone()
+    let unit_raw = s[digits..s.len()].clone()
+    let (canon_u, label_u) = match unit_raw {
+        "" | "b" => ("b", "bytes")
+        "k" | "kb" => ("kb", "KB")
+        "m" | "mb" => ("mb", "MB")
+        "g" | "gb" => ("gb", "GB")
+        "t" | "tb" => ("tb", "TB")
+        _ => return .None
+    }
+    .Some(("$num$canon_u", "$num $label_u"))
+}
+
+priv fn parse_size_value(raw: str) -> Option<(str, str)> {
+    let s = std.text.lower(raw)
+    if s.starts_with(">=") {
+        if parse_amount(s[2..].clone()) is .Some(a) { return .Some((">=${a.0}", "${a.1} or more")) }
+        return .None
+    }
+    if s.starts_with(">") {
+        if parse_amount(s[1..].clone()) is .Some(a) { return .Some((">${a.0}", "Over ${a.1}")) }
+        return .None
+    }
+    if s.starts_with("<=") {
+        if parse_amount(s[2..].clone()) is .Some(a) { return .Some(("<=${a.0}", "${a.1} or less")) }
+        return .None
+    }
+    if s.starts_with("<") {
+        if parse_amount(s[1..].clone()) is .Some(a) { return .Some(("<${a.0}", "Under ${a.1}")) }
+        return .None
+    }
+    if s.contains("..") {
+        let idx = 0u64
+        for i in 0..s.len() {
+            if i + 1 < s.len() && s.byte(i) == '.' && s.byte(i + 1) == '.' { idx = i; break }
+        }
+        if parse_amount(s[0..idx].clone()) is .Some(a) && parse_amount(s[idx + 2..].clone()) is .Some(b) {
+            return .Some(("${a.0}..${b.0}", "${a.1} to ${b.1}"))
+        }
+        return .None
+    }
+    parse_amount(s)
+}
+
+priv fn parse_age(raw: str) -> Option<(u64, str, str)> {
+    let s = std.text.lower(raw)
+    let digits = 0u64
+    while digits < s.len() && s.byte(digits) >= '0' && s.byte(digits) <= '9' { digits += 1 }
+    if digits == 0 { return .None }
+    let n = std.num.parse_u64(s[0..digits].clone()) ?? { return .None }
+    let u = s[digits..s.len()].clone()
+    let (cu, word) = match u {
+        "h" => ("h", "hour")
+        "d" => ("d", "day")
+        "w" => ("w", "week")
+        "mo" => ("mo", "month")
+        "y" => ("y", "year")
+        _ => return .None
+    }
+    .Some((n, cu, word))
+}
+
+priv fn parse_day(raw: str) -> Option<(str, str)> {
+    let s = std.text.lower(raw)
+    if s == "today" { return .Some(("today", "today")) }
+    if s == "yesterday" { return .Some(("yesterday", "yesterday")) }
+    let parts = split_char(s, '-')
+    if parts.len() != 3 || parts[0].len() != 4 || parts[1].len() != 2 || parts[2].len() != 2 { return .None }
+    let year = std.num.parse_u64(parts[0]) ?? { return .None }
+    let month = std.num.parse_u64(parts[1]) ?? { return .None }
+    let day = std.num.parse_u64(parts[2]) ?? { return .None }
+    if month < 1 || month > 12 || day < 1 { return .None }
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+    let max_d = if month == 2 { if leap { 29u64 } else { 28u64 } }
+        else if month == 4 || month == 6 || month == 9 || month == 11 { 30u64 } else { 31u64 }
+    if day > max_d { return .None }
+    let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+    .Some(("$s", "${months[month - 1]} $day, $year"))
+}
+
+priv fn cap_first(s: str) -> str {
+    if s == "" { return "" }
+    let b = s.byte(0)
+    if b >= 'a' && b <= 'z' {
+        let out = ""
+        std.text.push_scalar(mut out, (b - 32u8).to_u32())
+        out.push(s[1..s.len()])
+        return move out
+    }
+    s.clone()
+}
+
+priv fn parse_modified_value(raw: str) -> Option<(str, str)> {
+    let s = std.text.lower(raw)
+    let newer = if s.starts_with("<=") { s[2..].clone() } else if s.starts_with("<") { s[1..].clone() } else { s.clone() }
+    if parse_age(newer) is .Some(a) {
+        let (n, cu, word) = a
+        let lbl = if n == 1 { "Last $word" } else { "Last $n ${word}s" }
+        return .Some(("$n$cu", move lbl))
+    }
+    if s.starts_with(">=") || s.starts_with(">") {
+        let rest = if s.starts_with(">=") { s[2..].clone() } else { s[1..].clone() }
+        if parse_age(rest) is .Some(a) {
+            let (n, cu, word) = a
+            let lbl = if n == 1 {
+                if cu == "h" { "Over an hour ago" } else { "Over a $word ago" }
+            } else { "Over $n ${word}s ago" }
+            return .Some((">$n$cu", move lbl))
+        }
+    }
+    if s.starts_with(">=") {
+        if parse_day(s[2..].clone()) is .Some(d) { return .Some((">=${d.0}", cap_first("${d.1} or later"))) }
+        return .None
+    }
+    if s.starts_with(">") {
+        if parse_day(s[1..].clone()) is .Some(d) { return .Some((">${d.0}", "After ${d.1}")) }
+        return .None
+    }
+    if s.starts_with("<=") {
+        if parse_day(s[2..].clone()) is .Some(d) { return .Some(("<=${d.0}", cap_first("${d.1} or earlier"))) }
+        return .None
+    }
+    if s.starts_with("<") {
+        if parse_day(s[1..].clone()) is .Some(d) { return .Some(("<${d.0}", "Before ${d.1}")) }
+        return .None
+    }
+    if s.contains("..") {
+        let idx = 0u64
+        for i in 0..s.len() {
+            if i + 1 < s.len() && s.byte(i) == '.' && s.byte(i + 1) == '.' { idx = i; break }
+        }
+        if parse_day(s[0..idx].clone()) is .Some(a) && parse_day(s[idx + 2..].clone()) is .Some(b) {
+            return .Some(("${a.0}..${b.0}", cap_first("${a.1} to ${b.1}")))
+        }
+        return .None
+    }
+    if parse_day(s) is .Some(d) { return .Some((d.0, cap_first(d.1))) }
+    .None
+}
+
+@derive(Eq)
+enum ParsedWord {
+    Word
+    Filter(FilterTerm)
+    Invalid(str)
+}
+
+fn parse_search_word(word: str) -> ParsedWord {
+    let .Some(pair) = split_once_char(word, ':') else { return .Word }
+    let (key, value) = pair
+    let lower_key = std.text.lower(key)
+    match lower_key {
+        "kind" | "type" => {
+            if value == "" { return .Invalid("$word: kinds are image, video, audio, document, code, archive, font, app, folder, file and link") }
+            let parts = split_char(std.text.lower(value), ',')
+            let ks: Vec<FilterKind> = []
+            for part in parts {
+                let .Some(k) = parse_filter_kind(part) else {
+                    return .Invalid("$word: kinds are image, video, audio, document, code, archive, font, app, folder, file and link")
+                }
+                ks.push(k)
+            }
+            for k in ks {
+                if k.alone() && ks.len() > 1 {
+                    return .Invalid("kind:${k.name()}: can't be combined with another kind")
+                }
+            }
+            .Filter(.Kind(move ks))
+        }
+        "ext" => {
+            if value == "" { return .Invalid("$word: give extensions such as rs or jpg,png") }
+            let parts = split_char(std.text.lower(value), ',')
+            let es: Vec<str> = []
+            for part in parts {
+                let e = part.clone()
+                while e.starts_with(".") { e = e[1..e.len()].clone() }
+                if e == "" { return .Invalid("$word: give extensions such as rs or jpg,png") }
+                es.push(move e)
+            }
+            .Filter(.Ext(move es))
+        }
+        "size" => {
+            if parse_size_value(value) is .Some(parsed) {
+                .Filter(.Size { value: parsed.0, label: parsed.1 })
+            } else { .Invalid("$word: give a size such as >10mb, <=1gb or 1mb..10mb") }
+        }
+        "modified" | "mtime" => {
+            if parse_modified_value(value) is .Some(parsed) {
+                .Filter(.Modified { value: parsed.0, label: parsed.1 })
+            } else { .Invalid("$word: give an age such as 7d or >1y, or days such as today, yesterday, >=2026-01-01 or 2026-01-01..2026-01-31") }
+        }
+        "in" => {
+            if value == "" { .Invalid("$word: give a folder such as ~/Work") }
+            else { .Filter(.In(move value)) }
+        }
+        "contains" => {
+            if value == "" { .Invalid("$word: give the text to look for inside files") }
+            else { .Filter(.Contains(move value)) }
+        }
+        _ => .Word
+    }
+}
+
+struct WordSpan { start: u64, end: u64, word: str }
+
+fn search_spans(text: str) -> Vec<WordSpan> {
+    let out: Vec<WordSpan> = []
+    let word = ""
+    let start: Option<u64> = .None
+    let quoted = false
+    let i = 0u64
+    while i < text.len() {
+        let b = text.byte(i)
+        if b == ' ' && !quoted {
+            if start is .Some(s) && word != "" {
+                out.push(WordSpan { start: s, end: i, word: std.mem.take(mut word) })
+            }
+            start = .None
+            i += 1
+        } else if b == '"' {
+            quoted = !quoted
+            if start.is_none() { start = .Some(i) }
+            i += 1
+        } else {
+            let dec = std.text.decode_char(text, i)
+            word.push(text[i..i + dec.len])
+            if start.is_none() { start = .Some(i) }
+            i += dec.len
+        }
+    }
+    if start is .Some(s) && word != "" {
+        out.push(WordSpan { start: s, end: text.len(), word: move word })
+    }
+    move out
+}
+
+@derive(Eq)
+enum TokenMark {
+    Word
+    Filter { key_len: u64 }
+    Invalid(str)
+}
+
+struct SearchToken {
+    start: u64
+    end: u64
+    mark: TokenMark
+}
+
+fn search_tokens(text: str) -> Vec<SearchToken> {
+    let out: Vec<SearchToken> = []
+    for sp in search_spans(text) {
+        let mark: TokenMark = match parse_search_word(sp.word) {
+            .Word => .Word
+            .Filter(_) => {
+                let colon = 0u64
+                for j in sp.start..sp.end {
+                    if text.byte(j) == ':' { colon = j - sp.start + 1; break }
+                }
+                .Filter { key_len: colon }
+            }
+            .Invalid(why) => .Invalid(move why)
+        }
+        out.push(SearchToken { start: sp.start, end: sp.end, mark: move mark })
+    }
+    move out
+}
+
+/// Adds `term` to `terms`, widening `kind:`/`ext:` and replacing single-value filters.
+/// Returns `.None` if combining would violate filter constraints (e.g. `kind:folder` with `kind:image`).
+fn terms_with(terms: Vec<FilterTerm>, move term: FilterTerm) -> Option<Vec<FilterTerm>> {
+    let out = terms.clone()
+    match move term {
+        .Kind(more) => {
+            for i in 0..out.len() {
+                if out[i] is .Kind(had) {
+                    let combined = had.clone()
+                    for k in more {
+                        let dup = for e in combined { if e == k { break true } } else { false }
+                        if !dup { combined.push(k) }
+                    }
+                    for k in combined { if k.alone() && combined.len() > 1 { return .None } }
+                    out[i] = .Kind(move combined)
+                    return .Some(move out)
+                }
+            }
+            out.push(.Kind(move more))
+            .Some(move out)
+        }
+        .Ext(more) => {
+            for i in 0..out.len() {
+                if out[i] is .Ext(had) {
+                    let combined = had.clone()
+                    for e in more { if !combined.contains(e) { combined.push(e.clone()) } }
+                    out[i] = .Ext(move combined)
+                    return .Some(move out)
+                }
+            }
+            out.push(.Ext(move more))
+            .Some(move out)
+        }
+        .Size { value, label } => {
+            for i in 0..out.len() {
+                if out[i] is .Size { .. } { out[i] = .Size { value: move value, label: move label }; return .Some(move out) }
+            }
+            out.push(.Size { value: move value, label: move label })
+            .Some(move out)
+        }
+        .Modified { value, label } => {
+            for i in 0..out.len() {
+                if out[i] is .Modified { .. } { out[i] = .Modified { value: move value, label: move label }; return .Some(move out) }
+            }
+            out.push(.Modified { value: move value, label: move label })
+            .Some(move out)
+        }
+        .In(p) => {
+            for i in 0..out.len() {
+                if out[i] is .In(_) { out[i] = .In(move p); return .Some(move out) }
+            }
+            out.push(.In(move p))
+            .Some(move out)
+        }
+        .Contains(c) => {
+            for i in 0..out.len() {
+                if out[i] is .Contains(_) { out[i] = .Contains(move c); return .Some(move out) }
+            }
+            out.push(.Contains(move c))
+            .Some(move out)
+        }
+    }
+}
+
+struct LiftedSearch {
+    terms: Vec<FilterTerm>
+    text: str
+    caret: u64
+}
+
+priv fn lift_where(terms: Vec<FilterTerm>, text: str, caret: u64, only_finished: bool) -> Option<LiftedSearch> {
+    let cur = terms.clone()
+    let cut: Vec<(u64, u64)> = []
+    for sp in search_spans(text) {
+        if only_finished {
+            let at_caret = sp.start <= caret && caret <= sp.end
+            let has_space = sp.end < text.len() && text.byte(sp.end) == ' '
+            if at_caret || !has_space { continue }
+        }
+        if parse_search_word(sp.word) is .Filter(ft) {
+            if terms_with(cur, move ft) is .Some(next) {
+                cur = move next
+                cut.push((sp.start, sp.end))
+            }
+        }
+    }
+    if cut.is_empty() { return .None }
+    let kept = ""
+    let moved = caret
+    let at = 0u64
+    for range in cut {
+        let (rs, re) = range
+        let (s, e) = if re < text.len() && text.byte(re) == ' ' { (rs, re + 1) }
+            else if rs > 0 && text.byte(rs - 1) == ' ' { (if rs - 1 > at { rs - 1 } else { at }, re) }
+            else { (rs, re) }
+        kept.push(text[at..s])
+        if s < caret {
+            let stop = if e < caret { e } else { caret }
+            moved -= stop - s
+        }
+        at = e
+    }
+    kept.push(text[at..text.len()])
+    .Some(LiftedSearch { terms: move cur, text: move kept, caret: moved })
+}
+
+/// Lifts finished filters (followed by a space, caret not inside/ending them) into tokens.
+fn search_lift(terms: Vec<FilterTerm>, text: str, caret: u64) -> Option<LiftedSearch> {
+    lift_where(terms, text, caret, true)
+}
+
+/// Splits a kept query string into filter tokens and remaining words.
+fn search_split(text: str) -> (Vec<FilterTerm>, str) {
+    if lift_where([], text, text.len() + 1, false) is .Some(l) {
+        (l.terms, l.text.trim().clone())
+    } else { ([], text.trim().clone()) }
+}
+
+fn compose_search_text(terms: Vec<FilterTerm>, words: str) -> str {
+    let parts: Vec<str> = []
+    for t in terms { parts.push(t.to_text()) }
+    let trimmed = words.trim()
+    if trimmed != "" { parts.push(move trimmed) }
+    std.text.join(parts, " ")
+}
+
+struct SearchCompletion { text: str, label: str }
+
+struct SearchCompletions {
+    start: u64 = 0
+    end: u64 = 0
+    items: Vec<SearchCompletion> = []
+}
+
+fn search_complete(terms: Vec<FilterTerm>, text: str, caret: u64) -> SearchCompletions {
+    if caret > text.len() || !text.is_char_boundary(caret) { return SearchCompletions {} }
+    let found: Option<WordSpan> = .None
+    for sp in search_spans(text) {
+        if sp.start < caret && caret <= sp.end { found = .Some(sp.clone()); break }
+    }
+    let .Some(sp) = found else { return SearchCompletions {} }
+    let typed = text[sp.start..caret].clone()
+    if typed.contains("\"") { return SearchCompletions {} }
+    let .Some(pair) = split_once_char(typed, ':') else { return SearchCompletions {} }
+    let (key, val) = pair
+    let .Some(group) = filter_group_of(key) else { return SearchCompletions {} }
+    let lower = std.text.lower(val)
+    let items: Vec<SearchCompletion> = []
+    match group {
+        .Kind => {
+            let last_comma: Option<u64> = .None
+            for i in 0..lower.len() { if lower.byte(i) == ',' { last_comma = .Some(i) } }
+            let listed = if last_comma is .Some(c) { lower[0..c].clone() } else { "" }
+            let last = if last_comma is .Some(c) { lower[c + 1..].clone() } else { lower.clone() }
+            let had: Vec<FilterKind> = []
+            if listed != "" {
+                for p in split_char(listed, ',') { if parse_filter_kind(p) is .Some(k) { had.push(k) } }
+            }
+            for t in terms {
+                if t is .Kind(ks) { for k in ks { had.push(k) } }
+            }
+            let has_alone = for k in had { if k.alone() { break true } } else { false }
+            if has_alone { return SearchCompletions {} }
+            let lead = if listed == "" { "" } else { "$listed," }
+            for k in all_filter_kinds() {
+                let already = for h in had { if h == k { break true } } else { false }
+                if already || (!had.is_empty() && k.alone()) { continue }
+                if k.name().starts_with(last) && k.name() != last {
+                    items.push(SearchCompletion { text: "kind:$lead${k.name()}", label: k.label() })
+                }
+            }
+        }
+        .Size => {
+            for p in size_presets() {
+                if p.0.starts_with(lower) && p.0 != lower {
+                    items.push(SearchCompletion { text: "size:${p.0}", label: p.1.clone() })
+                }
+            }
+        }
+        .Modified => {
+            for p in date_presets() {
+                if p.0.starts_with(lower) && p.0 != lower {
+                    items.push(SearchCompletion { text: "modified:${p.0}", label: p.1.clone() })
+                }
+            }
+        }
+    }
+    SearchCompletions { start: sp.start, end: sp.end, items: move items }
+}
+
+fn SearchCompletions.accept(list: SearchCompletions, text: str, ix: u64) -> Option<(str, u64)> {
+    if ix >= list.items.len() || list.start > text.len() || list.end > text.len() { return .None }
+    let item = list.items[ix].text
+    let before = text[0..list.start].clone()
+    let after = text[list.end..text.len()].trim_start().clone()
+    let caret = before.len() + item.len() + 1
+    .Some(("$before$item $after", caret))
+}
+
+fn search_start_filter(text: str, group: FilterGroup) -> (str, u64) {
+    let key = "${group.key()}:"
+    for sp in search_spans(text) {
+        if split_once_char(sp.word, ':') is .Some(pair) && filter_group_of(pair.0) == .Some(group) {
+            let widens = group == .Kind && (match parse_search_word(sp.word) {
+                .Filter(.Kind(ks)) => !(for k in ks { if k.alone() { break true } } else { false })
+                _ => false
+            })
+            let put = if widens { "${sp.word}," } else { key.clone() }
+            let caret = sp.start + put.len()
+            let edited = "${text[0..sp.start]}$put${text[sp.end..text.len()]}"
+            return (move edited, caret)
+        }
+    }
+    let base = text.trim_end()
+    let edited = if base == "" { key.clone() } else { "$base $key" }
+    let caret = edited.len()
+    (move edited, caret)
+}
+
+/// Simple Levenshtein distance for short ASCII filter keys/values ("did you mean").
+priv fn edit_distance(a: str, b: str) -> u64 {
+    let m = a.len()
+    let n = b.len()
+    if m == 0 { return n }
+    if n == 0 { return m }
+    let prev: Vec<u64> = []
+    for j in 0..(n + 1) { prev.push(j) }
+    for i in 1..(m + 1) {
+        let curr: Vec<u64> = [i]
+        for j in 1..(n + 1) {
+            let cost = if a.byte(i - 1) == b.byte(j - 1) { 0u64 } else { 1u64 }
+            let del = prev[j] + 1
+            let ins = curr[j - 1] + 1
+            let sub = prev[j - 1] + cost
+            let best = if del < ins { del } else { ins }
+            if sub < best { best = sub }
+            curr.push(best)
+        }
+        prev = move curr
+    }
+    prev[n]
+}
+
+struct DidYouMean {
+    bad: str
+    suggested: str
+    reason: str
+}
+
+/// Suggests a correction for a typo in a filter key or value.
+fn search_did_you_mean(text: str) -> Option<DidYouMean> {
+    let keys = ["kind", "ext", "size", "modified", "in", "contains"]
+    for sp in search_spans(text) {
+        if parse_search_word(sp.word) is .Invalid(reason) {
+            let .Some(pair) = split_once_char(sp.word, ':') else { continue }
+            let (key, val) = pair
+            let lk = std.text.lower(key)
+            let lv = std.text.lower(val)
+            let sug = ""
+            if lk == "kind" || lk == "type" {
+                let best_d = 99u64
+                for k in all_filter_kinds() {
+                    let d = edit_distance(lv, k.name())
+                    if d < best_d && d <= 2 { best_d = d; sug = "kind:${k.name()}" }
+                }
+            } else if lk == "modified" || lk == "mtime" {
+                let best_d = 99u64
+                for p in date_presets() {
+                    let d = edit_distance(lv, p.0)
+                    if d < best_d && d <= 3 { best_d = d; sug = "modified:${p.0}" }
+                }
+            } else if lk == "size" {
+                if lv == "big" || lv == "large" { sug = "size:>100mb" }
+                else if lv == "small" || lv == "tiny" { sug = "size:<100kb" }
+            }
+            return .Some(DidYouMean { bad: sp.word.clone(), suggested: move sug, reason: move reason })
+        }
+        if split_once_char(sp.word, ':') is .Some(pair) {
+            let (key, val) = pair
+            let lk = std.text.lower(key)
+            let known = lk == "kind" || lk == "type" || lk == "ext" || lk == "size" || lk == "modified" || lk == "mtime" || lk == "in" || lk == "contains" || lk == "re"
+            if !known && val != "" && lk.len() >= 2 && lk.len() <= 10 {
+                let best_d = 99u64
+                let best_k = ""
+                for k in keys {
+                    let d = edit_distance(lk, k)
+                    if d < best_d && d <= 2 { best_d = d; best_k = k.clone() }
+                }
+                if best_k != "" {
+                    let candidate = "$best_k:$val"
+                    if parse_search_word(candidate) is .Filter(_) {
+                        return .Some(DidYouMean {
+                            bad: sp.word.clone(), suggested: move candidate
+                            reason: "Unknown filter \"$lk:\""
+                        })
+                    }
+                }
+            }
+        }
+    }
+    .None
+}
+
+enum ChipChoice {
+    Toggle(FilterKind)
+    Set(FilterTerm)
+    EditAsText
+    Remove
+}
+
+struct ChipChoiceRow {
+    title: str
+    checked: Option<bool> = .None
+    keys: str = ""
+    choice: ChipChoice
+}
+
+struct SearchBarState {
+    field: ui.TextField = ui.TextField {}
+    terms: Vec<FilterTerm> = []
+    selected_chip: Option<u64> = .None
+    chip_menu: Option<u64> = .None
+    completions: SearchCompletions = SearchCompletions {}
+    completion_active: u64 = 0
+    completion_caret: u64 = 0
+    anchor_x: f32 = 8.0
+    anchor_y: f32 = 36.0
+    anchor_w: f32 = 224.0
+    focus_chips: bool = false
+    focus_words: bool = false
+}
+
+@derive(Copy, Eq)
+enum SearchMenuItem {
+    Names
+    Contents
+    ThisFolder
+    Filter(FilterGroup)
+    Saved(u64)
+    Save
+    Recent(u64)
+    ClearRecents
+}
+
+struct SearchNaming {
+    renaming: Option<str> = .None
+    field: ui.TextField = ui.TextField {}
+}
+
+struct SearchMenu {
+    active: Option<SearchMenuItem> = .None
+    scroll: f32 = 0.0
+    naming: Option<SearchNaming> = .None
+    error: str = ""
+    save_request: u64 = 0
+}
+
+enum SearchBarIntent {
+    Edit(ui.FieldChange)
+    Focus(bool)
+    BackIntoChips
+    StepChip(bool)
+    LeaveChips(bool)
+    SelectChip(u64)
+    OpenChip
+    CloseChipMenu
+    StepChipMenu(bool)
+    PickChipChoice(Option<u64>)
+    RemoveChip
+    TypePastChips(str)
+    StepCompletion(bool)
+    AcceptCompletion(Option<u64>)
+    DismissCompletions
+    ApplySuggestion { bad: str, suggested: str }
+    Anchor(ui.Rect)
+    Clear
+}
+
+enum SearchMenuIntent {
+    Toggle { anchor: Option<ui.Rect> }
+    OpenSave
+    Step(bool)
+    Run
+    Hover(SearchMenuItem)
+    Click(SearchMenuItem)
+    StartRename(u64)
+    RemoveSaved(u64)
+    EditName(ui.FieldChange)
+    CommitName
+    CancelName
+    Key(str)
+    Scroll(f32)
+    Dismiss
+}
+
+fn SearchBarState.chip_choices(sb: SearchBarState) -> Vec<ChipChoiceRow> {
+    let .Some(ix) = sb.selected_chip else { return [] }
+    if ix >= sb.terms.len() { return [] }
+    let out: Vec<ChipChoiceRow> = []
+    match sb.terms[ix] {
+        .Kind(ks) => {
+            for k in all_filter_kinds() {
+                let on = for h in ks { if h == k { break true } } else { false }
+                out.push(ChipChoiceRow { title: k.label(), checked: .Some(on), choice: .Toggle(k) })
+            }
+        }
+        .Size { value, .. } => {
+            for p in size_presets() {
+                out.push(ChipChoiceRow {
+                    title: p.1.clone(), checked: .Some(p.0 == value)
+                    choice: .Set(.Size { value: p.0.clone(), label: p.1.clone() })
+                })
+            }
+        }
+        .Modified { value, .. } => {
+            for p in date_presets() {
+                out.push(ChipChoiceRow {
+                    title: p.1.clone(), checked: .Some(p.0 == value)
+                    choice: .Set(.Modified { value: p.0.clone(), label: p.1.clone() })
+                })
+            }
+        }
+        _ => {}
+    }
+    out.push(ChipChoiceRow { title: "Edit as Text", choice: .EditAsText })
+    out.push(ChipChoiceRow { title: "Remove Filter", keys: "⌫", choice: .Remove })
+    move out
+}
+
+fn SearchBarState.show_completions(sb: SearchBarState, searching: bool) -> bool {
+    searching && sb.selected_chip.is_none() && !sb.completions.items.is_empty() && sb.completion_caret == sb.field.selection.caret
+}
+
+fn Browser.sync_search_bar_query(mut b: Browser, typed: bool = false) {
+    let (t, k) = b.focused()
+    let text = compose_search_text(b.overlays.search_bar.terms, b.overlays.search_bar.field.value)
+    let q = b.tabs[t].panes[k].query.clone()
+    q.text = move text
+    b.search(move q, typed)
+}
+
+fn Browser.search_bar_load_query(mut b: Browser, move query: Query) {
+    let (terms, words) = search_split(query.text)
+    b.overlays.search_bar.terms = move terms
+    b.overlays.search_bar.field.set(words)
+    b.overlays.search_bar.selected_chip = .None
+    b.overlays.search_bar.chip_menu = .None
+    b.overlays.search_bar.completions = SearchCompletions {}
+    b.searching = true
+    let composed = compose_search_text(b.overlays.search_bar.terms, b.overlays.search_bar.field.value)
+    query.text = move composed
+    b.search(move query)
+}
+
+fn Browser.search_bar_follow_typing(mut b: Browser) {
+    let text = b.overlays.search_bar.field.value.clone()
+    let caret = b.overlays.search_bar.field.selection.caret
+    if search_lift(b.overlays.search_bar.terms, text, caret) is .Some(lifted) {
+        b.overlays.search_bar.terms = lifted.terms
+        b.overlays.search_bar.selected_chip = .None
+        b.overlays.search_bar.chip_menu = .None
+        b.overlays.search_bar.completions = SearchCompletions {}
+        b.overlays.search_bar.field.set(lifted.text)
+        b.overlays.search_bar.field.select(lifted.caret, lifted.caret)
+    }
+    let cur_text = b.overlays.search_bar.field.value.clone()
+    let cur_caret = b.overlays.search_bar.field.selection.caret
+    let list = search_complete(b.overlays.search_bar.terms, cur_text, cur_caret)
+    b.overlays.search_bar.completions = move list
+    b.overlays.search_bar.completion_active = 0
+    b.overlays.search_bar.completion_caret = cur_caret
+}
+
+fn Browser.clear_search_bar(mut b: Browser) {
+    b.overlays.search_bar.field.set("")
+    b.overlays.search_bar.terms.clear()
+    b.overlays.search_bar.selected_chip = .None
+    b.overlays.search_bar.chip_menu = .None
+    b.overlays.search_bar.completions = SearchCompletions {}
+    b.overlays.search_menu = .None
+    b.searching = false
+    b.search(Query {})
+    b.focus_window = true
+}
+
+fn Browser.handle_search_bar(mut b: Browser, move intent: SearchBarIntent) {
+    match move intent {
+        .Anchor(rect) => {
+            b.overlays.search_bar.anchor_x = rect.x
+            b.overlays.search_bar.anchor_y = rect.y + rect.h
+            b.overlays.search_bar.anchor_w = rect.w
+        }
+        .Focus(on) => {
+            b.searching = on
+            if !on {
+                b.overlays.search_bar.completions = SearchCompletions {}
+            }
+        }
+        .Edit(change) => {
+            let before = b.overlays.search_bar.field.value.clone()
+            let _ = b.overlays.search_bar.field.apply_change(change)
+            b.overlays.search_bar.selected_chip = .None
+            b.overlays.search_bar.chip_menu = .None
+            b.searching = true
+            b.search_bar_follow_typing()
+            if b.overlays.search_bar.field.value != before || !b.overlays.search_bar.terms.is_empty() {
+                b.sync_search_bar_query(true)
+            }
+        }
+        .BackIntoChips => {
+            let f = b.overlays.search_bar.field
+            if b.overlays.search_bar.terms.is_empty() || !f.selection.empty() || f.selection.caret != 0 { return }
+            b.overlays.search_bar.selected_chip = .Some(b.overlays.search_bar.terms.len() - 1)
+            b.overlays.search_bar.chip_menu = .None
+            b.overlays.search_bar.completions = SearchCompletions {}
+            b.overlays.search_bar.focus_chips = true
+        }
+        .SelectChip(ix) => {
+            if ix >= b.overlays.search_bar.terms.len() { return }
+            b.overlays.search_bar.selected_chip = .Some(ix)
+            b.overlays.search_bar.completions = SearchCompletions {}
+            b.searching = true
+            let rows = b.overlays.search_bar.chip_choices()
+            let at: u64 = for i in 0..rows.len() { if rows[i].checked == .Some(true) { break i } } else { 0u64 }
+            b.overlays.search_bar.chip_menu = .Some(at)
+            b.overlays.search_bar.focus_chips = true
+        }
+        .StepChip(forward) => {
+            let .Some(ix) = b.overlays.search_bar.selected_chip else { return }
+            b.overlays.search_bar.chip_menu = .None
+            if !forward {
+                b.overlays.search_bar.selected_chip = .Some(if ix > 0 { ix - 1 } else { 0u64 })
+            } else if ix + 1 < b.overlays.search_bar.terms.len() {
+                b.overlays.search_bar.selected_chip = .Some(ix + 1)
+            } else {
+                b.handle_search_bar(.LeaveChips(true))
+            }
+        }
+        .LeaveChips(at_start) => {
+            b.overlays.search_bar.selected_chip = .None
+            b.overlays.search_bar.chip_menu = .None
+            b.overlays.search_bar.focus_chips = false
+            let at = if at_start { 0u64 } else { b.overlays.search_bar.field.value.len() }
+            b.overlays.search_bar.field.select(at, at)
+            b.searching = true
+        }
+        .OpenChip => {
+            if b.overlays.search_bar.selected_chip.is_none() { return }
+            let rows = b.overlays.search_bar.chip_choices()
+            let at: u64 = for i in 0..rows.len() { if rows[i].checked == .Some(true) { break i } } else { 0u64 }
+            b.overlays.search_bar.chip_menu = .Some(at)
+        }
+        .CloseChipMenu => b.overlays.search_bar.chip_menu = .None
+        .StepChipMenu(down) => {
+            let len = b.overlays.search_bar.chip_choices().len()
+            if len == 0 { return }
+            if b.overlays.search_bar.chip_menu is .Some(cur) {
+                b.overlays.search_bar.chip_menu = .Some(if down { (cur + 1) % len } else { (cur + len - 1) % len })
+            }
+        }
+        .PickChipChoice(opt_ix) => {
+            let .Some(chip) = b.overlays.search_bar.selected_chip else { return }
+            let ix = opt_ix ?? b.overlays.search_bar.chip_menu ?? { return }
+            let rows = b.overlays.search_bar.chip_choices()
+            if chip >= b.overlays.search_bar.terms.len() || ix >= rows.len() { return }
+            match rows[ix].choice.clone() {
+                .Toggle(kind) => {
+                    if b.overlays.search_bar.terms[chip] is .Kind(ks) {
+                        let next = toggle_filter_kind(ks.clone(), kind)
+                        if next.is_empty() { b.handle_search_bar(.RemoveChip); return }
+                        b.overlays.search_bar.terms[chip] = .Kind(move next)
+                    }
+                    b.sync_search_bar_query()
+                }
+                .Set(term) => {
+                    b.overlays.search_bar.terms[chip] = move term
+                    b.overlays.search_bar.chip_menu = .None
+                    b.sync_search_bar_query()
+                }
+                .EditAsText => {
+                    let tok = b.overlays.search_bar.terms.remove(chip) ?? { return }
+                    let text = tok.to_text()
+                    b.overlays.search_bar.selected_chip = .None
+                    b.overlays.search_bar.chip_menu = .None
+                    b.overlays.search_bar.focus_chips = false
+                    let words = b.overlays.search_bar.field.value.trim_start()
+                    let full = if words == "" { text.clone() } else { "$text $words" }
+                    let at = text.len()
+                    b.overlays.search_bar.field.set(full)
+                    b.overlays.search_bar.field.select(at, at)
+                    b.searching = true
+                    b.sync_search_bar_query()
+                }
+                .Remove => b.handle_search_bar(.RemoveChip)
+            }
+        }
+        .RemoveChip => {
+            let .Some(ix) = b.overlays.search_bar.selected_chip else { return }
+            if ix >= b.overlays.search_bar.terms.len() { return }
+            let _ = b.overlays.search_bar.terms.remove(ix) ?? { return }
+            b.overlays.search_bar.chip_menu = .None
+            if b.overlays.search_bar.terms.is_empty() {
+                b.overlays.search_bar.selected_chip = .None
+                b.overlays.search_bar.focus_chips = false
+                b.searching = true
+            } else {
+                b.overlays.search_bar.selected_chip = .Some(if ix > 0 { ix - 1 } else { 0u64 })
+            }
+            b.sync_search_bar_query()
+        }
+        .TypePastChips(text) => {
+            if text.trim() == "" { return }
+            b.handle_search_bar(.LeaveChips(false))
+            let _ = b.overlays.search_bar.field.commit(text, 0)
+            b.search_bar_follow_typing()
+            b.sync_search_bar_query(true)
+        }
+        .StepCompletion(down) => {
+            let len = b.overlays.search_bar.completions.items.len()
+            if len == 0 { return }
+            let cur = b.overlays.search_bar.completion_active
+            b.overlays.search_bar.completion_active = if down { (cur + 1) % len } else { (cur + len - 1) % len }
+        }
+        .AcceptCompletion(opt_ix) => {
+            let ix = opt_ix ?? b.overlays.search_bar.completion_active
+            let text = b.overlays.search_bar.field.value.clone()
+            if b.overlays.search_bar.completions.accept(text, ix) is .Some(pair) {
+                b.overlays.search_bar.completions = SearchCompletions {}
+                b.overlays.search_bar.field.set(pair.0)
+                b.overlays.search_bar.field.select(pair.1, pair.1)
+                b.search_bar_follow_typing()
+                b.sync_search_bar_query()
+            }
+        }
+        .DismissCompletions => b.overlays.search_bar.completions = SearchCompletions {}
+        .ApplySuggestion { bad, suggested } => {
+            let cur = b.overlays.search_bar.field.value.clone()
+            let replaced = replace_word(cur, bad, suggested)
+            b.overlays.search_bar.field.set("$replaced ")
+            b.search_bar_follow_typing()
+            b.sync_search_bar_query()
+        }
+        .Clear => b.clear_search_bar()
+    }
+}
+
+priv fn replace_word(text: str, bad: str, good: str) -> str {
+    for sp in search_spans(text) {
+        if sp.word == bad {
+            return "${text[0..sp.start]}$good${text[sp.end..text.len()]}"
+        }
+    }
+    good.clone()
+}
+
+priv fn search_about(q: Query, home: str) -> str {
+    let base = if q.contents && !q.text.contains("contains:") { "contains:${if q.text.contains(" ") { "\"${q.text}\"" } else { q.text.clone() }}" }
+        else { q.text.clone() }
+    if q.folder is .Some(folder) { "$base in ${abbreviate_path(folder, home)}" } else { move base }
+}
+
+priv fn Browser.search_menu_items(b: Browser, p: Pane) -> Vec<SearchMenuItem> {
+    let items: Vec<SearchMenuItem> = [.Names, .Contents, .ThisFolder, .Filter(.Kind), .Filter(.Size), .Filter(.Modified)]
+    for i in 0..b.side.searches.len() { items.push(.Saved(i)) }
+    if p.query.text != "" { items.push(.Save) }
+    for i in 0..b.side.recent.len() { items.push(.Recent(i)) }
+    if !b.side.recent.is_empty() { items.push(.ClearRecents) }
+    move items
+}
+
+fn Browser.open_search_menu(mut b: Browser, save: bool = false) {
+    let (t, k) = b.focused()
+    let p = b.tabs[t].panes[k]
+    b.close_overlays()
+    let naming: Option<SearchNaming> = if save {
+        let f = ui.TextField {}
+        f.set(p.query.text)
+        f.select_all()
+        .Some(SearchNaming { field: move f })
+    } else { .None }
+    b.overlays.search_menu = .Some(SearchMenu { naming: move naming })
+}
+
+fn Browser.handle_search_menu(mut b: Browser, move intent: SearchMenuIntent) {
+    let (t, k) = b.focused()
+    let p = b.tabs[t].panes[k]
+    match move intent {
+        .Toggle { anchor } => {
+            if anchor is .Some(r) {
+                b.overlays.search_bar.anchor_x = r.x
+                b.overlays.search_bar.anchor_y = r.y + r.h
+                b.overlays.search_bar.anchor_w = r.w
+            }
+            if b.overlays.search_menu.is_some() {
+                b.overlays.search_menu = .None
+                b.focus_window = true
+            } else { b.open_search_menu(false) }
+        }
+        .OpenSave => b.open_search_menu(true)
+        .Dismiss => {
+            if b.overlays.search_menu.take() is .Some(sm) {
+                if sm.naming.is_some() {
+                    sm.naming = .None
+                    sm.error = ""
+                    b.overlays.search_menu = .Some(move sm)
+                    return
+                }
+            }
+            b.focus_window = true
+        }
+        .Step(down) => {
+            let .Some(sm) = b.overlays.search_menu.take() else { return }
+            if sm.naming.is_some() { b.overlays.search_menu = .Some(move sm); return }
+            let items = b.search_menu_items(p)
+            if !items.is_empty() {
+                let at: Option<u64> = if sm.active is .Some(cur) {
+                    for i in 0..items.len() { if items[i] == cur { break .Some(i) } } else { .None }
+                } else { .None }
+                let len = items.len()
+                let next = match (at, down) {
+                    (.None, true) => 0u64
+                    (.None, false) => len - 1
+                    (.Some(i), true) => (i + 1) % len
+                    (.Some(i), false) => (i + len - 1) % len
+                }
+                sm.active = .Some(items[next])
+            }
+            b.overlays.search_menu = .Some(move sm)
+        }
+        .Hover(item) => {
+            if b.overlays.search_menu.take() is .Some(sm) {
+                if sm.naming.is_none() { sm.active = .Some(item) }
+                b.overlays.search_menu = .Some(move sm)
+            }
+        }
+        .Click(item) => {
+            if b.overlays.search_menu is .Some(sm) && sm.naming.is_some() { return }
+            b.run_search_menu_item(item)
+        }
+        .Run => {
+            if b.overlays.search_menu is .Some(sm) && sm.naming.is_some() {
+                b.handle_search_menu(.CommitName)
+                return
+            }
+            let item: Option<SearchMenuItem> = if b.overlays.search_menu is .Some(sm) { sm.active } else { .None }
+            if item is .Some(it) { b.run_search_menu_item(it) }
+        }
+        .StartRename(ix) => {
+            let .Some(sm) = b.overlays.search_menu.take() else { return }
+            if ix < b.side.searches.len() {
+                let name = b.side.searches[ix].name.clone()
+                let f = ui.TextField {}
+                f.set(name)
+                f.select_all()
+                sm.naming = .Some(SearchNaming { renaming: .Some(move name), field: move f })
+                sm.error = ""
+            }
+            b.overlays.search_menu = .Some(move sm)
+        }
+        .RemoveSaved(ix) => {
+            if ix < b.side.searches.len() {
+                let name = b.side.searches[ix].name.clone()
+                let _ = b.send(.ForgetSearch { name: move name })
+                let _ = b.side.searches.remove(ix) ?? { return }
+            }
+        }
+        .EditName(change) => {
+            if b.overlays.search_menu.take() is .Some(sm) {
+                if sm.naming.take() is .Some(n) {
+                    let _ = n.field.apply_change(change)
+                    sm.naming = .Some(move n)
+                    sm.error = ""
+                }
+                b.overlays.search_menu = .Some(move sm)
+            }
+        }
+        .CommitName => {
+            let .Some(sm) = b.overlays.search_menu.take() else { return }
+            let .Some(n) = sm.naming.take() else { b.overlays.search_menu = .Some(move sm); return }
+            let name = n.field.value.trim()
+            if name == "" {
+                sm.error = "Give the search a name."
+                sm.naming = .Some(move n)
+                b.overlays.search_menu = .Some(move sm)
+                return
+            }
+            if n.renaming is .Some(from) {
+                let req = b.send(.SearchHistory { edit: .Rename { name: from.clone(), to: name.clone() } })
+                sm.save_request = req
+                for s in mut b.side.searches { if s.name == from { s.name = name.clone() } }
+            } else {
+                let req = b.send(.SaveSearch { name: name.clone(), query: p.query.clone() })
+                sm.save_request = req
+                let updated = false
+                for s in mut b.side.searches {
+                    if s.name == name { s.query = p.query.clone(); updated = true }
+                }
+                if !updated { b.side.searches.push(NamedSearch { name: move name, query: p.query.clone() }) }
+            }
+            sm.error = ""
+            b.overlays.search_menu = .Some(move sm)
+        }
+        .CancelName => {
+            if b.overlays.search_menu.take() is .Some(sm) {
+                sm.naming = .None
+                sm.error = ""
+                b.overlays.search_menu = .Some(move sm)
+            }
+        }
+        .Key(ch) => {
+            if b.overlays.search_menu is .Some(sm) && sm.naming.is_none() && sm.active is .Some(.Saved(ix)) {
+                let lower = std.text.lower(ch)
+                if lower == "r" { b.handle_search_menu(.StartRename(ix)) }
+                else if lower == "backspace" { b.handle_search_menu(.RemoveSaved(ix)) }
+            }
+        }
+        .Scroll(delta) => {
+            if b.overlays.search_menu.take() is .Some(sm) {
+                sm.scroll = (sm.scroll + delta).max(0.0)
+                b.overlays.search_menu = .Some(move sm)
+            }
+        }
+    }
+}
+
+priv fn Browser.run_search_menu_item(mut b: Browser, item: SearchMenuItem) {
+    let (t, k) = b.focused()
+    let p = b.tabs[t].panes[k]
+    match item {
+        .Names => {
+            b.overlays.search_menu = .None
+            if p.query.contents { b.focus_search(.SearchContents) }
+        }
+        .Contents => {
+            b.overlays.search_menu = .None
+            if !p.query.contents { b.focus_search(.SearchContents) }
+        }
+        .ThisFolder => {
+            b.overlays.search_menu = .None
+            b.focus_search(.SearchHere)
+        }
+        .Filter(group) => {
+            b.overlays.search_menu = .None
+            let (next, caret) = search_start_filter(b.overlays.search_bar.field.value, group)
+            b.overlays.search_bar.field.set(next)
+            b.overlays.search_bar.field.select(caret, caret)
+            b.searching = true
+            b.search_bar_follow_typing()
+        }
+        .Saved(ix) => {
+            b.overlays.search_menu = .None
+            if ix < b.side.searches.len() {
+                b.search_bar_load_query(b.side.searches[ix].query.clone())
+            }
+        }
+        .Save => {
+            if b.overlays.search_menu.take() is .Some(sm) {
+                let f = ui.TextField {}
+                f.set(p.query.text)
+                f.select_all()
+                sm.naming = .Some(SearchNaming { field: move f })
+                sm.error = ""
+                b.overlays.search_menu = .Some(move sm)
+            }
+        }
+        .Recent(ix) => {
+            b.overlays.search_menu = .None
+            if ix < b.side.recent.len() {
+                b.search_bar_load_query(b.side.recent[ix].clone())
+            }
+        }
+        .ClearRecents => {
+            let _ = b.send(.SearchHistory { edit: .ClearRecent })
+            b.side.recent.clear()
+        }
+    }
+}
+
+priv fn search_placeholder(p: Pane, has_chips: bool) -> str {
+    if has_chips { return "" }
+    if p.query.folder is .Some(folder) {
+        let name = std.path.file_name(folder) ?? folder.clone()
+        return if p.query.contents { "Search contents of $name" } else { "Search $name" }
+    }
+    if p.query.contents { "Search contents" } else { "Search" }
+}
+
+/// The search field with leading menu button, filter tokens, wavy invalid underline, and clear/shortcut.
+fn draw_search_field(mut v: ui.View<Intent>, b: Browser, t: Theme, p: Pane) {
+    let sb = b.overlays.search_bar
+    let focused = b.searching || sb.selected_chip.is_some()
+    let plain = !p.query.contents && p.query.folder.is_none()
+    let has_text = p.query.text != "" || !sb.terms.is_empty() || sb.field.value != ""
+    let border = if focused { t.accent } else { t.outline }
+    let box_st = v.style(ui.Style {
+        bg: t.search_bg, border: .Some(border), border_w: 1.0, radius: t.pill(28.0), clip_children: true
+    })
+    let completing = sb.show_completions(b.searching)
+    let placeholder = search_placeholder(p, !sb.terms.is_empty())
+    v.row("search", ui.Box { h: .Fixed(28.0), style: box_st, align: .Center, pad: ui.Insets.xy(4.0, 0.0), gap: 4.0 }) { mut v =>
+        // Leading menu icon button
+        let lead_ink = if plain { t.glyph } else { t.ink }
+        let lead_st = v.style(ui.Style { radius: t.pill(20.0), hover_bg: .Some(t.hover), pressed_bg: .Some(t.selected) })
+        v.row("magnifier", ui.Box { w: .Fixed(20.0), h: .Fixed(20.0), align: .Center, justify: .Center, style: lead_st }) { mut v =>
+            v.describe(0, "Searches")
+            icon(mut v, "ico", if p.query.contents { .File } else { .Search }, 12.0, lead_ink)
+        }
+        v.on_input { move e =>
+            match e.kind {
+                .Down { button: .Left, .. } => .Send(.Overlay(.SearchMenu(.Toggle { anchor: .Some(e.rect) })))
+                _ => .Pass
+            }
+        }
+        // Filter chips
+        if !sb.terms.is_empty() {
+            v.row("chips", ui.Box { w: .Hug, max_w: 140.0, h: .Fill, align: .Center, gap: 4.0, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+                if sb.selected_chip.is_some() {
+                    if sb.chip_menu.is_some() {
+                        v.key(.Up, ui.Mods {}, .Overlay(.SearchBar(.StepChipMenu(false))))
+                        v.key(.Down, ui.Mods {}, .Overlay(.SearchBar(.StepChipMenu(true))))
+                        v.key(.Enter, ui.Mods {}, .Overlay(.SearchBar(.PickChipChoice(.None))))
+                        v.key(.Escape, ui.Mods {}, .Overlay(.SearchBar(.CloseChipMenu)))
+                    } else {
+                        v.key(.Left, ui.Mods {}, .Overlay(.SearchBar(.StepChip(false))))
+                        v.key(.Right, ui.Mods {}, .Overlay(.SearchBar(.StepChip(true))))
+                        v.key(.Backspace, ui.Mods {}, .Overlay(.SearchBar(.RemoveChip)))
+                        v.key(.Enter, ui.Mods {}, .Overlay(.SearchBar(.OpenChip)))
+                        v.key(.Space, ui.Mods {}, .Overlay(.SearchBar(.OpenChip)))
+                        v.key(.Down, ui.Mods {}, .Overlay(.SearchBar(.OpenChip)))
+                        v.key(.Escape, ui.Mods {}, .Overlay(.SearchBar(.LeaveChips(false))))
+                    }
+                    v.on_input { move e =>
+                        match e.kind {
+                            .Text { text } => .Send(.Overlay(.SearchBar(.TypePastChips(text.clone()))))
+                            _ => .Pass
+                        }
+                    }
+                }
+                for i in 0..sb.terms.len() {
+                    let on = sb.selected_chip == .Some(i)
+                    let chip_st = v.style(ui.Style {
+                        radius: t.pill(SEARCH_CHIP_HEIGHT), bg: .Some(if on { t.accent } else { t.selected }), clip_children: true
+                    })
+                    v.row("chip-$i", ui.Box { w: .Hug, h: .Fixed(SEARCH_CHIP_HEIGHT), align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: chip_st }) { mut v =>
+                        v.on_click(.Overlay(.SearchBar(.SelectChip(i))))
+                        v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, sb.terms[i].to_text())
+                        label(mut v, "lbl", sb.terms[i].label(), if on { t.on_accent } else { t.ink }, TEXT_SMALL)
+                    }
+                }
+            }
+        }
+        // Words field + wavy red underline overlay for invalid tokens
+        v.stack("words", ui.Box { min_w: SEARCH_TYPING_ROOM, h: .Fill }) { mut v =>
+            let spec = bare_field_spec(mut v, t, TEXT_BODY)
+            if completing {
+                v.key(.Up, ui.Mods {}, .Overlay(.SearchBar(.StepCompletion(false))))
+                v.key(.Down, ui.Mods {}, .Overlay(.SearchBar(.StepCompletion(true))))
+                v.key(.Tab, ui.Mods {}, .Overlay(.SearchBar(.AcceptCompletion(.None))))
+                v.key(.Enter, ui.Mods {}, .Overlay(.SearchBar(.AcceptCompletion(.None))))
+                v.key(.Escape, ui.Mods {}, .Overlay(.SearchBar(.DismissCompletions)))
+            }
+            if !sb.terms.is_empty() && sb.field.selection.empty() && sb.field.selection.caret == 0 {
+                v.key(.Left, ui.Mods {}, .Overlay(.SearchBar(.BackIntoChips)))
+                v.key(.Backspace, ui.Mods {}, .Overlay(.SearchBar(.BackIntoChips)))
+            }
+            v.row("box", ui.Box { h: .Fill, align: .Center }) { mut v =>
+                v.text_field("field", placeholder, sb.field, spec) { move change =>
+                    .Overlay(.SearchBar(.Edit(move change)))
+                }
+                v.on_input { move e =>
+                    match e.kind {
+                        .Focus => .Send(.Overlay(.SearchBar(.Focus(true))))
+                        .Blur => .Send(.Overlay(.SearchBar(.Focus(false))))
+                        _ => .Pass
+                    }
+                }
+            }
+            // Wavy red underline for invalid filter tokens once typed past.
+            let toks = search_tokens(sb.field.value)
+            let font = ui.Font.sized(TEXT_BODY, ui.FACE_REGULAR)
+            for ti in 0..toks.len() {
+                let tok = toks[ti]
+                if tok.mark is .Invalid(_) && tok.end != sb.field.selection.caret {
+                    let x0 = v.measure_text(sb.field.value[0..tok.start].clone(), font)
+                    let x1 = v.measure_text(sb.field.value[0..tok.end].clone(), font)
+                    let span_w = (x1 - x0).max(8.0)
+                    let wave_col = t.danger
+                    v.col("wave-$ti", ui.Box { pad: ui.Insets { left: x0, top: 20.0 } }) { mut v =>
+                        v.decorative()
+                        v.canvas_static("line", ui.Size { w: span_w, h: 4.0 }) { mut c =>
+                            let st = ui.canvas.StrokeStyle { width: 1.2, ink: wave_col, caps: ui.CAP_ROUND }
+                            let step = 3.0f32
+                            let x = 0.0f32
+                            let up = true
+                            while x + step <= span_w {
+                                let y0 = if up { 3.0f32 } else { 1.0f32 }
+                                let y1 = if up { 1.0f32 } else { 3.0f32 }
+                                c.line(ui.canvas.Pt.new(x, y0), ui.canvas.Pt.new(x + step, y1), st)
+                                x += step
+                                up = !up
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if has_text {
+            row_tool(mut v, t, "clear", .Cancel, "Clear Search", .Overlay(.SearchBar(.Clear)))
+        }
+        if !focused {
+            let ks = b.keys(.Search)
+            if ks != "" {
+                v.row("key", ui.Box { w: .Hug, h: .Fill, align: .Center, pad: ui.Insets { right: 4.0 } }) { mut v =>
+                    label(mut v, "k", ks, t.muted, TEXT_CAPTION)
+                }
+            }
+        }
+    }
+}
+
+/// Draws the search field's popovers at window level: completions, chip menu, and options menu.
+fn draw_search_popovers(mut v: ui.View<Intent>, b: Browser, p: Pane, t: Theme) {
+    let sb = b.overlays.search_bar
+    // 1. Value completions popover (280 pt)
+    if sb.show_completions(b.searching) {
+        let w = SEARCH_COMPLETIONS_WIDTH.min(b.width - 16.0)
+        let left = (sb.anchor_x - 1.0).clamp(8.0, (b.width - w - 8.0).max(8.0))
+        let top = sb.anchor_y + 4.0
+        let card_style = floating(mut v, t, false)
+        v.col("search-completions-layer", ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: false }), pad: ui.Insets { left, top } }) { mut v =>
+            v.col("search-completions", ui.Box { w: .Fixed(w), style: card_style, pad: ui.Insets { left: CARD_PADDING, right: CARD_PADDING, top: CARD_PADDING, bottom: CARD_PADDING - MENU_ROW_GAP } }) { mut v =>
+                for i in 0..sb.completions.items.len() {
+                    let item = sb.completions.items[i]
+                    let on = i == sb.completion_active
+                    let ink = if on { t.on_selection } else { t.ink }
+                    let muted = if on && !t.omarchy { t.on_accent } else { t.muted }
+                    let row_st = v.style(ui.Style {
+                        radius: t.row_radius, bg: if on { .Some(t.selection) } else { .None }
+                        hover_bg: .Some(if on { t.selection } else { t.hover }), clip_children: true
+                    })
+                    v.col("slot-$i", ui.Box { h: .Fixed(MENU_ROW_HEIGHT + MENU_ROW_GAP), pad: ui.Insets { bottom: MENU_ROW_GAP } }) { mut v =>
+                        v.row("row", ui.Box { h: .Fixed(MENU_ROW_HEIGHT), align: .Center, gap: 8.0, pad: ui.Insets.xy(8.0, 0.0), style: row_st }) { mut v =>
+                            v.on_click(.Overlay(.SearchBar(.AcceptCompletion(.Some(i)))))
+                            v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, item.text)
+                            let mono = text_style(mut v, ink, TEXT_SMALL, ui.FACE_MONO)
+                            v.text_box("tok", item.text, .Fill, .Fixed(17.0), mono)
+                            label(mut v, "lbl", item.label, muted, TEXT_CAPTION)
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // 2. Chip menu popover (240 pt)
+    if sb.selected_chip.is_some() && sb.chip_menu is .Some(active_ix) {
+        let rows = sb.chip_choices()
+        let checks = for r in rows { if r.checked.is_some() { break true } } else { false }
+        let w = SEARCH_CHIP_MENU_WIDTH.min(b.width - 16.0)
+        let left = (sb.anchor_x + 24.0).clamp(8.0, (b.width - w - 8.0).max(8.0))
+        let top = sb.anchor_y + 4.0
+        let card_style = floating(mut v, t, false)
+        v.stack("chip-menu-layer", ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true }) }) { mut v =>
+            v.rect("outside", ui.Box.fill())
+            v.on_click(.Overlay(.SearchBar(.CloseChipMenu)))
+            v.decorative()
+            v.col("pos", ui.Box { h: .Fill, pad: ui.Insets { left, top } }) { mut v =>
+                v.col("search-chip-menu", ui.Box { w: .Fixed(w), style: card_style, pad: ui.Insets { left: CARD_PADDING, right: CARD_PADDING, top: CARD_PADDING, bottom: CARD_PADDING - MENU_ROW_GAP } }) { mut v =>
+                    v.key(.Up, ui.Mods {}, .Overlay(.SearchBar(.StepChipMenu(false))))
+                    v.key(.Down, ui.Mods {}, .Overlay(.SearchBar(.StepChipMenu(true))))
+                    v.key(.Enter, ui.Mods {}, .Overlay(.SearchBar(.PickChipChoice(.None))))
+                    v.key(.Escape, ui.Mods {}, .Overlay(.SearchBar(.CloseChipMenu)))
+                    for i in 0..rows.len() {
+                        let row = rows[i]
+                        if row.choice is .EditAsText {
+                            v.col("sep-$i", ui.Box { h: .Fixed(MENU_SEPARATOR), justify: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+                                line(mut v, t, "rule")
+                            }
+                        }
+                        let on = i == active_ix
+                        let ink = if on { t.on_selection } else { t.ink }
+                        let muted = if on && !t.omarchy { t.on_accent } else { t.muted }
+                        let row_st = v.style(ui.Style {
+                            radius: t.row_radius, bg: if on { .Some(t.selection) } else { .None }
+                            hover_bg: .Some(if on { t.selection } else { t.hover }), clip_children: true
+                        })
+                        v.col("slot-$i", ui.Box { h: .Fixed(MENU_ROW_HEIGHT + MENU_ROW_GAP), pad: ui.Insets { bottom: MENU_ROW_GAP } }) { mut v =>
+                            v.row("row", ui.Box { h: .Fixed(MENU_ROW_HEIGHT), align: .Center, gap: 8.0, pad: ui.Insets.xy(8.0, 0.0), style: row_st }) { mut v =>
+                                v.on_click(.Overlay(.SearchBar(.PickChipChoice(.Some(i)))))
+                                v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, row.title)
+                                if checks {
+                                    v.row("chk", ui.Box { w: .Fixed(16.0), h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                                        if row.checked == .Some(true) { icon(mut v, "m", .Check, 12.0, muted) }
+                                    }
+                                }
+                                fitted(mut v, "title", row.title, ink)
+                                if row.keys != "" { label(mut v, "k", row.keys, muted, TEXT_CAPTION) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // 3. Search Options Menu popover (360 pt)
+    if b.overlays.search_menu is .Some(sm) {
+        draw_search_menu_popover(mut v, b, p, t, sm)
+    }
+}
+
+priv fn search_menu_row(mut v: ui.View<Intent>, t: Theme, key: str, title: str, lead: Option<Glyph>, checked: bool, keys: str, on: bool, item: SearchMenuItem) {
+    let ink = if on { t.on_selection } else { t.ink }
+    let muted = if on && !t.omarchy { t.on_accent } else { t.muted }
+    let row_st = v.style(ui.Style {
+        radius: t.row_radius, bg: if on { .Some(t.selection) } else { .None }
+        hover_bg: .Some(if on { t.selection } else { t.hover }), clip_children: true
+    })
+    v.col(key, ui.Box { h: .Fixed(MENU_ROW_HEIGHT + MENU_ROW_GAP), pad: ui.Insets { bottom: MENU_ROW_GAP } }) { mut v =>
+        v.row("row", ui.Box { h: .Fixed(MENU_ROW_HEIGHT), align: .Center, gap: 8.0, pad: ui.Insets.xy(8.0, 0.0), style: row_st }) { mut v =>
+            v.on_click(.Overlay(.SearchMenu(.Click(item))))
+            v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, title)
+            v.row("lead", ui.Box { w: .Fixed(16.0), h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                if checked { icon(mut v, "chk", .Check, 12.0, muted) }
+                else if lead is .Some(g) { icon(mut v, "ico", g, 14.0, muted) }
+            }
+            fitted(mut v, "title", title, ink)
+            if keys != "" { label(mut v, "keys", keys, muted, TEXT_CAPTION) }
+        }
+        v.on_input { move e =>
+            match e.kind {
+                .Move => if on { .Pass } else { .Send(.Overlay(.SearchMenu(.Hover(item)))) }
+                _ => .Pass
+            }
+        }
+    }
+}
+
+priv fn draw_search_name_row(mut v: ui.View<Intent>, t: Theme, naming: SearchNaming, error: str) {
+    let box_st = v.style(ui.Style {
+        radius: t.pill(28.0), border: .Some(t.accent), border_w: 1.0, bg: .Some(ui.Color.clear()), clip_children: true
+    })
+    v.col("search-name", ui.Box { pad: ui.Insets { bottom: MENU_ROW_GAP } }) { mut v =>
+        v.row("box", ui.Box { h: .Fixed(28.0), align: .Center, gap: 8.0, pad: ui.Insets { left: 7.0, right: 8.0 }, style: box_st }) { mut v =>
+            v.spacer("lead", .Fixed(16.0), .Fixed(1.0))
+            let spec = bare_field_spec(mut v, t, TEXT_BODY)
+            v.text_field("field", "Name", naming.field, spec) { move change =>
+                .Overlay(.SearchMenu(.EditName(move change)))
+            }
+        }
+        if error != "" {
+            v.row("err", ui.Box { pad: ui.Insets.xy(8.0, 4.0) }) { mut v =>
+                fitted(mut v, "text", error, t.danger, .Fill, TEXT_SMALL)
+            }
+        }
+    }
+}
+
+priv fn draw_search_menu_popover(mut v: ui.View<Intent>, b: Browser, p: Pane, t: Theme, sm: SearchMenu) {
+    let sb = b.overlays.search_bar
+    let w = SEARCH_MENU_WIDTH.min(b.width - 16.0)
+    let left = (sb.anchor_x - 1.0).clamp(8.0, (b.width - w - 8.0).max(8.0))
+    let top = (sb.anchor_y + 4.0).clamp(8.0, (b.height - 120.0).max(8.0))
+    let max_h = (b.height - top - 8.0).max(120.0)
+    let card_style = floating(mut v, t, false)
+    let layer = v.style(ui.Style { overlay: true })
+    let naming = sm.naming.is_some()
+    let on_saved = !naming && sm.active is .Some(.Saved(_))
+    let folder = p.query.folder.clone() ?? p.history.here.path.clone()
+    let folder_name = std.path.file_name(folder) ?? folder.clone()
+    v.stack("search-menu-layer", ui.Box { h: .Fill, style: layer }) { mut v =>
+        v.rect("outside", ui.Box.fill())
+        v.on_input { move e =>
+            match e.kind {
+                .Down { button: .Left, .. } | .Down { button: .Right, .. } => .Send(.Overlay(.SearchMenu(.Dismiss)))
+                _ => .Pass
+            }
+        }
+        v.decorative()
+        v.col("pos", ui.Box { h: .Fill, pad: ui.Insets { left, top } }) { mut v =>
+            v.col("search-menu", ui.Box { w: .Fixed(w), max_h, style: card_style }) { mut v =>
+                v.describe_dialog()
+                v.key(.Escape, ui.Mods {}, .Overlay(.SearchMenu(.Dismiss)))
+                v.key(.Enter, ui.Mods {}, .Overlay(.SearchMenu(.Run)))
+                if !naming {
+                    v.key(.Up, ui.Mods {}, .Overlay(.SearchMenu(.Step(false))))
+                    v.key(.Down, ui.Mods {}, .Overlay(.SearchMenu(.Step(true))))
+                    if on_saved {
+                        v.key(.Backspace, ui.Mods {}, .Overlay(.SearchMenu(.Key("backspace"))))
+                        v.key(.Char { ch: 'r' }, ui.Mods {}, .Overlay(.SearchMenu(.Key("r"))))
+                    }
+                }
+                v.scroll("rows", ui.Box { max_h: max_h - SHEET_FOOTER_HEIGHT - 4.0, pad: ui.Insets { left: CARD_PADDING, right: CARD_PADDING, top: CARD_PADDING, bottom: CARD_PADDING - MENU_ROW_GAP } }) { mut v =>
+                    search_menu_row(mut v, t, "names", "Search Names", .None, !p.query.contents, "", sm.active == .Some(.Names), .Names)
+                    search_menu_row(mut v, t, "contents", "Search File Contents", .None, p.query.contents, b.keys(.SearchContents), sm.active == .Some(.Contents), .Contents)
+                    search_menu_row(mut v, t, "folder", "Search Only $folder_name", .None, p.query.folder.is_some(), b.keys(.SearchHere), sm.active == .Some(.ThisFolder), .ThisFolder)
+                    sheet_section_label(mut v, t, "sec-filter", "Filter", false)
+                    for g in [FilterGroup.Kind, .Size, .Modified] {
+                        search_menu_row(mut v, t, "flt-${g.key()}", g.title(), .None, false, "", sm.active == .Some(.Filter(g)), .Filter(g))
+                    }
+                    let has_saved = !b.side.searches.is_empty() || p.query.text != "" || naming
+                    if has_saved {
+                        sheet_section_label(mut v, t, "sec-saved", "Saved", false)
+                        for i in 0..b.side.searches.len() {
+                            let saved = b.side.searches[i]
+                            if sm.naming is .Some(n) && n.renaming == .Some(saved.name.clone()) {
+                                draw_search_name_row(mut v, t, n, sm.error)
+                            } else {
+                                let on = sm.active == .Some(.Saved(i))
+                                let ink = if on { t.on_selection } else { t.ink }
+                                let muted = if on && !t.omarchy { t.on_accent } else { t.muted }
+                                let row_st = v.style(ui.Style {
+                                    radius: t.row_radius, bg: if on { .Some(t.selection) } else { .None }
+                                    hover_bg: .Some(if on { t.selection } else { t.hover }), clip_children: true
+                                })
+                                v.col("saved-$i", ui.Box { h: .Fixed(TALL_ROW_HEIGHT + MENU_ROW_GAP), pad: ui.Insets { bottom: MENU_ROW_GAP } }) { mut v =>
+                                    v.row("row", ui.Box { h: .Fixed(TALL_ROW_HEIGHT), align: .Center, gap: 8.0, pad: ui.Insets { left: 8.0, right: 4.0 }, style: row_st }) { mut v =>
+                                        v.on_click(.Overlay(.SearchMenu(.Click(.Saved(i)))))
+                                        v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, saved.name)
+                                        v.spacer("lead", .Fixed(16.0), .Fixed(1.0))
+                                        v.col("text", ui.Box { gap: 1.0, justify: .Center }) { mut v =>
+                                            fitted(mut v, "name", saved.name, ink)
+                                            fitted(mut v, "about", search_about(saved.query, b.home), muted, .Fill, TEXT_CAPTION)
+                                        }
+                                        tinted_row_tool(mut v, t, "ren-$i", .Pencil, "Rename Search", .Overlay(.SearchMenu(.StartRename(i))), on)
+                                        tinted_row_tool(mut v, t, "rem-$i", .Cancel, "Remove Search", .Overlay(.SearchMenu(.RemoveSaved(i))), on)
+                                    }
+                                    v.on_input { move e =>
+                                        match e.kind {
+                                            .Move => if on { .Pass } else { .Send(.Overlay(.SearchMenu(.Hover(.Saved(i))))) }
+                                            _ => .Pass
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if sm.naming is .Some(n) && n.renaming.is_none() {
+                            draw_search_name_row(mut v, t, n, sm.error)
+                        } else if p.query.text != "" {
+                            search_menu_row(mut v, t, "save", "Save Search…", .None, false, "", sm.active == .Some(.Save), .Save)
+                        }
+                    }
+                    if !b.side.recent.is_empty() {
+                        sheet_section_label(mut v, t, "sec-recent", "Recent", false)
+                        for i in 0..b.side.recent.len() {
+                            let rec = b.side.recent[i]
+                            search_menu_row(mut v, t, "rec-$i", search_about(rec, b.home), .Some(.Clock), false, "", sm.active == .Some(.Recent(i)), .Recent(i))
+                        }
+                        search_menu_row(mut v, t, "clear-rec", "Clear Recent Searches", .None, false, "", sm.active == .Some(.ClearRecents), .ClearRecents)
+                    }
+                    if !naming && sm.error != "" {
+                        v.row("err", ui.Box { pad: ui.Insets.xy(8.0, 4.0) }) { mut v =>
+                            fitted(mut v, "text", sm.error, t.danger, .Fill, TEXT_SMALL)
+                        }
+                    }
+                }
+                line(mut v, t, "foot-rule")
+                v.row("footer", ui.Box { h: .Fixed(SHEET_FOOTER_HEIGHT), align: .Center, gap: 12.0, pad: ui.Insets.xy(CARD_TEXT_PADDING, 0.0) }) { mut v =>
+                    if !on_saved { key_hint(mut v, t, "nav", ["↑", "↓"], "Navigate") }
+                    key_hint(mut v, t, "sel", ["Enter"], "Select")
+                    key_hint(mut v, t, "esc", ["Esc"], "Close")
+                    if on_saved {
+                        key_hint(mut v, t, "rem", ["⌫"], "Remove")
+                        key_hint(mut v, t, "ren", ["R"], "Rename")
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A content search matching line row under its file, matching DESIGN.md and GPUI's `line_row`.
+fn content_line_row(mut v: ui.View<Intent>, r: Rows, p: Pane, entry_ix: u64, line_ix: u64, top: f32) {
+    let t = r.t
+    let view = r.view
+    let entry = p.listing.row(entry_ix)
+    if line_ix >= entry.lines.len() { return }
+    let mline = entry.lines[line_ix]
+    let selected = p.selection.indices.contains(entry_ix)
+    let is_last_line = line_ix + 1 == entry.lines.len()
+    let ends_block = is_last_line && (!selected || !p.selection.indices.contains(entry_ix + 1))
+    let ink = if selected && r.active { t.on_selection } else { t.ink }
+    let muted = if selected { ink } else { t.muted }
+    let fill = if selected { if r.active { t.selection } else { t.selected } } else if entry_ix % 2 == 1 { t.stripe } else { t.base }
+    let radius = t.row_radius
+    let style = v.style(ui.Style {
+        bg: .Some(fill), hover_bg: .Some(if selected { fill } else { t.hover }), clip_children: true
+        radii: .Some(ui.CornerRadii {
+            tl: 0.0, tr: 0.0
+            br: if ends_block { radius } else { 0.0 }, bl: if ends_block { radius } else { 0.0 }
+        })
+    })
+    let num_col = (SEARCH_LINE_NUMBERS - view.icon).max(0.0) + view.icon
+    v.row("line-$entry_ix-$line_ix", ui.Box { h: .Fixed(view.row), align: .Center, pad: ui.Insets.xy(11.0, 0.0), gap: 8.0, style }) { mut v =>
+        v.on_click(.Select { pane: r.k, index: entry_ix })
+        v.describe(if selected { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "${mline.line}: ${mline.text}")
+        let num_st = text_style(mut v, muted, TEXT_CAPTION, ui.FACE_MONO, .Right)
+        v.text_box("num", "${mline.line}", .Fixed(num_col), .Fixed(16.0), num_st)
+        // Render line text with matched spans bold in primary ink.
+        v.row("match", ui.Box { h: .Fill, align: .Center, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+            let norm_st = text_style(mut v, muted, TEXT_SMALL, ui.FACE_MONO)
+            let bold_st = text_style(mut v, ink, TEXT_SMALL, ui.FACE_BOLD)
+            let pos = 0u64
+            let text = mline.text
+            let seg = 0u64
+            for sp in mline.matches {
+                let s = if sp.start > text.len() { text.len() } else { sp.start }
+                let e = if sp.end > text.len() { text.len() } else { sp.end }
+                if s > pos {
+                    v.text("n-$seg", text[pos..s].clone(), norm_st)
+                    seg += 1
+                }
+                if e > s {
+                    v.text("m-$seg", text[s..e].clone(), bold_st)
+                    seg += 1
+                }
+                if e > pos { pos = e }
+            }
+            if pos < text.len() {
+                v.text("tail", text[pos..text.len()].clone(), norm_st)
+            }
+        }
+    }
+    row_input(mut v, r.k, entry_ix, view.width, 0.0, top)
+}

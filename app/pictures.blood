@@ -247,6 +247,13 @@ fn Browser.prepare_images(mut b: Browser, host: u64) needs { ui.WindowHost } {
             if entry.thumbnail() { want(mut b.textures, entry, 384) }
         }
     }
+    if b.overlays.menu is .Some(menu) && menu.handlers is .Some(h) {
+        for app in h.apps {
+            if app.icon is .Some(icon_path) {
+                want(mut b.textures, Entry { path: icon_path.clone(), name: "", kind: "file" }, 32)
+            }
+        }
+    }
     let i = 0u64
     let pending = 0u64
     while i < b.textures.len() {

@@ -3,16 +3,9 @@ namespace monodrive
 @derive(Eq, Copy)
 enum Sheet {
     Closed
-    Palette
-    Menu
-    Path
     Settings
     OpenMany
-    OpenWith
-    SendToTab
     Fetching
-    DefaultApp
-    Search
     RenameSearch
     Edit(Action)
     Overwrite
@@ -20,7 +13,7 @@ enum Sheet {
 }
 
 fn Sheet.enter_confirms(sheet: Sheet) -> bool {
-    sheet != .Overwrite && sheet != .DefaultApp
+    sheet != .Overwrite
 }
 
 struct Dialog {
@@ -31,11 +24,27 @@ struct Dialog {
     selected: u64 = 0
     scroll: f32 = 0.0
     request: u64 = 0
-    handlers: Option<Handlers> = .None
-    transfer: Clipboard = Clipboard {}
-    destinations: Vec<Location> = []
-    x: f32 = 0.0
-    y: f32 = 0.0
+}
+
+struct Overlays {
+    menu: Option<ContextMenu> = .None
+    palette: Option<Palette> = .None
+    goto: Option<Goto> = .None
+    connect: Option<Connect> = .None
+    address: Option<AddressBar> = .None
+    search_menu: Option<SearchMenu> = .None
+    search_bar: SearchBarState = SearchBarState {}
+    goto_history: Vec<str> = []
+}
+
+enum OverlayIntent {
+    Menu(MenuIntent)
+    Palette(PaletteIntent)
+    Goto(GotoIntent)
+    Address(AddressIntent)
+    Connect(ConnectIntent)
+    SearchBar(SearchBarIntent)
+    SearchMenu(SearchMenuIntent)
 }
 
 struct Browser {
@@ -58,6 +67,7 @@ struct Browser {
     tabs: Vec<Tab>
     active: u64 = 0
     dialog: Dialog = Dialog {}
+    overlays: Overlays = Overlays {}
     searching: bool = false
     initialized: bool = false
     answering: u64 = 0
@@ -85,6 +95,8 @@ struct Browser {
     save_prefs: bool = false
     new_window: bool = false
     close_window: bool = false
+    /// What to ask of the window itself: minimize, or hide and show apps.
+    window_act: Option<u64> = .None
     grab: Option<Grab> = .None
     drag: Option<Drag> = .None
     /// The window code has the pointer for the drag.
@@ -223,7 +235,8 @@ fn Browser.send(mut b: Browser, move task: Task) -> u64 {
     match task {
         .List { .. } | .PickList { .. } | .Search { .. } | .Remote { .. }
         | .OpenRemote { .. } | .Connect { .. } | .Handlers { .. }
-        | .Device { .. } | .Restorable { .. } | .Resolve { .. } | .Register { .. } | .ForgetRepo { .. } | .Details { .. } | .MeasureFolder { .. } | .PdfPage { .. } => { let _ = b.reads.insert(id) }
+        | .Device { .. } | .Restorable { .. } | .Resolve { .. } | .Register { .. } | .ForgetRepo { .. } | .Details { .. } | .MeasureFolder { .. } | .PdfPage { .. }
+        | .PaletteFiles { .. } | .PaletteRecents | .AddRemote { .. } => { let _ = b.reads.insert(id) }
         .Pages { task: pt } => match pt {
             .Overview { .. } | .WorktreesScan { .. } | .WorktreeStatus { .. } | .ArchivePage { .. } | .PreviewBatch { .. } | .SuggestBatch { .. } => { let _ = b.reads.insert(id) }
             _ => {}
@@ -289,6 +302,8 @@ fn Browser.visit(mut b: Browser, move there: Location, select: str = "") {
     b.tabs[t].panes[k].reset()
     if select != "" { b.tabs[t].panes[k].reveal.push(select.clone()) }
     b.searching = false
+    b.overlays.address = .None
+    b.overlays.search_bar = SearchBarState {}
     b.load(t, k)
     b.save_window = true
 }
@@ -304,8 +319,7 @@ fn Browser.arrive(mut b: Browser, t: u64, k: u64) {
 fn Browser.traverse(mut b: Browser, back: bool) {
     let (t, k) = b.focused()
     if b.tabs[t].panes[k].query.text != "" && back {
-        b.search(Query {})
-        b.searching = false
+        b.clear_search_bar()
         return
     }
     if !b.tabs[t].panes[k].history.traverse(back) { return }
@@ -313,6 +327,8 @@ fn Browser.traverse(mut b: Browser, back: bool) {
     b.arrive(t, k)
     b.tabs[t].panes[k].reset()
     b.searching = false
+    b.overlays.address = .None
+    b.overlays.search_bar = SearchBarState {}
     b.load(t, k)
     b.save_window = true
 }
@@ -323,6 +339,8 @@ fn Browser.tab(mut b: Browser, move here: Location) {
     b.active = b.tabs.len() - 1
     b.reveal_active_tab()
     b.searching = false
+    b.overlays.address = .None
+    b.overlays.search_bar = SearchBarState {}
     b.load(b.active, 0)
     b.save_window = true
 }
@@ -344,6 +362,7 @@ fn Browser.close_tab(mut b: Browser, index: u64) {
     else { b.tab_scroll = b.tab_scroll.min(b.strip().over) }
     b.searching = false
     b.sync_localsend_looking()
+    b.overlays.address = .None
     b.save_window = true
 }
 
@@ -362,6 +381,7 @@ fn Browser.split(mut b: Browser) {
         b.load(t, 1)
     }
     b.searching = false
+    b.overlays.address = .None
     b.save_window = true
 }
 
@@ -378,11 +398,46 @@ fn Browser.inspect(mut b: Browser) {
     b.preview_follow()
 }
 
+fn Browser.has_overlay(b: Browser) -> bool {
+    b.overlays.menu.is_some()
+        || b.overlays.palette.is_some()
+        || b.overlays.goto.is_some()
+        || b.overlays.connect.is_some()
+        || b.overlays.search_menu.is_some()
+}
+
+fn Browser.close_overlays(mut b: Browser) {
+    if b.overlays.connect is .Some(c) && c.request != 0 {
+        let _ = b.send(.Dismiss { token: c.request })
+    }
+    b.overlays.menu = .None
+    b.overlays.palette = .None
+    b.overlays.goto = .None
+    b.overlays.connect = .None
+    b.overlays.address = .None
+    b.overlays.search_menu = .None
+    b.overlays.search_bar.chip_menu = .None
+    b.overlays.search_bar.completions = SearchCompletions {}
+}
+
+fn Browser.handle_overlay(mut b: Browser, move intent: OverlayIntent) {
+    match move intent {
+        .Menu(m) => b.handle_menu(move m)
+        .Palette(p) => b.handle_palette(move p)
+        .Goto(g) => b.handle_goto(move g)
+        .Address(a) => b.handle_address(move a)
+        .Connect(c) => b.handle_connect(move c)
+        .SearchBar(s) => b.handle_search_bar(move s)
+        .SearchMenu(sm) => b.handle_search_menu(move sm)
+    }
+}
+
 fn Browser.dismiss(mut b: Browser) {
-    let network = (b.dialog.sheet == .Fetching || b.dialog.sheet == .Edit(.Connect)) && b.dialog.request != 0
+    let network = b.dialog.sheet == .Fetching && b.dialog.request != 0
     if network {
         let _ = b.send(.Dismiss { token: b.dialog.request })
     }
     b.dialog = Dialog {}
     if !(b.pages.modal is .None) { b.close_modal() }
+    b.close_overlays()
 }

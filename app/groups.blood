@@ -5,6 +5,7 @@ struct Band {
     first: u64
     end: u64
     heading: Option<u64> = .None
+    line: Option<u64> = .None
 }
 
 struct Bands {
@@ -41,6 +42,12 @@ fn Listing.hides(listing: Listing, i: u64) -> bool {
 
 /// Where the line holding entry `index` starts, under the headings before it.
 fn Listing.offset(listing: Listing, index: u64, view: Layout) -> f32 {
+    if listing.has_match_lines() {
+        let count = 0u64
+        let limit = if index < listing.len() { index } else { listing.len() }
+        for i in 0..limit { count += listing.entry_span(i) }
+        return count.to_f32() * view.row
+    }
     if listing.heads.is_empty() {
         let lines = if index == listing.len() { line_count(index, view.across) } else { index / view.across }
         return lines.to_f32() * view.row
@@ -57,12 +64,40 @@ fn Listing.offset(listing: Listing, index: u64, view: Layout) -> f32 {
     y
 }
 
+fn Listing.visual_offset(listing: Listing, index: u64, view: Layout) -> f32 {
+    listing.offset(index, view)
+}
+
 fn Listing.bands(listing: Listing, view: Layout, scroll: f32) -> Bands {
     let offset = scroll.clamp(0.0, view.max_scroll)
     let across = view.across
     let n = listing.len()
     let row = view.row
     let lines: Vec<Band> = []
+    if listing.has_match_lines() {
+        let total = 0u64
+        for i in 0..n { total += listing.entry_span(i) }
+        let at = visible(total, offset, view.height, row)
+        let vrow = 0u64
+        for i in 0..n {
+            if vrow >= at.end { break }
+            let span = listing.entry_span(i)
+            if vrow + span > at.first {
+                if vrow >= at.first && vrow < at.end {
+                    lines.push(Band { first: i, end: n })
+                }
+                let line_count_i = listing.rows[i].lines.len()
+                for li in 0..line_count_i {
+                    let pos = vrow + 1 + li
+                    if pos >= at.first && pos < at.end {
+                        lines.push(Band { first: i, end: n, line: .Some(li) })
+                    }
+                }
+            }
+            vrow += span
+        }
+        return Bands { at, rows: move lines }
+    }
     if listing.heads.is_empty() {
         let at = visible(line_count(n, across), offset, view.height, row)
         for i in at.first..at.end {
@@ -103,6 +138,15 @@ fn Listing.bands(listing: Listing, view: Layout, scroll: f32) -> Bands {
 /// and `left` to `right` across it.
 fn Listing.touched(listing: Listing, view: Layout, left: f32, right: f32, top: f32, bottom: f32) -> Vec<u64> {
     let hit: Vec<u64> = []
+    if listing.has_match_lines() {
+        let y = 0.0f32
+        for i in 0..listing.len() {
+            let h = listing.entry_span(i).to_f32() * view.row
+            if bottom >= y && top < y + h { hit.push(i) }
+            y += h
+        }
+        return move hit
+    }
     let from = if view.cell == 0.0 { 0u64 } else { (left.max(0.0) / view.cell).to_u64() }
     let to = if view.cell == 0.0 { 0u64 } else if right < 0.0 { return move hit } else { (right / view.cell).to_u64() }
     let groups = if listing.heads.is_empty() { 1u64 } else { listing.heads.len() }

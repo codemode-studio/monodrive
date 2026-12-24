@@ -118,6 +118,19 @@ fn row_metrics(size: str) -> RowMetrics {
     }
 }
 
+@derive(std.Json, Copy)
+struct MatchSpan {
+    start: u64
+    end: u64
+}
+
+@derive(std.Json)
+struct MatchLine {
+    line: u64
+    text: str
+    matches: Vec<MatchSpan> = []
+}
+
 @derive(std.Json)
 struct Entry {
     name: str
@@ -132,6 +145,7 @@ struct Entry {
     bundle: bool = false
     detail: str = ""
     depth: u64 = 0
+    lines: Vec<MatchLine> = []
 }
 
 @derive(std.Json)
@@ -156,6 +170,13 @@ struct Place {
 }
 
 @derive(std.Json)
+struct RemoteSource {
+    id: str
+    host: str
+    start: Option<str> = .None
+}
+
+@derive(std.Json)
 struct NamedSearch {
     name: str
     query: Query
@@ -170,6 +191,7 @@ struct Sidebar {
     searches: Vec<NamedSearch> = []
     recent: Vec<Query> = []
     remotes: Vec<str> = []
+    remote_sources: Vec<RemoteSource> = []
     shares: Vec<str> = []
 }
 
@@ -459,6 +481,9 @@ enum Task {
     Sidebar
     List { browse: Browse }
     Search { query: Query, limit: u64 }
+    PaletteFiles { query: str }
+    PaletteRecents
+    AddRemote { host: str }
     Go { input: str, base: str }
     Complete { input: str, hidden: bool }
     Picture { path: str, edge: u64 }
@@ -520,6 +545,9 @@ enum Event {
     Started { folder: str, home: str, settings: Settings, session: Option<str>, warning: Option<str> = .None }
     Sidebar { sidebar: Sidebar }
     Listed { listing: Listing }
+    PaletteFiles { query: str, rows: Vec<Entry> }
+    PaletteRecents { rows: Vec<Entry> }
+    RemoteAdded { source: RemoteSource }
     Access
     Destination { path: str, select: Option<str> }
     Completions { paths: Vec<str> }

@@ -48,6 +48,19 @@ pub(crate) struct Listing {
 }
 
 #[derive(Serialize)]
+pub(crate) struct MatchSpan {
+    start: usize,
+    end: usize,
+}
+
+#[derive(Serialize)]
+pub(crate) struct MatchLine {
+    line: usize,
+    text: String,
+    matches: Vec<MatchSpan>,
+}
+
+#[derive(Serialize)]
 pub(crate) struct Row {
     path: PathBuf,
     name: String,
@@ -60,6 +73,8 @@ pub(crate) struct Row {
     archive: bool,
     bundle: bool,
     detail: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    lines: Vec<MatchLine>,
 }
 
 pub(crate) fn date(seconds: u64) -> String {
@@ -82,9 +97,19 @@ pub(crate) fn date(seconds: u64) -> String {
 }
 
 impl Row {
-    fn new(entry: Entry, detail: String) -> Self {
+    pub(crate) fn new(entry: Entry, detail: String) -> Self {
         let date = date(entry.modified);
         Self::at(entry, detail, date)
+    }
+
+    fn with_lines(entry: Entry, lines: Vec<MatchLine>) -> Self {
+        let detail = lines
+            .first()
+            .map(|line| format!("{}  {}", line.line, line.text))
+            .unwrap_or_default();
+        let mut row = Self::new(entry, detail);
+        row.lines = lines;
+        row
     }
 
     fn at(entry: Entry, detail: String, date: String) -> Self {
@@ -109,6 +134,7 @@ impl Row {
             cloud: entry.availability == cloud::Availability::Placeholder,
             label,
             detail,
+            lines: Vec::new(),
         }
     }
 }
@@ -117,7 +143,7 @@ pub(crate) fn store() -> Result<places::Store, String> {
     places::Store::user().ok_or_else(|| "Couldn’t locate the Monodrive support folder.".into())
 }
 
-fn existing(paths: impl Iterator<Item = PathBuf>) -> Vec<Entry> {
+pub(crate) fn existing(paths: impl Iterator<Item = PathBuf>) -> Vec<Entry> {
     paths
         .filter(|path| !sizes::needs_consent(path))
         .filter_map(|path| entries::entry_at(&path).ok())
@@ -302,12 +328,26 @@ pub(crate) fn search(index: &Index, query: &Search, limit: usize) -> Result<List
         .hits
         .into_iter()
         .map(|hit| {
-            let detail = hit
+            let lines = hit
                 .lines
-                .first()
-                .map(|line| format!("{}  {}", line.line, line.preview().0))
-                .unwrap_or_default();
-            Row::new(hit.entry, detail)
+                .into_iter()
+                .take(5)
+                .map(|line| {
+                    let (text, ranges) = line.preview();
+                    MatchLine {
+                        line: line.line,
+                        text,
+                        matches: ranges
+                            .into_iter()
+                            .map(|r| MatchSpan {
+                                start: r.start,
+                                end: r.end,
+                            })
+                            .collect(),
+                    }
+                })
+                .collect();
+            Row::with_lines(hit.entry, lines)
         })
         .collect();
     Ok(Listing {
@@ -329,6 +369,13 @@ pub(crate) struct Place {
 }
 
 #[derive(Serialize)]
+pub(crate) struct RemoteSource {
+    pub(crate) id: String,
+    pub(crate) host: String,
+    pub(crate) start: Option<String>,
+}
+
+#[derive(Serialize)]
 pub(crate) struct NamedSearch {
     name: String,
     query: Query,
@@ -344,6 +391,7 @@ pub(crate) struct Sidebar {
     searches: Vec<NamedSearch>,
     recent: Vec<Query>,
     remotes: Vec<String>,
+    remote_sources: Vec<RemoteSource>,
     shares: Vec<String>,
 }
 
@@ -374,7 +422,16 @@ pub(crate) fn sidebar() -> Result<Sidebar, String> {
             name: saved.name,
         })
         .collect();
-    let remotes = store.remotes()?.into_iter().map(|s| s.id).collect();
+    let stored_remotes = store.remotes()?;
+    let remotes = stored_remotes.iter().map(|s| s.id.clone()).collect();
+    let remote_sources = stored_remotes
+        .into_iter()
+        .map(|s| RemoteSource {
+            id: s.id,
+            host: s.host,
+            start: s.start,
+        })
+        .collect();
     Ok(Sidebar {
         #[cfg(target_os = "linux")]
         folders: disk::user_dirs(&monodrive_core::expand_home("~"))
@@ -391,6 +448,7 @@ pub(crate) fn sidebar() -> Result<Sidebar, String> {
             .map(|saved| Search::from_stored(&saved.query, saved.scope).into())
             .collect(),
         remotes,
+        remote_sources,
         shares: store.servers()?,
     })
 }
@@ -412,6 +470,7 @@ pub(crate) fn remote(mut page: monodrive_core::remote::Page, hidden: bool, sort:
             modified: entry.modified,
             date: date(entry.modified),
             detail: String::new(),
+            lines: Vec::new(),
             cloud: false,
             archive: false,
             bundle: false,

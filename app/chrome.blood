@@ -1,37 +1,7 @@
 namespace monodrive
 
 fn search_field(mut v: ui.View<Intent>, b: Browser, t: Theme, p: Pane) {
-    let border = if b.searching { t.accent } else { t.selected }
-    let box = v.style(ui.Style {
-        bg: t.search_bg
-        border: .Some(border), border_w: 1.0, radius: 14.0, clip_children: true
-    })
-    let spec = field_spec(mut v, t, p.query.text, true)
-    v.row("search", ui.Box { h: .Fixed(28.0), style: box, align: .Center, pad: ui.Insets.xy(8.0, 0.0), gap: 5.0 }) { mut v =>
-        tool(mut v, t, "magnifier", .Search, "Search Options", .Run(.SearchMenu))
-        if p.query.contents || p.query.folder.is_some() {
-            let mode = if p.query.contents && p.query.folder.is_some() { "Contents here" }
-                else if p.query.contents { "Contents" } else { "Folder" }
-            v.row("mode", ui.Box { w: .Hug, h: .Fill, align: .Center }) { mut v =>
-                v.on_click(.Run(.SearchMenu))
-                label(mut v, "label", mode, t.accent, 11.0, ui.FACE_MEDIUM)
-            }
-        }
-        v.field("field", "Search", p.query.text, spec) { move value => .TypeSearch(move value) }
-        v.on_input { move event =>
-            match event.kind {
-                .Focus => .Send(.SearchFocus(true))
-                .Blur => .Send(.SearchFocus(false))
-                _ => .Pass
-            }
-        }
-        if p.query.text == "" && !b.searching && !p.query.contents && p.query.folder.is_none() {
-            let key = b.keys(.Search)
-            if key != "" { label(mut v, "key", key, t.muted, 11.0) }
-        } else {
-            tool(mut v, t, "clear", .Cancel, "Clear Search", .ClearSearch)
-        }
-    }
+    draw_search_field(mut v, b, t, p)
 }
 
 @derive(Copy)
@@ -43,7 +13,7 @@ fn tab_strip(mut v: ui.View<Intent>, b: Browser, t: Theme) {
     v.row("tabs", ui.Box { w: .Fixed(strip.room), h: .Fixed(24.0), style: frame, pad: ui.Insets { left: -b.tab_scroll } }) { mut v =>
         for i in 0..b.tabs.len() {
             let tab = b.tabs[i]
-            let title = tab.panes[tab.active].history.here.title()
+            let title = if tab.panes[tab.active].query.text != "" { "Search results" } else { tab.panes[tab.active].history.here.title() }
             let active = i == b.active
             let id = v.id_at("tab", i)
             let over = b.tab_drag.is_none() && v.hover_within(id)
@@ -65,6 +35,7 @@ fn tab_strip(mut v: ui.View<Intent>, b: Browser, t: Theme) {
             v.on_input { move e =>
                 match e.kind {
                     .Down { button: .Left, .. } => .Send(.PressTab { index: i, x: e.rect.x + e.x, y: e.rect.y + e.y })
+                    .Down { button: .Right, .. } => .Send(.Overlay(.Menu(.OpenTab { tab: i, x: e.rect.x + e.x, y: e.rect.y + e.y })))
                     .Move | .Up { button: .Left } => if e.captured_over.is_some() {
                         .Send(.DragTab { x: e.rect.x + e.x, y: e.rect.y + e.y, release: e.kind is .Up { .. } })
                     } else { .Pass }

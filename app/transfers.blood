@@ -13,39 +13,3 @@ fn Browser.destinations(b: Browser, p: Pane, cut: bool) -> Vec<Location> {
     }
     move options
 }
-
-fn Browser.send_to_tab(mut b: Browser) {
-    let index = b.dialog.selected
-    if b.dialog.sheet != .SendToTab || index >= b.dialog.destinations.len() { return }
-    let (t, k) = b.focused()
-    let target = b.dialog.destinations[index].clone()
-    let clip = std.mem.replace(mut b.dialog.transfer, Clipboard {})
-    b.dismiss()
-    let p = b.tabs[t].panes[k]
-    if !p.selection.valid || p.history.here.source != clip.source || p.paths() != clip.paths {
-        b.error = "The selection changed."
-        return
-    }
-    if !b.destinations(p, clip.cut).contains(target) {
-        b.error = "The destination is no longer available."
-        return
-    }
-    let _ = b.send_transfer(move clip, target.source, target.path)
-}
-
-fn tab_choices(mut v: ui.View<Intent>, t: Theme, d: Dialog, b: Browser) {
-    let title = if d.transfer.cut { "Move to Tab" } else { "Copy to Tab" }
-    label(mut v, "name", title, t.ink, 15.0, ui.FACE_SEMIBOLD)
-    let (start, list_height) = d.choice_range(d.destinations.len(), b.height - 251.0)
-    v.scroll("tabs-$start", ui.Box { h: .Fixed(list_height), gap: 1.0 }) { mut v =>
-        for i in start..d.destinations.len() {
-            choice(mut v, t, "dest-$i", d.destinations[i].title(), "", d.selected == i, .SelectOption(i))
-        }
-    }
-    if d.selected < d.destinations.len() {
-        let target = d.destinations[d.selected]
-        let path = if target.source == "" { target.path.clone() } else { "${target.source}:${target.path}" }
-        wrapped(mut v, "destination", path, t.muted, b.width.min(476.0) - 72.0)
-    }
-    dialog_buttons(mut v, t, if d.transfer.cut { "Move" } else { "Copy" })
-}

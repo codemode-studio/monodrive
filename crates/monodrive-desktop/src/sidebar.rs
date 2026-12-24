@@ -63,6 +63,8 @@ pub(crate) struct Location {
     ejects: bool,
     /// How full a drive is, from 0 to 1.
     used: Option<f32>,
+    free: u64,
+    total: u64,
     /// Its provider can say what's left, which takes a while.
     pub(crate) reports: bool,
 }
@@ -136,6 +138,8 @@ pub(crate) fn locations() -> Result<Vec<Location>, String> {
             read_only: false,
             ejects: false,
             used: None,
+            free: 0,
+            total: 0,
             reports: false,
         }
     };
@@ -144,6 +148,8 @@ pub(crate) fn locations() -> Result<Vec<Location>, String> {
         read_only: volume.read_only,
         ejects: volume.ejects(),
         used: fullness(volume),
+        free: volume.free,
+        total: volume.total,
         ..row(
             Place::Drive(Drive::of(volume)),
             Kind::Drive,
