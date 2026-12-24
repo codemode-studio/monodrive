@@ -1,0 +1,620 @@
+namespace monodrive
+
+const ONBOARDING_WIN: u64 = 0u64
+const ONBOARDING_VERSION: u64 = 3
+const ONBOARDING_WIDTH: f32 = 640.0
+const ONBOARDING_HEIGHT: f32 = 520.0
+const CHECKLIST_TILE: f32 = 26.0
+
+@derive(std.Json, Copy)
+enum OnboardingTask {
+    CheckAccess
+    OpenPrivacySettings
+    Relaunch
+    ReleaseGate { start_index: bool }
+    IndexStatus
+}
+
+@derive(std.Json)
+struct IndexState {
+    building: bool = false
+    progress: str = ""
+    fraction: Option<f32> = .None
+    full_disk_access: Option<bool> = .None
+}
+
+@derive(std.Json)
+enum OnboardingEvent {
+    Launch {
+        due: bool
+        granted: bool
+        held: bool
+        app_path: str
+        bare: bool
+    }
+    Access {
+        granted: bool
+        index_lacks: bool
+        app_path: str
+        bare: bool
+    }
+    IndexStatus {
+        status: Option<IndexState> = .None
+    }
+}
+
+@derive(std.Json, Copy)
+enum FinderTask {
+    Status
+    Set { on: bool }
+}
+
+@derive(std.Json)
+struct FinderStatus {
+    available: bool = false
+    group: str = ""
+    offer: str = ""
+    is_default: bool = false
+    can_switch: bool = false
+    summary: str = ""
+    failed: Option<str> = .None
+    dialogs: bool = false
+}
+
+@derive(std.Json)
+enum FinderEvent {
+    Status { status: FinderStatus }
+}
+
+@derive(std.Json, Copy)
+enum UsageTask {
+    Launch
+    Set { on: bool }
+}
+
+@derive(std.Json)
+enum UsageEvent {
+    State {
+        available: bool
+        enabled: bool
+        id: Option<str> = .None
+    }
+}
+
+@derive(Copy, Eq)
+enum OnboardingStep { Welcome, Checklist }
+
+/// First-launch onboarding window state (640 x 520) and sidebar index status.
+struct OnboardingState {
+    open: bool = false
+    holding_windows: bool = false
+    step: OnboardingStep = .Welcome
+    granted: bool = false
+    index_lacks: bool = false
+    asked: bool = false
+    app_path: str = ""
+    bare: bool = false
+    agents_loaded: bool = false
+    agents: Vec<Agent> = []
+    agents_request: u64 = 0
+    busy_agent: Option<str> = .None
+    failed_agent: Option<(str, str)> = .None
+    finder: Option<FinderStatus> = .None
+    switching_finder: bool = false
+    focused: bool = false
+    drag_app: bool = false
+    outbox: Vec<Request> = []
+    next: u64 = 1
+}
+
+enum OnboardingIntent {
+    Continue
+    Back
+    Finish
+    Close
+    OpenPrivacy
+    Relaunch
+    ToggleFinder
+    ToggleUsage
+    ToggleAgent(str)
+    Changed { focused: bool }
+    DragApp(bool)
+    IndexHover(bool)
+    Show(OnboardingStep)
+    None
+}
+
+fn OnboardingState.send(mut o: OnboardingState, move task: Task) -> u64 {
+    let id = o.next
+    o.next += 1
+    o.outbox.push(Request { id, task: move task })
+    id
+}
+
+fn OnboardingState.go(mut o: OnboardingState, step: OnboardingStep) {
+    o.step = step
+    if step == .Checklist {
+        let req = o.send(.Agents)
+        o.agents_request = req
+        let _ = o.send(.Finder { task: .Status })
+    }
+}
+
+fn OnboardingState.open_at(mut o: OnboardingState, step: OnboardingStep, holding: bool = false) {
+    o.open = true
+    if holding { o.holding_windows = true }
+    let _ = o.send(.Onboarding { task: .CheckAccess })
+    o.go(step)
+}
+
+fn OnboardingState.reply(mut o: OnboardingState, id: u64, move event: Event) -> bool {
+    match move event {
+        .Onboarding { event: .Access { granted, index_lacks, app_path, bare } } => {
+            o.granted = granted
+            o.index_lacks = index_lacks
+            o.app_path = move app_path
+            o.bare = bare
+            true
+        }
+        .Finder { event: .Status { status } } => {
+            o.switching_finder = false
+            o.finder = .Some(move status)
+            true
+        }
+        .Agents { agents } => {
+            if o.agents_request == id || o.busy_agent.is_some() {
+                o.agents_request = 0
+                o.busy_agent = .None
+                o.failed_agent = .None
+                o.agents_loaded = true
+                o.agents = move agents
+                return true
+            }
+            false
+        }
+        .Failed { error } => {
+            if o.agents_request == id && o.busy_agent.take() is .Some(name) {
+                o.agents_request = 0
+                o.failed_agent = .Some((move name, move error))
+                return true
+            }
+            false
+        }
+        _ => false
+    }
+}
+
+/// Releases any held-back first-launch main windows, saying whether any were held.
+fn App.open_windows_now(mut app: App) -> bool {
+    if !app.onboarding.holding_windows { return false }
+    app.onboarding.holding_windows = false
+    for w in mut app.windows {
+        w.reload()
+        let _ = w.send(.Sidebar)
+    }
+    true
+}
+
+fn App.close_onboarding(mut app: App, finished: bool) {
+    if !app.onboarding.open { return }
+    app.onboarding.open = false
+    app.onboarding.drag_app = false
+    if finished && !app.windows.is_empty() {
+        app.windows[0].prefs.onboarding_version = ONBOARDING_VERSION
+        let settings = app.windows[0].prefs.clone()
+        for w in mut app.windows { w.prefs = settings.clone() }
+        let _ = app.windows[0].send(.Settings { settings: move settings })
+    }
+    let _ = app.onboarding.send(.Onboarding { task: .ReleaseGate { start_index: true } })
+    let _ = app.open_windows_now()
+}
+
+fn App.onboarding_update(mut app: App, move intent: OnboardingIntent) {
+    match move intent {
+        .Show(step) => app.onboarding.open_at(step, false)
+        .Continue => {
+            match app.onboarding.step {
+                .Welcome => app.onboarding.go(.Checklist)
+                .Checklist => {
+                    if app.onboarding.granted || !(std.os.target() is .MacOs) {
+                        app.close_onboarding(true)
+                    } else {
+                        app.onboarding.asked = true
+                        let _ = app.onboarding.send(.Onboarding { task: .OpenPrivacySettings })
+                    }
+                }
+            }
+        }
+        .Back => {
+            if app.onboarding.step == .Checklist { app.onboarding.go(.Welcome) }
+        }
+        .Finish => app.close_onboarding(true)
+        .Close => app.close_onboarding(false)
+        .OpenPrivacy => {
+            app.onboarding.asked = true
+            let _ = app.onboarding.send(.Onboarding { task: .OpenPrivacySettings })
+        }
+        .Relaunch => {
+            let _ = app.onboarding.send(.Onboarding { task: .Relaunch })
+            app.quit = true
+        }
+        .ToggleFinder => {
+            if app.onboarding.switching_finder { return }
+            let .Some(status) = app.onboarding.finder else { return }
+            if !status.can_switch { return }
+            app.onboarding.switching_finder = true
+            let _ = app.onboarding.send(.Finder { task: .Set { on: !status.is_default } })
+        }
+        .ToggleUsage => {
+            let on = !app.windows[0].prefs.share_usage
+            for w in mut app.windows { w.prefs.share_usage = on }
+            let _ = app.onboarding.send(.Usage { task: .Set { on } })
+        }
+        .ToggleAgent(name) => {
+            if app.onboarding.busy_agent.is_some() { return }
+            let added = for a in app.onboarding.agents {
+                if a.name == name { break a.added }
+            } else { false }
+            app.onboarding.busy_agent = .Some(name.clone())
+            app.onboarding.failed_agent = .None
+            let req = app.onboarding.send(.ConfigureAgent { name: move name, add: !added })
+            app.onboarding.agents_request = req
+        }
+        .Changed { focused } => {
+            let became_active = focused && !app.onboarding.focused
+            app.onboarding.focused = focused
+            if became_active && std.os.target() is .MacOs {
+                let _ = app.onboarding.send(.Onboarding { task: .CheckAccess })
+            }
+        }
+        .DragApp(on) => app.onboarding.drag_app = on
+        .IndexHover(over) => {
+            for w in mut app.windows { w.index_hovered = over }
+        }
+        .None => {}
+    }
+}
+
+/// Monodrive's 5x4 grid mark at `side` pt, matching `assets/prod/logo.svg`
+/// (or `assets/blood/logo.svg` in the Blood preset).
+fn logo_mark<M>(mut v: ui.View<M>, key: str, side: f32, blood: bool = false) {
+    let radius = side * 80.0 / 1024.0
+    let bg = if blood { rgb(0xb8001au32) } else { rgb(0x000000u32) }
+    let bg_style = v.style(ui.Style { radius, bg: .Some(bg), clip_children: true })
+    let s = side / 1024.0
+    v.stack(key, ui.Box { w: .Fixed(side), h: .Fixed(side), style: bg_style }) { mut v =>
+        v.describe(0u8, "The Monodrive icon")
+        v.canvas_static("cells-${side.round().to_u64()}-$blood", ui.Size { w: side, h: side }) { mut c =>
+            let cell = 120.0 * s
+            let alphas: [f32; 17] = [
+                1.0, 0.89,
+                0.89, 0.77, 0.66, 0.54, 0.43,
+                0.77, 0.66, 0.54, 0.43, 0.31,
+                0.66, 0.54, 0.43, 0.31, 0.20,
+            ]
+            let xs: [f32; 17] = [
+                172.0, 312.0,
+                172.0, 312.0, 452.0, 592.0, 732.0,
+                172.0, 312.0, 452.0, 592.0, 732.0,
+                172.0, 312.0, 452.0, 592.0, 732.0,
+            ]
+            let ys: [f32; 17] = [
+                242.0, 242.0,
+                382.0, 382.0, 382.0, 382.0, 382.0,
+                522.0, 522.0, 522.0, 522.0, 522.0,
+                662.0, 662.0, 662.0, 662.0, 662.0,
+            ]
+            let fg = if blood { rgb(0xfbf2ebu32) } else { white() }
+            for i in 0..17u64 {
+                let col = ui.Color.over_srgb(bg, fg, alphas[i])
+                let x = xs[i] * s
+                let y = ys[i] * s
+                let p0 = ui.canvas.Pt.new(x, y)
+                let p1 = ui.canvas.Pt.new(x + cell, y)
+                let p2 = ui.canvas.Pt.new(x + cell, y + cell)
+                let p3 = ui.canvas.Pt.new(x, y + cell)
+                c.tri_solid(p0, p1, p2, col, 0u32)
+                c.tri_solid(p0, p2, p3, col, 0u32)
+            }
+        }
+    }
+}
+
+priv fn onboarding_button(mut v: ui.View<OnboardingIntent>, t: Theme, key: str, title: str, move intent: OnboardingIntent, kind: Button = .Plain, label_text: str = "") {
+    let look = t.look(kind)
+    let style = v.style(ui.Style {
+        font: ui.Font.sized(TEXT_SMALL, if look.bold { ui.FACE_MEDIUM } else { ui.FACE_REGULAR })
+        radius: t.pill(24.0), pad: ui.Insets.xy(if kind == .Ghost { 8.0 } else { 12.0 }, 0.0)
+        bg: .Some(look.fill ?? ui.Color.clear()), hover_bg: look.over, pressed_bg: look.press
+        color: .Some(look.ink), hover_color: if kind == .Ghost { .Some(t.ink) } else { .None }
+    })
+    v.button_box(key, title, .Hug, .Fixed(24.0), style, if kind == .Disabled { .None } else { move intent })
+    if label_text != "" { v.describe(if kind == .Disabled { ui.DISABLED } else { 0u8 }, label_text) }
+    else if kind == .Disabled { v.describe(ui.DISABLED, "") }
+}
+
+priv fn ob_label(mut v: ui.View<OnboardingIntent>, key: str, text: str, ink: ui.Color, size: f32 = TEXT_BODY, face: u8 = ui.FACE_REGULAR) {
+    let style = v.style(ui.Style { font: ui.Font.sized(size, face), color: .Some(ink), clip_children: true })
+    v.text(key, text, style)
+}
+
+priv fn ob_wrapped(mut v: ui.View<OnboardingIntent>, key: str, text: str, ink: ui.Color, max_width: f32, size: f32 = TEXT_CAPTION, align: ui.TextAlign = .Left) {
+    let font = ui.Font.sized(size, ui.FACE_REGULAR)
+    let words = std.text.split_whitespace(text)
+    let lines: Vec<str> = []
+    let current = ""
+    for word in words {
+        if current == "" { current = word.clone() }
+        else {
+            let cand = "$current $word"
+            if v.measure_text(cand, font) <= max_width { current = move cand }
+            else { lines.push(move current); current = word.clone() }
+        }
+    }
+    if current != "" { lines.push(move current) }
+    let style = v.style(ui.Style { font, color: .Some(ink), text_align: .Some(align), clip_children: true })
+    v.col(key, ui.Box { gap: 1.0 }) { mut v =>
+        for i in 0..lines.len() {
+            v.text_box("l-$i", lines[i], .Fill, .Fixed(size + 5.0), style)
+        }
+    }
+}
+
+priv fn ob_tile(mut v: ui.View<OnboardingIntent>, t: Theme, glyph: Glyph) {
+    let style = v.style(ui.Style { radius: t.thumb_radius, bg: .Some(t.hover) })
+    v.row("tile", ui.Box { w: .Fixed(CHECKLIST_TILE), h: .Fixed(CHECKLIST_TILE), align: .Center, justify: .Center, style }) { mut v =>
+        icon(mut v, "glyph", glyph, 16.0, t.ink)
+    }
+}
+
+priv fn ob_done(mut v: ui.View<OnboardingIntent>, t: Theme, text: str) {
+    v.row("done", ui.Box { w: .Hug, align: .Center, gap: 4.0 }) { mut v =>
+        icon(mut v, "check", .Check, 14.0, t.success)
+        ob_label(mut v, "text", text, t.success, TEXT_SMALL)
+    }
+}
+
+priv fn ob_hairline(mut v: ui.View<OnboardingIntent>, t: Theme, key: str) {
+    let style = v.style(ui.Style { bg: .Some(t.line) })
+    v.row(key, ui.Box { pad: ui.Insets { left: 16.0 + CHECKLIST_TILE + 12.0, right: 16.0 } }) { mut v =>
+        v.rect("line", ui.Box { h: .Fixed(1.0), style })
+    }
+}
+
+priv fn ob_welcome(mut v: ui.View<OnboardingIntent>, t: Theme, blood: bool) {
+    let palette_key = shortcut_label("cmd-k")
+    let quick_look_key = shortcut_label("space")
+    let quick_look_name = if std.os.target() is .MacOs { "Quick Look" } else { "Preview" }
+    let tab_key = shortcut_label("cmd-t")
+    let cap_style = v.style(ui.Style { radius: t.pill(24.0), bg: .Some(t.hover) })
+    v.col("welcome", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 8.0 }) { mut v =>
+        v.col("mark-wrap", ui.Box { w: .Hug, pad: ui.Insets { bottom: 8.0 } }) { mut v =>
+            logo_mark(mut v, "logo", 96.0, blood)
+        }
+        ob_label(mut v, "title", "Welcome to Monodrive", t.ink, TEXT_TITLE, ui.FACE_SEMIBOLD)
+        v.col("blurb", ui.Box { w: .Fixed(420.0) }) { mut v =>
+            ob_wrapped(mut v, "body", "A fast file manager that searches your whole disk as you type, for you and your coding agents.", t.muted, 420.0, TEXT_BODY, .Center)
+        }
+        v.row("keys", ui.Box { w: .Hug, align: .Center, gap: 16.0, pad: ui.Insets { top: 16.0 } }) { mut v =>
+            let hints = [(palette_key, "Command palette"), (quick_look_key, quick_look_name), (tab_key, "New tab")]
+            for i in 0..hints.len() {
+                let (k, what) = hints[i]
+                v.row("hint-$i", ui.Box { w: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+                    v.row("cap", ui.Box { w: .Hug, h: .Fixed(24.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: cap_style }) { mut v =>
+                        ob_label(mut v, "k", k, t.ink, TEXT_SMALL)
+                    }
+                    ob_label(mut v, "what", what, t.muted, TEXT_CAPTION)
+                }
+            }
+        }
+    }
+}
+
+priv fn ob_checklist(mut v: ui.View<OnboardingIntent>, o: OnboardingState, share_usage: bool, t: Theme, blood: bool) {
+    let card_style = v.style(ui.Style { radius: t.card_radius, bg: .Some(t.stripe), clip_children: true })
+    let tc = t.on(t.stripe)
+    let is_mac = std.os.target() is .MacOs
+    v.col("checklist-wrap", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
+        v.col("head", ui.Box { align: .Center, gap: 12.0, pad: ui.Insets { bottom: 8.0 } }) { mut v =>
+            logo_mark(mut v, "logo", 48.0, blood)
+            ob_label(mut v, "title", "Set up Monodrive", t.ink, TEXT_TITLE, ui.FACE_SEMIBOLD)
+        }
+        v.scroll("checklist-scroll", ui.Box { h: .Fill }) { mut v =>
+            v.col("checklist", ui.Box { h: .Hug, style: card_style }) { mut v =>
+                if is_mac {
+                    let reopens = if o.granted { o.index_lacks } else { o.asked }
+                    let subtitle = if o.granted && reopens {
+                        "The index started without it. Reopen to include those folders."
+                    } else if !o.granted && o.bare {
+                        "A bare binary: macOS asks about the app that started it. Use Monodrive.app."
+                    } else if !o.granted && o.asked {
+                        "Turn on Monodrive in the list, or drag this row into it. Then come back."
+                    } else {
+                        "Search Desktop, Documents and Mail. Nothing leaves this Mac."
+                    }
+                    let access_w = if reopens { 330.0f32 } else { 410.0f32 }
+                    v.row("access-row", ui.Box { min_h: 44.0, pad: ui.Insets.xy(16.0, 8.0), align: .Center, gap: 12.0 }) { mut v =>
+                        logo_mark(mut v, "mark", CHECKLIST_TILE, blood)
+                        v.col("info", ui.Box { gap: 2.0 }) { mut v =>
+                            ob_label(mut v, "name", "Full Disk Access", tc.ink, TEXT_BODY)
+                            ob_wrapped(mut v, "sub", subtitle, tc.muted, access_w, TEXT_CAPTION)
+                        }
+                        v.row("trailing", ui.Box { w: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+                            if o.granted { ob_done(mut v, tc, "Granted") }
+                            if reopens { onboarding_button(mut v, tc, "access-reopen", "Reopen", .Relaunch, .Ghost, "Reopen Monodrive") }
+                            if !o.granted { onboarding_button(mut v, tc, "access-grant", "Grant", .OpenPrivacy, .Primary) }
+                        }
+                    }
+                    if !o.granted && o.app_path != "" {
+                        v.on_input { move e =>
+                            match e.kind {
+                                .Down { button: .Left, .. } => .Send(.DragApp(true))
+                                .Up { button: .Left } | .Cancel => .Send(.DragApp(false))
+                                _ => .Pass
+                            }
+                        }
+                    }
+                    ob_hairline(mut v, tc, "rule-access")
+                }
+
+                // Default file browser row
+                let f = o.finder
+                let f_on = f is .Some(s) && s.is_default
+                let f_can = !o.switching_finder && f is .Some(s) && s.can_switch
+                let f_failed = f is .Some(s) && s.failed.is_some()
+                let f_sub = if f is .Some(s) { s.summary.clone() }
+                    else if is_mac { "Other apps' Show in Finder opens here instead of Finder." }
+                    else { "Folders other apps open, open here." }
+                let f_label = if f_on { "Turn Off" } else { "Make Default" }
+                let f_kind: Button = if !f_can { .Disabled } else if f_on { .Ghost } else { .Plain }
+                let f_aria = if f_on { "Stop using Monodrive as the default file browser" } else { "Make Monodrive the default file browser" }
+                let f_w = if f_on { 375.0f32 } else { 390.0f32 }
+                v.row("finder-row", ui.Box { min_h: 44.0, pad: ui.Insets.xy(16.0, 8.0), align: .Center, gap: 12.0 }) { mut v =>
+                    ob_tile(mut v, tc, .Folder)
+                    v.col("info", ui.Box { gap: 2.0 }) { mut v =>
+                        ob_label(mut v, "name", "Default file browser", tc.ink, TEXT_BODY)
+                        ob_wrapped(mut v, "sub", f_sub, if f_failed { tc.danger } else { tc.muted }, f_w, TEXT_CAPTION)
+                    }
+                    v.row("trailing", ui.Box { w: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+                        if f_on { ob_done(mut v, tc, "On") }
+                        onboarding_button(mut v, tc, "show-in-finder", f_label, .ToggleFinder, f_kind, f_aria)
+                    }
+                }
+                ob_hairline(mut v, tc, "rule-finder")
+
+                // Anonymous usage row
+                let u_sub = if is_mac {
+                    "Sends PostHog the app and macOS versions with a random ID each launch. Never your files."
+                } else {
+                    "Sends PostHog the app and Linux versions with a random ID each launch. Never your files."
+                }
+                let u_aria = if share_usage { "Stop sharing anonymous usage" } else { "Share anonymous usage" }
+                let u_w = if share_usage { 360.0f32 } else { 430.0f32 }
+                v.row("usage-row", ui.Box { min_h: 44.0, pad: ui.Insets.xy(16.0, 8.0), align: .Center, gap: 12.0 }) { mut v =>
+                    ob_tile(mut v, tc, .Lock)
+                    v.col("info", ui.Box { gap: 2.0 }) { mut v =>
+                        ob_label(mut v, "name", "Anonymous usage", tc.ink, TEXT_BODY)
+                        ob_wrapped(mut v, "sub", u_sub, tc.muted, u_w, TEXT_CAPTION)
+                    }
+                    v.row("trailing", ui.Box { w: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+                        if share_usage { ob_done(mut v, tc, "Shared") }
+                        onboarding_button(mut v, tc, "share-usage", if share_usage { "Turn Off" } else { "Share" }, .ToggleUsage, if share_usage { .Ghost } else { .Plain }, u_aria)
+                    }
+                }
+
+                // Detected or added coding agents
+                let shown: Vec<Agent> = []
+                for a in o.agents {
+                    if a.detected || a.added { shown.push(a.clone()) }
+                }
+                for i in 0..shown.len() {
+                    let agent = shown[i]
+                    ob_hairline(mut v, tc, "rule-agent-$i")
+                    let busy = o.busy_agent is .Some(bname) && bname == agent.name
+                    let failed: Option<str> = if o.failed_agent is .Some((who, why)) && who == agent.name { .Some(why.clone()) } else { .None }
+                    let sub = if failed is .Some(why) { why }
+                        else if busy { "Working…" }
+                        else if agent.added { agent.then.clone() }
+                        else { agent.adds.clone() }
+                    let btn_label = if agent.added { "Remove" } else { "Connect" }
+                    let btn_kind: Button = if o.busy_agent.is_some() { .Disabled } else if agent.added { .Ghost } else { .Plain }
+                    let a_w = if agent.added { 340.0f32 } else { 420.0f32 }
+                    v.row("agent-$i", ui.Box { min_h: 44.0, pad: ui.Insets.xy(16.0, 8.0), align: .Center, gap: 12.0 }) { mut v =>
+                        ob_tile(mut v, tc, .Bot)
+                        v.col("info", ui.Box { gap: 2.0 }) { mut v =>
+                            ob_label(mut v, "name", agent.name, tc.ink, TEXT_BODY)
+                            ob_wrapped(mut v, "sub", sub, if failed.is_some() { tc.danger } else { tc.muted }, a_w, TEXT_CAPTION)
+                        }
+                        v.row("trailing", ui.Box { w: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+                            if agent.added { ob_done(mut v, tc, "Connected") }
+                            onboarding_button(mut v, tc, "btn", btn_label, .ToggleAgent(agent.name.clone()), btn_kind, "$btn_label ${agent.name}")
+                        }
+                    }
+                }
+                if o.agents_loaded && shown.is_empty() {
+                    ob_hairline(mut v, tc, "rule-no-agents")
+                    v.row("no-agents", ui.Box { pad: ui.Insets.all(16.0) }) { mut v =>
+                        ob_label(mut v, "note", "No coding agents found. Settings ▸ Agents adds one later.", tc.muted, TEXT_CAPTION)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Draws the fixed 640 by 520 onboarding window.
+fn draw_onboarding(o: OnboardingState, prefs: Settings, light: bool, omarchy: Option<Omarchy>, mut v: ui.View<OnboardingIntent>) {
+    let t = theme(light, prefs, omarchy)
+    let tp = t.on(t.pane)
+    let blood = prefs.palette == "blood"
+    let outer = v.style(ui.Style { bg: .Some(t.pane), clip_children: true })
+    v.col("onboarding", ui.Box { h: .Fill, style: outer }) { mut v =>
+        v.key(.Enter, ui.Mods {}, .Continue)
+        v.key(.Escape, ui.Mods {}, .Back)
+        v.key(.Char { ch: 'w' }, ui.Mods { cmd: true }, .Close)
+        v.spacer("titlebar", .Fill, .Fixed(TITLE_BAR))
+        v.col("body", ui.Box { h: .Fill, pad: ui.Insets { left: 24.0, right: 24.0, bottom: 16.0 } }) { mut v =>
+            match o.step {
+                .Welcome => ob_welcome(mut v, tp, blood)
+                .Checklist => ob_checklist(mut v, o, prefs.share_usage, tp, blood)
+            }
+            v.row("footer", ui.Box { h: .Fixed(40.0), align: .Center, pad: ui.Insets { top: 16.0 }, gap: 8.0 }) { mut v =>
+                if o.step == .Checklist {
+                    onboarding_button(mut v, tp, "onboarding-back", "Back", .Back, .Plain)
+                }
+                v.space()
+                match o.step {
+                    .Welcome => onboarding_button(mut v, tp, "onboarding-primary", "Continue", .Continue, .Primary)
+                    .Checklist => {
+                        onboarding_button(mut v, tp, "onboarding-primary", "Open Monodrive", .Finish, if o.granted { .Primary } else { .Plain })
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The sidebar foot's index status bar: a button to Full Disk Access while the
+/// index lacks it, or a 72 pt progress bar while the index builds (showing its
+/// progress text on hover).
+fn index_bar(mut v: ui.View<Intent>, b: Browser, t: Theme) {
+    let .Some(status) = b.index_status else { return }
+    let hovered = b.index_hovered && status.building
+    if status.full_disk_access == .Some(false) {
+        let words = if hovered { status.progress.clone() } else { "No Full Disk Access" }
+        v.row("index-status", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End }) { mut v =>
+            let style = v.style(ui.Style {
+                font: ui.Font.sized(TEXT_SMALL, ui.FACE_REGULAR), radius: t.pill(24.0)
+                pad: ui.Insets.xy(8.0, 0.0), bg: .Some(ui.Color.clear())
+                hover_bg: .Some(t.hover), pressed_bg: .Some(t.selected)
+                color: .Some(t.muted), hover_color: .Some(t.ink)
+            })
+            v.button_box("no-fda", words, .Hug, .Fixed(24.0), style, .Onboarding(.Show(.Checklist)))
+            v.describe(0u8, "No Full Disk Access, so some folders are skipped. Show how to turn it on.")
+        }
+        v.on_input { move e =>
+            match e.kind {
+                .Move => if b.index_hovered { .Pass } else { .Send(.Onboarding(.IndexHover(true))) }
+                .Leave => if b.index_hovered { .Send(.Onboarding(.IndexHover(false))) } else { .Pass }
+                _ => .Pass
+            }
+        }
+        return
+    }
+    if !status.building { return }
+    v.row("index-status", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End }) { mut v =>
+        v.describe(0u8, status.progress)
+        if hovered {
+            fitted(mut v, "progress-text", status.progress, t.muted, .Fill, TEXT_CAPTION, .Right)
+        } else {
+            progress(mut v, t, "bar", status.fraction ?? 0.0, 72.0, t.accent)
+        }
+    }
+    v.on_input { move e =>
+        match e.kind {
+            .Move => if b.index_hovered { .Pass } else { .Send(.Onboarding(.IndexHover(true))) }
+            .Leave => if b.index_hovered { .Send(.Onboarding(.IndexHover(false))) } else { .Pass }
+            _ => .Pass
+        }
+    }
+}

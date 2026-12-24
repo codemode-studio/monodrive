@@ -7,16 +7,23 @@ mod changes;
 pub mod chooser;
 mod details;
 mod drag;
+mod feedback;
+mod finder;
+mod notify;
 #[cfg(target_os = "linux")]
 mod omarchy;
+mod onboarding;
 mod plans;
 mod platform;
+mod quick_look;
 mod servers;
 mod service;
 mod settings;
 mod sidebar;
 mod storage;
 mod transport;
+mod updates;
+mod usage;
 use monodrive_core::{mcp, ops};
 
 #[unsafe(no_mangle)]

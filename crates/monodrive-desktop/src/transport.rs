@@ -1,4 +1,4 @@
-use crate::service::{Event, Request, Sender, Task, Worker};
+use crate::service::{Event, Request, Sender, Shared, Task, Worker};
 use monodrive_core::{servers::Cancel, storage::Progress};
 use serde::Serialize;
 use std::{
@@ -53,10 +53,10 @@ struct Queue {
 }
 
 impl Queue {
-    fn open(name: &str, replies: Sender) -> io::Result<Self> {
+    fn open(name: &str, replies: Sender, shared: Shared) -> io::Result<Self> {
         let (submit, requests) = mpsc::channel::<Request>();
         let thread = thread::Builder::new().name(name.into()).spawn(move || {
-            let mut worker = Worker::default();
+            let mut worker = Worker::new(shared);
             for request in requests {
                 let event = catch_unwind(AssertUnwindSafe(|| {
                     worker.run(request.id, request.task, &replies)
@@ -136,15 +136,16 @@ impl Desktop {
             }
         });
         crate::drag::listen(Some(sender.clone()));
+        let shared = Shared::default();
         Ok(Self {
-            browse: Queue::open("folders", sender.clone())?,
-            search: Queue::open("search", sender.clone())?,
-            pictures: Queue::open("pictures", sender.clone())?,
-            preview: Queue::open("preview", sender.clone())?,
-            operations: Queue::open("operations", sender.clone())?,
-            analysis: Queue::open("analysis", sender.clone())?,
-            launcher: Queue::open("launch", sender.clone())?,
-            network: Queue::open("servers", sender)?,
+            browse: Queue::open("folders", sender.clone(), shared.clone())?,
+            search: Queue::open("search", sender.clone(), shared.clone())?,
+            pictures: Queue::open("pictures", sender.clone(), shared.clone())?,
+            preview: Queue::open("preview", sender.clone(), shared.clone())?,
+            operations: Queue::open("operations", sender.clone(), shared.clone())?,
+            analysis: Queue::open("analysis", sender.clone(), shared.clone())?,
+            launcher: Queue::open("launch", sender.clone(), shared.clone())?,
+            network: Queue::open("servers", sender, shared)?,
             replies,
             pending: None,
             running: HashMap::new(),
@@ -189,10 +190,27 @@ impl Desktop {
             | Task::MakeDefault { .. }
             | Task::Open { .. }
             | Task::Reveal { .. }
-            | Task::Terminal { .. } => &self.launcher,
+            | Task::Terminal { .. }
+            | Task::Finder { .. }
+            | Task::Feedback { .. }
+            | Task::QuickLook { .. }
+            | Task::Updates {
+                task: crate::updates::Task::Restart | crate::updates::Task::OpenUrl { .. },
+            }
+            | Task::Onboarding {
+                task:
+                    crate::onboarding::Task::OpenPrivacySettings | crate::onboarding::Task::Relaunch,
+            }
+            | Task::Notify {
+                task:
+                    crate::notify::Task::Post { .. }
+                    | crate::notify::Task::Dismiss { .. }
+                    | crate::notify::Task::OpenSettings
+                    | crate::notify::Task::Status,
+            } => &self.launcher,
             Task::Picture { .. } => &self.pictures,
             Task::ReadArchive { .. } | Task::Details { .. } | Task::Suggest { .. } => &self.preview,
-            Task::Search { .. } => &self.search,
+            Task::Search { .. } | Task::Onboarding { .. } => &self.search,
             Task::Overview { .. }
             | Task::Cleanup { .. }
             | Task::Worktrees
@@ -201,14 +219,18 @@ impl Desktop {
             | Task::Plan { .. }
             | Task::FindDuplicates { .. }
             | Task::ReviewCopies { .. }
-            | Task::Dismiss { .. } => &self.analysis,
+            | Task::Dismiss { .. }
+            | Task::Notify {
+                task: crate::notify::Task::CheckStorage,
+            } => &self.analysis,
             Task::Connect { .. }
             | Task::Remote { .. }
             | Task::Disconnect { .. }
             | Task::NewRemoteFolder { .. }
             | Task::RenameRemote { .. }
             | Task::OpenRemote { .. }
-            | Task::ForgetServer { .. } => &self.network,
+            | Task::ForgetServer { .. }
+            | Task::Updates { .. } => &self.network,
             _ => &self.operations,
         };
         queue.submit.send(request).is_ok()

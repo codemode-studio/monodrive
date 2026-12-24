@@ -211,6 +211,7 @@ fn draw(b: Browser, mut v: ui.View<Intent>) {
         }
         toast(mut v, b, t)
         tip(mut v, b, t.on(t.sheet))
+        updates_overlay(mut v, b, t.on(t.sheet))
         dialog(mut v, b, b.tabs[at].panes[k], t.on(t.sheet))
         if b.drag.is_some() { drag_label(mut v, b, t.on(t.sheet)) }
         if b.tab_drag is .Some(d) && d.moved && d.from < b.tabs.len() {

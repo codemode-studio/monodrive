@@ -293,18 +293,6 @@ impl From<Search> for Query {
     }
 }
 
-#[expect(
-    clippy::disallowed_methods,
-    reason = "The desktop search worker owns the window’s shared index. Listing and tests never start it."
-)]
-pub(crate) fn index(index: &mut Option<Index>) -> Result<&Index, String> {
-    let index = match index {
-        Some(index) => index,
-        None => index.insert(Index::start()?),
-    };
-    Ok(index)
-}
-
 pub(crate) fn search(index: &Index, query: &Search, limit: usize) -> Result<Listing, String> {
     let limit = limit.clamp(200, 2_000);
     let mut found = index.run(query, limit + 1, Caps::default())?;

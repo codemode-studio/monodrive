@@ -109,6 +109,11 @@ struct Browser {
     /// Where the keys go once the next frame is drawn.
     focus_edit: bool = false
     focus_window: bool = false
+    updates: UpdatesState = UpdatesState {}
+    index_status: Option<IndexState> = .None
+    index_hovered: bool = false
+    quick_look_open: bool = false
+    show_onboarding: Option<OnboardingStep> = .None
 }
 
 fn browser(id: u64, path: str, home: str, settings: Settings) -> Browser {

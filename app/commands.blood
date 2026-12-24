@@ -59,6 +59,7 @@ pub enum Action {
     Terminal
     Enclosing
     QuickLook
+    OpenInQuickLook
     NewFolder
     NewFile
     NewFolderWithSelection
@@ -90,6 +91,8 @@ pub enum Action {
     FindDuplicates
     SuggestNames
     Settings
+    CheckForUpdates
+    ShowWelcome
     Activity
     Connect
     Disconnect
@@ -128,6 +131,7 @@ pub fn commands_for(os: std.os.Os) -> Vec<Command> {
     let out: Vec<Command> = Vec.with_capacity<Command>(77u64)
 
     out.push(Command { action: .Settings, title: "Settings…", shortcuts: ["cmd-,"], group: "Monodrive" })
+    out.push(Command { action: .CheckForUpdates, title: "Check for Updates…", group: "Monodrive" })
     out.push(Command { action: .EmptyTrash, title: "Empty Trash…", shortcuts: ["cmd-shift-backspace"], group: "Monodrive", context: "Browser", destructive: true })
     out.push(Command { action: .Quit, title: "Quit Monodrive", shortcuts: ["cmd-q"], group: "Monodrive" })
 
@@ -161,6 +165,9 @@ pub fn commands_for(os: std.os.Os) -> Vec<Command> {
     out.push(Command { action: .SuggestNames, title: "Suggest Names", group: "File", context: "FileList" })
     out.push(Command { action: .Duplicate, title: "Duplicate", shortcuts: ["cmd-d"], group: "File", context: "FileList" })
     out.push(Command { action: .QuickLook, title: quick_look_title, shortcuts: ["cmd-y", "space"], group: "File", context: "FileList" })
+    if is_mac {
+        out.push(Command { action: .OpenInQuickLook, title: "Open in Quick Look", group: "File", context: "FileList" })
+    }
     out.push(Command { action: .CopyToTab, title: "Copy to Tab…", group: "File", context: "Browser" })
     out.push(Command { action: .MoveToTab, title: "Move to Tab…", group: "File", context: "Browser" })
     out.push(Command { action: .CopyToOther, title: "Copy to Other Pane", shortcuts: ["alt-f5"], group: "File", context: "Browser" })
@@ -234,6 +241,7 @@ pub fn commands_for(os: std.os.Os) -> Vec<Command> {
     out.push(Command { action: .NextTab, title: "Show Next Tab", shortcuts: ["ctrl-tab"], group: "Window", context: "Browser" })
     out.push(Command { action: .PreviousTab, title: "Show Previous Tab", shortcuts: ["ctrl-shift-tab"], group: "Window", context: "Browser" })
     out.push(Command { action: .Activity, title: "Activity", shortcuts: ["cmd-alt-j"], group: "Window" })
+    out.push(Command { action: .ShowWelcome, title: "Show Welcome…", group: "Help" })
 
     out
 }

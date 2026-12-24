@@ -73,6 +73,7 @@ struct Settings {
     window_placement: str = "tiled"
     agents_change_files: bool = true
     agents_all_tools: bool = false
+    update_channel: str = "stable"
     onboarding_version: u64 = 0
     localsend: bool = false
     localsend_receive: bool = false
@@ -85,6 +86,7 @@ struct Settings {
     notify_worktrees: bool = true
     notify_worktrees_over: u64 = 20
     share_usage: bool = false
+    usage_id: Option<str> = .None
 }
 
 @derive(Copy, std.Json)
@@ -220,6 +222,13 @@ enum Change {
 
 @derive(std.Json)
 enum Task {
+    Updates { task: UpdatesTask }
+    Onboarding { task: OnboardingTask }
+    Notify { task: NotifyTask }
+    Usage { task: UsageTask }
+    Finder { task: FinderTask }
+    Feedback { task: FeedbackTask }
+    QuickLook { task: QuickLookTask }
     Overview { measure: bool }
     Cleanup { path: str }
     Worktrees
@@ -279,6 +288,11 @@ enum Task {
 
 @derive(std.Json)
 enum Event {
+    Updates { event: UpdatesEvent }
+    Onboarding { event: OnboardingEvent }
+    Notify { event: NotifyEvent }
+    Usage { event: UsageEvent }
+    Finder { event: FinderEvent }
     Appearance { light: bool }
     Drag { drag: Dragged }
     Omarchy { theme: Option<Omarchy> }

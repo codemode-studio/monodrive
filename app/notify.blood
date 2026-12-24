@@ -1,0 +1,127 @@
+namespace monodrive
+
+@derive(std.Json, Copy, Eq)
+enum NotifyKind { LocalSendOffer, LocalSendEnded, LowDisk, Worktrees }
+
+@derive(std.Json)
+struct NotifyAction {
+    id: str
+    label: str
+}
+
+@derive(std.Json)
+enum NotifyTask {
+    Post {
+        kind: NotifyKind
+        tag: str
+        body: str
+        actions: Vec<NotifyAction> = []
+    }
+    Dismiss { tag: str }
+    CheckStorage
+    OpenSettings
+    Status
+}
+
+@derive(std.Json)
+enum NotifyEvent {
+    Status { available: bool }
+    Activated {
+        tag: str
+        action: Option<str> = .None
+    }
+}
+
+@derive(std.Json, Copy, Eq)
+enum HapticKind { Generic, Alignment, LevelChange }
+
+@derive(std.Json, Copy, Eq)
+enum SoundKind { MoveToTrash, EmptyTrash, Invite }
+
+@derive(std.Json, Copy)
+enum FeedbackTask {
+    Haptic { kind: HapticKind }
+    Sound { kind: SoundKind }
+}
+
+@derive(std.Json)
+struct QuickLookItem {
+    path: str
+    folder: bool
+}
+
+@derive(std.Json)
+enum QuickLookTask {
+    Show { items: Vec<QuickLookItem>, index: u64 }
+    Update { items: Vec<QuickLookItem>, index: u64 }
+    Close
+}
+
+fn Browser.haptic(mut b: Browser, kind: HapticKind) {
+    if std.os.target() is .MacOs {
+        let _ = b.send(.Feedback { task: .Haptic { kind } })
+    }
+}
+
+fn Browser.sound(mut b: Browser, kind: SoundKind) {
+    if std.os.target() is .MacOs {
+        let _ = b.send(.Feedback { task: .Sound { kind } })
+    }
+}
+
+/// Previewable items in the active pane's selection, excluding plain folders
+/// while keeping packages, with the index of the cursor item.
+fn Browser.quick_look_items(b: Browser) -> Option<(Vec<QuickLookItem>, u64)> {
+    let (t, k) = b.focused()
+    let p = b.tabs[t].panes[k]
+    if p.remote() || p.trash() || !p.selection.valid || p.selection.indices.is_empty() { return .None }
+    let items: Vec<QuickLookItem> = []
+    let cursor = p.selection.cursor
+    let active_idx = 0u64
+    for i in 0..p.listing.len() {
+        if !p.selection.indices.contains(i) { continue }
+        let entry = p.listing.row(i)
+        if entry.path == "" { continue }
+        let folder = entry.kind == "dir"
+        if folder && !entry.bundle { continue }
+        if cursor == .Some(i) { active_idx = items.len() }
+        items.push(QuickLookItem { path: entry.path, folder })
+    }
+    if items.is_empty() { .None } else { .Some((move items, active_idx)) }
+}
+
+fn Browser.open_in_quick_look(mut b: Browser) {
+    if !(std.os.target() is .MacOs) { return }
+    let .Some((items, index)) = b.quick_look_items() else { return }
+    let (t, k) = b.focused()
+    b.tabs[t].panes[k].preview = false
+    b.quick_look_open = true
+    let _ = b.send(.QuickLook { task: .Show { items: move items, index } })
+}
+
+fn Browser.sync_quick_look(mut b: Browser) {
+    if !b.quick_look_open || !(std.os.target() is .MacOs) { return }
+    match b.quick_look_items() {
+        .Some((items, index)) => { let _ = b.send(.QuickLook { task: .Update { items: move items, index } }) }
+        .None => {
+            b.quick_look_open = false
+            let _ = b.send(.QuickLook { task: .Close })
+        }
+    }
+}
+
+fn App.handle_notification(mut app: App, tag: str) {
+    if app.windows.is_empty() { return }
+    let target = 0u64
+    for i in 0..app.windows.len() {
+        if app.windows[i].id == app.front && app.windows[i].picker.is_none() {
+            target = i
+            break
+        }
+    }
+    if tag == "low-disk" {
+        app.windows[target].action(.Overview)
+    } else if tag == "worktrees" {
+        app.windows[target].action(.Worktrees)
+    }
+}

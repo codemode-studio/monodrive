@@ -24,6 +24,55 @@ pub(crate) fn open(path: &Path) -> Result<(), String> {
     run_open(&abs)
 }
 
+/// Opens a URL (such as `https://` or `x-apple.systempreferences:`) through `/usr/bin/open`.
+pub(crate) fn open_url(url: &str) -> Result<(), String> {
+    let out = Command::new("/usr/bin/open")
+        .arg(url)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("couldn't open {url}: {e}"))?;
+    if out.status.success() {
+        return Ok(());
+    }
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let reason = stderr.trim();
+    if reason.is_empty() {
+        Err(format!(
+            "couldn't open {url}: /usr/bin/open exited with {}",
+            out.status
+        ))
+    } else {
+        Err(format!("couldn't open {url}: {reason}"))
+    }
+}
+
+/// Launches a fresh copy of this app (or `target` after an update) after a
+/// brief pause so this copy can exit first.
+pub(crate) fn relaunch(target: Option<&Path>) -> Result<(), String> {
+    let launch = match target {
+        Some(path) => path.to_path_buf(),
+        None => {
+            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+            crate::onboarding::app_of(&exe)
+        }
+    };
+    let pid = std::process::id();
+    let script = if launch.extension().is_some_and(|ext| ext == "app") {
+        r#"while kill -0 "$1" 2>/dev/null; do sleep 0.1; done; exec /usr/bin/open -n "$2""#
+    } else {
+        r#"while kill -0 "$1" 2>/dev/null; do sleep 0.1; done; exec "$2""#
+    };
+    Command::new("/bin/sh")
+        .args(["-c", script, "monodrive-relaunch", &pid.to_string()])
+        .arg(&launch)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("couldn't relaunch Monodrive: {e}"))?;
+    Ok(())
+}
+
 /// Opens macOS Terminal at `folder`, reusing `monodrive_core::apps`'s `NSWorkspace` path.
 pub(crate) fn terminal(folder: &Path) -> Result<(), String> {
     let abs = super::existing_dir(folder)?;

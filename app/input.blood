@@ -99,6 +99,8 @@ enum Intent {
     Agents
     ConfigureAgent { name: str, add: bool }
     CopySetup(u64)
+    Updates(UpdatesIntent)
+    Onboarding(OnboardingIntent)
     None
 }
 
@@ -119,6 +121,7 @@ fn Browser.choose(mut b: Browser, k: u64, index: u64, mods: ui.Mods) {
     b.undo = .None
     b.error = ""
     b.inspect()
+    b.sync_quick_look()
 }
 
 fn Browser.step(mut b: Browser, distance: i64, extend: bool) {
@@ -166,7 +169,7 @@ fn filtered(b: Browser, p: Pane) -> Vec<u64> {
 
 fn menu_command(action: Action) -> bool {
     match action {
-        .Open | .OpenWith | .OpenTab | .QuickLook | .Disconnect | .Reveal | .Terminal | .ToggleInspector | .Enclosing
+        .Open | .OpenWith | .OpenTab | .QuickLook | .OpenInQuickLook | .Disconnect | .Reveal | .Terminal | .ToggleInspector | .Enclosing
         | .NewFolder | .NewFolderWithSelection | .NewFile | .Rename | .Duplicate | .Copy | .Cut
         | .Paste | .CopyPath | .MoveToTrash | .PutBack | .CopyToOther | .MoveToOther | .CopyToTab | .MoveToTab | .Compress
         | .ShowPackage | .Download | .RemoveDownload | .Extract | .AddFavorite | .List | .Grid | .Columns | .ToggleHidden | .ToggleSplit => true
@@ -288,6 +291,7 @@ fn Browser.accept(mut b: Browser) {
 
 fn Browser.escape(mut b: Browser) {
     let (t, k) = b.focused()
+    if b.updates.popover { b.updates.popover = false; return }
     if b.dialog.sheet != .Closed { b.dismiss() }
     else if b.stop_side_edit() {}
     else if b.sidebar.cursor.is_some() { b.sidebar.cursor = .None }
@@ -435,7 +439,14 @@ fn Browser.update(mut b: Browser, move intent: Intent) {
             b.reveal_active_tab()
         }
         .DragRow { over, x, y, mods, release } => b.drag_row(x, y, over, mods, release)
-        .DragKeys(mods) => if b.drag.take() is .Some(d) { d.mods = mods; b.drag = .Some(move d) }
+        .DragKeys(mods) => if b.drag.take() is .Some(d) {
+            let before = d.drop()
+            d.mods = mods
+            let after = d.drop()
+            let flipped = before is .Some(.Send { moving: a, .. }) && after is .Some(.Send { moving: c, .. }) && a != c
+            b.drag = .Some(move d)
+            if flipped { b.haptic(.LevelChange) }
+        }
         .Spring => b.spring()
         .CancelDrag => { b.grab = .None; b.tab_drag = .None; b.marquee = .None }
         .Menu { pane, index, x, y } => {
@@ -603,6 +614,14 @@ fn Browser.update(mut b: Browser, move intent: Intent) {
         .CopySetup(i) => {
             if b.dialog.sheet == .Agents && i < b.dialog.agents.len() {
                 b.clipboard_write = .Some(b.dialog.agents[i].manual.clone())
+            }
+        }
+        .Updates(u_intent) => b.updates_update(move u_intent)
+        .Onboarding(o_intent) => {
+            match o_intent {
+                .IndexHover(over) => b.index_hovered = over
+                .Show(step) => b.show_onboarding = .Some(step)
+                _ => {}
             }
         }
         .None => {}

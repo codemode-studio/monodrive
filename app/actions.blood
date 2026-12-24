@@ -24,6 +24,7 @@ fn enabled(action: Action, b: Browser, p: Pane) -> bool {
         .Download => local && !trash && one && p.listing.row(p.selection.cursor.unwrap_or(0)).cloud
         .RemoveDownload => local && !trash && one && b.downloaded(p.listing.row(p.selection.cursor.unwrap_or(0)))
         .QuickLook => one && (local || !dir)
+        .OpenInQuickLook => std.os.target() is .MacOs && selected && local && !trash && (!dir || bundle || n > 1)
         .SuggestNames => selected && local && !trash
         .Reveal | .Enclosing => selected && n == 1 && local && !trash
         .ToggleInspector => local
@@ -228,6 +229,7 @@ fn Browser.action(mut b: Browser, action: Action) {
             b.tabs[t].panes[k].preview = !b.tabs[t].panes[k].preview
             b.inspect()
         }
+        .OpenInQuickLook => b.open_in_quick_look()
         .List | .Grid | .Columns => {
             let view = match action { .List => "list", .Grid => "grid", _ => "columns" }
             let columns = b.tabs[t].panes[k].columns()
@@ -259,6 +261,8 @@ fn Browser.action(mut b: Browser, action: Action) {
             b.inspect()
         }
         .Settings => b.dialog.sheet = .Settings
+        .CheckForUpdates => b.updates_check(true)
+        .ShowWelcome => b.show_onboarding = .Some(.Welcome)
         .Activity => { b.dialog.sheet = .Activity; b.job_alert = ""; b.fetch_jobs() }
         .Palette => b.dialog.sheet = .Palette
         .NewFile | .NewFolder | .NewFolderWithSelection | .Rename | .Connect | .SaveSearch => b.ask(action)

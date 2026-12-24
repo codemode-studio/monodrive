@@ -13,6 +13,10 @@ use std::{
 pub(crate) struct Settings(serde_json::Map<String, serde_json::Value>);
 
 impl Settings {
+    pub(crate) fn from_map(map: serde_json::Map<String, serde_json::Value>) -> Self {
+        Self(map)
+    }
+
     /// The preference called `name`, or its default when it's missing or
     /// written some other way.
     pub(crate) fn get<T: DeserializeOwned + Default>(&self, name: &str) -> T {

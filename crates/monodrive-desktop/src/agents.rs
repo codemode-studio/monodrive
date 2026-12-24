@@ -10,6 +10,9 @@ pub(crate) struct Agent {
     pub(crate) detected: bool,
     pub(crate) added: bool,
     pub(crate) manual: String,
+    pub(crate) adds: String,
+    pub(crate) then: String,
+    pub(crate) icon: String,
 }
 
 pub(crate) fn list() -> Vec<Agent> {
@@ -28,6 +31,9 @@ fn list_in(home: Option<&Path>, exe: &str) -> Vec<Agent> {
             detected: home.is_some_and(|dir| harness.present_in(dir)),
             added: home.is_some_and(|dir| harness.added_in(dir)),
             manual: manual(harness.setup(exe)),
+            adds: harness.adds(),
+            then: harness.then().to_string(),
+            icon: harness.icon().to_string(),
         })
         .collect()
 }
@@ -73,13 +79,17 @@ mod tests {
 
         let value = serde_json::to_value(cursor).unwrap();
         let obj = value.as_object().unwrap();
-        assert_eq!(obj.len(), 4);
+        assert_eq!(obj.len(), 7);
         assert_eq!(obj.get("name").and_then(|v| v.as_str()), Some("Cursor"));
         assert_eq!(obj.get("detected").and_then(|v| v.as_bool()), Some(true));
         assert_eq!(obj.get("added").and_then(|v| v.as_bool()), Some(false));
         assert_eq!(
             obj.get("manual").and_then(|v| v.as_str()),
             Some(cursor.manual.as_str())
+        );
+        assert_eq!(
+            obj.get("icon").and_then(|v| v.as_str()),
+            Some("agent-cursor")
         );
 
         let no_home = list_in(None, "/bin/monodrive");

@@ -23,9 +23,9 @@ mod imp;
 #[cfg(target_os = "linux")]
 mod portal;
 
+pub(crate) use imp::{Instance, open, open_url, register, relaunch, reveal, terminal};
 #[cfg(target_os = "linux")]
-pub(crate) use imp::register_chooser;
-pub(crate) use imp::{Instance, open, register, reveal, terminal};
+pub(crate) use imp::{register_chooser, sync_file_browser_bus};
 #[cfg(target_os = "linux")]
 pub(crate) use portal::{Dialog, Dialogs, dialogs};
 

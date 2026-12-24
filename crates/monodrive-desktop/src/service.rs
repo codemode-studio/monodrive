@@ -4,17 +4,17 @@ use crate::{
     browse::{self, Browse, Listing, Query, Sidebar, store},
     changes::{self, Change, Changed, Job},
     details::{self, DetailMode, Details},
-    drag,
+    drag, feedback, finder, notify, onboarding,
     plans::{self, Plan, Review},
-    platform, servers,
+    platform, quick_look, servers,
     settings::{self, Settings},
     sidebar,
     storage::{self, Storage, Tree},
+    updates, usage,
 };
 use monodrive_core::{
     archives, cloud, disk,
     entries::Sort,
-    index::Index,
     info, naming, ops, paths, places,
     reveal::{self, Asker},
     search::Search,
@@ -105,6 +105,27 @@ pub(crate) enum SearchEdit {
 
 #[derive(Deserialize)]
 pub(crate) enum Task {
+    Updates {
+        task: updates::Task,
+    },
+    Onboarding {
+        task: onboarding::Task,
+    },
+    Notify {
+        task: notify::Task,
+    },
+    Usage {
+        task: usage::Task,
+    },
+    Finder {
+        task: finder::Task,
+    },
+    Feedback {
+        task: feedback::Task,
+    },
+    QuickLook {
+        task: quick_look::Task,
+    },
     Overview {
         measure: bool,
         #[serde(skip)]
@@ -322,6 +343,21 @@ pub(crate) enum OpenKind {
 
 #[derive(Serialize)]
 pub(crate) enum Event {
+    Updates {
+        event: updates::Event,
+    },
+    Onboarding {
+        event: onboarding::Event,
+    },
+    Notify {
+        event: notify::Event,
+    },
+    Usage {
+        event: usage::Event,
+    },
+    Finder {
+        event: finder::Event,
+    },
     #[cfg(target_os = "linux")]
     Omarchy {
         theme: Option<omarchy::Theme>,
@@ -460,9 +496,26 @@ pub(crate) enum Event {
     },
 }
 
+#[derive(Clone)]
+pub(crate) struct Shared {
+    pub(crate) gate: Arc<onboarding::IndexGate>,
+    pub(crate) updates: Arc<updates::State>,
+    pub(crate) usage: Arc<usage::State>,
+}
+
+impl Default for Shared {
+    fn default() -> Self {
+        Self {
+            gate: onboarding::IndexGate::system(),
+            updates: Arc::default(),
+            usage: Arc::default(),
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Worker {
-    index: Option<Index>,
+    shared: Shared,
     instance: Option<platform::Instance>,
     appearance: Option<platform::appearance::Watch>,
     #[cfg(target_os = "linux")]
@@ -479,6 +532,11 @@ pub(crate) struct Worker {
 }
 
 impl Worker {
+    pub(crate) fn new(shared: Shared) -> Self {
+        let mut worker = Self::default();
+        worker.shared = shared;
+        worker
+    }
     fn client(&mut self) -> Result<&mut ops::Client, String> {
         match self.client {
             Some(ref mut client) => Ok(client),
@@ -529,6 +587,19 @@ impl Worker {
 
     pub(crate) fn run(&mut self, id: u64, task: Task, tx: &Sender) -> Result<Event, String> {
         let result = match task {
+            Task::Updates { task } => self.shared.updates.run(id, task, tx)?,
+            Task::Onboarding { task } => self.shared.gate.run(task, tx)?,
+            Task::Notify { task } => notify::run(task, &self.shared.gate)?,
+            Task::Usage { task } => self.shared.usage.run(task)?,
+            Task::Finder { task } => finder::run(task),
+            Task::Feedback { task } => {
+                feedback::run(task);
+                Event::Done
+            }
+            Task::QuickLook { task } => {
+                quick_look::run(task);
+                Event::Done
+            }
             Task::Show { paths, from } => Event::OpenWindow {
                 target: OpenTarget::of(paths, from),
             },
@@ -588,6 +659,16 @@ impl Worker {
                     Ok(settings) => (settings, None),
                     Err(error) => (Settings::default(), Some(error)),
                 };
+                notify::listen(tx.clone());
+                let onboarding_version: u64 = settings.get("onboarding_version");
+                let launch =
+                    self.shared
+                        .gate
+                        .configure_launch(explicit, chooser, onboarding_version);
+                if !self.shared.gate.held() && !chooser {
+                    self.shared.gate.spawn_start(tx.clone());
+                }
+                tx.post(0, Event::Onboarding { event: launch });
                 self.watch(tx);
                 Event::Started {
                     folder,
@@ -835,7 +916,7 @@ impl Worker {
                     return Ok(Event::Done);
                 }
                 let query = Search::try_from(query)?;
-                let index = browse::index(&mut self.index)?;
+                let index = self.shared.gate.for_search()?;
                 match index.status().progress {
                     monodrive_core::index::Progress::Ready { .. } => Event::Listed {
                         listing: browse::search(index, &query, limit)?,

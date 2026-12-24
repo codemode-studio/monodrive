@@ -117,6 +117,9 @@ struct Agent {
     detected: bool
     added: bool
     manual: str
+    adds: str = ""
+    then: str = ""
+    icon: str = ""
 }
 
 fn agents_view(mut v: ui.View<Intent>, b: Browser, t: Theme) {

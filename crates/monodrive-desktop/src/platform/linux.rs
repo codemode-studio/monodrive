@@ -10,9 +10,11 @@ use std::ffi::{OsStr, OsString};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use zbus::blocking::Connection;
 use zbus::fdo::RequestNameFlags;
+
+static BUS: OnceLock<Connection> = OnceLock::new();
 
 /// Matches `crates/monodrive/src/finder/linux.rs` so launches interoperate on
 /// the same session bus names and object path.
@@ -127,14 +129,22 @@ fn register_with(
         Ok(_) => {
             let portal_flags =
                 RequestNameFlags::ReplaceExisting | RequestNameFlags::AllowReplacement;
+            let default = crate::finder::is_default();
             if choosing {
                 bus.request_name_with_flags(chooser::NAME, portal_flags)
                     .map_err(|e| {
                         format!("couldn't claim {} on session D-Bus: {e}", chooser::NAME)
                     })?;
+            } else if default {
+                let _ = bus.request_name_with_flags(FILE_MANAGER, portal_flags);
+                let _ = bus.request_name_with_flags(chooser::NAME, portal_flags);
             } else if !monodrive_core::DEV && chooser::registered() {
                 let _ = bus.request_name_with_flags(chooser::NAME, portal_flags);
             }
+            if !choosing && let Ok(exe) = monodrive_core::current_exe() {
+                std::thread::spawn(move || chooser::reconcile(default, &exe));
+            }
+            let _ = BUS.set(bus.clone());
             Ok(Some(Instance { _bus: bus }))
         }
         Err(zbus::Error::NameTaken) => {
@@ -147,6 +157,63 @@ fn register_with(
         }
         Err(e) => Err(format!("couldn't claim {OWN_NAME} on session D-Bus: {e}")),
     }
+}
+
+/// Claims or releases `org.freedesktop.FileManager1` and the FileChooser
+/// portal name on the running session D-Bus connection, and asks the bus to
+/// reload activation files.
+pub(crate) fn sync_file_browser_bus(on: bool) {
+    let Some(bus) = BUS.get() else {
+        return;
+    };
+    if on {
+        let flags = RequestNameFlags::ReplaceExisting | RequestNameFlags::AllowReplacement;
+        for name in [FILE_MANAGER, chooser::NAME] {
+            let _ = bus.request_name_with_flags(name, flags);
+        }
+    } else {
+        for name in [FILE_MANAGER, chooser::NAME] {
+            if bus.release_name(name).unwrap_or(false) {
+                continue;
+            }
+            if let Ok(proxy) = zbus::blocking::fdo::DBusProxy::new(bus) {
+                let name = zbus::names::WellKnownName::from_static_str_unchecked(name);
+                let _ = proxy.release_name(name);
+            }
+        }
+    }
+    if let Ok(proxy) = zbus::blocking::fdo::DBusProxy::new(bus) {
+        let _ = proxy.reload_config();
+    }
+}
+
+/// Opens a URL with `xdg-open` (falling back to `gio open`).
+pub(crate) fn open_url(url: &str) -> Result<(), String> {
+    match spawn_detached(Command::new("xdg-open").arg(url)) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            spawn_detached(Command::new("gio").arg("open").arg(url))
+                .map_err(|e| format!("{url}: couldn't run xdg-open or gio: {e}"))
+        }
+        Err(err) => Err(format!("{url}: couldn't run xdg-open: {err}")),
+    }
+}
+
+/// Launches `target` (or the current executable) once this process exits so
+/// the new copy claims the session D-Bus name cleanly.
+pub(crate) fn relaunch(target: Option<&Path>) -> Result<(), String> {
+    let exe = match target {
+        Some(path) => path.to_path_buf(),
+        None => monodrive_core::current_exe().map_err(|e| e.to_string())?,
+    };
+    let pid = std::process::id();
+    let script = r#"while kill -0 "$1" 2>/dev/null; do sleep 0.1; done; exec "$2""#;
+    spawn_detached(
+        Command::new("/bin/sh")
+            .args(["-c", script, "monodrive-relaunch", &pid.to_string()])
+            .arg(&exe),
+    )
+    .map_err(|e| format!("couldn't relaunch Monodrive: {e}"))
 }
 
 /// Opens `path` with the desktop's default handler (`xdg-open`, falling back
