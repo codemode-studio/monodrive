@@ -1105,6 +1105,14 @@ priv fn edit_tool_buttons(mut v: ui.View<Intent>, t: Theme, e: EditModeState) {
     }
 }
 
+/// What floats over whatever is being edited: a note or Save As, and the open menu.
+fn edit_cards(mut v: ui.View<Intent>, t: Theme, e: EditModeState) {
+    if e.note is .Some(n) { edit_note_card(mut v, t, n) }
+    else if e.save_as is .Some(f) { edit_save_as_card(mut v, t, f) }
+    if e.menu == .Save { edit_save_menu(mut v, t) }
+    else if e.menu == .Tools { edit_tools_menu(mut v, t, e) }
+}
+
 fn edit_surface(mut v: ui.View<Intent>, t: Theme, b: Browser, entry: Entry, layout: Layout) {
     let e = b.viewer.edit
     let pad = if e.cropping.is_some() { 16.0f32 } else { 0.0f32 }
@@ -1202,18 +1210,7 @@ fn edit_surface(mut v: ui.View<Intent>, t: Theme, b: Browser, entry: Entry, layo
                 }
             }
         }
-        // Floating Text note card or Save As card.
-        if e.note is .Some(n) {
-            edit_note_card(mut v, t.on(t.sheet), n)
-        } else if e.save_as is .Some(f) {
-            edit_save_as_card(mut v, t.on(t.sheet), f)
-        }
-        // Floating Save or Tools dropdown menu.
-        if e.menu == .Save {
-            edit_save_menu(mut v, t.on(t.sheet))
-        } else if e.menu == .Tools {
-            edit_tools_menu(mut v, t.on(t.sheet), e)
-        }
+        edit_cards(mut v, t.on(t.sheet), e)
     }
     v.on_input { move ev =>
         match ev.kind {

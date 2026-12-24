@@ -42,6 +42,14 @@ priv fn keyboard_row_controls(mut v: ui.View<Intent>, t: Theme, pt: Theme, c: Co
             v.describe(0u8, "${c.title}: $shown")
             label(mut v, "text", shown, if empty_keys && !recording { pt.muted } else { pt.ink }, TEXT_SMALL)
         }
+        if recording {
+            v.on_input { move e =>
+                match e.kind {
+                    .Key { key, .. } => .Send(.Settings(.RecordKey { key, mods: e.mods }))
+                    _ => .Pass
+                }
+            }
+        }
     }
 }
 

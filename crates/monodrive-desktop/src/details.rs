@@ -603,12 +603,27 @@ pub(crate) fn pdf_page(path: &Path, page: u32, edge: u32) -> Option<Picture> {
     let edge = edge.min(MAX_EDGE);
     #[cfg(target_os = "macos")]
     {
-        if page == 1 {
-            return thumbnails::generate(path, edge, &|| false)
-                .ok()
-                .and_then(from_bitmap);
-        }
-        None
+        use objc2::AnyThread;
+        use objc2_foundation::{NSSize, NSString, NSURL};
+        use objc2_pdf_kit::{PDFDisplayBox, PDFDocument};
+        objc2::rc::autoreleasepool(|_| {
+            let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
+            // SAFETY: a document only this call holds, drawn on one thread.
+            let tiff = unsafe {
+                let document = PDFDocument::initWithURL(PDFDocument::alloc(), &url)?;
+                let page = document.pageAtIndex(page as usize - 1)?;
+                let side = f64::from(edge);
+                page.thumbnailOfSize_forBox(NSSize::new(side, side), PDFDisplayBox::CropBox)
+                    .TIFFRepresentation()?
+            };
+            let drawn = image::load_from_memory(&tiff.to_vec()).ok()?.into_rgba8();
+            let (width, height) = drawn.dimensions();
+            Some(Picture {
+                width,
+                height,
+                rgba: drawn.into_raw(),
+            })
+        })
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -871,5 +886,26 @@ mod tests {
         );
         assert!(info.permissions.contains("Read"));
         assert!(matches!(info.body, PreviewBody::None));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn pdf_page_draws_the_page_asked_for() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("two.pdf");
+        std::fs::write(
+            &path,
+            "%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n\
+             2 0 obj<</Type/Pages/Count 2/Kids[3 0 R 4 0 R]>>endobj\n\
+             3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 400]>>endobj\n\
+             4 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 400 200]>>endobj\n\
+             trailer<</Size 5/Root 1 0 R>>\n%%EOF\n",
+        )
+        .unwrap();
+        let first = pdf_page(&path, 1, 100).unwrap();
+        let second = pdf_page(&path, 2, 100).unwrap();
+        assert!(first.height > first.width);
+        assert!(second.width > second.height);
+        assert!(pdf_page(&path, 3, 100).is_none());
     }
 }

@@ -218,7 +218,7 @@ pub(crate) fn remember(windows: &str) -> Result<(), String> {
     write(&file("blood-windows.json")?, windows.as_bytes())
 }
 
-fn bundled_icon() -> Option<&'static str> {
+pub(crate) fn bundled_icon() -> Option<&'static str> {
     if monodrive_core::VERSION.contains("-blood") {
         Some("blood")
     } else if monodrive_core::DEV {
@@ -367,7 +367,7 @@ pub(crate) fn render_sidebar_art(
     render_svg(svg, width, height)
 }
 
-fn app_icon_png(icon: &str) -> Option<&'static [u8]> {
+pub(crate) fn app_icon_png(icon: &str) -> Option<&'static [u8]> {
     Some(match icon {
         "classic" => include_bytes!("../../../assets/app-icons/classic.png"),
         "blood" => include_bytes!("../../../assets/app-icons/blood.png"),

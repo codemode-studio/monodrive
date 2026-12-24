@@ -854,16 +854,7 @@ fn settings_sheet(mut v: ui.View<Intent>, b: Browser, window_t: Theme) {
         v.col("position", ui.Box { h: .Fill, pad: ui.Insets { left, top: top + b.motion.sheet_dy } }) { mut v =>
             v.row("dialog", ui.Box { w: .Fixed(card_w), h: .Fixed(card_h), style: card_style }) { mut v =>
                 v.describe_dialog()
-                if b.settings_ui.recording != "" {
-                    // Capture all keys for shortcut recording ahead of sheet shortcuts.
-                    v.on_input { move e =>
-                        match e.kind {
-                            .Key { key, .. } => .Send(.Settings(.RecordKey { key, mods: e.mods }))
-                            .Down { button: .Left, .. } => .Pass
-                            _ => .Pass
-                        }
-                    }
-                } else {
+                if b.settings_ui.recording == "" {
                     v.key(.Escape, ui.Mods {}, .Dismiss)
                     if b.settings_ui.menu.is_none() {
                         v.key(.Up, ui.Mods {}, .Settings(.StepPage(-1)))

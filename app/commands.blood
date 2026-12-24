@@ -393,7 +393,13 @@ pub fn shortcut_for(keys: str, os: std.os.Os) -> Option<(ui.KeyIn, ui.Mods)> {
     let trimmed = keys.trim()
     let .Some(parsed) = parse_stroke(trimmed) else { return .None }
     let .Some(phys) = platform_modifiers(parsed, os) else { return .None }
-    .Some((parsed.key, phys_to_ui_mods(phys, os)))
+    let mods = phys_to_ui_mods(phys, os)
+    // A window names the key itself, so what Shift makes of it is that key and Shift.
+    match parsed.key {
+        .Char { ch: '>' } => .Some((ui.KeyIn.Char { ch: '.' }, ui.Mods { shift: true, ..mods }))
+        .Char { ch: '+' } => .Some((ui.KeyIn.Char { ch: '=' }, ui.Mods { shift: true, ..mods }))
+        key => .Some((key, mods))
+    }
 }
 
 /// Formats a mac-style shortcut string as the current platform displays it:

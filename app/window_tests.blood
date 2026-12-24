@@ -525,3 +525,81 @@ test "Escape lets go of an error, then of the selection" {
     b.escape()
     assert b.tabs[0].panes[0].paths().is_empty()
 }
+
+priv fn two_files() -> Browser {
+    let b = browser(1, "/work", "/", Settings {})
+    b.tabs[0].panes[0].accept(Listing { folder: "/work", rows: [
+        Entry { name: "clip.mp4", path: "/work/clip.mp4", kind: "file", bytes: 9 }
+        Entry { name: "notes.md", path: "/work/notes.md", kind: "file", bytes: 9 }
+    ] })
+    b
+}
+
+test "the key a window sends for Show Hidden Files turns them on" {
+    let a = App { windows: [two_files()] }
+    let scene = ui.Scene.open<Msg>(4096, 1100.0, 700.0)
+    defer scene.close()
+    route(mut scene, mut a, .Key { key: .Char { ch: '.' }, mods: ui.Mods { cmd: true, shift: true } })
+    assert a.windows[0].prefs.show_hidden
+}
+
+test "what is typed after opening Batch Rename goes in its first field" {
+    let b = two_files()
+    b.action(.SelectAll)
+    let a = App { windows: [move b] }
+    let scene = ui.Scene.open<Msg>(4096, 1100.0, 700.0)
+    defer scene.close()
+    route(mut scene, mut a, .Key { key: .Enter })
+    ui.dispatch_with(mut scene, mut a, .Focus(1), first_window, dispatch)
+    route(mut scene, mut a, .Commit { text: "no" })
+    assert a.windows[0].tabs[0].panes[0].pages.batch is .Some(batch) && batch.find == "no"
+}
+
+test "a shortcut's button takes the next keys typed, and Escape lets go of it" {
+    let b = two_files()
+    b.open_settings(.Keyboard)
+    b.settings_ui.keyboard_search = "new file"
+    b.motion.settle_all()
+    let a = App { windows: [move b] }
+    let scene = ui.Scene.open<Msg>(8192, 1100.0, 700.0)
+    defer scene.close()
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(a, mut shell, ui.OutlineText {}, first_window)
+    let row = ui.key("browser").child("window").child("backdrop").child("position").child("dialog").child("content")
+        .child("preferences").child("center").child("kb-File").child("plate").child("cmd-browser::NewFile")
+    let (x, y) = match scene.rect_of(row.child("control").child("ctrls").child("pill-browser::NewFile")) {
+        .Some(pill) => (pill.x + pill.w / 2.0, pill.y + pill.h / 2.0)
+        .None => (0.0f32, 0.0f32)
+    }
+    for key in [ui.KeyIn.Escape, ui.KeyIn.Char { ch: 'b' }] {
+        route(mut scene, mut a, .Down { x, y })
+        route(mut scene, mut a, .Up { x, y })
+        assert a.windows[0].settings_ui.recording == "browser::NewFile"
+        route(mut scene, mut a, .Key { key, mods: if key == .Escape { ui.Mods {} } else { ui.Mods { cmd: true, opt: true } } })
+        assert a.windows[0].settings_ui.recording == ""
+    }
+    assert a.windows[0].dialog.sheet == .Settings
+    assert a.windows[0].keys(.NewFile) == shortcut_label("cmd-alt-b")
+}
+
+test "a video being edited offers Save As" {
+    let b = two_files()
+    b.choose(0, 0, ui.Mods {})
+    b.action(.QuickLook)
+    b.viewer.edit = EditModeState { active: true, path: "/work/clip.mp4", kind: .Video, muted: true, menu: .Save }
+    let a = App { windows: [move b] }
+    let scene = ui.Scene.open<Msg>(4096, 1100.0, 700.0)
+    defer scene.close()
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(a, mut shell, ui.OutlineText {}, first_window)
+    let surface = pane_id(0).child("preview").child("edit-surface")
+    assert scene.a11y.node(surface.child("save-menu-wrap").child("save-menu").child("save-as")).is_some()
+}
+
+test "a preference that comes back with a reply is saved without another touch" {
+    let a = App { windows: [browser(1, "/work", "/", Settings { localsend: true })], started: true }
+    a.apply(Reply { id: 0, event: .LocalSend { event: .PinGenerated { pin: "482910" } } })
+    a.save_preferences()
+    assert a.windows[0].outbox.pop()?.task is .Settings { settings } && settings.localsend_pin == .Some("482910")
+    assert !a.windows[0].save_prefs
+}

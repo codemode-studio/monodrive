@@ -55,7 +55,7 @@ test "no two commands in the same context share a shortcut on Linux" {
 
 test "platform shortcut labels match macOS and Linux conventions" {
     let hidden = find_command(commands_for(.MacOs), .ToggleHidden).get()?
-    assert shortcut_for(hidden.shortcuts[0], .MacOs) == .Some((ui.KeyIn.Char { ch: '>' }, ui.Mods { cmd: true }))
+    assert shortcut_for(hidden.shortcuts[0], .MacOs) == .Some((ui.KeyIn.Char { ch: '.' }, ui.Mods { cmd: true, shift: true }))
     assert shortcut_label_for(hidden.shortcuts[0], .Linux) == "Ctrl+>"
     assert shortcut_label_for("cmd-shift-p", .MacOs) == "⇧⌘P"
     assert shortcut_label_for("cmd-shift-p", .Linux) == "Ctrl+Shift+P"
@@ -80,7 +80,7 @@ test "shortcut parses keys and translates platform modifiers into ui.Mods" {
     assert shortcut_for("cmd-P", .Linux) == shortcut_for("cmd-shift-p", .Linux)
     assert shortcut_for("cmd--", .Linux) == .Some((ui.KeyIn.Char { ch: 45u32 }, ui.Mods { cmd: true }))
     assert shortcut_for("-", .Linux) == .Some((ui.KeyIn.Char { ch: 45u32 }, ui.Mods {}))
-    assert shortcut_for("cmd->", .Linux) == .Some((ui.KeyIn.Char { ch: 62u32 }, ui.Mods { cmd: true }))
+    assert shortcut_for("cmd->", .Linux) == .Some((ui.KeyIn.Char { ch: '.' }, ui.Mods { cmd: true, shift: true }))
     assert shortcut_for("alt-f5", .Linux) == .Some((ui.KeyIn.F { n: 5u8 }, ui.Mods { opt: true }))
     assert shortcut_for("enter", .Linux) == .Some((ui.KeyIn.Enter, ui.Mods {}))
     assert shortcut_for("space", .Linux) == .Some((ui.KeyIn.Space, ui.Mods {}))

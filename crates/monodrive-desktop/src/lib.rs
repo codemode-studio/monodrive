@@ -1,5 +1,7 @@
 #![cfg(unix)]
 mod agents;
+#[cfg(target_os = "macos")]
+mod app_icon;
 mod archive;
 mod browse;
 mod changes;

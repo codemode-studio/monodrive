@@ -761,22 +761,6 @@ fn window_update(mut app: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                     || (was_address && !is_address) || (was_menu && !is_menu) {
                     cmds.focus(root)
                 }
-                if app.windows[i].save_prefs {
-                    app.windows[i].save_prefs = false
-                    let settings = app.windows[i].prefs.clone()
-                    let _ = app.windows[i].send(.Settings { settings: settings.clone() })
-                    if settings.update_channel != app.windows[i].updates.channel {
-                        app.windows[i].updates_follow_channel(settings.update_channel)
-                        app.sync_updates(i)
-                    }
-                    for j in 0..app.windows.len() {
-                        if j != i {
-                            app.windows[j].prefs = settings.clone()
-                            app.windows[j].sync_localsend_looking()
-                            app.windows[j].motion.sync_sidebar(settings.show_sidebar, app.windows[j].sidebar_full_width())
-                        }
-                    }
-                }
                 if app.windows[i].save_window {
                     app.windows[i].save_window = false
                     app.dirty = true
@@ -838,7 +822,29 @@ fn App.wake_window(app: App, r: ui.app.Runner<u64, Msg>) -> u64 {
     0u64
 }
 
+/// Saves the preferences a window changed, whether a person or a reply did, and
+/// has the other windows follow.
+fn App.save_preferences(mut app: App) {
+    for i in 0..app.windows.len() {
+        if !app.windows[i].save_prefs { continue }
+        app.windows[i].save_prefs = false
+        let settings = app.windows[i].prefs.clone()
+        let _ = app.windows[i].send(.Settings { settings: settings.clone() })
+        if settings.update_channel != app.windows[i].updates.channel {
+            app.windows[i].updates_follow_channel(settings.update_channel)
+            app.sync_updates(i)
+        }
+        for j in 0..app.windows.len() {
+            if j == i { continue }
+            app.windows[j].prefs = settings.clone()
+            app.windows[j].sync_localsend_looking()
+            app.windows[j].motion.sync_sidebar(settings.show_sidebar, app.windows[j].sidebar_full_width())
+        }
+    }
+}
+
 fn flush(mut app: App, mut r: ui.app.Runner<u64, Msg>) needs { Native, ui.WindowHost } {
+    app.save_preferences()
     if app.onboarding.open {
         let ob_host = r.window_handle(ONBOARDING_WIN)
         if ob_host != 0 && app.onboarding.drag_app && app.onboarding.app_path != "" {

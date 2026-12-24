@@ -293,7 +293,7 @@ fn Browser.apply_batch(mut b: Browser, k: u64, skip: bool) {
 fn Browser.batch_focus_id(b: Browser) -> Option<ui.Id> {
     let (t, k) = b.focused()
     let .Some(batch) = b.tabs[t].panes[k].pages.batch else { return .None }
-    let root = ui.key("browser").child("window").child("workspace").child("main").child("panes").index(k)
+    let root = pane_id(k)
     if batch.editing_path != "" {
         let i = b.tabs[t].panes[k].listing.find_path(batch.editing_path).get() ?? { return .None }
         return .Some(root.child("body").child("pad").child("files").index(i).child("name").child("sug-edit").child("field"))

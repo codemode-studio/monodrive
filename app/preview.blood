@@ -1128,7 +1128,10 @@ fn preview_page(mut v: ui.View<Intent>, t: Theme, b: Browser, p: Pane, k: u64, l
         if b.viewer.edit.kind == .Picture || b.viewer.edit.cropping.is_some() {
             edit_surface(mut v, t, b, entry, body_layout)
         } else {
-            media_view(mut v, t, b, entry, body_layout)
+            v.stack("edit-surface", ui.Box { h: .Fill }) { mut v =>
+                v.col("media", ui.Box { h: .Fill }) { mut v => media_view(mut v, t, b, entry, body_layout) }
+                edit_cards(mut v, t.on(t.sheet), b.viewer.edit)
+            }
         }
         return
     }

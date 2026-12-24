@@ -1047,7 +1047,13 @@ impl Worker {
                 };
                 match instance {
                     Ok(None) => return Ok(Event::HandedOff),
-                    Ok(instance) => self.instance = instance,
+                    Ok(instance) => {
+                        self.instance = instance;
+                        #[cfg(target_os = "macos")]
+                        if let Ok(saved) = settings::load() {
+                            crate::app_icon::apply(crate::app_icon::chosen(&saved), true);
+                        }
+                    }
                     Err(error) if chooser => return Err(error),
                     Err(error) => eprintln!("monodrive: {error}"),
                 }
@@ -1382,7 +1388,8 @@ impl Worker {
             },
             Task::Picture { path, edge } => Event::Picture(details::image(&path, edge)),
             Task::PdfPage { path, page, edge } => {
-                Event::Picture(details::pdf_page(&path, page, edge))
+                // The window counts pages from 0.
+                Event::Picture(details::pdf_page(&path, page + 1, edge))
             }
             Task::Icon { art, pixels } => Event::Picture(file_icons::render(&art, pixels)),
             Task::Details { path, mode } => Event::Details {
@@ -1555,7 +1562,18 @@ impl Worker {
                 }
             }
             Task::Settings { settings } => {
+                #[cfg(target_os = "macos")]
+                let shown = settings::load()
+                    .ok()
+                    .map(|was| crate::app_icon::chosen(&was));
                 settings::save(settings)?;
+                #[cfg(target_os = "macos")]
+                if let Ok(saved) = settings::load() {
+                    let icon = crate::app_icon::chosen(&saved);
+                    if shown.is_none_or(|was| was != icon) {
+                        crate::app_icon::apply(icon, false);
+                    }
+                }
                 if let Ok(saved) = settings::load()
                     && self.shared.localsend.follow_settings(&saved, tx)
                 {
