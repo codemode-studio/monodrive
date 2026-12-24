@@ -24,6 +24,27 @@ fn env(dir: &TempDir) -> Env {
     }
 }
 
+#[test]
+fn every_place_is_in_home_or_on_the_disk() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = env(&dir);
+    let lists = [
+        DEVELOPER_TOOLS,
+        APPLICATIONS,
+        SYSTEM_FILES,
+        CLOUD_HOMES,
+        TRASH_HOMES,
+    ];
+    for at in lists.into_iter().flatten() {
+        let place = env.place(at);
+        assert!(
+            place.starts_with(&env.home) || place.starts_with(&env.root),
+            "{at} is measured at {}",
+            place.display()
+        );
+    }
+}
+
 fn startup(total: u64, free: u64) -> Volume {
     Volume {
         name: "Mac".into(),
