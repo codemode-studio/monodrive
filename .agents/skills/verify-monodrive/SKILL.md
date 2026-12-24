@@ -81,7 +81,7 @@ What the tree looks like:
 | Tabs | `tablist` holding a `radiobutton` per tab, named by folder; `Search results` while searching |
 | Column headers | `cell`: `Name`, `Date Modified`, `Size`, `Kind` |
 | Sidebar places, section toggles | `button`: `Home`, `Desktop`, `Favorites`, `Locations`, `Trash`, `Overview`, `Recents` |
-| Toolbar | `button`: `Back`, `Forward`, `Enclosing Folder`, `Searches`, `Toggle Sidebar`, `Settings`, `Check for Updates` |
+| Toolbar | `button`: `Back`, `Forward`, `Enclosing Folder`, `New Tab`, `View as List`, `View as Grid`, `View as Columns`, `Split View`, `Searches`, `Toggle Sidebar`, `Settings`, `Check for Updates` |
 | Search field | `textfield` `Search`, its query in `value` |
 | Rename or New Folder name | `textfield` `Name`, nested inside the row, so search the whole tree: `jq '.. \| objects \| select(.role=="textfield")'` |
 | Command palette | `dialog` `Command palette` with `textfield` `Command`; its rows are `statictext` and only appear without `-i` |

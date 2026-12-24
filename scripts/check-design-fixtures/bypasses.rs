@@ -41,6 +41,7 @@ fn motion() {
 
 fn unnamed_buttons() {
     div().child(icon_button("back", "Back", "chevron-left", true)); //~
+    div().child(icon_toggle("grid", "Grid", "view-grid", true, on)); //~
     div().child(theme::row_icon_button(("close", ix), "Close", "cancel-01", ink)); //~
     let ring = circle_button("ring", "Jobs", 24.); //~
 }
