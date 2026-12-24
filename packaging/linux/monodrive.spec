@@ -5,7 +5,7 @@
 %global __os_install_post %{nil}
 %global _build_id_links none
 
-Name: monodrive
+Name: %{rpm_name}
 Version: %{rpm_version}
 Release: 1
 Summary: Fast file manager with whole-disk search
@@ -35,10 +35,12 @@ runs an MCP server so coding agents search the same index.
 cp -a %{root}/. %{buildroot}/
 
 %files
-%license /usr/share/licenses/monodrive/LICENSE
-/usr/bin/monodrive
-/usr/share/applications/monodrive.desktop
-/usr/share/icons/hicolor/512x512/apps/monodrive.png
-/usr/share/icons/hicolor/512x512@2/apps/monodrive.png
+%license /usr/share/licenses/%{name}/LICENSE
+/usr/bin/%{name}
+/usr/share/applications/%{name}.desktop
+/usr/share/icons/hicolor/512x512/apps/%{name}.png
+/usr/share/icons/hicolor/512x512@2/apps/%{name}.png
+%if "%{name}" == "monodrive"
 /usr/share/xdg-desktop-portal/portals/monodrive.portal
 /usr/share/dbus-1/services/org.freedesktop.impl.portal.desktop.monodrive.service
+%endif

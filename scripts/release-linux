@@ -43,10 +43,12 @@ fi
 icon=assets/prod/monodrive-universal-1024.png
 desktop_name=Monodrive
 asset_prefix=Monodrive
+package=monodrive
 if [[ "$version" == *-blood* ]]; then
   icon=assets/blood/monodrive-universal-1024.png
   desktop_name="Monodrive Blood"
   asset_prefix=Monodrive-Blood
+  package=monodrive-blood
 fi
 dist=target/release/dist
 mkdir -p "$dist"
@@ -62,30 +64,35 @@ rm -rf "${dist:?}/$name"
 (cd "$dist" && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")
 echo "$dist/$name.tar.gz"
 
-# The .deb and .rpm install the same files in /usr.
+# The .deb and .rpm install the same files in /usr, Blood's beside Monodrive's.
 root=$dist/root
 rm -rf "$root"
-install -Dm755 "$binary" "$root/usr/bin/monodrive"
-install -Dm644 "$desktop" "$root/usr/share/applications/monodrive.desktop"
+install -Dm755 "$binary" "$root/usr/bin/$package"
+mkdir -p "$root/usr/share/applications"
+sed -e "s/^Exec=monodrive /Exec=$package /" -e "s/^Icon=monodrive$/Icon=$package/" "$desktop" \
+  > "$root/usr/share/applications/$package.desktop"
 # Both scales: a scale-1 desktop never looks in the @2 folder.
-install -Dm644 "$icon" "$root/usr/share/icons/hicolor/512x512/apps/monodrive.png"
-install -Dm644 "$icon" "$root/usr/share/icons/hicolor/512x512@2/apps/monodrive.png"
+install -Dm644 "$icon" "$root/usr/share/icons/hicolor/512x512/apps/$package.png"
+install -Dm644 "$icon" "$root/usr/share/icons/hicolor/512x512@2/apps/$package.png"
 # Other apps' Open and Save dialogs, for every portal: before 1.20.1 one
 # reads its backends from /usr alone. Neither does anything until the
 # default file browser switch names Monodrive in portals.conf.
-install -Dm644 packaging/linux/monodrive.portal "$root/usr/share/xdg-desktop-portal/portals/monodrive.portal"
-install -Dm644 packaging/linux/org.freedesktop.impl.portal.desktop.monodrive.service \
-  "$root/usr/share/dbus-1/services/org.freedesktop.impl.portal.desktop.monodrive.service"
+# Two packages can't own one file, so Monodrive's brings them.
+if [[ "$package" == monodrive ]]; then
+  install -Dm644 packaging/linux/monodrive.portal "$root/usr/share/xdg-desktop-portal/portals/monodrive.portal"
+  install -Dm644 packaging/linux/org.freedesktop.impl.portal.desktop.monodrive.service \
+    "$root/usr/share/dbus-1/services/org.freedesktop.impl.portal.desktop.monodrive.service"
+fi
 
 if command -v dpkg-deb >/dev/null; then
   deb=$dist/deb
   rm -rf "$deb"
   cp -a "$root" "$deb"
-  install -Dm644 LICENSE "$deb/usr/share/doc/monodrive/copyright"
+  install -Dm644 LICENSE "$deb/usr/share/doc/$package/copyright"
   mkdir -p "$deb/DEBIAN"
   arch=$(dpkg --print-architecture)
   # A tilde sorts first, so 0.1.0~nightly.1 comes before 0.1.0.
-  sed -e "s/@VERSION@/${version/-/\~}/" -e "s/@ARCH@/$arch/" \
+  sed -e "s/^Package: monodrive$/Package: $package/" -e "s/@VERSION@/${version/-/\~}/" -e "s/@ARCH@/$arch/" \
     -e "s/@SIZE@/$(du -sk "$deb/usr" | cut -f1)/" packaging/linux/control > "$deb/DEBIAN/control"
   name=$asset_prefix-$version-$arch.deb
   dpkg-deb --root-owner-group --build "$deb" "$dist/$name" >/dev/null
@@ -97,13 +104,14 @@ else
 fi
 
 if command -v rpmbuild >/dev/null; then
-  install -Dm644 LICENSE "$root/usr/share/licenses/monodrive/LICENSE"
+  install -Dm644 LICENSE "$root/usr/share/licenses/$package/LICENSE"
   topdir=$(pwd)/$dist/rpmbuild
   rm -rf "$topdir"
   # A tilde sorts first here too.
   rpmbuild -bb --quiet \
     --define "_topdir $topdir" \
     --define "root $(pwd)/$root" \
+    --define "rpm_name $package" \
     --define "rpm_version ${version/-/\~}" \
     packaging/linux/monodrive.spec >/dev/null
   name=$asset_prefix-$version-$(uname -m).rpm
