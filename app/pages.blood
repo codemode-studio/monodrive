@@ -159,3 +159,13 @@ fn trash_bar(mut v: ui.View<Intent>, t: Theme, p: Pane, k: u64, width: f32) {
         }
     }
 }
+
+fn recents_bar(mut v: ui.View<Intent>, t: Theme, p: Pane, k: u64) {
+    let count = p.listing.len()
+    v.row("recents", ui.Box { h: .Fixed(39.0), pad: ui.Insets.xy(16.0, 0.0), align: .Center, gap: 8.0 }) { mut v =>
+        label(mut v, "count", counted(count, "item"), t.ink, TEXT_BODY, ui.FACE_MEDIUM)
+        v.space()
+        button(mut v, t, "clear-recents", "Clear Recents", .RunIn { pane: k, action: .ClearRecents }, if count > 0 { .Plain } else { .Disabled })
+    }
+    line(mut v, t, "recents-rule")
+}

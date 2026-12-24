@@ -119,15 +119,50 @@ fn Browser.reply(mut b: Browser, id: u64, move event: Event) {
                 }
             }
         }
+        if event is .PaletteFiles { query, rows } {
+            let _ = b.palette_files_arrived(id, query, rows.clone())
+            return
+        }
+        if event is .PaletteRecents { rows } {
+            let _ = b.palette_recents_arrived(id, rows.clone())
+            return
+        }
+        if event is .RemoteAdded { source } {
+            let _ = b.palette_remote_added(id, source)
+            return
+        }
+        if event is .Handlers { handlers } {
+            if b.menu_handlers_loaded(id, handlers.clone()) { return }
+            if b.palette_handlers_arrived(id, handlers.clone()) { return }
+            return
+        }
+        if event is .Completions { paths } {
+            let _ = b.goto_completions_arrived(id, paths.clone())
+            return
+        }
+        if event is .Destination { path, select } {
+            let _ = b.goto_destination_arrived(id, path.clone(), select)
+            return
+        }
+        if event is .Connected { server } {
+            if b.connect_succeeded(id, server.clone()) { return }
+            return
+        }
+        if event is .Failed { error } {
+            if b.goto_or_connect_failed(id, error.clone()) { return }
+            if b.overlays.search_menu.take() is .Some(sm) {
+                if sm.save_request == id {
+                    sm.save_request = 0
+                    sm.error = error.clone()
+                    b.overlays.search_menu = .Some(move sm)
+                    return
+                }
+                b.overlays.search_menu = .Some(move sm)
+            }
+        }
         if read && b.dialog.request != id { return }
     }
     match move event {
-        .Handlers { handlers } => {
-            if b.dialog.sheet == .OpenWith && b.dialog.request == id {
-                b.dialog.handlers = .Some(move handlers)
-                b.dialog.request = 0
-            }
-        }
         .Notice { message } => b.message = move message
         .Agents { agents } => {
             if b.dialog.sheet == .Agents && b.dialog.request == id {
@@ -156,17 +191,6 @@ fn Browser.reply(mut b: Browser, id: u64, move event: Event) {
             }
         }
         .PlacesChanged => { let _ = b.send(.Sidebar) }
-        .Destination { path, select } => {
-            if b.dialog.request != id { return }
-            b.dialog = Dialog {}
-            b.visit(Location { path: move path }, select.unwrap_or(""))
-        }
-        .Completions { paths } => {
-            if b.dialog.sheet == .Path && b.dialog.request == id {
-                b.dialog.paths = move paths
-                b.dialog.selected = 0
-            }
-        }
         .Duplicates { groups } => {
             if b.dialog.sheet == .Scanning && b.dialog.request == id {
                 if groups.is_empty() {
@@ -214,7 +238,6 @@ fn Browser.reply(mut b: Browser, id: u64, move event: Event) {
             }
             b.reload()
         }
-        .Connected { server } => if b.dialog.request == id { b.connected(move server) }
         .OpenedRemote { opened } => if b.dialog.request == id { b.opened_remote(move opened) }
         .Disconnected { source } => b.disconnect(source)
         .RemoteChanged { source, path } => {
@@ -233,7 +256,7 @@ fn Browser.reply(mut b: Browser, id: u64, move event: Event) {
                 if b.dialog.sheet == .Preparing && b.dialog.paths.len() > 1 {
                     b.dialog.sheet = .Edit(.Rename)
                     b.dialog.request = 0
-                } else if b.dialog.sheet == .Preparing || b.dialog.sheet == .Scanning || b.dialog.sheet == .Archive || b.dialog.sheet == .OpenWith || b.dialog.sheet == .Fetching { b.dialog = Dialog {} }
+                } else if b.dialog.sheet == .Preparing || b.dialog.sheet == .Scanning || b.dialog.sheet == .Archive || b.dialog.sheet == .Fetching { b.dialog = Dialog {} }
                 else { b.dialog.request = 0 }
             }
             b.undo = .None
@@ -284,7 +307,8 @@ fn Browser.reveal_cursor(mut b: Browser) {
     let index = b.tabs[t].panes[k].selection.cursor.get() ?? { return }
     let layout = b.layout(k)
     let start = b.tabs[t].panes[k].listing.offset(index, layout)
-    let end = start + layout.row
+    let span = b.tabs[t].panes[k].listing.entry_span(index).to_f32() * layout.row
+    let end = start + span.min(layout.height)
     let offset = b.tabs[t].panes[k].scroll
     if start < offset {
         b.tabs[t].panes[k].scroll = start

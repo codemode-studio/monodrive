@@ -15,6 +15,8 @@ pub enum Action {
     Recents
     Overview
     Worktrees
+    AirDrop
+    LocalSend
     Trash
     Goto
     EditPath
@@ -23,14 +25,18 @@ pub enum Action {
     SearchHere
     SearchMenu
     SaveSearch
+    ClearRecentSearches
     ClearRecents
     Favorite(u64)
     ToggleSidebar
     ToggleHidden
     TogglePathBar
     ToggleInspector
+    HideInspector
     ToggleSplit
     SwitchPane
+    EditFavorites
+    EditLocations
     List
     Grid
     Columns
@@ -43,33 +49,48 @@ pub enum Action {
     GroupSize
     GroupModified
     GroupKind
+    ZoomIn
+    ZoomOut
+    ResetZoom
     SelectAll
+    DeselectAll
     NewWindow
     NewTab
     NextTab
     PreviousTab
     CloseTab
+    Minimize
+    CloseWindow
     Open
+    OpenFromList
     OpenWith
     OpenTab
     Reveal
+    Share
+    SendWithLocalSend
     Download
     RemoveDownload
     ShowPackage
     Terminal
     Enclosing
     QuickLook
+    OpenInQuickLook
+    EditPreview
     NewFolder
     NewFile
     NewFolderWithSelection
     Rename
+    RenameLocation
+    SuggestNames
     Duplicate
     AddFavorite
     RemoveFavorite
+    HideFromSidebar
     Eject
     Copy
     Cut
     Paste
+    MoveHere
     CopyPath
     CopyToOther
     MoveToOther
@@ -86,14 +107,28 @@ pub enum Action {
     Extract
     Organize
     FindDuplicates
-    SuggestNames
     Settings
+    CheckForUpdates
     Activity
     Connect
     Disconnect
     Palette
+    HideApp
+    HideOthers
+    ShowAll
+    ShowWelcome
     Quit
     Refresh
+}
+
+/// Where a context menu offers a command.
+@derive(Copy, Eq, Show)
+pub enum Scope {
+    Selection
+    Several
+    Package
+    Folder
+    Sidebar
 }
 
 /// One entry in Monodrive's command registry.
@@ -103,7 +138,10 @@ pub struct Command {
     pub shortcuts: Vec<str> = []
     pub group: str = ""
     pub context: str = ""
+    pub separated: bool = false
+    pub scopes: Vec<Scope> = []
     pub destructive: bool = false
+    pub keys_only: bool = false
 }
 
 /// The command registry for the current target platform.
@@ -123,70 +161,95 @@ pub fn commands_for(os: std.os.Os) -> Vec<Command> {
     let rename_keys: Vec<str> = if is_win { ["f2"] } else { ["enter"] }
     let trash_keys: Vec<str> = if is_win { ["delete", "cmd-backspace"] } else { ["cmd-backspace"] }
 
-    let out: Vec<Command> = Vec.with_capacity<Command>(77u64)
+    let out: Vec<Command> = Vec.with_capacity<Command>(112u64)
 
+    // Monodrive (App)
     out.push(Command { action: .Settings, title: "Settings…", shortcuts: ["cmd-,"], group: "Monodrive" })
-    out.push(Command { action: .EmptyTrash, title: "Empty Trash…", shortcuts: ["cmd-shift-backspace"], group: "Monodrive", context: "Browser", destructive: true })
-    out.push(Command { action: .Quit, title: "Quit Monodrive", shortcuts: ["cmd-q"], group: "Monodrive" })
+    out.push(Command { action: .CheckForUpdates, title: "Check for Updates…", group: "Monodrive" })
+    out.push(Command { action: .EmptyTrash, title: "Empty Trash…", shortcuts: ["cmd-shift-backspace"], group: "Monodrive", context: "Browser", separated: true, destructive: true })
+    if is_mac {
+        out.push(Command { action: .HideApp, title: "Hide Monodrive", shortcuts: ["cmd-h"], group: "Monodrive", separated: true })
+        out.push(Command { action: .HideOthers, title: "Hide Others", shortcuts: ["cmd-alt-h"], group: "Monodrive" })
+        out.push(Command { action: .ShowAll, title: "Show All", group: "Monodrive" })
+    }
+    out.push(Command { action: .Quit, title: "Quit Monodrive", shortcuts: ["cmd-q"], group: "Monodrive", separated: true })
 
+    // File
     out.push(Command { action: .NewWindow, title: "New Window", shortcuts: ["cmd-n"], group: "File" })
     out.push(Command { action: .NewTab, title: "New Tab", shortcuts: ["cmd-t"], group: "File", context: "Browser" })
-    out.push(Command { action: .CloseTab, title: "Close Tab", shortcuts: ["cmd-w"], group: "File", context: "Browser" })
-    out.push(Command { action: .NewFolder, title: "New Folder", shortcuts: ["cmd-shift-n"], group: "File", context: "Browser" })
-    out.push(Command { action: .NewFile, title: "New File", group: "File", context: "Browser" })
-    out.push(Command { action: .Open, title: "Open", shortcuts: ["cmd-down", "cmd-o"], group: "File", context: "Browser" })
-    out.push(Command { action: .OpenWith, title: "Open With…", group: "File", context: "Browser" })
-    out.push(Command { action: .OpenTab, title: "Open in New Tab", shortcuts: ["ctrl-cmd-o"], group: "File", context: "Browser" })
-    out.push(Command { action: .Enclosing, title: "Show in Enclosing Folder", shortcuts: ["cmd-r"], group: "File", context: "Browser" })
+    out.push(Command { action: .CloseTab, title: "Close Tab", shortcuts: ["cmd-w"], group: "File", context: "Browser", separated: true })
+    out.push(Command { action: .NewFolder, title: "New Folder", shortcuts: ["cmd-shift-n"], group: "File", context: "Browser", separated: true, scopes: [.Folder] })
+    out.push(Command { action: .NewFile, title: "New File", group: "File", context: "Browser", scopes: [.Folder] })
+    out.push(Command { action: .Open, title: "Open", shortcuts: ["cmd-down", "cmd-o"], group: "File", context: "Browser", separated: true, scopes: [.Selection, .Sidebar] })
+    out.push(Command { action: .OpenWith, title: "Open With", group: "File", context: "Browser", scopes: [.Selection] })
     if is_mac {
-        out.push(Command { action: .Reveal, title: "Reveal in Finder", group: "File", context: "Browser" })
-        out.push(Command { action: .ShowPackage, title: "Show Package Contents", group: "File", context: "Browser" })
-        out.push(Command { action: .Download, title: "Download", group: "File", context: "Browser" })
-        out.push(Command { action: .RemoveDownload, title: "Remove Download", group: "File", context: "Browser" })
+        out.push(Command { action: .Download, title: "Download", group: "File", context: "Browser", scopes: [.Selection] })
+        out.push(Command { action: .RemoveDownload, title: "Remove Download", group: "File", context: "Browser", scopes: [.Selection] })
     }
-    out.push(Command { action: .Eject, title: "Eject", shortcuts: ["cmd-e"], group: "File", context: "Browser" })
-    out.push(Command { action: .Terminal, title: "Open in Terminal", group: "File", context: "Browser" })
-    out.push(Command { action: .AddFavorite, title: "Add to Sidebar", shortcuts: ["ctrl-cmd-t"], group: "File", context: "Browser" })
-    out.push(Command { action: .Organize, title: "Organize Folder…", group: "File", context: "FileList" })
-    out.push(Command { action: .FindDuplicates, title: "Find Duplicates", shortcuts: ["cmd-alt-u"], group: "File", context: "Browser" })
-    out.push(Command { action: .ToggleInspector, title: "Get Info", shortcuts: ["cmd-i"], group: "File", context: "Browser" })
-    out.push(Command { action: .RemoveFavorite, title: "Remove from Sidebar", shortcuts: ["cmd-backspace"], group: "File", context: "Sidebar" })
-    out.push(Command { action: .ClearRecents, title: "Clear Recents", group: "File", context: "Browser" })
-    out.push(Command { action: .NewFolderWithSelection, title: "New Folder with Selection", shortcuts: ["ctrl-cmd-n"], group: "File", context: "FileList" })
-    out.push(Command { action: .Rename, title: "Rename", shortcuts: move rename_keys, group: "File", context: "FileList" })
-    out.push(Command { action: .SuggestNames, title: "Suggest Names", group: "File", context: "FileList" })
-    out.push(Command { action: .Duplicate, title: "Duplicate", shortcuts: ["cmd-d"], group: "File", context: "FileList" })
-    out.push(Command { action: .QuickLook, title: quick_look_title, shortcuts: ["cmd-y", "space"], group: "File", context: "FileList" })
-    out.push(Command { action: .CopyToTab, title: "Copy to Tab…", group: "File", context: "Browser" })
-    out.push(Command { action: .MoveToTab, title: "Move to Tab…", group: "File", context: "Browser" })
-    out.push(Command { action: .CopyToOther, title: "Copy to Other Pane", shortcuts: ["alt-f5"], group: "File", context: "Browser" })
-    out.push(Command { action: .MoveToOther, title: "Move to Other Pane", shortcuts: ["alt-f6"], group: "File", context: "Browser" })
-    out.push(Command { action: .Compress, title: "Compress", group: "File", context: "Browser" })
+    out.push(Command { action: .OpenTab, title: "Open in New Tab", shortcuts: ["ctrl-cmd-o"], group: "File", context: "Browser", scopes: [.Selection, .Sidebar] })
+    if is_mac {
+        out.push(Command { action: .ShowPackage, title: "Show Package Contents", group: "File", context: "Browser", scopes: [.Package] })
+    }
+    out.push(Command { action: .Enclosing, title: "Show in Enclosing Folder", shortcuts: ["cmd-r"], group: "File", context: "Browser", scopes: [.Selection] })
+    if is_mac {
+        out.push(Command { action: .Reveal, title: "Reveal in Finder", group: "File", context: "Browser", scopes: [.Selection] })
+    }
+    out.push(Command { action: .Terminal, title: "Open in Terminal", group: "File", context: "Browser", scopes: [.Selection] })
+    if is_mac {
+        out.push(Command { action: .Share, title: "Share…", group: "File", context: "Browser", scopes: [.Selection] })
+    }
+    out.push(Command { action: .SendWithLocalSend, title: "Send with LocalSend…", group: "File", context: "Browser" })
+    out.push(Command { action: .AddFavorite, title: "Add to Sidebar", shortcuts: ["ctrl-cmd-t"], group: "File", context: "Browser", separated: true, scopes: [.Selection] })
+    out.push(Command { action: .Organize, title: "Organize Folder…", group: "File", context: "FileList", scopes: [.Folder] })
+    out.push(Command { action: .FindDuplicates, title: "Find Duplicates", shortcuts: ["cmd-alt-u"], group: "File", context: "Browser", scopes: [.Folder] })
+    out.push(Command { action: .ToggleInspector, title: "Get Info", shortcuts: ["cmd-i"], group: "File", context: "Browser", scopes: [.Selection, .Folder] })
+    out.push(Command { action: .RenameLocation, title: "Rename Location", group: "File", context: "Sidebar", separated: true, scopes: [.Sidebar] })
+    out.push(Command { action: .RemoveFavorite, title: "Remove from Sidebar", shortcuts: ["cmd-backspace"], group: "File", context: "Sidebar", separated: true, scopes: [.Sidebar] })
+    out.push(Command { action: .HideFromSidebar, title: "Hide from Sidebar", group: "File", context: "Sidebar", scopes: [.Sidebar] })
+    out.push(Command { action: .Eject, title: "Eject", shortcuts: ["cmd-e"], group: "File", context: "Browser", scopes: [.Sidebar] })
+    out.push(Command { action: .ClearRecents, title: "Clear Recents", group: "File", context: "Browser", scopes: [.Sidebar] })
+    out.push(Command { action: .NewFolderWithSelection, title: "New Folder with Selection", shortcuts: ["ctrl-cmd-n"], group: "File", context: "FileList", separated: true, scopes: [.Several] })
+    out.push(Command { action: .Rename, title: "Rename", shortcuts: move rename_keys, group: "File", context: "FileList", scopes: [.Selection] })
+    out.push(Command { action: .SuggestNames, title: "Suggest Names", group: "File", context: "FileList", scopes: [.Selection] })
+    out.push(Command { action: .Duplicate, title: "Duplicate", shortcuts: ["cmd-d"], group: "File", context: "FileList", scopes: [.Selection] })
+    out.push(Command { action: .QuickLook, title: quick_look_title, shortcuts: ["cmd-y", "space"], group: "File", context: "FileList", scopes: [.Selection] })
+    if is_mac {
+        out.push(Command { action: .OpenInQuickLook, title: "Open in Quick Look", group: "File", context: "FileList", scopes: [.Selection] })
+        out.push(Command { action: .EditPreview, title: "Edit in Preview", group: "File", context: "FileList", scopes: [.Selection] })
+    }
+    out.push(Command { action: .CopyToOther, title: "Copy to Other Pane", shortcuts: ["alt-f5"], group: "File", context: "Browser", separated: true, scopes: [.Selection] })
+    out.push(Command { action: .MoveToOther, title: "Move to Other Pane", shortcuts: ["alt-f6"], group: "File", context: "Browser", scopes: [.Selection] })
+    out.push(Command { action: .CopyToTab, title: "Copy to Tab…", group: "File", context: "Browser", scopes: [.Selection] })
+    out.push(Command { action: .MoveToTab, title: "Move to Tab…", group: "File", context: "Browser", scopes: [.Selection] })
+    out.push(Command { action: .Compress, title: "Compress", group: "File", context: "Browser", separated: true, scopes: [.Selection] })
     out.push(Command { action: .Compress7z, title: "Compress as 7z", group: "File", context: "Browser" })
     out.push(Command { action: .CompressTarZst, title: "Compress as tar.zst", group: "File", context: "Browser" })
-    out.push(Command { action: .Extract, title: "Extract", shortcuts: ["cmd-shift-e"], group: "File", context: "Browser" })
-    out.push(Command { action: .MoveToTrash, title: "Move to Trash", shortcuts: move trash_keys, group: "File", context: "FileList", destructive: true })
-    out.push(Command { action: .PutBack, title: "Put Back", group: "File", context: "Browser" })
+    out.push(Command { action: .Extract, title: "Extract", shortcuts: ["cmd-shift-e"], group: "File", context: "Browser", scopes: [.Selection, .Folder] })
+    out.push(Command { action: .MoveToTrash, title: "Move to Trash", shortcuts: move trash_keys, group: "File", context: "FileList", separated: true, scopes: [.Selection], destructive: true })
+    out.push(Command { action: .PutBack, title: "Put Back", group: "File", context: "Browser", scopes: [.Selection] })
 
+    // Edit
     out.push(Command { action: .Undo, title: "Undo", shortcuts: ["cmd-z"], group: "Edit", context: "FileList" })
     out.push(Command { action: .Redo, title: "Redo", shortcuts: ["cmd-shift-z"], group: "Edit", context: "FileList" })
-    out.push(Command { action: .Cut, title: "Cut", shortcuts: ["cmd-x"], group: "Edit" })
-    out.push(Command { action: .Copy, title: "Copy", shortcuts: ["cmd-c"], group: "Edit" })
-    out.push(Command { action: .Paste, title: "Paste", shortcuts: ["cmd-v"], group: "Edit" })
+    out.push(Command { action: .Cut, title: "Cut", shortcuts: ["cmd-x"], group: "Edit", separated: true })
+    out.push(Command { action: .Copy, title: "Copy", shortcuts: ["cmd-c"], group: "Edit", scopes: [.Selection] })
+    out.push(Command { action: .Paste, title: "Paste", shortcuts: ["cmd-v"], group: "Edit", scopes: [.Folder] })
+    out.push(Command { action: .MoveHere, title: "Move Here", shortcuts: ["cmd-alt-v"], group: "Edit", context: "FileList" })
     out.push(Command { action: .SelectAll, title: "Select All", shortcuts: ["cmd-a"], group: "Edit" })
-    out.push(Command { action: .CopyPath, title: "Copy Path", shortcuts: ["cmd-alt-c"], group: "Edit", context: "Browser" })
+    out.push(Command { action: .DeselectAll, title: "Deselect All", shortcuts: ["cmd-alt-a"], group: "Edit", context: "Browser" })
+    out.push(Command { action: .CopyPath, title: "Copy Path", shortcuts: ["cmd-alt-c"], group: "Edit", context: "Browser", separated: true, scopes: [.Selection] })
 
+    // Go
     out.push(Command { action: .Back, title: "Back", shortcuts: move back_keys, group: "Go", context: "Browser" })
     out.push(Command { action: .Forward, title: "Forward", shortcuts: move forward_keys, group: "Go", context: "Browser" })
     out.push(Command { action: .Up, title: "Enclosing Folder", shortcuts: move up_keys, group: "Go", context: "Browser" })
-    out.push(Command { action: .Overview, title: "Overview", shortcuts: ["cmd-alt-o"], group: "Go", context: "Browser" })
+    out.push(Command { action: .Overview, title: "Overview", shortcuts: ["cmd-alt-o"], group: "Go", context: "Browser", separated: true })
     out.push(Command { action: .Recents, title: "Recents", shortcuts: ["cmd-shift-f"], group: "Go", context: "Browser" })
     out.push(Command { action: .Worktrees, title: "Worktrees", shortcuts: ["cmd-alt-g"], group: "Go", context: "Browser" })
-    for i in 0..10u64 {
-        let n = i + 1
-        let key = n % 10
-        out.push(Command { action: .Favorite(i), title: "Favorite $n", shortcuts: ["cmd-$key"], group: "Go", context: "Browser" })
+    if is_mac {
+        out.push(Command { action: .AirDrop, title: "AirDrop", shortcuts: ["cmd-shift-r"], group: "Go", context: "Browser" })
     }
+    out.push(Command { action: .LocalSend, title: "LocalSend", shortcuts: ["cmd-shift-l"], group: "Go", context: "Browser" })
     out.push(Command { action: .Home, title: "Home", shortcuts: ["cmd-shift-h"], group: "Go", context: "Browser" })
     out.push(Command { action: .Desktop, title: "Desktop", shortcuts: ["cmd-shift-d"], group: "Go", context: "Browser" })
     out.push(Command { action: .Documents, title: "Documents", shortcuts: ["cmd-shift-o"], group: "Go", context: "Browser" })
@@ -199,39 +262,103 @@ pub fn commands_for(os: std.os.Os) -> Vec<Command> {
     out.push(Command { action: .Trash, title: "Trash", group: "Go", context: "Browser" })
     out.push(Command { action: .Goto, title: "Go to Folder…", shortcuts: ["cmd-shift-g"], group: "Go", context: "Browser" })
     out.push(Command { action: .EditPath, title: "Edit Path", shortcuts: ["cmd-l"], group: "Go", context: "Browser" })
-    out.push(Command { action: .Disconnect, title: "Disconnect from Server", group: "Go", context: "Browser" })
     out.push(Command { action: .Connect, title: "Connect to Server…", shortcuts: ["cmd-shift-k"], group: "Go", context: "Browser" })
-    out.push(Command { action: .Search, title: "Search", shortcuts: ["cmd-f"], group: "Go", context: "Browser" })
+    out.push(Command { action: .Search, title: "Search", shortcuts: ["cmd-f"], group: "Go", context: "Browser", separated: true })
     out.push(Command { action: .SearchContents, title: "Search File Contents", shortcuts: ["cmd-alt-f"], group: "Go", context: "Browser" })
     out.push(Command { action: .SearchHere, title: "Search This Folder", group: "Go", context: "Browser" })
     out.push(Command { action: .SearchMenu, title: "Searches…", shortcuts: ["cmd-shift-s"], group: "Go", context: "Browser" })
     out.push(Command { action: .SaveSearch, title: "Save Search…", group: "Go", context: "Browser" })
+    out.push(Command { action: .ClearRecentSearches, title: "Clear Recent Searches", group: "Go", context: "Browser" })
 
-    out.push(Command { action: .List, title: "as List", shortcuts: ["cmd-alt-1"], group: "View" })
-    out.push(Command { action: .Grid, title: "as Grid", shortcuts: ["cmd-alt-2"], group: "View" })
-    out.push(Command { action: .Columns, title: "as Columns", shortcuts: ["cmd-alt-3"], group: "View" })
-    out.push(Command { action: .ToggleSplit, title: "Split View", shortcuts: ["cmd-alt-s"], group: "View", context: "Browser" })
-    out.push(Command { action: .SwitchPane, title: "Switch Pane", group: "View", context: "Browser" })
-    out.push(Command { action: .Palette, title: "Command Palette…", shortcuts: ["cmd-k", "cmd-shift-p"], group: "View" })
-    out.push(Command { action: .ToggleHidden, title: "Show Hidden Files", shortcuts: ["cmd-shift-."], group: "View" })
+    // View
+    out.push(Command { action: .List, title: "as List", shortcuts: ["cmd-alt-1"], group: "View", scopes: [.Folder] })
+    out.push(Command { action: .Grid, title: "as Grid", shortcuts: ["cmd-alt-2"], group: "View", scopes: [.Folder] })
+    out.push(Command { action: .Columns, title: "as Columns", shortcuts: ["cmd-alt-3"], group: "View", scopes: [.Folder] })
+    out.push(Command { action: .ToggleSplit, title: "Split View", shortcuts: ["cmd-alt-s"], group: "View", context: "Browser", separated: true })
+    out.push(Command { action: .Palette, title: "Command Palette…", shortcuts: ["cmd-k", "cmd-shift-p"], group: "View", separated: true })
+    out.push(Command { action: .EditFavorites, title: "Edit Favorites", group: "View", context: "Browser", separated: true })
+    out.push(Command { action: .EditLocations, title: "Edit Locations", group: "View", context: "Browser" })
+    out.push(Command { action: .ToggleHidden, title: "Show Hidden Files", shortcuts: ["cmd->"], group: "View", separated: true, scopes: [.Folder] })
     out.push(Command { action: .TogglePathBar, title: "Show Path Bar", shortcuts: ["alt-cmd-p"], group: "View" })
     out.push(Command { action: .ToggleSidebar, title: "Toggle Sidebar", shortcuts: ["ctrl-cmd-s"], group: "View", context: "Browser" })
-    out.push(Command { action: .SortName, title: "Sort by Name", shortcuts: ["ctrl-alt-cmd-1"], group: "View" })
-    out.push(Command { action: .SortModified, title: "Sort by Date Modified", shortcuts: ["ctrl-alt-cmd-2"], group: "View" })
-    out.push(Command { action: .SortSize, title: "Sort by Size", shortcuts: ["ctrl-alt-cmd-3"], group: "View" })
-    out.push(Command { action: .SortKind, title: "Sort by Kind", shortcuts: ["ctrl-alt-cmd-4"], group: "View" })
+    out.push(Command { action: .HideInspector, title: "Hide Inspector", group: "View", context: "Browser" })
+    out.push(Command { action: .SortName, title: "Sort by Name", shortcuts: ["ctrl-alt-cmd-1"], group: "View", separated: true, scopes: [.Folder] })
+    out.push(Command { action: .SortModified, title: "Sort by Date Modified", shortcuts: ["ctrl-alt-cmd-2"], group: "View", scopes: [.Folder] })
+    out.push(Command { action: .SortSize, title: "Sort by Size", shortcuts: ["ctrl-alt-cmd-3"], group: "View", scopes: [.Folder] })
+    out.push(Command { action: .SortKind, title: "Sort by Kind", shortcuts: ["ctrl-alt-cmd-4"], group: "View", scopes: [.Folder] })
     out.push(Command { action: .ReverseSort, title: "Reverse Sort Order", shortcuts: ["ctrl-alt-cmd-0"], group: "View" })
-    out.push(Command { action: .GroupName, title: "Group by Name", group: "View" })
-    out.push(Command { action: .GroupModified, title: "Group by Date Modified", group: "View" })
-    out.push(Command { action: .GroupSize, title: "Group by Size", group: "View" })
-    out.push(Command { action: .GroupKind, title: "Group by Kind", group: "View" })
-    out.push(Command { action: .Refresh, title: "Refresh", group: "View", context: "Browser" })
+    out.push(Command { action: .GroupName, title: "Group by Name", group: "View", separated: true, scopes: [.Folder] })
+    out.push(Command { action: .GroupModified, title: "Group by Date Modified", group: "View", scopes: [.Folder] })
+    out.push(Command { action: .GroupSize, title: "Group by Size", group: "View", scopes: [.Folder] })
+    out.push(Command { action: .GroupKind, title: "Group by Kind", group: "View", scopes: [.Folder] })
+    out.push(Command { action: .ZoomIn, title: "Zoom In", shortcuts: ["cmd-=", "cmd-+"], group: "View", separated: true })
+    out.push(Command { action: .ZoomOut, title: "Zoom Out", shortcuts: ["cmd--"], group: "View" })
+    out.push(Command { action: .ResetZoom, title: "Actual Size", shortcuts: ["cmd-alt-0"], group: "View" })
 
-    out.push(Command { action: .NextTab, title: "Show Next Tab", shortcuts: ["ctrl-tab"], group: "Window", context: "Browser" })
+    // Window
+    out.push(Command { action: .Minimize, title: "Minimize", shortcuts: ["cmd-m"], group: "Window" })
+    out.push(Command { action: .CloseWindow, title: "Close Window", shortcuts: ["cmd-shift-w"], group: "Window" })
+    out.push(Command { action: .NextTab, title: "Show Next Tab", shortcuts: ["ctrl-tab"], group: "Window", context: "Browser", separated: true })
     out.push(Command { action: .PreviousTab, title: "Show Previous Tab", shortcuts: ["ctrl-shift-tab"], group: "Window", context: "Browser" })
-    out.push(Command { action: .Activity, title: "Activity", shortcuts: ["cmd-alt-j"], group: "Window" })
+    out.push(Command { action: .Activity, title: "Activity", shortcuts: ["cmd-alt-j"], group: "Window", separated: true })
+
+    // Help
+    out.push(Command { action: .ShowWelcome, title: "Show Welcome…", group: "Help" })
+
+    // Favorites 1..10 (keys_only, as in GPUI)
+    for i in 0..10u64 {
+        let n = i + 1
+        let key = n % 10
+        out.push(Command { action: .Favorite(i), title: "Favorite $n", shortcuts: ["cmd-$key"], group: "Go", context: "Browser", keys_only: true })
+    }
+    if is_win {
+        out.push(Command { action: .OpenFromList, title: "Open from the List", shortcuts: ["enter"], group: "File", context: "FileList", keys_only: true })
+    }
+
+    // Internal Blood helpers kept out of palette/menus
+    out.push(Command { action: .SwitchPane, title: "Switch Pane", group: "View", context: "Browser", keys_only: true })
+    out.push(Command { action: .Disconnect, title: "Disconnect from Server", group: "Go", context: "Browser", keys_only: true })
+    out.push(Command { action: .Refresh, title: "Refresh", group: "View", context: "Browser", keys_only: true })
 
     out
+}
+
+/// Whether Settings leaves `action` out: LocalSend's, until it's turned on.
+pub fn command_hidden(action: Action, prefs: Settings) -> bool {
+    !prefs.localsend && (action == .LocalSend || action == .SendWithLocalSend)
+}
+
+/// Whether `action` acts on what's selected or the folder shown, for the
+/// palette's selection-changed guard.
+pub fn acts_on_target(action: Action, list: Vec<Command>) -> bool {
+    if action == .MoveHere || action == .SendWithLocalSend { return true }
+    for c in list {
+        if c.action == action {
+            return !c.scopes.is_empty() && c.group != "View"
+        }
+    }
+    false
+}
+
+/// Whether `action` shows a checkmark in menus and the palette.
+pub fn command_checked(action: Action, b: Browser, p: Pane) -> bool {
+    match action {
+        .List => p.history.view == "list"
+        .Grid => p.history.view == "grid"
+        .Columns => p.history.view == "columns"
+        .SortName => p.history.sort.by == "name"
+        .SortModified => p.history.sort.by == "modified"
+        .SortSize => p.history.sort.by == "size"
+        .SortKind => p.history.sort.by == "kind"
+        .GroupName => p.history.group == .Some("name")
+        .GroupModified => p.history.group == .Some("modified")
+        .GroupSize => p.history.group == .Some("size")
+        .GroupKind => p.history.group == .Some("kind")
+        .ToggleHidden => b.prefs.show_hidden
+        .TogglePathBar => b.prefs.show_path_bar
+        .ToggleSidebar => b.prefs.show_sidebar
+        _ => false
+    }
 }
 
 /// Parses a mac-style shortcut string (such as `"cmd-shift-n"`) into the `(ui.KeyIn, ui.Mods)`

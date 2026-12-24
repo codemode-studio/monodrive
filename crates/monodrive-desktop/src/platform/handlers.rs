@@ -13,6 +13,39 @@ pub(crate) struct Handlers {
 struct Handler {
     name: String,
     path: PathBuf,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    icon: Option<PathBuf>,
+}
+
+#[cfg(target_os = "linux")]
+fn resolve_icon(app: &Path) -> Option<PathBuf> {
+    let name = apps::desktop_icon(app)?;
+    let direct = Path::new(&name);
+    if direct.is_absolute() && direct.is_file() {
+        return Some(direct.to_path_buf());
+    }
+    let home = monodrive_core::expand_home("~");
+    let dirs = [
+        home.join(".local/share/icons/hicolor/32x32/apps"),
+        home.join(".local/share/icons/hicolor/48x48/apps"),
+        PathBuf::from("/usr/share/icons/hicolor/32x32/apps"),
+        PathBuf::from("/usr/share/icons/hicolor/48x48/apps"),
+        PathBuf::from("/usr/share/icons/hicolor/24x24/apps"),
+        PathBuf::from("/usr/share/icons/hicolor/16x16/apps"),
+        PathBuf::from("/usr/share/pixmaps"),
+    ];
+    for dir in dirs {
+        let png = dir.join(format!("{name}.png"));
+        if png.is_file() {
+            return Some(png);
+        }
+    }
+    None
+}
+
+#[cfg(not(target_os = "linux"))]
+fn resolve_icon(_app: &Path) -> Option<PathBuf> {
+    None
 }
 
 pub(crate) fn list(files: &[PathBuf]) -> Result<Handlers, String> {
@@ -24,9 +57,13 @@ pub(crate) fn list(files: &[PathBuf]) -> Result<Handlers, String> {
     let apps = offered
         .apps
         .into_iter()
-        .map(|app| Handler {
-            name: app.name,
-            path: app.path,
+        .map(|app| {
+            let icon = resolve_icon(&app.path);
+            Handler {
+                name: app.name,
+                path: app.path,
+                icon,
+            }
         })
         .collect();
     let kind = match first

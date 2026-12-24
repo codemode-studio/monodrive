@@ -1,0 +1,698 @@
+namespace monodrive
+
+const BAR_COMPLETIONS_WIDTH: f32 = 420.0
+
+struct Goto {
+    field: ui.TextField = ui.TextField {}
+    prefill: str = ""
+    base: str = "/"
+    completions: Vec<str> = []
+    selected: Option<u64> = .None
+    error: str = ""
+    complete_request: u64 = 0
+    go_request: u64 = 0
+}
+
+enum GotoIntent {
+    Edit(ui.FieldChange)
+    Step(bool)
+    Complete
+    Go
+    ClickRow(u64)
+    HoverRow(u64)
+    Dismiss
+}
+
+struct AddressBar {
+    pane: u64 = 0
+    field: ui.TextField = ui.TextField {}
+    prefill: str = ""
+    base: str = "/"
+    completions: Vec<str> = []
+    selected: Option<u64> = .None
+    error: str = ""
+    complete_request: u64 = 0
+    go_request: u64 = 0
+    bar_x: f32 = 0.0
+    bar_y: f32 = 0.0
+}
+
+enum AddressIntent {
+    Edit(ui.FieldChange)
+    Step(bool)
+    Complete
+    Go
+    ClickRow(u64)
+    HoverRow(u64)
+    Dismiss
+}
+
+struct Connect {
+    field: ui.TextField = ui.TextField {}
+    saved: Vec<str> = []
+    /// Pairs of (sftp_address, source_id) for forgetting SFTP remotes.
+    remotes: Vec<(str, str)> = []
+    selected: Option<u64> = .None
+    error: str = ""
+    request: u64 = 0
+}
+
+enum ConnectIntent {
+    Edit(ui.FieldChange)
+    Step(bool)
+    ClickRow(u64)
+    ForgetRow(u64)
+    Go
+    Dismiss
+}
+
+/// Starts `field` with the abbreviated folder path plus trailing `/`, all selected.
+priv fn prefill_path_field(folder: str, home: str) -> (ui.TextField, str) {
+    let start = abbreviate_path(folder, home)
+    if !start.ends_with("/") { start.push("/") }
+    let field = ui.TextField {}
+    field.set(start)
+    field.select_all()
+    (move field, move start)
+}
+
+/// If the user typed `/` or `~/` right after `prefill`, replace `prefill` with it.
+priv fn apply_start_over(mut field: ui.TextField, prefill: str) {
+    if prefill == "" || !field.value.starts_with(prefill) { return }
+    let rest = field.value[prefill.len()..].clone()
+    if rest.starts_with("/") || rest.starts_with("~/") {
+        field.set(rest)
+    }
+}
+
+/// Formats a saved SFTP source as an `sftp://` address.
+fn sftp_address(src: RemoteSource) -> str {
+    let tail = src.start.clone().unwrap_or("")
+    "sftp://${src.host}$tail"
+}
+
+fn Browser.open_goto(mut b: Browser) {
+    let (t, k) = b.focused()
+    let p = b.tabs[t].panes[k]
+    let base = if p.folder() { p.history.here.path.clone() } else { b.home.clone() }
+    let (field, prefill) = prefill_path_field(base, b.home)
+    b.close_overlays()
+    let req = b.send(.Complete { input: prefill.clone(), hidden: b.prefs.show_hidden })
+    b.overlays.goto = .Some(Goto {
+        field: move field, prefill: move prefill, base: move base, complete_request: req
+    })
+}
+
+fn Browser.open_address(mut b: Browser, pane: u64) {
+    let t = b.active
+    if pane >= b.tabs[t].panes.len() { return }
+    let p = b.tabs[t].panes[pane]
+    if !p.folder() {
+        b.open_goto()
+        return
+    }
+    b.tabs[t].active = pane
+    let base = p.history.here.path.clone()
+    let (field, prefill) = prefill_path_field(base, b.home)
+    b.close_overlays()
+    // Compute pane left edge for the completions popover above the path bar.
+    let bar_x = b.sidebar_width() + (if b.prefs.show_sidebar { 0.0 } else { b.gap() })
+    if pane == 1 && b.tabs[t].panes.len() == 2 {
+        bar_x += b.pane_width(0) + b.gap().max(1.0)
+    }
+    let bar_y = b.height - b.gap() - PATH_BAR
+    let req = b.send(.Complete { input: prefill.clone(), hidden: b.prefs.show_hidden })
+    b.overlays.address = .Some(AddressBar {
+        pane, field: move field, prefill: move prefill, base: move base
+        complete_request: req, bar_x, bar_y
+    })
+}
+
+fn Browser.open_connect(mut b: Browser) {
+    let saved: Vec<str> = []
+    let remotes: Vec<(str, str)> = []
+    for s in b.side.shares { saved.push(s.clone()) }
+    if !b.side.remote_sources.is_empty() {
+        for src in b.side.remote_sources {
+            let addr = sftp_address(src)
+            saved.push(addr.clone())
+            remotes.push((move addr, src.id.clone()))
+        }
+    } else {
+        for id in b.side.remotes {
+            let addr = "sftp://$id"
+            saved.push(addr.clone())
+            remotes.push((move addr, id.clone()))
+        }
+    }
+    b.close_overlays()
+    b.overlays.connect = .Some(Connect { saved: move saved, remotes: move remotes })
+}
+
+fn Browser.connect_to(mut b: Browser, move address: str) {
+    b.open_connect()
+    if b.overlays.connect.take() is .Some(conn) {
+        conn.field.set(address)
+        b.overlays.connect = .Some(move conn)
+        b.handle_connect(.Go)
+    }
+}
+
+fn Browser.goto_completions_arrived(mut b: Browser, id: u64, move paths: Vec<str>) -> bool {
+    if b.overlays.goto.take() is .Some(g) {
+        if g.complete_request == id {
+            g.complete_request = 0
+            g.completions = move paths
+            g.selected = .None
+            b.overlays.goto = .Some(move g)
+            return true
+        }
+        b.overlays.goto = .Some(move g)
+    }
+    if b.overlays.address.take() is .Some(a) {
+        if a.complete_request == id {
+            a.complete_request = 0
+            a.completions = move paths
+            a.selected = .None
+            b.overlays.address = .Some(move a)
+            return true
+        }
+        b.overlays.address = .Some(move a)
+    }
+    false
+}
+
+fn Browser.goto_destination_arrived(mut b: Browser, id: u64, move path: str, select: Option<str>) -> bool {
+    let matched = false
+    if b.overlays.goto is .Some(g) && g.go_request == id {
+        b.overlays.goto = .None
+        matched = true
+    } else if b.overlays.address is .Some(a) && a.go_request == id {
+        b.overlays.address = .None
+        matched = true
+    }
+    if !matched { return false }
+    let shown = abbreviate_path(path, b.home)
+    let kept: Vec<str> = [shown.clone()]
+    for h in b.overlays.goto_history {
+        if h != shown && kept.len() < 12 { kept.push(h.clone()) }
+    }
+    b.overlays.goto_history = move kept
+    b.focus_window = true
+    b.visit(Location { path: move path }, select.clone().unwrap_or(""))
+    true
+}
+
+fn Browser.goto_or_connect_failed(mut b: Browser, id: u64, error: str) -> bool {
+    if b.overlays.goto.take() is .Some(g) {
+        if g.go_request == id {
+            g.go_request = 0
+            g.error = error.clone()
+            b.overlays.goto = .Some(move g)
+            return true
+        }
+        b.overlays.goto = .Some(move g)
+    }
+    if b.overlays.address.take() is .Some(a) {
+        if a.go_request == id {
+            a.go_request = 0
+            a.error = error.clone()
+            b.overlays.address = .Some(move a)
+            return true
+        }
+        b.overlays.address = .Some(move a)
+    }
+    if b.overlays.connect.take() is .Some(c) {
+        if c.request == id {
+            c.request = 0
+            c.error = error.clone()
+            b.overlays.connect = .Some(move c)
+            return true
+        }
+        b.overlays.connect = .Some(move c)
+    }
+    if b.overlays.palette.take() is .Some(pal) {
+        if pal.add_request == id {
+            pal.add_request = 0
+            pal.error = error.clone()
+            b.overlays.palette = .Some(move pal)
+            return true
+        }
+        b.overlays.palette = .Some(move pal)
+    }
+    false
+}
+
+fn Browser.connect_succeeded(mut b: Browser, id: u64, move server: Connected) -> bool {
+    let .Some(c) = b.overlays.connect.take() else { return false }
+    if c.request != id {
+        b.overlays.connect = .Some(move c)
+        return false
+    }
+    let addr = c.field.value.trim()
+    b.focus_window = true
+    let _ = b.send(.Sidebar)
+    match move server {
+        .Sftp { source } => b.visit(Location { page: .Remote, source: move source, path: "" })
+        .Smb { mount } => {
+            b.message = "Connected $addr at $mount"
+            b.visit(Location { path: move mount })
+        }
+    }
+    true
+}
+
+priv fn step_completion_opt(selected: Option<u64>, len: u64, down: bool) -> Option<u64> {
+    if len == 0 { return .None }
+    let last = len - 1
+    match (selected, down) {
+        (.None, true) => .Some(0)
+        (.Some(ix), true) => .Some(if ix < last { ix + 1 } else { last })
+        (.Some(0), false) | (.None, false) => .None
+        (.Some(ix), false) => .Some(ix - 1)
+    }
+}
+
+priv fn pick_tab_completion(completions: Vec<str>, selected: Option<u64>, home: str) -> Option<str> {
+    if selected is .Some(ix) && ix < completions.len() {
+        return .Some(abbreviate_path(completions[ix], home))
+    }
+    if selected.is_none() && completions.len() == 1 {
+        return .Some(abbreviate_path(completions[0], home))
+    }
+    .None
+}
+
+fn Browser.handle_goto(mut b: Browser, move intent: GotoIntent) {
+    match move intent {
+        .Edit(change) => {
+            let .Some(g) = b.overlays.goto.take() else { return }
+            let before = g.field.value.clone()
+            let _ = g.field.apply_change(change)
+            apply_start_over(mut g.field, g.prefill)
+            if g.field.value != before {
+                g.error = ""
+                g.completions.clear()
+                g.selected = .None
+                g.complete_request = b.send(.Complete { input: g.field.value.clone(), hidden: b.prefs.show_hidden })
+            }
+            b.overlays.goto = .Some(move g)
+        }
+        .Step(down) => {
+            if b.overlays.goto.take() is .Some(g) {
+                g.selected = step_completion_opt(g.selected, g.completions.len(), down)
+                b.overlays.goto = .Some(move g)
+            }
+        }
+        .Complete => {
+            let .Some(g) = b.overlays.goto.take() else { return }
+            if pick_tab_completion(g.completions, g.selected, b.home) is .Some(path) {
+                g.field.set(path)
+                g.error = ""
+                g.completions.clear()
+                g.selected = .None
+                g.complete_request = b.send(.Complete { input: g.field.value.clone(), hidden: b.prefs.show_hidden })
+            }
+            b.overlays.goto = .Some(move g)
+        }
+        .HoverRow(ix) => {
+            if b.overlays.goto.take() is .Some(g) {
+                if ix < g.completions.len() { g.selected = .Some(ix) }
+                b.overlays.goto = .Some(move g)
+            }
+        }
+        .ClickRow(ix) => {
+            if b.overlays.goto.take() is .Some(g) {
+                if ix < g.completions.len() { g.selected = .Some(ix) }
+                b.overlays.goto = .Some(move g)
+                b.handle_goto(.Go)
+            }
+        }
+        .Go => {
+            let .Some(g) = b.overlays.goto.take() else { return }
+            let target = if g.selected is .Some(ix) && ix < g.completions.len() {
+                g.completions[ix].clone()
+            } else { g.field.value.clone() }
+            g.go_request = b.send(.Go { input: move target, base: g.base.clone() })
+            b.overlays.goto = .Some(move g)
+        }
+        .Dismiss => { b.overlays.goto = .None; b.focus_window = true }
+    }
+}
+
+fn Browser.handle_address(mut b: Browser, move intent: AddressIntent) {
+    match move intent {
+        .Edit(change) => {
+            let .Some(a) = b.overlays.address.take() else { return }
+            let before = a.field.value.clone()
+            let _ = a.field.apply_change(change)
+            apply_start_over(mut a.field, a.prefill)
+            if a.field.value != before {
+                a.error = ""
+                a.completions.clear()
+                a.selected = .None
+                a.complete_request = b.send(.Complete { input: a.field.value.clone(), hidden: b.prefs.show_hidden })
+            }
+            b.overlays.address = .Some(move a)
+        }
+        .Step(down) => {
+            if b.overlays.address.take() is .Some(a) {
+                a.selected = step_completion_opt(a.selected, a.completions.len(), down)
+                b.overlays.address = .Some(move a)
+            }
+        }
+        .Complete => {
+            let .Some(a) = b.overlays.address.take() else { return }
+            if pick_tab_completion(a.completions, a.selected, b.home) is .Some(path) {
+                a.field.set(path)
+                a.error = ""
+                a.completions.clear()
+                a.selected = .None
+                a.complete_request = b.send(.Complete { input: a.field.value.clone(), hidden: b.prefs.show_hidden })
+            }
+            b.overlays.address = .Some(move a)
+        }
+        .HoverRow(ix) => {
+            if b.overlays.address.take() is .Some(a) {
+                if ix < a.completions.len() { a.selected = .Some(ix) }
+                b.overlays.address = .Some(move a)
+            }
+        }
+        .ClickRow(ix) => {
+            if b.overlays.address.take() is .Some(a) {
+                if ix < a.completions.len() { a.selected = .Some(ix) }
+                b.overlays.address = .Some(move a)
+                b.handle_address(.Go)
+            }
+        }
+        .Go => {
+            let .Some(a) = b.overlays.address.take() else { return }
+            let target = if a.selected is .Some(ix) && ix < a.completions.len() {
+                a.completions[ix].clone()
+            } else { a.field.value.clone() }
+            a.go_request = b.send(.Go { input: move target, base: a.base.clone() })
+            b.overlays.address = .Some(move a)
+        }
+        .Dismiss => { b.overlays.address = .None; b.focus_window = true }
+    }
+}
+
+fn Browser.handle_connect(mut b: Browser, move intent: ConnectIntent) {
+    match move intent {
+        .Edit(change) => {
+            if b.overlays.connect.take() is .Some(c) {
+                let before = c.field.value.clone()
+                let _ = c.field.apply_change(change)
+                if c.field.value != before { c.error = "" }
+                b.overlays.connect = .Some(move c)
+            }
+        }
+        .Step(down) => {
+            let .Some(c) = b.overlays.connect.take() else { return }
+            if !c.saved.is_empty() {
+                let last = c.saved.len() - 1
+                let ix = match (c.selected, down) {
+                    (.None, true) => 0u64
+                    (.None, false) => last
+                    (.Some(i), true) => if i < last { i + 1 } else { last }
+                    (.Some(i), false) => if i > 0 { i - 1 } else { 0u64 }
+                }
+                c.selected = .Some(ix)
+                c.field.set(c.saved[ix])
+                c.error = ""
+            }
+            b.overlays.connect = .Some(move c)
+        }
+        .ClickRow(ix) => {
+            if b.overlays.connect.take() is .Some(c) {
+                if ix < c.saved.len() {
+                    c.selected = .Some(ix)
+                    c.field.set(c.saved[ix])
+                    c.error = ""
+                }
+                b.overlays.connect = .Some(move c)
+            }
+        }
+        .ForgetRow(ix) => {
+            let .Some(c) = b.overlays.connect.take() else { return }
+            if ix < c.saved.len() {
+                let addr = c.saved.remove(ix) ?? ""
+                c.selected = .None
+                let remote_id: Option<str> = for pair in c.remotes {
+                    if pair.0 == addr { break .Some(pair.1.clone()) }
+                } else { .None }
+                let target = remote_id.clone().unwrap_or(addr.clone())
+                let _ = b.send(.ForgetServer { target: move target })
+                if remote_id is .Some(rid) {
+                    let kept: Vec<str> = []
+                    for r in b.side.remotes { if r != rid { kept.push(r.clone()) } }
+                    b.side.remotes = move kept
+                    let kept_src: Vec<RemoteSource> = []
+                    for s in b.side.remote_sources { if s.id != rid { kept_src.push(s.clone()) } }
+                    b.side.remote_sources = move kept_src
+                } else {
+                    let kept: Vec<str> = []
+                    for s in b.side.shares { if s != addr { kept.push(s.clone()) } }
+                    b.side.shares = move kept
+                }
+            }
+            b.overlays.connect = .Some(move c)
+        }
+        .Go => {
+            let .Some(c) = b.overlays.connect.take() else { return }
+            if c.request != 0 { b.overlays.connect = .Some(move c); return }
+            let typed = c.field.value.clone()
+            c.error = ""
+            c.request = b.send(.Connect { host: move typed })
+            b.overlays.connect = .Some(move c)
+        }
+        .Dismiss => {
+            if b.overlays.connect.take() is .Some(c) && c.request != 0 {
+                let _ = b.send(.Dismiss { token: c.request })
+            }
+            b.focus_window = true
+        }
+    }
+}
+
+priv fn wrapped_error_lines(mut v: ui.View<Intent>, key: str, error: str, ink: ui.Color, width: f32) {
+    let at = 0u64
+    let style = text_style(mut v, ink, TEXT_SMALL, ui.FACE_REGULAR)
+    let cols = (width / 6.8).max(16.0).to_u64()
+    v.col(key, ui.Box { pad: ui.Insets.xy(8.0, 6.0) }) { mut v =>
+        while at < error.len() {
+            let span = ui.tokens.next_wrapped_line(error, cols, mut at)
+            v.text_box("err-$at", error[span.start..span.end].clone(), .Fill, .Fixed(16.0), style)
+        }
+    }
+}
+
+fn draw_goto(mut v: ui.View<Intent>, b: Browser, t: Theme) {
+    let .Some(g) = b.overlays.goto else { return }
+    let w = SHEET_WIDTH.min(b.width - 48.0)
+    let x = ((b.width - w) * 0.5).max(8.0)
+    let top = (b.height * 0.25).min(176.0)
+    let card_style = floating(mut v, t, true)
+    let scrim = sheet_scrim(mut v, t)
+    v.stack("goto-overlay", ui.Box { h: .Fill, style: scrim }) { mut v =>
+        v.rect("outside", ui.Box.fill())
+        v.on_click(.Overlay(.Goto(.Dismiss)))
+        v.decorative()
+        v.col("position", ui.Box { h: .Fill, pad: ui.Insets { left: x, top } }) { mut v =>
+            v.col("goto", ui.Box { w: .Fixed(w), style: card_style }) { mut v =>
+                v.describe_dialog()
+                v.key(.Escape, ui.Mods {}, .Overlay(.Goto(.Dismiss)))
+                v.key(.Up, ui.Mods {}, .Overlay(.Goto(.Step(false))))
+                v.key(.Down, ui.Mods {}, .Overlay(.Goto(.Step(true))))
+                v.key(.Tab, ui.Mods {}, .Overlay(.Goto(.Complete)))
+                v.key(.Enter, ui.Mods {}, .Overlay(.Goto(.Go)))
+                v.row("header", ui.Box { h: .Fixed(TITLE_BAR), align: .Center, pad: ui.Insets.xy(CARD_TEXT_PADDING, 0.0) }) { mut v =>
+                    let spec = bare_field_spec(mut v, t, TEXT_TITLE)
+                    v.text_field("input", "Type or paste a path", g.field, spec) { move change =>
+                        .Overlay(.Goto(.Edit(move change)))
+                    }
+                }
+                line(mut v, t, "head-rule")
+                let bot = if g.completions.is_empty() { CARD_PADDING } else { CARD_PADDING - MENU_ROW_GAP }
+                v.col("body", ui.Box { pad: ui.Insets { left: CARD_PADDING, right: CARD_PADDING, top: CARD_PADDING, bottom: bot } }) { mut v =>
+                    if g.error != "" {
+                        wrapped_error_lines(mut v, "goto-error", g.error, t.danger, w - 2.0 * CARD_PADDING - 16.0)
+                    }
+                    for i in 0..g.completions.len() {
+                        let shown = abbreviate_path(g.completions[i], b.home)
+                        let sel = g.selected == .Some(i)
+                        let ink = if sel { t.on_selection } else { t.ink }
+                        let row_st = v.style(ui.Style {
+                            radius: t.row_radius, bg: if sel { .Some(t.selection) } else { .None }
+                            hover_bg: .Some(if sel { t.selection } else { t.hover }), clip_children: true
+                        })
+                        v.col("slot-$i", ui.Box { h: .Fixed(MENU_ROW_HEIGHT + MENU_ROW_GAP), pad: ui.Insets { bottom: MENU_ROW_GAP } }) { mut v =>
+                            v.row("row", ui.Box { h: .Fixed(MENU_ROW_HEIGHT), align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: row_st }) { mut v =>
+                                v.on_click(.Overlay(.Goto(.ClickRow(i))))
+                                v.describe(if sel { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, shown)
+                                fitted(mut v, "path", shown, ink)
+                            }
+                            v.on_input { move e =>
+                                match e.kind {
+                                    .Move => if sel { .Pass } else { .Send(.Overlay(.Goto(.HoverRow(i)))) }
+                                    _ => .Pass
+                                }
+                            }
+                        }
+                    }
+                    if g.completions.is_empty() && g.error == "" {
+                        v.row("hint", ui.Box { h: .Fixed(MENU_ROW_HEIGHT), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+                            label(mut v, "text", "Return opens it. A file opens its folder with it selected.", t.muted, TEXT_SMALL)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn draw_connect(mut v: ui.View<Intent>, b: Browser, t: Theme) {
+    let .Some(c) = b.overlays.connect else { return }
+    let w = SHEET_WIDTH.min(b.width - 48.0)
+    let x = ((b.width - w) * 0.5).max(8.0)
+    let top = (b.height * 0.25).min(176.0)
+    let card_style = floating(mut v, t, true)
+    let scrim = sheet_scrim(mut v, t)
+    let connecting = c.request != 0
+    v.stack("connect-overlay", ui.Box { h: .Fill, style: scrim }) { mut v =>
+        v.rect("outside", ui.Box.fill())
+        v.on_click(.Overlay(.Connect(.Dismiss)))
+        v.decorative()
+        v.col("position", ui.Box { h: .Fill, pad: ui.Insets { left: x, top } }) { mut v =>
+            v.col("connect", ui.Box { w: .Fixed(w), style: card_style }) { mut v =>
+                v.describe_dialog()
+                v.key(.Escape, ui.Mods {}, .Overlay(.Connect(.Dismiss)))
+                v.key(.Up, ui.Mods {}, .Overlay(.Connect(.Step(false))))
+                v.key(.Down, ui.Mods {}, .Overlay(.Connect(.Step(true))))
+                v.key(.Enter, ui.Mods {}, .Overlay(.Connect(.Go)))
+                v.row("header", ui.Box { h: .Fixed(TITLE_BAR), align: .Center, pad: ui.Insets.xy(CARD_TEXT_PADDING, 0.0) }) { mut v =>
+                    let spec = bare_field_spec(mut v, t, TEXT_TITLE)
+                    v.text_field("input", "smb://nas.local/media or sftp://host", c.field, spec) { move change =>
+                        .Overlay(.Connect(.Edit(move change)))
+                    }
+                }
+                line(mut v, t, "head-rule")
+                v.col("body", ui.Box { pad: ui.Insets.all(CARD_PADDING) }) { mut v =>
+                    if c.saved.is_empty() {
+                        let help = if std.os.target() is .MacOs {
+                            "A server you connect to is saved here. macOS asks for an SMB password and keeps it in the Keychain; SFTP uses your ssh keys."
+                        } else {
+                            "A server you connect to is saved here. SMB uses the password GVfs keeps in your keyring; SFTP uses your ssh keys."
+                        }
+                        wrapped_error_lines(mut v, "help", help, t.muted, w - 2.0 * CARD_PADDING - 16.0)
+                    } else {
+                        v.row("heading", ui.Box { pad: ui.Insets.xy(8.0, 4.0) }) { mut v =>
+                            label(mut v, "saved", "Saved servers", t.muted, TEXT_SMALL)
+                        }
+                        for i in 0..c.saved.len() {
+                            let addr = c.saved[i]
+                            let sel = c.selected == .Some(i)
+                            let ink = if sel { t.on_selection } else { t.ink }
+                            let row_st = v.style(ui.Style {
+                                radius: t.row_radius, bg: if sel { .Some(t.selection) } else { .None }
+                                hover_bg: .Some(if sel { t.selection } else { t.hover }), clip_children: true
+                            })
+                            v.col("slot-$i", ui.Box { h: .Fixed(MENU_ROW_HEIGHT + MENU_ROW_GAP), pad: ui.Insets { bottom: MENU_ROW_GAP } }) { mut v =>
+                                v.row("row", ui.Box { h: .Fixed(MENU_ROW_HEIGHT), align: .Center, gap: 8.0, pad: ui.Insets { left: 8.0, right: 4.0 }, style: row_st }) { mut v =>
+                                    v.on_click(.Overlay(.Connect(.ClickRow(i))))
+                                    v.describe(if sel { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, addr)
+                                    fitted(mut v, "addr", addr, ink)
+                                    tinted_row_tool(mut v, t, "forget-$i", .Cancel, "Forget this server", .Overlay(.Connect(.ForgetRow(i))), sel)
+                                }
+                            }
+                        }
+                    }
+                    if c.error != "" {
+                        wrapped_error_lines(mut v, "connect-error", c.error, t.danger, w - 2.0 * CARD_PADDING - 16.0)
+                    }
+                    v.row("buttons", ui.Box { pad: ui.Insets { left: 8.0, right: 8.0, top: 8.0, bottom: 8.0 }, justify: .End, gap: 8.0 }) { mut v =>
+                        button(mut v, t, "cancel", "Cancel", .Overlay(.Connect(.Dismiss)))
+                        button(mut v, t, "go", if connecting { "Connecting…" } else { "Connect" },
+                            .Overlay(.Connect(.Go)), if connecting { .Disabled } else { .Primary })
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The inline path field in place of the crumbs (Ctrl/Cmd+L).
+fn draw_address_bar(mut v: ui.View<Intent>, t: Theme, addr: AddressBar) {
+    line(mut v, t, "foot-rule")
+    v.row("address-bar", ui.Box { h: .Fixed(PATH_BAR - 1.0), align: .Center, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
+        v.key(.Escape, ui.Mods {}, .Overlay(.Address(.Dismiss)))
+        v.key(.Up, ui.Mods {}, .Overlay(.Address(.Step(false))))
+        v.key(.Down, ui.Mods {}, .Overlay(.Address(.Step(true))))
+        v.key(.Tab, ui.Mods {}, .Overlay(.Address(.Complete)))
+        v.key(.Enter, ui.Mods {}, .Overlay(.Address(.Go)))
+        let spec = bare_field_spec(mut v, t, TEXT_SMALL)
+        v.text_field("field", "Type or paste a path", addr.field, spec) { move change =>
+            .Overlay(.Address(.Edit(move change)))
+        }
+    }
+}
+
+/// The 420 pt completions / error popover floating above the inline path bar.
+fn draw_address_popover(mut v: ui.View<Intent>, b: Browser, t: Theme) {
+    let .Some(addr) = b.overlays.address else { return }
+    if addr.completions.is_empty() && addr.error == "" { return }
+    let w = BAR_COMPLETIONS_WIDTH.min(b.width - 16.0)
+    let err_h = if addr.error != "" { 28.0 } else { 0.0 }
+    let rows_h = addr.completions.len().to_f32() * (MENU_ROW_HEIGHT + MENU_ROW_GAP)
+    let total_h = CARD_PADDING * 2.0 + err_h + rows_h - (if addr.completions.is_empty() { 0.0 } else { MENU_ROW_GAP }) + 2.0
+    let left = (addr.bar_x + 16.0 - CARD_TEXT_PADDING).clamp(8.0, (b.width - w - 8.0).max(8.0))
+    let top = (addr.bar_y - total_h - 4.0).max(8.0)
+    let card_style = floating(mut v, t, false)
+    v.col("address-popover-layer", ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: false }), pad: ui.Insets { left, top } }) { mut v =>
+        let bot = if addr.completions.is_empty() { CARD_PADDING } else { CARD_PADDING - MENU_ROW_GAP }
+        v.col("address-completions", ui.Box { w: .Fixed(w), style: card_style, pad: ui.Insets { left: CARD_PADDING, right: CARD_PADDING, top: CARD_PADDING, bottom: bot } }) { mut v =>
+            v.on_input { move e =>
+                match e.kind {
+                    .Down { button: .Left, .. } => .Take
+                    _ => .Pass
+                }
+            }
+            if addr.error != "" {
+                wrapped_error_lines(mut v, "address-error", addr.error, t.danger, w - 2.0 * CARD_PADDING - 16.0)
+            }
+            for i in 0..addr.completions.len() {
+                let full = abbreviate_path(addr.completions[i], b.home)
+                let label_text = completion_leaf(full)
+                let sel = addr.selected == .Some(i)
+                let ink = if sel { t.on_selection } else { t.ink }
+                let row_st = v.style(ui.Style {
+                    radius: t.row_radius, bg: if sel { .Some(t.selection) } else { .None }
+                    hover_bg: .Some(if sel { t.selection } else { t.hover }), clip_children: true
+                })
+                v.col("slot-$i", ui.Box { h: .Fixed(MENU_ROW_HEIGHT + MENU_ROW_GAP), pad: ui.Insets { bottom: MENU_ROW_GAP } }) { mut v =>
+                    v.row("row", ui.Box { h: .Fixed(MENU_ROW_HEIGHT), align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: row_st }) { mut v =>
+                        v.on_click(.Overlay(.Address(.ClickRow(i))))
+                        v.describe(if sel { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, label_text)
+                        fitted(mut v, "name", label_text, ink, .Fill, TEXT_SMALL)
+                    }
+                    v.on_input { move e =>
+                        match e.kind {
+                            .Move => if sel { .Pass } else { .Send(.Overlay(.Address(.HoverRow(i)))) }
+                            _ => .Pass
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The leaf name of a completion path, keeping a trailing `/` for directories.
+fn completion_leaf(full: str) -> str {
+    let trimmed = if full.ends_with("/") && full.len() > 1 { full[0..full.len() - 1].clone() } else { full.clone() }
+    let last_slash: Option<u64> = .None
+    for i in 0..trimmed.len() {
+        if trimmed.byte(i) == '/' { last_slash = .Some(i) }
+    }
+    if last_slash is .Some(at) { full[at + 1..].clone() } else { full.clone() }
+}

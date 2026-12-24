@@ -17,26 +17,38 @@ fn enabled(action: Action, b: Browser, p: Pane) -> bool {
         .Open => selected && !trash && (local || one)
         .Eject => p.folder() && b.side.ejectable(p.history.here.path).is_some()
         .Disconnect => p.remote()
-        .OpenWith => selected && local && !trash && (!dir || bundle)
+        .OpenWith => selected && local && !trash
         .OpenTab => !trash && !bundle && (dir || (one && p.listing.row(p.selection.cursor.unwrap_or(0)).kind == "link"))
         .ShowPackage => local && !trash && bundle
         .Download => local && !trash && one && p.listing.row(p.selection.cursor.unwrap_or(0)).cloud
         .RemoveDownload => local && !trash && one && b.downloaded(p.listing.row(p.selection.cursor.unwrap_or(0)))
         .QuickLook => one && (local || !dir)
         .SuggestNames => selected && local && !trash
-        .Reveal | .Enclosing => selected && n == 1 && local && !trash
+        .Reveal => selected && n == 1 && local && !trash
+        .Enclosing => selected && n == 1 && local && !trash && (p.query.text != "" || p.history.here.page == .Recents)
         .ToggleInspector => local
         .NewFolder => writable || p.writable_remote()
         .Terminal | .NewFile | .Organize | .FindDuplicates => writable
         .NewFolderWithSelection => writable && selected
         .SelectAll => !p.preview && !p.listing.is_empty() && (b.picker is .None || (b.picker is .Some(d) && d.multiple))
+        .DeselectAll => selected
+        .MoveHere => b.clipboard.pending == 0 && !b.clipboard.paths.is_empty() && b.clipboard.source == "" && writable
         .Rename => selected && !trash && (local || (one && p.writable_remote()))
         .Compress | .Compress7z | .CompressTarZst => selected && writable
         .Duplicate | .Cut | .MoveToTrash => selected && local && !trash
         .Copy | .CopyPath => selected
         .Extract => one && local && !trash && p.listing.row(p.selection.cursor.unwrap_or(0)).archive
         .AddFavorite => local && !trash && (dir || writable)
-        .RemoveFavorite => local && b.pinned(p.history.here.path)
+        .RemoveFavorite | .RenameLocation | .HideFromSidebar => false
+        .HideInspector => b.prefs.show_inspector
+        .Share | .OpenInQuickLook => std.os.target() is .MacOs && selected && local && !trash
+        .EditPreview => std.os.target() is .MacOs && p.preview && one && local
+        .AirDrop | .HideApp | .HideOthers | .ShowAll => std.os.target() is .MacOs
+        .SendWithLocalSend => b.prefs.localsend && selected && local && !trash
+        .LocalSend => b.prefs.localsend
+        .ClearRecentSearches => !b.side.recent.is_empty()
+        .EmptyTrash => true
+        .OpenFromList => std.os.target() is .Windows && selected && !trash
         .Paste => b.clipboard.pending == 0 && p.accepts(b.clipboard.source, b.clipboard.cut)
         .CopyToTab | .MoveToTab => selected && b.tabs.len() > 1 && (!trash || action == .CopyToTab) &&
             !b.destinations(p, action == .MoveToTab).is_empty()
@@ -151,6 +163,7 @@ fn Browser.action(mut b: Browser, action: Action) {
     if !enabled(action, b, b.tabs[t].panes[k]) { return }
     let here = b.tabs[t].panes[k].history.here.clone()
     b.dialog = Dialog {}
+    b.close_overlays()
     b.error = ""
     b.message = ""
     b.undo = .None
@@ -178,11 +191,7 @@ fn Browser.action(mut b: Browser, action: Action) {
             let path = std.path.parent(here.path) ?? "/"
             b.visit(Location { path: move path, page: here.page, source: here.source.clone() }, here.path)
         }
-        .OpenWith => {
-            let paths = b.tabs[t].panes[k].paths()
-            let request = b.send(.Handlers { paths: paths.clone() })
-            b.dialog = Dialog { sheet: .OpenWith, paths: move paths, request }
-        }
+        .OpenWith => b.open_palette_page(.OpenWith)
         .Open | .OpenTab => b.open_entry(action == .OpenTab)
         .ShowPackage => b.visit(Location { path: b.tabs[t].panes[k].paths()[0].clone() })
         .Download | .RemoveDownload => {
@@ -205,12 +214,10 @@ fn Browser.action(mut b: Browser, action: Action) {
         }
         .ToggleSplit => b.split()
         .SwitchPane => { b.tabs[t].active = 1 - k; b.save_window = true }
-        .Goto | .EditPath => {
-            b.dialog.sheet = .Path
-            b.dialog.text = if action == .EditPath { here.path.clone() } else { "" }
-        }
+        .Goto => b.open_goto()
+        .EditPath => b.open_address(k)
         .Search | .SearchContents | .SearchHere => b.focus_search(action)
-        .SearchMenu => b.dialog.sheet = .Search
+        .SearchMenu => b.open_search_menu(false)
         .ClearRecents => { let _ = b.send(.ClearRecents) }
         .ToggleSidebar => { b.prefs.show_sidebar = !b.prefs.show_sidebar; b.reveal_active_tab(); b.save_prefs = true }
         .TogglePathBar => { b.prefs.show_path_bar = !b.prefs.show_path_bar; b.save_prefs = true }
@@ -256,10 +263,33 @@ fn Browser.action(mut b: Browser, action: Action) {
             b.tabs[t].panes[k].pick(n - 1, ui.Mods { shift: true })
             b.inspect()
         }
+        .DeselectAll => {
+            b.tabs[t].panes[k].selection = Selection {}
+            b.inspect()
+        }
+        .MoveHere => {
+            let clip = b.clipboard.clone()
+            clip.cut = true
+            let _ = b.transfer(move clip, k)
+        }
+        .HideInspector => {
+            b.prefs.show_inspector = false
+            b.save_prefs = true
+        }
+        .EditFavorites | .EditLocations => b.dialog = Dialog { sheet: .Favorites }
+        .ClearRecentSearches => { let _ = b.send(.SearchHistory { edit: .ClearRecent }) }
+        .ZoomIn => { b.prefs.ui_scale = if b.prefs.ui_scale + 10 > 150 { 150 } else { b.prefs.ui_scale + 10 }; b.save_prefs = true }
+        .ZoomOut => { b.prefs.ui_scale = if b.prefs.ui_scale > 80 { b.prefs.ui_scale - 10 } else { 70 }; b.save_prefs = true }
+        .ResetZoom => { b.prefs.ui_scale = 100; b.save_prefs = true }
+        .CloseWindow => b.close_window = true
+        .OpenFromList => b.open_entry(false)
+        .CheckForUpdates | .HideApp | .HideOthers | .ShowAll | .Minimize | .ShowWelcome | .Share | .SendWithLocalSend | .AirDrop | .LocalSend | .OpenInQuickLook | .EditPreview | .RenameLocation | .HideFromSidebar => {}
         .Settings => b.dialog.sheet = .Settings
         .Activity => { b.dialog.sheet = .Activity; b.job_alert = ""; b.fetch_jobs() }
-        .Palette => b.dialog.sheet = .Palette
-        .NewFile | .NewFolder | .NewFolderWithSelection | .Rename | .Connect | .SaveSearch => b.ask(action)
+        .Palette => b.open_palette()
+        .Connect => b.open_connect()
+        .SaveSearch => b.open_search_menu(true)
+        .NewFile | .NewFolder | .NewFolderWithSelection | .Rename => b.ask(action)
         .SuggestNames => {
             if b.tabs[t].panes[k].selection.indices.len() > 1 {
                 let paths = b.tabs[t].panes[k].rename_paths()
@@ -281,14 +311,15 @@ fn Browser.action(mut b: Browser, action: Action) {
             let _ = b.send(.Pin { path: move mut_path, add: action == .AddFavorite })
         }
         .Copy | .Cut | .CopyToOther | .MoveToOther | .CopyToTab | .MoveToTab => {
+            if action == .CopyToTab || action == .MoveToTab {
+                b.open_palette_page(if action == .MoveToTab { .MoveToTab } else { .CopyToTab })
+                return
+            }
             let clip = Clipboard {
                 paths: b.tabs[t].panes[k].paths(), source: if b.tabs[t].panes[k].remote() { here.source.clone() } else { "" }
-                cut: action == .Cut || action == .MoveToOther || action == .MoveToTab
+                cut: action == .Cut || action == .MoveToOther
             }
-            if action == .CopyToTab || action == .MoveToTab {
-                let destinations = b.destinations(b.tabs[t].panes[k], clip.cut)
-                b.dialog = Dialog { sheet: .SendToTab, transfer: move clip, destinations: move destinations }
-            } else if action == .CopyToOther || action == .MoveToOther { let _ = b.transfer(move clip, 1 - k) }
+            if action == .CopyToOther || action == .MoveToOther { let _ = b.transfer(move clip, 1 - k) }
             else {
                 b.publish_files = clip.source == ""
                 b.clipboard = move clip

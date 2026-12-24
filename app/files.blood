@@ -130,8 +130,9 @@ fn file_row(mut v: ui.View<Intent>, r: Rows, p: Pane, i: u64, top: f32, editing:
     let tree = p.tree()
     let ink = if selected && r.active { t.on_selection } else if entry.path == "" { t.disabled } else { t.ink }
     let muted = if selected { ink } else { t.muted }
+    let has_lines = !entry.lines.is_empty()
     let above = !selected || i == 0 || !p.selection.indices.contains(i - 1) || p.listing.starts_group(i)
-    let below = !selected || !p.selection.indices.contains(i + 1) || p.listing.starts_group(i + 1)
+    let below = !selected || (!has_lines && (!p.selection.indices.contains(i + 1) || p.listing.starts_group(i + 1)))
     let radius = t.row_radius
     let target = !t.drop_target.is_none() && t.drop_target == v.scope_id().index(i)
     let fill = if selected { if r.active { t.selection } else { t.selected } } else if i % 2 == 1 { t.stripe } else { t.base }
@@ -169,13 +170,7 @@ fn file_row(mut v: ui.View<Intent>, r: Rows, p: Pane, i: u64, top: f32, editing:
             }
             file_icon(mut v, "file", file_glyph(entry), view.icon)
             if renaming && editing is .Some(edit) { rename_field(mut v, t, edit, room, view) }
-            else if entry.detail != "" {
-                v.col("result", ui.Box { gap: 1.0, justify: .Center }) { mut v =>
-                    fitted(mut v, "label", entry.name, ink, .Fill, view.text)
-                    fitted(mut v, "match", entry.detail, muted, .Fill, TEXT_SMALL)
-                    fitted(mut v, "parent", std.path.parent(entry.path) ?? "", muted, .Fill, TEXT_CAPTION)
-                }
-            } else {
+            else {
                 fitted(mut v, "label", text, ink, .Fixed(wide.ceil() + 1.0), view.text)
                 if entry.cloud { cloud_mark(mut v, t, entry, r.k, i, 14.0, if selected { ink } else { t.glyph }) }
                 if found { fitted(mut v, "parent", std.path.parent(entry.path) ?? "", muted, .Fill, view.text) }
@@ -316,6 +311,11 @@ fn files(mut v: ui.View<Intent>, b: Browser, t: Theme, p: Pane, k: u64, view: La
                     if band.heading is .Some(i) {
                         file_heading(mut v, t, p.listing, i, k, view)
                         top += view.head
+                        continue
+                    }
+                    if band.line is .Some(li) {
+                        content_line_row(mut v, rows, p, band.first, li, top)
+                        top += view.row
                         continue
                     }
                     if p.grid() { grid_row(mut v, rows, p, band, top, b.textures, row_metrics(b.prefs.grid_label).text, b.edit) }

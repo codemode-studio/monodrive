@@ -181,12 +181,7 @@ impl Session {
 }
 
 fn parse(typed: &str) -> Result<servers::Server, String> {
-    let trimmed = typed.trim();
-    let parsed = if trimmed.is_empty() || trimmed.contains("://") || trimmed.contains('/') {
-        servers::server(trimmed)?
-    } else {
-        servers::server(&format!("sftp://{trimmed}"))?
-    };
+    let parsed = servers::server(typed)?;
     match parsed {
         servers::Server::Smb(address) => Ok(servers::Server::Smb(address)),
         servers::Server::Sftp { host, start } => {

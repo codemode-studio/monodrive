@@ -4,6 +4,7 @@ namespace monodrive
 struct Handler {
     name: str
     path: str
+    icon: Option<str> = .None
 }
 
 @derive(std.Json)
@@ -11,57 +12,4 @@ struct Handlers {
     apps: Vec<Handler>
     has_default: bool
     kind: str
-}
-
-fn Browser.choose_app(mut b: Browser) {
-    let .Some(handlers) = b.dialog.handlers else { return }
-    if b.dialog.selected >= handlers.apps.len() || b.dialog.paths.is_empty() { return }
-    let app = handlers.apps[b.dialog.selected].path.clone()
-    if b.dialog.sheet == .DefaultApp {
-        let _ = b.send(.MakeDefault { path: b.dialog.paths[0].clone(), app: move app })
-    } else {
-        if b.dialog.sheet == .OpenWith && b.dialog.paths.len() > 20 {
-            b.dialog.sheet = .OpenMany
-            return
-        }
-        let paths = std.mem.take(mut b.dialog.paths)
-        let _ = b.send(.OpenWith { paths: move paths, app: move app })
-    }
-    b.dialog = Dialog {}
-}
-
-fn applications(mut v: ui.View<Intent>, t: Theme, d: Dialog, height: f32) {
-    let .Some(handlers) = d.handlers else {
-        label(mut v, "loading", "Finding applications…", t.muted)
-        button(mut v, t, "cancel", "Cancel", .Dismiss)
-        return
-    }
-    if d.sheet == .DefaultApp {
-        let app = handlers.apps[d.selected].name
-        label(mut v, "name", "Change Default Application", t.ink, 15.0, ui.FACE_SEMIBOLD)
-        wrapped(mut v, "confirm", "Open all ${handlers.kind} with $app?", t.ink, 408.0)
-        dialog_buttons(mut v, t, "Change Default")
-        return
-    }
-    label(mut v, "name", "Open With", t.ink, 15.0, ui.FACE_SEMIBOLD)
-    if handlers.apps.is_empty() {
-        label(mut v, "empty", "No compatible applications found", t.muted)
-        button(mut v, t, "close", "Close", .Dismiss)
-        return
-    }
-    let (start, list_height) = d.choice_range(handlers.apps.len(), height - 198.0)
-    v.scroll("apps-$start", ui.Box { h: .Fixed(list_height), gap: 1.0 }) { mut v =>
-        for i in start..handlers.apps.len() {
-            let hint = if i == 0 && handlers.has_default { "Default" } else { "" }
-            choice(mut v, t, "app-$i", handlers.apps[i].name, hint, d.selected == i, .SelectOption(i))
-        }
-    }
-    v.row("buttons", ui.Box { align: .Center, gap: 8.0, h: .Fixed(32.0) }) { mut v =>
-        if d.paths.len() == 1 && (!handlers.has_default || d.selected != 0) {
-            button(mut v, t, "default", "Set as Default…", .DefaultApp)
-        }
-        v.space()
-        button(mut v, t, "cancel", "Cancel", .Dismiss)
-        button(mut v, t, "open", "Open", .Accept, .Primary)
-    }
 }

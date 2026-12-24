@@ -154,7 +154,7 @@ fn Pane.paths_at(p: Pane, rows: [u64]) -> Vec<str> {
 }
 
 fn Pane.content_results(p: Pane) -> bool {
-    p.query.scans()
+    p.query.scans() || p.listing.has_match_lines()
 }
 
 fn Pane.grid(p: Pane) -> bool {

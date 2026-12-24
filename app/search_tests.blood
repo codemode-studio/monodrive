@@ -1,0 +1,123 @@
+namespace monodrive
+
+test "search filter parser lifts tokens, toggles kinds, completes values, and catches typos" {
+    // Lifting valid leading filters into chips stops at words
+    let (lifted, rest) = search_split("kind:image size:>10mb report kind:pdf")
+    assert lifted.len() == 2 && rest == "report kind:pdf"
+    assert compose_search_text(lifted, rest) == "kind:image size:>10mb report kind:pdf"
+
+    // Multi-toggle kinds vs alone kinds
+    let ks = toggle_filter_kind([.Image], .Video)
+    assert ks.len() == 2
+    let alone = toggle_filter_kind(ks, .Folder)
+    assert alone == [.Folder]
+
+    // Value completions after kind:, size:, modified: and comma-chained kind:
+    let c_kind = search_complete([], "kind:", 5)
+    assert c_kind.items.len() == 11 && c_kind.items[0].text == "kind:image"
+    let c_comma = search_complete([], "kind:image,v", 12)
+    assert c_comma.items.len() == 1 && c_comma.items[0].text == "kind:image,video"
+    let c_size = search_complete([], "size:", 5)
+    assert c_size.items.len() == 4
+    let c_mod = search_complete([], "modified:", 9)
+    assert c_mod.items.len() == 6
+
+    // Bad filter token detection & did-you-mean suggestion
+    let bad_toks = search_tokens("kind:img ")
+    let has_bad = for tok in bad_toks { if tok.mark is .Invalid(_) { break true } } else { false }
+    assert has_bad
+    let dym = search_did_you_mean("kind:img")
+    assert dym is .Some(s) && s.suggested == "kind:image"
+}
+
+test "search chips keyboard flow, chip menu, did-you-mean, and search options menu" {
+    let b = browser(1, "/work", "/home", Settings {})
+    b.side.searches = [NamedSearch { name: "Large", query: Query { text: "size:>100mb" } }]
+    b.side.recent = [Query { text: "notes" }]
+
+    // Load query with filter -> lifts into chip -> open chip menu -> toggle Video -> Edit as Text
+    b.search_bar_load_query(Query { text: "kind:image roadmap" })
+    assert b.overlays.search_bar.terms.len() == 1 && b.overlays.search_bar.field.value == "roadmap"
+    b.handle_search_bar(.SelectChip(0))
+    assert b.overlays.search_bar.chip_menu == .Some(0)
+    b.handle_search_bar(.PickChipChoice(.Some(1))) // toggle Video
+    assert b.tabs[0].panes[0].query.text == "kind:image,video roadmap"
+    // Edit as Text turns chip back into editable words
+    let edit_ix = b.overlays.search_bar.chip_choices().len() - 2
+    b.handle_search_bar(.PickChipChoice(.Some(edit_ix)))
+    assert b.overlays.search_bar.terms.is_empty()
+    assert b.overlays.search_bar.field.value.starts_with("kind:image,video")
+
+    // Apply did-you-mean suggestion
+    b.overlays.search_bar.field.set("kind:img ")
+    b.handle_search_bar(.ApplySuggestion { bad: "kind:img", suggested: "kind:image" })
+    assert b.overlays.search_bar.terms.len() == 1 && b.tabs[0].panes[0].query.text == "kind:image"
+
+    // SearchMenu: toggle Contents, rename saved search, remove saved search, clear recents
+    b.open_search_menu(false)
+    b.handle_search_menu(.Click(.Contents))
+    assert b.tabs[0].panes[0].query.contents
+    b.open_search_menu(false)
+    b.handle_search_menu(.StartRename(0))
+    assert b.overlays.search_menu is .Some(sm) && sm.naming is .Some(n) && n.renaming == .Some("Large")
+    if b.overlays.search_menu.take() is .Some(sm2) {
+        if sm2.naming.take() is .Some(n2) {
+            n2.field.set("Huge")
+            sm2.naming = .Some(move n2)
+        }
+        b.overlays.search_menu = .Some(move sm2)
+    }
+    b.outbox.clear()
+    b.handle_search_menu(.CommitName)
+    assert b.outbox.pop()?.task is .SearchHistory { edit: .Rename { name, to } } && name == "Large" && to == "Huge"
+
+    b.open_search_menu(false)
+    b.handle_search_menu(.RemoveSaved(0))
+    assert b.outbox.pop()?.task is .ForgetSearch { name } && name == "Huge"
+    b.handle_search_menu(.Click(.ClearRecents))
+    assert b.outbox.pop()?.task is .SearchHistory { edit: .ClearRecent }
+}
+
+test "content search virtualizes matching lines, steps file-to-file, and marquee selects parent file" {
+    let b = browser(1, "/work", "/home", Settings {})
+    b.tabs[0].panes[0].query = Query { text: "needle", contents: true }
+    b.tabs[0].panes[0].accept(Listing { folder: "", rows: [
+        Entry {
+            name: "a.rs", path: "/work/a.rs", kind: "file"
+            lines: [
+                MatchLine { line: 10, text: "let needle = 1;", matches: [MatchSpan { start: 4, end: 10 }] }
+                MatchLine { line: 20, text: "use needle;", matches: [MatchSpan { start: 4, end: 10 }] }
+            ]
+        }
+        Entry {
+            name: "b.rs", path: "/work/b.rs", kind: "file"
+            lines: [
+                MatchLine { line: 5, text: "needle()", matches: [MatchSpan { start: 0, end: 6 }] }
+            ]
+        }
+    ] })
+    let p = b.tabs[0].panes[0]
+    let view = b.layout(0)
+    assert p.listing.has_match_lines()
+    // 1st file takes 3 rows (file + 2 lines); 2nd file starts at 3 * view.row
+    assert p.listing.offset(1, view) == 3.0 * view.row
+    assert p.listing.offset(2, view) == 5.0 * view.row
+
+    // Bands emit 5 total visual rows: file 0, line 0, line 1, file 1, line 0
+    let bands = p.listing.bands(view, 0.0)
+    assert bands.rows.len() == 5
+    assert bands.rows[0].first == 0 && bands.rows[0].line.is_none()
+    assert bands.rows[1].first == 0 && bands.rows[1].line == .Some(0)
+    assert bands.rows[2].first == 0 && bands.rows[2].line == .Some(1)
+    assert bands.rows[3].first == 1 && bands.rows[3].line.is_none()
+    assert bands.rows[4].first == 1 && bands.rows[4].line == .Some(0)
+
+    // Marquee covering only a.rs's 2nd match line selects file 0 (once)
+    let hit = p.listing.touched(view, 0.0, 200.0, 2.1 * view.row, 2.5 * view.row)
+    assert hit == [0]
+    // Stepping moves file-to-file
+    b.step(1, false)
+    assert b.tabs[0].panes[0].paths() == ["/work/a.rs"]
+    b.step(1, false)
+    assert b.tabs[0].panes[0].paths() == ["/work/b.rs"]
+}

@@ -1,9 +1,10 @@
 #[cfg(target_os = "linux")]
 use crate::omarchy;
 use crate::{
-    browse::{self, Browse, Listing, Query, Sidebar, store},
+    browse::{self, Browse, Listing, Query, RemoteSource, Row, Sidebar, store},
     changes::{self, Change, Changed, Job},
     details::{self, DetailMode, Details},
+    palette_search,
     plans::{self, Plan, Review},
     platform, servers,
     settings::{self, Settings},
@@ -215,6 +216,13 @@ pub(crate) enum Task {
         #[serde(skip)]
         cancel: Arc<std::sync::atomic::AtomicBool>,
     },
+    PaletteFiles {
+        query: String,
+    },
+    PaletteRecents,
+    AddRemote {
+        host: String,
+    },
     Go {
         input: String,
         base: PathBuf,
@@ -377,6 +385,16 @@ pub(crate) enum Event {
     },
     Listed {
         listing: Listing,
+    },
+    PaletteFiles {
+        query: String,
+        rows: Vec<Row>,
+    },
+    PaletteRecents {
+        rows: Vec<Row>,
+    },
+    RemoteAdded {
+        source: RemoteSource,
     },
     Access,
     Destination {
@@ -811,6 +829,18 @@ impl Worker {
                         progress: progress.to_string(),
                     },
                 }
+            }
+            Task::PaletteFiles { query } => {
+                let rows = palette_search::palette_files(self.index.as_ref(), &query);
+                Event::PaletteFiles { query, rows }
+            }
+            Task::PaletteRecents => Event::PaletteRecents {
+                rows: palette_search::palette_recents()?,
+            },
+            Task::AddRemote { host } => {
+                let source = palette_search::add_remote(&host)?;
+                tx.post(0, Event::PlacesChanged);
+                Event::RemoteAdded { source }
             }
             Task::Go { input, base } => {
                 let dest = paths::destination(&input, &base)?;

@@ -28,15 +28,15 @@ test "keyboard navigation, palette text and Escape stay in the focused surface" 
     route(mut scene, mut a, .Key { key: .Down })
     assert a.windows[0].tabs[0].panes[0].paths() == ["/projects/Media"]
     route(mut scene, mut a, .Key { key: .Char { ch: 'k' }, mods: cmd })
-    assert a.windows[0].dialog.sheet == .Palette
+    assert a.windows[0].overlays.palette.is_some()
     route(mut scene, mut a, .Commit { text: "connect to" })
-    assert a.windows[0].dialog.text == "connect to"
+    assert a.windows[0].overlays.palette is .Some(pal) && pal.field.value == "connect to"
     route(mut scene, mut a, .Key { key: .Enter })
-    assert a.windows[0].dialog.sheet == .Edit(.Connect)
+    assert a.windows[0].overlays.connect.is_some()
     route(mut scene, mut a, .Commit { text: "draft" })
     route(mut scene, mut a, .Key { key: .Escape })
-    assert a.windows[0].dialog.sheet == .Closed
-    assert a.windows[0].outbox.is_empty()
+    assert a.windows[0].overlays.connect.is_none()
+    for req in a.windows[0].outbox { assert !(req.task is .Connect { .. }) }
     route(mut scene, mut a, .Key { key: .Down, mods: cmd })
     assert a.windows[0].tabs[0].panes[0].history.here.path == "/projects/Media"
     route(mut scene, mut a, .Key { key: .Char { ch: '[' }, mods: cmd })

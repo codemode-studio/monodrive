@@ -1,39 +1,10 @@
 namespace monodrive
 
 fn search_field(mut v: ui.View<Intent>, b: Browser, t: Theme, p: Pane) {
-    let border = if b.searching { t.accent } else { t.selected }
-    let box = v.style(ui.Style {
-        bg: t.search_bg
-        border: .Some(border), border_w: 1.0, radius: 14.0, clip_children: true
-    })
-    let spec = field_spec(mut v, t, p.query.text, true)
-    v.row("search", ui.Box { h: .Fixed(28.0), style: box, align: .Center, pad: ui.Insets.xy(8.0, 0.0), gap: 5.0 }) { mut v =>
-        tool(mut v, t, "magnifier", .Search, "Search Options", .Run(.SearchMenu))
-        if p.query.contents || p.query.folder.is_some() {
-            let mode = if p.query.contents && p.query.folder.is_some() { "Contents here" }
-                else if p.query.contents { "Contents" } else { "Folder" }
-            v.row("mode", ui.Box { w: .Hug, h: .Fill, align: .Center }) { mut v =>
-                v.on_click(.Run(.SearchMenu))
-                label(mut v, "label", mode, t.accent, 11.0, ui.FACE_MEDIUM)
-            }
-        }
-        v.field("field", "Search", p.query.text, spec) { move value => .TypeSearch(move value) }
-        v.on_input { move event =>
-            match event.kind {
-                .Focus => .Send(.SearchFocus(true))
-                .Blur => .Send(.SearchFocus(false))
-                _ => .Pass
-            }
-        }
-        if p.query.text == "" && !b.searching && !p.query.contents && p.query.folder.is_none() {
-            label(mut v, "key", shortcut_label("cmd-f"), t.muted, 11.0)
-        } else {
-            tool(mut v, t, "clear", .Cancel, "Clear Search", .ClearSearch)
-        }
-    }
+    draw_search_field(mut v, b, t, p)
 }
 
-priv fn side_row(mut v: ui.View<Intent>, t: Theme, key: str, title: str, glyph: Glyph, selected: bool, move intent: Intent, active: bool = true, eject: str = "") {
+priv fn side_row(mut v: ui.View<Intent>, t: Theme, key: str, title: str, glyph: Glyph, selected: bool, move intent: Intent, active: bool = true, eject: str = "", menu: Option<SidebarTarget> = .None) {
     let target = !t.drop_target.is_none() && t.drop_target == v.scope_id().child(key)
     let style = v.style(ui.Style {
         border: .Some(t.accent), border_w: if target { 2.0 } else { 0.0 }
@@ -48,6 +19,14 @@ priv fn side_row(mut v: ui.View<Intent>, t: Theme, key: str, title: str, glyph: 
         fitted(mut v, "name", title, ink, .Fill, 14.0)
         if eject != "" {
             tool(mut v, t, "eject", .Eject, "Eject $title", .Eject(eject.clone()))
+        }
+    }
+    if menu is .Some(mtarget) {
+        v.on_input { move e =>
+            match e.kind {
+                .Down { button: .Right, .. } => .Send(.Overlay(.Menu(.OpenSidebar { target: mtarget, x: e.rect.x + e.x, y: e.rect.y + e.y })))
+                _ => .Pass
+            }
         }
     }
 }
@@ -92,10 +71,10 @@ fn sidebar(mut v: ui.View<Intent>, b: Browser, p: Pane, t: Theme) {
         if full { search_field(mut v, b, t, p) }
         v.scroll("places", ui.Box { h: .Fill, gap: 2.0 }) { mut v =>
             if full {
-                side_row(mut v, t, "overview", "Overview", .HardDrive, page == .Overview, .Run(.Overview))
-                side_row(mut v, t, "recents", "Recents", .Clock, page == .Recents, .Run(.Recents))
+                side_row(mut v, t, "overview", "Overview", .HardDrive, page == .Overview, .Run(.Overview), true, "", .Some(.Overview))
+                side_row(mut v, t, "recents", "Recents", .Clock, page == .Recents, .Run(.Recents), true, "", .Some(.Recents))
                 if b.prefs.show_worktrees || page == .Worktrees {
-                    side_row(mut v, t, "worktrees", "Worktrees", .GitBranch, page == .Worktrees, .Run(.Worktrees))
+                    side_row(mut v, t, "worktrees", "Worktrees", .GitBranch, page == .Worktrees, .Run(.Worktrees), true, "", .Some(.Worktrees))
                 }
             }
             side_heading(mut v, t, "Favorites", b.favorites_open, .ToggleFavorites, full)
@@ -104,12 +83,12 @@ fn sidebar(mut v: ui.View<Intent>, b: Browser, p: Pane, t: Theme) {
                     let place = b.side.favorites[i]
                     let name = place.title(b.home)
                     side_row(mut v, t, "fav-$i", name, place_glyph(name), page == .Folder && place.path == here.path,
-                        .Run(.Favorite(i)), place.available)
+                        .Run(.Favorite(i)), place.available, "", if full { .Some(.Favorite(i)) } else { .None })
                 }
                 if full {
                     for i in 0..b.side.searches.len() {
                         let s = b.side.searches[i]
-                        side_row(mut v, t, "query-$i", s.name, .Search, p.query == s.query, .Search(s.query.clone()))
+                        side_row(mut v, t, "query-$i", s.name, .Search, p.query == s.query, .Search(s.query.clone()), true, "", .Some(.SavedSearch(i)))
                     }
                 }
             }
@@ -119,24 +98,33 @@ fn sidebar(mut v: ui.View<Intent>, b: Browser, p: Pane, t: Theme) {
                     let place = b.side.locations[i]
                     let eject = if full && place.ejectable { place.path.clone() } else { "" }
                     side_row(mut v, t, "vol-$i", place.name, if place.cloud { .Cloud } else { .HardDrive }, page == .Folder && place.path == here.path,
-                        .Visit(Location { path: place.path.clone() }), place.available, eject)
+                        .Visit(Location { path: place.path.clone() }), place.available, eject,
+                        if full { .Some(.Location(i)) } else { .None })
                 }
                 if full {
                     for i in 0..b.side.shares.len() {
                         let address = b.side.shares[i]
-                        side_row(mut v, t, "share-$i", address, .Server, false, .Mount(address.clone()))
+                        side_row(mut v, t, "share-$i", address, .Server, false, .Mount(address.clone()), true, "", .Some(.Share(i)))
                     }
                     for i in 0..b.side.remotes.len() {
                         let id = b.side.remotes[i]
                         side_row(mut v, t, "server-$i", id, .Server, here.source == id,
-                            .Visit(Location { page: .Remote, source: id.clone(), path: "" }))
+                            .Visit(Location { page: .Remote, source: id.clone(), path: "" }), true, "", .Some(.Remote(i)))
                     }
                 }
             }
         }
         if full {
             v.row("bottom", ui.Box { h: .Fixed(28.0), align: .Center, pad: ui.Insets.xy(3.0, 0.0) }) { mut v =>
-                tool(mut v, t, "trash", .Trash, "Trash", .Run(.Trash), if page == .Trash { .Selected } else { .Normal })
+                v.row("trash-wrap", ui.Box { w: .Hug, h: .Hug }) { mut v =>
+                    tool(mut v, t, "trash", .Trash, "Trash", .Run(.Trash), if page == .Trash { .Selected } else { .Normal })
+                }
+                v.on_input { move e =>
+                    match e.kind {
+                        .Down { button: .Right, .. } => .Send(.Overlay(.Menu(.OpenSidebar { target: .Trash, x: e.rect.x + e.x, y: e.rect.y + e.y })))
+                        _ => .Pass
+                    }
+                }
                 v.space()
                 tool(mut v, t, "settings", .Settings, "Settings", .Run(.Settings))
             }
@@ -154,7 +142,7 @@ fn tab_strip(mut v: ui.View<Intent>, b: Browser, t: Theme) {
     v.row("tabs", ui.Box { w: .Fixed(strip.room), h: .Fixed(24.0), style: frame, pad: ui.Insets { left: -b.tab_scroll } }) { mut v =>
         for i in 0..b.tabs.len() {
             let tab = b.tabs[i]
-            let title = tab.panes[tab.active].history.here.title()
+            let title = if tab.panes[tab.active].query.text != "" { "Search results" } else { tab.panes[tab.active].history.here.title() }
             let active = i == b.active
             let id = v.id_at("tab", i)
             let over = b.tab_drag.is_none() && v.hover_within(id)
@@ -176,6 +164,7 @@ fn tab_strip(mut v: ui.View<Intent>, b: Browser, t: Theme) {
             v.on_input { move e =>
                 match e.kind {
                     .Down { button: .Left, .. } => .Send(.PressTab { index: i, x: e.rect.x + e.x, y: e.rect.y + e.y })
+                    .Down { button: .Right, .. } => .Send(.Overlay(.Menu(.OpenTab { tab: i, x: e.rect.x + e.x, y: e.rect.y + e.y })))
                     .Move | .Up { button: .Left } => if e.captured_over.is_some() {
                         .Send(.DragTab { x: e.rect.x + e.x, y: e.rect.y + e.y, release: e.kind is .Up { .. } })
                     } else { .Pass }

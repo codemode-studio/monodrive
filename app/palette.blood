@@ -1,0 +1,1129 @@
+namespace monodrive
+
+const PALETTE_WIDTH: f32 = 576.0
+const SHEET_WIDTH: f32 = 560.0
+const PALETTE_LIST_HEIGHT: f32 = 360.0
+const SHEET_FOOTER_HEIGHT: f32 = 32.0
+const PALETTE_RESULT_LIMIT: u64 = 8
+const PALETTE_FILE_LIMIT: u64 = 8
+const TALL_ROW_HEIGHT: f32 = 40.0
+const CARD_TEXT_PADDING: f32 = 13.0
+
+@derive(Copy, Eq, Show)
+enum PalettePage {
+    Root
+    Remote
+    Cloud
+    Drives
+    Favorites
+    OpenWith
+    CopyToTab
+    MoveToTab
+}
+
+fn PalettePage.title(page: PalettePage) -> str {
+    match page {
+        .Root => "Command palette"
+        .Remote => "Remote locations"
+        .Cloud => "Cloud storage"
+        .Drives => "Drives"
+        .Favorites => "Favorites"
+        .OpenWith => "Open With"
+        .CopyToTab => "Copy to Tab"
+        .MoveToTab => "Move to Tab"
+    }
+}
+
+fn PalettePage.glyph(page: PalettePage) -> Glyph {
+    match page {
+        .Root => .Search
+        .Remote => .Server
+        .Cloud => .Cloud
+        .Drives => .HardDrive
+        .Favorites => .Folder
+        .OpenWith => .AppWindow
+        .CopyToTab => .Copy
+        .MoveToTab => .Folder
+    }
+}
+
+fn PalettePage.placeholder(page: PalettePage) -> str {
+    match page {
+        .Root => "Search commands, places, and files…"
+        .Remote => "Filter, or type a host or ssh alias…"
+        _ => "Filter…"
+    }
+}
+
+fn listed_palette_pages() -> Vec<PalettePage> {
+    if std.os.target() is .MacOs { [.Remote, .Cloud, .Drives, .Favorites] }
+    else { [.Remote, .Drives, .Favorites] }
+}
+
+@derive(Eq)
+enum PaletteTarget {
+    Command(Action)
+    Page(PalettePage)
+    Folder(str)
+    File(str)
+    Remote(str)
+    AddRemote
+    Server(str)
+    App(str)
+    OtherApp
+    Tab { ix: u64, dest: Location, moving: bool }
+}
+
+@derive(Eq)
+enum ForgetTarget {
+    None
+    Remote(str)
+    Server(str)
+}
+
+struct TabChoice {
+    ix: u64
+    title: str
+    subtitle: str
+    remote: bool
+    can_copy: bool
+    can_move: bool
+    why_no_copy: Option<str> = .None
+    why_no_move: Option<str> = .None
+}
+
+struct PaletteRow {
+    section: str
+    glyph: Glyph
+    title: str
+    subtitle: str = ""
+    keys: str = ""
+    target: PaletteTarget
+    enabled: bool = true
+    destructive: bool = false
+    checked: bool = false
+    eject: str = ""
+    disconnect: str = ""
+    forget: ForgetTarget = .None
+    found_by: str = ""
+}
+
+struct SelectionSnapshot {
+    folder: str
+    paths: Vec<str>
+}
+
+struct Palette {
+    field: ui.TextField = ui.TextField {}
+    page: PalettePage = .Root
+    direct: bool = false
+    root_query: str = ""
+    rows: Vec<PaletteRow> = []
+    active: Option<u64> = .None
+    scroll: f32 = 0.0
+    land_on: str = ""
+    scopes: Vec<Scope> = []
+    files_selected: Vec<str> = []
+    recents: Vec<Entry> = []
+    index_files: Vec<Entry> = []
+    apps: Option<Handlers> = .None
+    apps_request: u64 = 0
+    files_request: u64 = 0
+    recents_request: u64 = 0
+    add_request: u64 = 0
+    error: str = ""
+    snapshot: SelectionSnapshot
+}
+
+enum PaletteIntent {
+    Edit(ui.FieldChange)
+    Step(bool)
+    Run
+    ClickRow(u64)
+    HoverRow(u64)
+    OpenPage
+    LeavePage
+    EjectRow(u64)
+    ForgetRow(u64)
+    EjectActive
+    ForgetActive
+    Scroll(f32)
+    Dismiss
+}
+
+/// Replaces `home` at the start of `path` with `~`.
+fn abbreviate_path(path: str, home: str) -> str {
+    if home == "" || home == "/" { return path.clone() }
+    if path == home { return "~" }
+    if path.starts_with("$home/") { return "~${path[home.len()..]}" }
+    path.clone()
+}
+
+/// Subsequence match scorer matching GPUI's `palette.rs::score`.
+/// Letters at word starts and contiguous runs score higher.
+fn palette_score(query: str, text: str) -> Option<i64> {
+    let q = std.text.lower(query)
+    let t = std.text.lower(text)
+    let q_bytes = std.bytes.of_str(q)
+    let t_bytes = std.bytes.of_str(t)
+    let at = 0u64
+    let score = 0i64
+    let prev: Option<u64> = .None
+    for qi in 0..q_bytes.len() {
+        let wanted = q_bytes[qi]
+        if wanted == 32u8 || wanted == 9u8 || wanted == 10u8 || wanted == 13u8 { continue }
+        let found: Option<u64> = .None
+        for ti in at..t_bytes.len() {
+            if t_bytes[ti] == wanted { found = .Some(ti); break }
+        }
+        let pos = found.get() ?? { return .None }
+        let word_start = pos == 0 || !is_ascii_alnum(t_bytes[pos - 1])
+        score += 1
+        if word_start { score += 6 }
+        if prev is .Some(p) && p + 1 == pos { score += 4 }
+        prev = .Some(pos)
+        at = pos + 1
+    }
+    .Some(score)
+}
+
+priv fn is_ascii_alnum(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+}
+
+/// How well `query` ranks `row`: title beats `found_by`, prefix beats non-prefix.
+fn palette_rank(query: str, title: str, found_by: str) -> Option<i64> {
+    if palette_score(query, title) is .Some(s) {
+        let start = std.text.lower(title).starts_with(std.text.lower(query))
+        return .Some(s + 100 + (if start { 50 } else { 0 }))
+    }
+    palette_score(query, found_by)
+}
+
+priv fn palette_glyph_for(c: Command) -> Glyph {
+    match c.action {
+        .MoveToTrash | .EmptyTrash | .Trash | .PutBack => .Trash
+        .Recents => .Clock
+        .Overview | .Computer => .HardDrive
+        .Worktrees => .GitBranch
+        .FindDuplicates | .Duplicate | .Copy | .CopyToTab => .Copy
+        .Connect | .Disconnect => .Server
+        .Search | .SearchHere | .SearchMenu | .SaveSearch | .Reveal => .Search
+        .SearchContents | .NewFile => .File
+        .Eject => .Eject
+        .Open => .ExternalLink
+        .OpenWith | .Applications => .AppWindow
+        .QuickLook | .OpenInQuickLook => .Eye
+        .Rename | .RenameLocation | .SuggestNames | .Organize => .Pencil
+        .CopyPath => .Link
+        .NewFolder | .NewFolderWithSelection | .AddFavorite | .Goto | .Enclosing | .MoveToTab => .Folder
+        .Settings => .Settings
+        .Undo | .Redo => .RotateCcw
+        .Downloads | .Activity => .ArrowDownCircle
+        .Terminal => .Terminal
+        .AirDrop => .Airdrop
+        .Share => .Share
+        .NewTab => .Add
+        _ => match c.group {
+            "Monodrive" | "Window" | "Help" => .AppWindow
+            "File" | "Edit" => .File
+            "Go" => .Folder
+            _ => .Sliders
+        }
+    }
+}
+
+priv fn has_go_command(path: str, home: str) -> bool {
+    if path == home || path == "/" { return true }
+    if std.os.target() is .MacOs && path == "/Applications" { return true }
+    for folder in ["Desktop", "Documents", "Downloads"] {
+        if path == std.path.join(home, folder) { return true }
+    }
+    false
+}
+
+priv fn PaletteRow.path_of(row: PaletteRow) -> Option<str> {
+    match row.target {
+        .Folder(p) | .File(p) => .Some(p.clone())
+        _ => .None
+    }
+}
+
+priv fn entry_palette_row(section: str, entry: Entry, home: str) -> PaletteRow {
+    let folder = entry.kind == "dir" && !entry.bundle
+    let parent = std.path.parent(entry.path) ?? ""
+    PaletteRow {
+        section: section.clone(), glyph: if folder { .Folder } else { .File }
+        title: entry.name.clone(), subtitle: abbreviate_path(parent, home)
+        target: if folder { .Folder(entry.path.clone()) } else { .File(entry.path.clone()) }
+    }
+}
+
+priv fn Browser.command_palette_row(b: Browser, p: Pane, section: str, cmd: Command) -> PaletteRow {
+    let keys = if cmd.shortcuts.is_empty() { "" } else { shortcut_label(cmd.shortcuts[0]) }
+    let target: PaletteTarget = match cmd.action {
+        .OpenWith => .Page(.OpenWith)
+        .CopyToTab => .Page(.CopyToTab)
+        .MoveToTab => .Page(.MoveToTab)
+        _ => .Command(cmd.action)
+    }
+    PaletteRow {
+        section: section.clone(), glyph: palette_glyph_for(cmd), title: cmd.title.clone()
+        keys: move keys, target: move target, enabled: enabled(cmd.action, b, p)
+        destructive: cmd.destructive, checked: command_checked(cmd.action, b, p)
+        found_by: "${cmd.group}: ${cmd.title}"
+    }
+}
+
+priv fn Browser.find_cmd_by_action(b: Browser, action: Action) -> Option<Command> {
+    for c in b.commands { if c.action == action { return .Some(c.clone()) } }
+    .None
+}
+
+/// Other open tabs as Copy to Tab / Move to Tab choices, matching GPUI's `tab_choices`.
+fn Browser.tab_choices(b: Browser) -> Vec<TabChoice> {
+    let (t, k) = b.focused()
+    let source = b.tabs[t].panes[k]
+    let from_server = source.remote()
+    let chosen = if from_server { [] } else { source.paths() }
+    let out: Vec<TabChoice> = []
+    for ix in 0..b.tabs.len() {
+        if ix == t { continue }
+        let tab = b.tabs[ix]
+        let pane = tab.panes[tab.active]
+        let title = pane.history.here.title()
+        if pane.remote() {
+            let why_copy: Option<str> = if from_server { .Some("Copy between a server and this computer.") } else { .None }
+            out.push(TabChoice {
+                ix, title: move title, subtitle: "${pane.history.here.source}:${pane.history.here.path}"
+                remote: true, can_copy: !from_server, can_move: false
+                why_no_copy: move why_copy, why_no_move: .Some("Nothing moves to a server.")
+            })
+        } else if pane.writable() {
+            let folder = pane.history.here.path.clone()
+            let subtitle = abbreviate_path(folder, b.home)
+            if from_server {
+                out.push(TabChoice {
+                    ix, title: move title, subtitle: move subtitle, remote: false
+                    can_copy: true, can_move: false, why_no_move: .Some("Nothing moves off a server.")
+                })
+            } else {
+                let inside: Option<str> = for s in chosen {
+                    if folder == s || folder.starts_with("$s/") { break .Some(s.clone()) }
+                } else { .None }
+                let already = !chosen.is_empty() && (for s in chosen {
+                    if (std.path.parent(s) ?? "") != folder { break false }
+                } else { true })
+                if inside is .Some(src) {
+                    let name = std.path.file_name(src) ?? src.clone()
+                    let why = "\"$name\" can't go inside itself."
+                    out.push(TabChoice {
+                        ix, title: move title, subtitle: move subtitle, remote: false
+                        can_copy: false, can_move: false, why_no_copy: .Some(why.clone()), why_no_move: .Some(move why)
+                    })
+                } else if already {
+                    let why = "Already in $title"
+                    out.push(TabChoice {
+                        ix, title: move title, subtitle: move subtitle, remote: false
+                        can_copy: false, can_move: false, why_no_copy: .Some(why.clone()), why_no_move: .Some(move why)
+                    })
+                } else {
+                    out.push(TabChoice {
+                        ix, title: move title, subtitle: move subtitle, remote: false, can_copy: true, can_move: true
+                    })
+                }
+            }
+        } else {
+            let why = "Can't take files"
+            out.push(TabChoice {
+                ix, title: move title, subtitle: why.clone(), remote: false
+                can_copy: false, can_move: false, why_no_copy: .Some(why.clone()), why_no_move: .Some(move why)
+            })
+        }
+    }
+    move out
+}
+
+fn Browser.send_selection_to_tab(mut b: Browser, tab_ix: u64, moving: bool) {
+    let (t, k) = b.focused()
+    if tab_ix >= b.tabs.len() || tab_ix == t { return }
+    let src = b.tabs[t].panes[k]
+    let dest = b.tabs[tab_ix].panes[b.tabs[tab_ix].active]
+    let clip = Clipboard {
+        paths: src.paths()
+        source: if src.remote() { src.history.here.source.clone() } else { "" }
+        cut: moving
+    }
+    if clip.paths.is_empty() || !dest.accepts(clip.source, clip.cut) { return }
+    let _ = b.send_transfer(move clip, dest.history.here.source.clone(), dest.history.here.path.clone())
+}
+
+priv fn Browser.palette_page_rows(b: Browser, pal: Palette, page: PalettePage) -> Vec<PaletteRow> {
+    let out: Vec<PaletteRow> = []
+    match page {
+        .Root => {}
+        .Remote => {
+            if !b.side.remote_sources.is_empty() {
+                for src in b.side.remote_sources {
+                    out.push(PaletteRow {
+                        section: "SFTP servers", glyph: .Server, title: src.id.clone()
+                        subtitle: "Not connected · ${src.host}", target: .Remote(src.id.clone())
+                        forget: .Remote(src.id.clone())
+                    })
+                }
+            } else {
+                for id in b.side.remotes {
+                    out.push(PaletteRow {
+                        section: "SFTP servers", glyph: .Server, title: id.clone()
+                        subtitle: "Not connected · $id", target: .Remote(id.clone())
+                        forget: .Remote(id.clone())
+                    })
+                }
+            }
+            for addr in b.side.shares {
+                let mounted: Option<str> = .None
+                for loc in b.side.locations {
+                    if loc.network && addr.ends_with("/${loc.name}") { mounted = .Some(loc.path.clone()); break }
+                }
+                let (target, subtitle) = if mounted is .Some(m) {
+                    (PaletteTarget.Folder(m.clone()), "Connected at $m")
+                } else { (PaletteTarget.Server(addr.clone()), "Not connected") }
+                out.push(PaletteRow {
+                    section: "SMB servers", glyph: .Server, title: addr.clone(), subtitle: move subtitle
+                    target: move target, forget: .Server(addr.clone())
+                })
+            }
+        }
+        .Cloud => {
+            for loc in b.side.locations {
+                if !loc.cloud { continue }
+                out.push(PaletteRow {
+                    section: "", glyph: .Cloud, title: loc.name.clone()
+                    subtitle: abbreviate_path(loc.path, b.home), target: .Folder(loc.path.clone())
+                })
+            }
+        }
+        .Drives => {
+            for loc in b.side.locations {
+                if loc.cloud { continue }
+                let subtitle = if loc.total > 0 { "${size_text(loc.free)} free" } else { "" }
+                out.push(PaletteRow {
+                    section: "", glyph: if loc.network { .Server } else { .HardDrive }
+                    title: loc.name.clone(), subtitle: move subtitle
+                    target: .Folder(loc.path.clone())
+                    eject: if loc.ejectable { loc.path.clone() } else { "" }
+                })
+            }
+        }
+        .Favorites => {
+            for fav in b.side.favorites {
+                let title = fav.title(b.home)
+                let subtitle = if fav.available { abbreviate_path(fav.path, b.home) }
+                    else if fav.reason != "" { fav.reason.clone() }
+                    else { "Unavailable" }
+                out.push(PaletteRow {
+                    section: "", glyph: place_glyph(title), title: move title
+                    subtitle: move subtitle, target: .Folder(fav.path.clone()), enabled: fav.available
+                })
+            }
+        }
+        .CopyToTab | .MoveToTab => {
+            let moving = page == .MoveToTab
+            for tc in b.tab_choices() {
+                let ok = if moving { tc.can_move } else { tc.can_copy }
+                let subtitle = if ok { tc.subtitle.clone() }
+                    else if moving { tc.why_no_move.clone().unwrap_or(tc.subtitle.clone()) }
+                    else { tc.why_no_copy.clone().unwrap_or(tc.subtitle.clone()) }
+                let dest = b.tabs[tc.ix].panes[b.tabs[tc.ix].active].history.here.clone()
+                out.push(PaletteRow {
+                    section: "", glyph: if tc.remote { .Server } else { .Folder }
+                    title: tc.title.clone(), subtitle: move subtitle
+                    target: .Tab { ix: tc.ix, dest: move dest, moving }, enabled: ok
+                })
+            }
+        }
+        .OpenWith => {
+            if pal.apps is .Some(h) {
+                for i in 0..h.apps.len() {
+                    let app = h.apps[i]
+                    let title = if h.has_default && i == 0 { "${app.name} (default)" } else { app.name.clone() }
+                    out.push(PaletteRow {
+                        section: "", glyph: .AppWindow, title: move title, target: .App(app.path.clone())
+                    })
+                }
+                if std.os.target() is .MacOs {
+                    out.push(PaletteRow { section: "", glyph: .Search, title: "Other…", target: .OtherApp })
+                }
+            }
+        }
+    }
+    move out
+}
+
+priv fn Browser.palette_home_rows(b: Browser, p: Pane, pal: Palette) -> Vec<PaletteRow> {
+    let rows: Vec<PaletteRow> = []
+    let selection_order: Vec<Action> = [
+        .Open, .OpenWith, .QuickLook, .OpenInQuickLook, .ToggleInspector, .Rename, .SuggestNames
+        .Duplicate, .Compress, .Extract, .Copy, .CopyPath, .ShowPackage, .NewFolderWithSelection
+        .AddFavorite, .Enclosing, .Reveal, .Terminal, .Share, .PutBack, .MoveToTrash
+    ]
+    if scopes_overlap(pal.scopes.view_of(), [.Selection]) {
+        let offered = build_context_menu_rows(b, p, pal.scopes.view_of())
+        for act in selection_order {
+            let present = for o in offered {
+                if o.action == .Run(act) || (act == .OpenWith && o.submenu == .OpenWith) { break true }
+            } else { false }
+            if present && b.find_cmd_by_action(act) is .Some(cmd) {
+                rows.push(b.command_palette_row(p, "Actions", cmd))
+            }
+        }
+    }
+    for act in [Action.NewFolder, .NewFile, .Paste, .Goto, .Connect, .Undo, .EmptyTrash] {
+        if b.find_cmd_by_action(act) is .Some(cmd) {
+            rows.push(b.command_palette_row(p, "Actions", cmd))
+        }
+    }
+    for page in listed_palette_pages() {
+        rows.push(PaletteRow {
+            section: "Go to", glyph: page.glyph(), title: page.title(), target: .Page(page)
+        })
+    }
+    for act in [Action.Overview, .Recents, .Worktrees, .Trash] {
+        if b.find_cmd_by_action(act) is .Some(cmd) {
+            rows.push(b.command_palette_row(p, "Go to", cmd))
+        }
+    }
+    for act in [Action.List, .Grid, .Columns, .ToggleHidden, .TogglePathBar, .SortName, .SortModified, .SortSize, .SortKind, .ReverseSort] {
+        if b.find_cmd_by_action(act) is .Some(cmd) {
+            rows.push(b.command_palette_row(p, "View", cmd))
+        }
+    }
+    if b.find_cmd_by_action(.Settings) is .Some(cmd) {
+        rows.push(b.command_palette_row(p, "Settings", cmd))
+    }
+    let rec_cap = if pal.recents.len() < 5 { pal.recents.len() } else { 5u64 }
+    for i in 0..rec_cap {
+        rows.push(entry_palette_row("Recents", pal.recents[i], b.home))
+    }
+    move rows
+}
+
+priv fn Browser.palette_query_rows(b: Browser, p: Pane, pal: Palette, query: str) -> Vec<PaletteRow> {
+    let pool: Vec<PaletteRow> = []
+    for cmd in b.commands {
+        if cmd.action == .Palette || cmd.keys_only || command_hidden(cmd.action, b.prefs) { continue }
+        pool.push(b.command_palette_row(p, "Results", cmd))
+    }
+    for page in listed_palette_pages() {
+        pool.push(PaletteRow {
+            section: "Results", glyph: page.glyph(), title: page.title(), target: .Page(page)
+        })
+        for r in b.palette_page_rows(pal, page) {
+            let row = r.clone()
+            row.section = "Results"
+            pool.push(move row)
+        }
+    }
+    for entry in pal.recents {
+        pool.push(entry_palette_row("Results", entry, b.home))
+    }
+    // Filter out folders that have Go commands and dedupe by path.
+    let seen = Set.new<str>()
+    let deduped: Vec<PaletteRow> = []
+    for row in pool {
+        if row.target is .Folder(fp) && has_go_command(fp, b.home) { continue }
+        if row.path_of() is .Some(rp) {
+            if !seen.insert(rp.clone()) { continue }
+        }
+        deduped.push(row.clone())
+    }
+    // Score and rank: best score first, then enabled, then shorter title, then original order.
+    let scores: Vec<i64> = []
+    let matched: Vec<PaletteRow> = []
+    for row in deduped {
+        if palette_rank(query, row.title, row.found_by) is .Some(sc) {
+            scores.push(sc)
+            matched.push(row.clone())
+        }
+    }
+    // Insertion sort preserving order on ties, matching GPUI's exact sort key.
+    let order: Vec<u64> = []
+    for i in 0..matched.len() { order.push(i) }
+    for i in 1..order.len() {
+        let j = i
+        while j > 0 {
+            let a = order[j - 1]
+            let c = order[j]
+            let swap = if scores[c] != scores[a] { scores[c] > scores[a] }
+                else if matched[c].enabled != matched[a].enabled { matched[c].enabled }
+                else if matched[c].title.len() != matched[a].title.len() { matched[c].title.len() < matched[a].title.len() }
+                else { c < a }
+            if !swap { break }
+            order[j - 1] = c
+            order[j] = a
+            j -= 1
+        }
+    }
+    let rows: Vec<PaletteRow> = []
+    let shown = Set.new<str>()
+    let limit = if order.len() < PALETTE_RESULT_LIMIT { order.len() } else { PALETTE_RESULT_LIMIT }
+    for k in 0..limit {
+        let row = matched[order[k]].clone()
+        if row.path_of() is .Some(rp) { let _ = shown.insert(rp.clone()) }
+        rows.push(move row)
+    }
+    for entry in pal.index_files {
+        if !shown.contains(entry.path) {
+            rows.push(entry_palette_row("Files", entry, b.home))
+        }
+    }
+    move rows
+}
+
+priv fn Browser.palette_build(b: Browser, p: Pane, pal: Palette) -> Vec<PaletteRow> {
+    let query = pal.field.value.trim()
+    match pal.page {
+        .Root => if query == "" { b.palette_home_rows(p, pal) } else { b.palette_query_rows(p, pal, query) }
+        page => {
+            let all = b.palette_page_rows(pal, page)
+            let rows: Vec<PaletteRow> = []
+            for r in all {
+                if query == "" || palette_rank(query, r.title, r.found_by).is_some() {
+                    rows.push(r.clone())
+                }
+            }
+            if page == .Remote {
+                let at = 0u64
+                while at < rows.len() && rows[at].section == "SFTP servers" { at += 1 }
+                let add = if query == "" {
+                    PaletteRow {
+                        section: "SFTP servers", glyph: .Server, title: "Add Server…"
+                        subtitle: "Type a host or ssh alias.", target: .AddRemote, enabled: false
+                    }
+                } else {
+                    PaletteRow {
+                        section: "SFTP servers", glyph: .Server, title: "Add \"$query\""
+                        subtitle: "Saves it. Nothing connects until you open it.", target: .AddRemote
+                    }
+                }
+                try { rows.insert(at, add.clone())? } catch { std.NotFound { .. } => rows.push(move add) }
+            }
+            move rows
+        }
+    }
+}
+
+priv fn first_enabled_palette_row(rows: Vec<PaletteRow>) -> Option<u64> {
+    for i in 0..rows.len() { if rows[i].enabled { return .Some(i) } }
+    .None
+}
+
+fn Browser.palette_refilter(mut b: Browser, reset_scroll: bool) {
+    let (t, k) = b.focused()
+    let p = b.tabs[t].panes[k]
+    let .Some(pal) = b.overlays.palette.take() else { return }
+    let prev_title = if !reset_scroll && pal.active is .Some(ix) && ix < pal.rows.len() {
+        pal.rows[ix].title.clone()
+    } else { "" }
+    let wanted = std.mem.take(mut pal.land_on)
+    pal.rows = b.palette_build(p, pal)
+    let found: Option<u64> = if wanted != "" {
+        for i in 0..pal.rows.len() { if pal.rows[i].title == wanted && pal.rows[i].enabled { break .Some(i) } } else { .None }
+    } else if prev_title != "" {
+        for i in 0..pal.rows.len() { if pal.rows[i].title == prev_title && pal.rows[i].enabled { break .Some(i) } } else { .None }
+    } else { .None }
+    pal.active = if found.is_some() { found } else { first_enabled_palette_row(pal.rows) }
+    if reset_scroll { pal.scroll = 0.0 }
+    b.overlays.palette = .Some(move pal)
+}
+
+fn Browser.open_palette(mut b: Browser) {
+    b.open_palette_page(.Root)
+}
+
+fn Browser.open_palette_page(mut b: Browser, page: PalettePage) {
+    let (t, k) = b.focused()
+    let p = b.tabs[t].panes[k]
+    let scopes = b.pane_scopes(p)
+    let paths = p.paths()
+    paths.sort()
+    let snap = SelectionSnapshot { folder: p.history.here.path.clone(), paths: move paths }
+    let files = p.paths()
+    b.close_overlays()
+    let recents_req = if page == .Root { b.send(.PaletteRecents) } else { 0u64 }
+    let apps_req = if page == .OpenWith && !files.is_empty() { b.send(.Handlers { paths: files.clone() }) } else { 0u64 }
+    let pal = Palette {
+        page, direct: page != .Root, scopes: move scopes, files_selected: move files
+        recents_request: recents_req, apps_request: apps_req, snapshot: move snap
+    }
+    b.overlays.palette = .Some(move pal)
+    b.palette_refilter(true)
+}
+
+fn Browser.palette_files_arrived(mut b: Browser, id: u64, query: str, move rows: Vec<Entry>) -> bool {
+    let .Some(pal) = b.overlays.palette.take() else { return false }
+    if pal.files_request != id && pal.field.value.trim() != query {
+        b.overlays.palette = .Some(move pal)
+        return false
+    }
+    if pal.page == .Root && pal.field.value.trim() == query {
+        pal.index_files = move rows
+        b.overlays.palette = .Some(move pal)
+        b.palette_refilter(false)
+        return true
+    }
+    b.overlays.palette = .Some(move pal)
+    true
+}
+
+fn Browser.palette_recents_arrived(mut b: Browser, id: u64, move rows: Vec<Entry>) -> bool {
+    let .Some(pal) = b.overlays.palette.take() else { return false }
+    if pal.recents_request != id { b.overlays.palette = .Some(move pal); return false }
+    pal.recents_request = 0
+    pal.recents = move rows
+    b.overlays.palette = .Some(move pal)
+    b.palette_refilter(false)
+    true
+}
+
+fn Browser.palette_handlers_arrived(mut b: Browser, id: u64, move handlers: Handlers) -> bool {
+    let .Some(pal) = b.overlays.palette.take() else { return false }
+    if pal.apps_request != id { b.overlays.palette = .Some(move pal); return false }
+    pal.apps_request = 0
+    pal.apps = .Some(move handlers)
+    b.overlays.palette = .Some(move pal)
+    b.palette_refilter(false)
+    true
+}
+
+fn Browser.palette_remote_added(mut b: Browser, id: u64, source: RemoteSource) -> bool {
+    let .Some(pal) = b.overlays.palette.take() else { return false }
+    if pal.add_request != id { b.overlays.palette = .Some(move pal); return false }
+    pal.add_request = 0
+    pal.land_on = source.id.clone()
+    pal.field.set("")
+    if !b.side.remotes.contains(source.id) { b.side.remotes.push(source.id.clone()) }
+    b.side.remote_sources.push(source.clone())
+    b.overlays.palette = .Some(move pal)
+    b.palette_refilter(true)
+    true
+}
+
+priv fn Browser.palette_open_subpage(mut b: Browser, page: PalettePage) {
+    let .Some(pal) = b.overlays.palette.take() else { return }
+    if page == .OpenWith && pal.apps.is_none() && pal.apps_request == 0 && !pal.files_selected.is_empty() {
+        pal.apps_request = b.send(.Handlers { paths: pal.files_selected.clone() })
+    }
+    pal.root_query = pal.field.value.clone()
+    pal.page = page
+    pal.error = ""
+    pal.field.set("")
+    b.overlays.palette = .Some(move pal)
+    b.palette_refilter(true)
+}
+
+priv fn Browser.palette_leave_subpage(mut b: Browser) {
+    let .Some(pal) = b.overlays.palette.take() else { return }
+    pal.land_on = pal.page.title()
+    pal.page = .Root
+    pal.error = ""
+    let typed = std.mem.take(mut pal.root_query)
+    pal.field.set(typed)
+    b.overlays.palette = .Some(move pal)
+    b.palette_refilter(true)
+}
+
+priv fn Browser.palette_snapshot_matches(b: Browser, snap: SelectionSnapshot) -> bool {
+    let (t, k) = b.focused()
+    let p = b.tabs[t].panes[k]
+    if p.history.here.path != snap.folder { return false }
+    let now = p.paths()
+    now.sort()
+    now == snap.paths
+}
+
+priv fn Browser.palette_run_row(mut b: Browser, ix: u64) {
+    let .Some(pal) = b.overlays.palette.take() else { return }
+    if ix >= pal.rows.len() || !pal.rows[ix].enabled { b.overlays.palette = .Some(move pal); return }
+    let target = pal.rows[ix].target.clone()
+    let snap = pal.snapshot.clone()
+    let files = pal.files_selected.clone()
+    match target {
+        .Page(page) => {
+            b.overlays.palette = .Some(move pal)
+            b.palette_open_subpage(page)
+            return
+        }
+        .AddRemote => {
+            let host = pal.field.value.trim()
+            if host == "" { b.overlays.palette = .Some(move pal); return }
+            let req = b.send(.AddRemote { host: move host })
+            pal.add_request = req
+            pal.error = ""
+            b.overlays.palette = .Some(move pal)
+            return
+        }
+        _ => {}
+    }
+    b.focus_window = true
+    match move target {
+        .Command(act) => {
+            if acts_on_target(act, b.commands) && !b.palette_snapshot_matches(snap) {
+                b.error = "The selection changed while the palette was open."
+                return
+            }
+            b.action(act)
+        }
+        .Folder(path) => b.visit(Location { path: move path })
+        .File(path) => { let _ = b.send(.Open { path: move path }) }
+        .Server(addr) => b.connect_to(move addr)
+        .Remote(id) => b.visit(Location { page: .Remote, source: move id, path: "" })
+        .App(app) => { let _ = b.send(.OpenWith { paths: move files, app: move app }) }
+        .OtherApp => b.open_palette_page(.OpenWith)
+        .Tab { ix: tab_ix, dest, moving } => {
+            if !b.palette_snapshot_matches(snap) {
+                b.error = "The selection changed while the palette was open."
+                return
+            }
+            if tab_ix >= b.tabs.len() || b.tabs[tab_ix].panes[b.tabs[tab_ix].active].history.here != dest {
+                b.error = "The destination is no longer available."
+                return
+            }
+            b.send_selection_to_tab(tab_ix, moving)
+        }
+        _ => {}
+    }
+}
+
+priv fn palette_row_offset(rows: Vec<PaletteRow>, target: u64) -> (f32, f32) {
+    let y = 0.0f32
+    for i in 0..rows.len() {
+        let first = i == 0 || rows[i - 1].section != rows[i].section
+        if first && rows[i].section != "" {
+            y += 28.0 + (if i == 0 { 0.0 } else { 8.0 })
+        }
+        let rh = if rows[i].subtitle != "" { TALL_ROW_HEIGHT } else { MENU_ROW_HEIGHT }
+        if i == target { return (y, rh + MENU_ROW_GAP) }
+        y += rh + MENU_ROW_GAP
+    }
+    (y, MENU_ROW_HEIGHT)
+}
+
+fn Browser.handle_palette(mut b: Browser, move intent: PaletteIntent) {
+    match move intent {
+        .Edit(change) => {
+            let .Some(pal) = b.overlays.palette.take() else { return }
+            let before = pal.field.value.clone()
+            let _ = pal.field.apply_change(change)
+            let after = pal.field.value.trim()
+            if pal.field.value != before {
+                pal.error = ""
+                pal.index_files.clear()
+                if pal.page == .Root && after != "" {
+                    pal.files_request = b.send(.PaletteFiles { query: after.clone() })
+                }
+                b.overlays.palette = .Some(move pal)
+                b.palette_refilter(true)
+            } else {
+                b.overlays.palette = .Some(move pal)
+            }
+        }
+        .Step(down) => {
+            let .Some(pal) = b.overlays.palette.take() else { return }
+            let enabled_ix: Vec<u64> = []
+            for i in 0..pal.rows.len() { if pal.rows[i].enabled { enabled_ix.push(i) } }
+            if !enabled_ix.is_empty() {
+                let at: Option<u64> = if pal.active is .Some(cur) {
+                    for j in 0..enabled_ix.len() { if enabled_ix[j] == cur { break .Some(j) } } else { .None }
+                } else { .None }
+                let len = enabled_ix.len()
+                let next = match (at, down) {
+                    (.None, true) => 0u64
+                    (.None, false) => len - 1
+                    (.Some(j), true) => (j + 1) % len
+                    (.Some(j), false) => (j + len - 1) % len
+                }
+                let ix = enabled_ix[next]
+                pal.active = .Some(ix)
+                let (top, h) = palette_row_offset(pal.rows, ix)
+                let list_h = PALETTE_LIST_HEIGHT.min((b.height * 0.8 - TITLE_BAR - SHEET_FOOTER_HEIGHT).max(80.0))
+                if top < pal.scroll { pal.scroll = top }
+                else if top + h > pal.scroll + list_h { pal.scroll = (top + h - list_h).max(0.0) }
+            }
+            b.overlays.palette = .Some(move pal)
+        }
+        .HoverRow(ix) => {
+            if b.overlays.palette.take() is .Some(pal) {
+                if ix < pal.rows.len() && pal.rows[ix].enabled { pal.active = .Some(ix) }
+                b.overlays.palette = .Some(move pal)
+            }
+        }
+        .ClickRow(ix) => b.palette_run_row(ix)
+        .Run => {
+            let ix: Option<u64> = if b.overlays.palette is .Some(pal) { pal.active } else { .None }
+            if ix is .Some(i) { b.palette_run_row(i) }
+        }
+        .OpenPage => {
+            if b.overlays.palette is .Some(pal) && pal.active is .Some(ix) && ix < pal.rows.len() {
+                if pal.rows[ix].target is .Page(page) { b.palette_open_subpage(page) }
+            }
+        }
+        .LeavePage => {
+            if b.overlays.palette is .Some(pal) {
+                if pal.direct { b.overlays.palette = .None; b.focus_window = true }
+                else if pal.page != .Root { b.palette_leave_subpage() }
+            }
+        }
+        .EjectRow(ix) => {
+            let .Some(pal) = b.overlays.palette.take() else { return }
+            if ix >= pal.rows.len() { b.overlays.palette = .Some(move pal); return }
+            let eject = pal.rows[ix].eject.clone()
+            let disc = pal.rows[ix].disconnect.clone()
+            if eject != "" { let _ = b.send(.Eject { mount: move eject }); b.focus_window = true }
+            else if disc != "" { let _ = b.send(.Disconnect { source: move disc }); b.focus_window = true }
+            else { b.overlays.palette = .Some(move pal) }
+        }
+        .EjectActive => {
+            let ix: Option<u64> = if b.overlays.palette is .Some(pal) { pal.active } else { .None }
+            if ix is .Some(i) { b.handle_palette(.EjectRow(i)) }
+        }
+        .ForgetRow(ix) => {
+            let .Some(pal) = b.overlays.palette.take() else { return }
+            if ix >= pal.rows.len() { b.overlays.palette = .Some(move pal); return }
+            match pal.rows[ix].forget.clone() {
+                .Remote(id) => {
+                    let _ = b.send(.ForgetServer { target: id.clone() })
+                    let kept: Vec<str> = []
+                    for r in b.side.remotes { if r != id { kept.push(r.clone()) } }
+                    b.side.remotes = move kept
+                    let kept_src: Vec<RemoteSource> = []
+                    for s in b.side.remote_sources { if s.id != id { kept_src.push(s.clone()) } }
+                    b.side.remote_sources = move kept_src
+                }
+                .Server(addr) => {
+                    let _ = b.send(.ForgetServer { target: addr.clone() })
+                    let kept: Vec<str> = []
+                    for s in b.side.shares { if s != addr { kept.push(s.clone()) } }
+                    b.side.shares = move kept
+                }
+                .None => { b.overlays.palette = .Some(move pal); return }
+            }
+            b.overlays.palette = .Some(move pal)
+            b.palette_refilter(false)
+        }
+        .ForgetActive => {
+            let ix: Option<u64> = if b.overlays.palette is .Some(pal) { pal.active } else { .None }
+            if ix is .Some(i) { b.handle_palette(.ForgetRow(i)) }
+        }
+        .Scroll(delta) => {
+            let .Some(pal) = b.overlays.palette.take() else { return }
+            let (total, _) = palette_row_offset(pal.rows, pal.rows.len())
+            let list_h = PALETTE_LIST_HEIGHT.min((b.height * 0.8 - TITLE_BAR - SHEET_FOOTER_HEIGHT).max(80.0))
+            pal.scroll = (pal.scroll + delta).clamp(0.0, (total - list_h).max(0.0))
+            b.overlays.palette = .Some(move pal)
+        }
+        .Dismiss => {
+            if b.overlays.palette is .Some(pal) && pal.page != .Root && !pal.direct {
+                b.palette_leave_subpage()
+            } else {
+                b.overlays.palette = .None
+                b.focus_window = true
+            }
+        }
+    }
+}
+
+/// Shared key hint in sheet footers: key caps followed by a caption.
+fn key_hint(mut v: ui.View<Intent>, t: Theme, key: str, caps: [str], what: str) {
+    v.row(key, ui.Box { w: .Hug, h: .Fill, align: .Center, gap: 4.0 }) { mut v =>
+        for i in 0..caps.len() { key_cap(mut v, t, "cap-$i", caps[i]) }
+        label(mut v, "what", what, t.muted, TEXT_CAPTION)
+    }
+}
+
+/// Shared section label inside a sheet or popover.
+fn sheet_section_label(mut v: ui.View<Intent>, t: Theme, key: str, text: str, first: bool) {
+    let shown = if t.omarchy { std.text.upper(text) } else { text.clone() }
+    v.row(key, ui.Box { h: .Fixed(28.0 + (if first { 0.0 } else { 8.0 })), pad: ui.Insets { left: 8.0, right: 8.0, top: if first { 0.0 } else { 8.0 } }, align: .Center }) { mut v =>
+        label(mut v, "label", shown, t.muted, if t.omarchy { TEXT_CAPTION } else { TEXT_SMALL }, ui.FACE_MEDIUM)
+    }
+}
+
+/// Bare text field spec for a quick sheet header (Spotlight-style, no outline).
+fn bare_field_spec(mut v: ui.View<Intent>, t: Theme, size: f32 = TEXT_TITLE) -> ui.FieldSpec {
+    let style = v.style(ui.Style {
+        font: ui.Font.sized(size, ui.FACE_REGULAR), color: .Some(t.ink), caret_ink: .Some(t.accent)
+        bg: .Some(ui.Color.clear()), pad: ui.Insets.xy(0.0, 4.0)
+    })
+    ui.FieldSpec { h: .Fixed(size + 12.0), style }
+}
+
+/// Shared quick sheet overlay + card (palette, Go to Folder, Connect to Server).
+fn sheet_scrim(mut v: ui.View<Intent>, t: Theme) -> ui.StyleId {
+    v.style(ui.Style { overlay: true, bg: .Some(ui.Color.srgb(0, 0, 0, if t.light { 0.15 } else { 0.3 })) })
+}
+
+priv fn palette_empty_line(pal: Palette) -> str {
+    match pal.page {
+        .Cloud => if std.os.target() is .MacOs { "No cloud folders on this Mac." } else { "No cloud folders on this computer." }
+        .Favorites => "No favorites."
+        .OpenWith => if pal.apps.is_none() { "Loading…" } else { "No results." }
+        _ => "No results."
+    }
+}
+
+fn tinted_row_tool(mut v: ui.View<Intent>, t: Theme, key: str, glyph: Glyph, title: str, move intent: Intent, on: bool) {
+    let rt = if on { Theme { glyph: t.on_selection, ..t } } else { t.clone() }
+    row_tool(mut v, rt, key, glyph, title, move intent)
+}
+
+fn draw_palette(mut v: ui.View<Intent>, b: Browser, t: Theme) {
+    let .Some(pal) = b.overlays.palette else { return }
+    let w = PALETTE_WIDTH.min(b.width - 48.0)
+    let x = ((b.width - w) * 0.5).max(8.0)
+    let top = (b.height * 0.25).min(176.0)
+    let list_h = PALETTE_LIST_HEIGHT.min((b.height * 0.8 - TITLE_BAR - SHEET_FOOTER_HEIGHT).max(80.0))
+    let card_style = floating(mut v, t, true)
+    let scrim = sheet_scrim(mut v, t)
+    let on_page_row = pal.active is .Some(ix) && ix < pal.rows.len() && pal.rows[ix].target is .Page(_)
+    let on_forgettable = pal.active is .Some(ix) && ix < pal.rows.len() && pal.rows[ix].forget != .None
+    let can_leave = pal.page != .Root && pal.field.value == ""
+    v.stack("palette-overlay", ui.Box { h: .Fill, style: scrim }) { mut v =>
+        v.rect("outside", ui.Box.fill())
+        v.on_click(.Overlay(.Palette(.Dismiss)))
+        v.decorative()
+        v.col("position", ui.Box { h: .Fill, pad: ui.Insets { left: x, top } }) { mut v =>
+            v.col("palette", ui.Box { w: .Fixed(w), style: card_style }) { mut v =>
+                v.describe_dialog()
+                v.key(.Escape, ui.Mods {}, .Overlay(.Palette(.Dismiss)))
+                v.key(.Up, ui.Mods {}, .Overlay(.Palette(.Step(false))))
+                v.key(.Down, ui.Mods {}, .Overlay(.Palette(.Step(true))))
+                v.key(.Enter, ui.Mods {}, .Overlay(.Palette(.Run)))
+                if on_page_row { v.key(.Right, ui.Mods {}, .Overlay(.Palette(.OpenPage))) }
+                if can_leave { v.key(.Left, ui.Mods {}, .Overlay(.Palette(.LeavePage))) }
+                if on_forgettable {
+                    if shortcut("cmd-backspace") is .Some(pair) {
+                        v.key(pair.0, pair.1, .Overlay(.Palette(.ForgetActive)))
+                    }
+                }
+                if shortcut("cmd-e") is .Some(pair) {
+                    v.key(pair.0, pair.1, .Overlay(.Palette(.EjectActive)))
+                }
+                // 40 pt bare header
+                v.row("header", ui.Box { h: .Fixed(TITLE_BAR), align: .Center, gap: 8.0, pad: ui.Insets.xy(CARD_TEXT_PADDING, 0.0) }) { mut v =>
+                    icon(mut v, "search", .Search, 16.0, t.glyph)
+                    if pal.page != .Root {
+                        let back_st = v.style(ui.Style {
+                            radius: t.pill(24.0), bg: .Some(t.hover), hover_bg: .Some(t.selected), pressed_bg: .Some(t.pressed)
+                        })
+                        v.row("back", ui.Box { w: .Hug, h: .Fixed(24.0), align: .Center, gap: 4.0, pad: ui.Insets.xy(10.0, 0.0), style: back_st }) { mut v =>
+                            v.on_click(.Overlay(.Palette(.LeavePage)))
+                            v.describe(0, if pal.direct { "Close" } else { "Back to the command palette" })
+                            if !pal.direct { icon(mut v, "chev", .ChevronLeft, 12.0, t.ink) }
+                            label(mut v, "page-title", pal.page.title(), t.ink, TEXT_SMALL)
+                        }
+                    }
+                    let spec = bare_field_spec(mut v, t, TEXT_TITLE)
+                    v.text_field("input", pal.page.placeholder(), pal.field, spec) { move change =>
+                        .Overlay(.Palette(.Edit(move change)))
+                    }
+                }
+                line(mut v, t, "head-rule")
+                if pal.error != "" {
+                    v.row("error", ui.Box { pad: ui.Insets { left: CARD_TEXT_PADDING, right: CARD_TEXT_PADDING, top: 8.0 } }) { mut v =>
+                        fitted(mut v, "text", pal.error, t.danger, .Fill, TEXT_SMALL)
+                    }
+                }
+                // Rows
+                if pal.rows.is_empty() {
+                    v.row("empty", ui.Box { h: .Fixed(56.0), align: .Center, justify: .Center }) { mut v =>
+                        label(mut v, "text", palette_empty_line(pal), t.muted, TEXT_BODY)
+                    }
+                } else {
+                    let (total_h, _) = palette_row_offset(pal.rows, pal.rows.len())
+                    let box_h = total_h.min(list_h) + CARD_PADDING * 2.0 - MENU_ROW_GAP
+                    v.col("rows-clip", ui.Box { h: .Fixed(box_h), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+                        v.col("rows-body", ui.Box { pad: ui.Insets { left: CARD_PADDING, right: CARD_PADDING, top: CARD_PADDING - pal.scroll, bottom: CARD_PADDING - MENU_ROW_GAP } }) { mut v =>
+                            for i in 0..pal.rows.len() {
+                                let row = pal.rows[i]
+                                let first = i == 0 || pal.rows[i - 1].section != row.section
+                                if first && row.section != "" {
+                                    sheet_section_label(mut v, t, "sec-$i", row.section, i == 0)
+                                }
+                                let active = pal.active == .Some(i)
+                                let rh = if row.subtitle != "" { TALL_ROW_HEIGHT } else { MENU_ROW_HEIGHT }
+                                let (ink, muted) = menu_row_ink(t, active, row.destructive, row.enabled)
+                                let glyph_ink = if !row.enabled { t.disabled } else if active { muted } else { t.glyph }
+                                let fill: Option<ui.Color> = if active && row.enabled {
+                                    .Some(if row.destructive { t.danger_fill } else { t.selection })
+                                } else { .None }
+                                let has_btn = row.eject != "" || row.disconnect != "" || row.forget != .None
+                                let row_st = v.style(ui.Style {
+                                    radius: t.row_radius, bg: fill
+                                    hover_bg: if !row.enabled { .None } else if active { fill } else { .Some(t.hover) }
+                                    clip_children: true
+                                })
+                                v.col("slot-$i", ui.Box { h: .Fixed(rh + MENU_ROW_GAP), pad: ui.Insets { bottom: MENU_ROW_GAP } }) { mut v =>
+                                    v.row("row", ui.Box { h: .Fixed(rh), align: .Center, gap: 8.0, pad: ui.Insets { left: 8.0, right: if has_btn { 4.0 } else { 8.0 } }, style: row_st }) { mut v =>
+                                        if row.enabled { v.on_click(.Overlay(.Palette(.ClickRow(i)))) }
+                                        v.describe(if !row.enabled { ui.DISABLED } else if active { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, row.title)
+                                        icon(mut v, "glyph", row.glyph, 16.0, glyph_ink)
+                                        if row.subtitle != "" {
+                                            v.col("text", ui.Box { gap: 1.0, justify: .Center }) { mut v =>
+                                                fitted(mut v, "title", row.title, ink)
+                                                fitted(mut v, "sub", row.subtitle, muted, .Fill, TEXT_CAPTION)
+                                            }
+                                        } else {
+                                            fitted(mut v, "title", row.title, ink)
+                                        }
+                                        if row.checked { icon(mut v, "chk", .Check, 12.0, muted) }
+                                        if row.keys != "" { label(mut v, "keys", row.keys, muted, TEXT_CAPTION) }
+                                        if row.eject != "" || row.disconnect != "" {
+                                            let lbl = if row.disconnect != "" { "Disconnect" } else { "Eject" }
+                                            tinted_row_tool(mut v, t, "eject-$i", .Eject, lbl, .Overlay(.Palette(.EjectRow(i))), active)
+                                        }
+                                        if row.forget != .None {
+                                            tinted_row_tool(mut v, t, "forget-$i", .Cancel, "Forget this server", .Overlay(.Palette(.ForgetRow(i))), active)
+                                        }
+                                        if row.target is .Page(_) {
+                                            icon(mut v, "chev", .ChevronRight, 12.0, muted)
+                                        }
+                                    }
+                                    if row.enabled {
+                                        v.on_input { move e =>
+                                            match e.kind {
+                                                .Move => if active { .Pass } else { .Send(.Overlay(.Palette(.HoverRow(i)))) }
+                                                _ => .Pass
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    v.on_input { move e =>
+                        match e.kind {
+                            .Wheel { dy, .. } => .Send(.Overlay(.Palette(.Scroll(dy))))
+                            _ => .Pass
+                        }
+                    }
+                }
+                // 32 pt footer
+                line(mut v, t, "foot-rule")
+                v.row("footer", ui.Box { h: .Fixed(SHEET_FOOTER_HEIGHT), align: .Center, gap: 12.0, pad: ui.Insets.xy(CARD_TEXT_PADDING, 0.0) }) { mut v =>
+                    key_hint(mut v, t, "nav", ["↑", "↓"], "Navigate")
+                    key_hint(mut v, t, "sel", ["Enter"], "Select")
+                    key_hint(mut v, t, "esc", ["Esc"], if pal.page == .Root || pal.direct { "Close" } else { "Back" })
+                    if pal.page == .Remote {
+                        let ej = b.keys(.Eject)
+                        if ej != "" { key_hint(mut v, t, "disc", [ej], "Disconnect") }
+                        key_hint(mut v, t, "fgt", [shortcut_label("cmd-backspace")], "Forget")
+                    } else if pal.page == .Drives {
+                        let ej = b.keys(.Eject)
+                        if ej != "" { key_hint(mut v, t, "ej", [ej], "Eject") }
+                    }
+                }
+            }
+        }
+    }
+}

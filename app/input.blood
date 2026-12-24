@@ -96,6 +96,7 @@ enum Intent {
     Agents
     ConfigureAgent { name: str, add: bool }
     CopySetup(u64)
+    Overlay(OverlayIntent)
     None
 }
 
@@ -143,55 +144,21 @@ fn Command.display(c: Command, b: Browser) -> str {
     c.title.clone()
 }
 
-fn filtered(b: Browser, p: Pane) -> Vec<u64> {
-    let results: Vec<u64> = []
-    let words = std.text.split_whitespace(std.text.lower(b.dialog.text))
-    for i in 0..b.commands.len() {
-        let c = b.commands[i]
-        if !enabled(c.action, b, p) { continue }
-        if b.dialog.sheet == .Menu && !menu_command(c.action) { continue }
-        let mut_hit = true
-        let title = std.text.lower(c.display(b))
-        for word in words {
-            if !title.contains(word) { mut_hit = false; break }
-        }
-        if mut_hit { results.push(i) }
-    }
-    results
-}
-
-fn menu_command(action: Action) -> bool {
-    match action {
-        .Open | .OpenWith | .OpenTab | .QuickLook | .Disconnect | .Reveal | .Terminal | .ToggleInspector | .Enclosing
-        | .NewFolder | .NewFolderWithSelection | .NewFile | .Rename | .Duplicate | .Copy | .Cut
-        | .Paste | .CopyPath | .MoveToTrash | .PutBack | .CopyToOther | .MoveToOther | .CopyToTab | .MoveToTab | .Compress
-        | .ShowPackage | .Download | .RemoveDownload | .Extract | .AddFavorite | .List | .Grid | .Columns | .ToggleHidden | .ToggleSplit => true
-        _ => false
-    }
-}
-
 fn Browser.accept(mut b: Browser) {
+    if b.overlays.menu.is_some() { b.handle_menu(.Run); return }
+    if b.overlays.palette.is_some() { b.handle_palette(.Run); return }
+    if b.overlays.goto.is_some() { b.handle_goto(.Go); return }
+    if b.overlays.connect.is_some() { b.handle_connect(.Go); return }
+    if b.overlays.address.is_some() { b.handle_address(.Go); return }
+    if b.overlays.search_menu.is_some() { b.handle_search_menu(.Run); return }
     let (t, k) = b.focused()
     let here = b.tabs[t].panes[k].history.here
     let text = b.dialog.text.clone()
     match b.dialog.sheet {
-        .Palette | .Menu => {
-            let matches = filtered(b, b.tabs[t].panes[k])
-            if b.dialog.selected < matches.len() { b.action(b.commands[matches[b.dialog.selected]].action) }
-        }
-        .Search => {
-            let options = b.search_options(b.tabs[t].panes[k])
-            if b.dialog.selected < options.len() { b.update(options[b.dialog.selected].target.clone()) }
-        }
         .RenameSearch => {
             if text.trim() == "" { return }
             let _ = b.send(.SearchHistory { edit: .Rename { name: b.dialog.second.clone(), to: move text } })
             b.dismiss()
-        }
-        .Path => {
-            if text == "" { return }
-            let id = b.send(.Go { input: move text, base: here.path.clone() })
-            b.dialog.request = id
         }
         .Register => {
             if text == "" { return }
@@ -199,10 +166,7 @@ fn Browser.accept(mut b: Browser) {
             b.tabs[t].panes[k].request = id
             b.dialog = Dialog {}
         }
-        .SendToTab => b.send_to_tab()
-        .OpenWith | .DefaultApp => b.choose_app()
         .OpenMany => {
-            if b.dialog.handlers.is_some() { b.choose_app(); return }
             let paths = std.mem.take(mut b.dialog.paths)
             b.dialog = Dialog {}
             b.open_files(paths)
@@ -245,7 +209,7 @@ fn Browser.accept(mut b: Browser) {
                 b.dialog.sheet = .Preparing
                 return
             }
-            if text == "" || b.dialog.request != 0 && action == .Connect { return }
+            if text == "" { return }
             let paths = b.dialog.paths.clone()
             if b.tabs[t].panes[k].remote() && (action == .Rename || action == .NewFolder) {
                 if b.dialog.request != 0 { return }
@@ -267,7 +231,6 @@ fn Browser.accept(mut b: Browser) {
                     b.change(.New { folder: here.path.clone(), name: move text, file: action == .NewFile, items: move items })
                 }
                 .SaveSearch => { let _ = b.send(.SaveSearch { name: move text, query: b.tabs[t].panes[k].query.clone() }) }
-                .Connect => { b.connect(move text); return }
                 _ => {}
             }
             b.dialog = Dialog {}
@@ -284,12 +247,29 @@ fn Browser.accept(mut b: Browser) {
 
 fn Browser.escape(mut b: Browser) {
     let (t, k) = b.focused()
-    if b.dialog.sheet != .Closed { b.dismiss() }
-    else if b.tabs[t].panes[k].preview { b.tabs[t].panes[k].preview = false; b.inspect() }
-    else if b.searching || b.tabs[t].panes[k].query != (Query {}) { b.searching = false; b.search(Query {}) }
-    else if b.picker.is_some() { b.cancel_picker() }
-    else if b.error != "" { b.error = "" }
-    else { b.tabs[t].panes[k].selection = Selection {}; b.inspect() }
+    if b.overlays.menu.is_some() { b.handle_menu(.Dismiss); return }
+    if b.overlays.palette.is_some() { b.handle_palette(.Dismiss); return }
+    if b.overlays.goto.is_some() { b.handle_goto(.Dismiss); return }
+    if b.overlays.connect.is_some() { b.handle_connect(.Dismiss); return }
+    if b.overlays.search_menu.is_some() { b.handle_search_menu(.Dismiss); return }
+    if b.overlays.address.is_some() { b.handle_address(.Dismiss); return }
+    if b.dialog.sheet != .Closed { b.dismiss(); return }
+    if b.tabs[t].panes[k].preview { b.tabs[t].panes[k].preview = false; b.inspect(); return }
+    if !b.overlays.search_bar.completions.items.is_empty() { b.overlays.search_bar.completions = SearchCompletions {}; return }
+    if b.overlays.search_bar.chip_menu.is_some() { b.overlays.search_bar.chip_menu = .None; return }
+    if b.overlays.search_bar.selected_chip.is_some() {
+        b.overlays.search_bar.selected_chip = .None
+        b.overlays.search_bar.focus_words = true
+        return
+    }
+    if b.searching || b.tabs[t].panes[k].query != (Query {}) || !b.overlays.search_bar.terms.is_empty() || b.overlays.search_bar.field.value != "" {
+        b.clear_search_bar()
+        return
+    }
+    if b.picker.is_some() { b.cancel_picker(); return }
+    if b.error != "" { b.error = ""; return }
+    b.tabs[t].panes[k].selection = Selection {}
+    b.inspect()
 }
 
 fn Browser.update(mut b: Browser, move intent: Intent) {
@@ -303,6 +283,12 @@ fn Browser.update(mut b: Browser, move intent: Intent) {
         }
     }
     if !(intent is .Hover(_)) && !(intent is .EdgeScroll) { b.hint = .None }
+    if b.overlays.address.is_some() {
+        match intent {
+            .Overlay(.Address(_)) | .Hover(_) | .Unhover | .Wheel { .. } | .EdgeScroll | .None | .Dismiss => {}
+            _ => b.overlays.address = .None
+        }
+    }
     if b.edit.is_some() && !b.dragging_or_editing(intent) { b.commit_edit() }
     match move intent {
         .Run(action) => b.action(action)
@@ -331,13 +317,16 @@ fn Browser.update(mut b: Browser, move intent: Intent) {
             b.tabs[t].panes[pane].section = index
         }
         .Visit(location) => { b.dismiss(); b.visit(move location) }
-        .Search(query) => { if b.picker is .None { b.dismiss(); b.searching = true; b.search(move query) } }
+        .Search(query) => { if b.picker is .None { b.dismiss(); b.searching = true; b.search_bar_load_query(move query) } }
         .TypeSearch(text) => {
             if b.picker.is_some() { return }
             b.searching = true
-            let query = b.tabs[t].panes[k].query.clone()
-            query.text = move text
-            b.search(move query, true)
+            b.overlays.search_bar.selected_chip = .None
+            b.overlays.search_bar.chip_menu = .None
+            b.overlays.search_bar.field.set(text.clone())
+            b.overlays.search_bar.field.select(text.len(), text.len())
+            b.search_bar_follow_typing()
+            b.sync_search_bar_query(true)
         }
         .MoreResults(pane) => {
             if pane >= b.tabs[t].panes.len() { return }
@@ -346,8 +335,11 @@ fn Browser.update(mut b: Browser, move intent: Intent) {
             b.tabs[t].panes[pane].limit = if current.limit < 500 { 500 } else { current.limit * 2 }
             b.load(t, pane)
         }
-        .ClearSearch => { b.search(Query {}); b.searching = false }
-        .SearchFocus(focused) => b.searching = focused
+        .ClearSearch => b.clear_search_bar()
+        .SearchFocus(focused) => {
+            b.searching = focused
+            if !focused { b.overlays.search_bar.completions = SearchCompletions {} }
+        }
         .Tab(tab) => {
             if tab < b.tabs.len() {
                 b.active = tab
@@ -431,15 +423,7 @@ fn Browser.update(mut b: Browser, move intent: Intent) {
         .DragRow { over, x, y, mods, release } => b.drag_row(x, y, over, mods, release)
         .DragKeys(mods) => if b.drag.take() is .Some(d) { d.mods = mods; b.drag = .Some(move d) }
         .CancelDrag => { b.drag = .None; b.tab_drag = .None; b.marquee = .None }
-        .Menu { pane, index, x, y } => {
-            if pane >= b.tabs[t].panes.len() { return }
-            b.tabs[t].active = pane
-            if index is .Some(row) && !b.tabs[t].panes[pane].selection.indices.contains(row) {
-                b.choose(pane, row, ui.Mods {})
-            }
-            if index is .None { b.tabs[t].panes[pane].selection = Selection {} }
-            b.dialog = Dialog { sheet: .Menu, x, y }
-        }
+        .Menu { pane, index, x, y } => b.open_pane_menu(pane, index, x, y)
         .Step { distance, extend } => b.step(distance, extend)
         .Edge { end, extend } => {
             let n = b.tabs[t].panes[k].listing.len()
@@ -474,7 +458,7 @@ fn Browser.update(mut b: Browser, move intent: Intent) {
         .EditFavorites => b.dialog = Dialog { sheet: .Favorites }
         .Unpin(path) => { let _ = b.send(.Pin { path: move path, add: false }) }
         .Eject(mount) => { let _ = b.send(.Eject { mount: move mount }) }
-        .Mount(address) => b.connect(move address)
+        .Mount(address) => b.connect_to(move address)
         .ForgetServer(target) => { let _ = b.send(.ForgetServer { target: move target }) }
         .RenameSearch(name) => b.dialog = Dialog { sheet: .RenameSearch, text: name.clone(), second: move name }
         .ClearRecentSearches => {
@@ -492,10 +476,6 @@ fn Browser.update(mut b: Browser, move intent: Intent) {
             if b.dialog.sheet == .Edit(.Rename) && !b.tabs[t].panes[k].remote() { b.dialog.request = 0; b.error = "" }
             b.dialog.text = move text
             b.dialog.selected = 0
-            if b.dialog.sheet == .Path {
-                let id = b.send(.Complete { input: b.dialog.text.clone(), hidden: b.prefs.show_hidden })
-                b.dialog.request = id
-            }
         }
         .SecondText(text) => { b.error = ""; b.dialog.second = move text }
         .RenameOption(option) => { b.error = ""; b.dialog.option(option) }
@@ -513,17 +493,12 @@ fn Browser.update(mut b: Browser, move intent: Intent) {
             b.dialog.scroll = (b.dialog.scroll + delta).clamp(0.0, max_scroll)
         }
         .NavigateDialog(distance) => {
-            let count = if b.dialog.sheet == .Path { b.dialog.paths.len() }
-                else if b.dialog.sheet == .SendToTab { b.dialog.destinations.len() }
-                else if b.dialog.sheet == .Search { b.search_options(b.tabs[t].panes[k]).len() }
-                else if b.dialog.handlers is .Some(h) { if b.dialog.sheet == .OpenWith { h.apps.len() } else { 0u64 } }
-                else if b.dialog.archive is .Some(a) { a.entries.len() }
+            let count = if b.dialog.archive is .Some(a) { a.entries.len() }
                 else if b.dialog.review is .Some(review) { review.folders.len() }
-                else { filtered(b, b.tabs[t].panes[k]).len() }
+                else { 0u64 }
             if count == 0 { return }
             let at = (b.dialog.selected.to_i64() + distance + count.to_i64()) % count.to_i64()
             b.dialog.selected = at.to_u64()
-            if b.dialog.sheet == .Path { b.dialog.text = b.dialog.paths[b.dialog.selected].clone() }
             if b.dialog.review is .Some(review) {
                 let y = review.folders[b.dialog.selected].heading.to_f32() * 28.0
                 b.dialog.scroll = b.dialog.scroll.min(y).max(y + 28.0 - dialog_list_height(b.height))
@@ -534,7 +509,7 @@ fn Browser.update(mut b: Browser, move intent: Intent) {
             }
         }
         .SelectOption(index) => b.dialog.selected = index
-        .DefaultApp => b.dialog.sheet = .DefaultApp
+        .DefaultApp => {}
         .ChoosePath(path) => { b.dialog.text = move path; b.accept() }
         .Pick => b.pick()
         .PickerFocus(focused) => b.editing_name = focused
@@ -590,6 +565,7 @@ fn Browser.update(mut b: Browser, move intent: Intent) {
                 b.clipboard_write = .Some(b.dialog.agents[i].manual.clone())
             }
         }
+        .Overlay(ov) => b.handle_overlay(move ov)
         .None => {}
     }
 }

@@ -184,7 +184,12 @@ fn window_shell(app: App, mut sh: ui.app.Shell<u64, Msg>) {
     }
     for w in app.windows {
         let id = w.id
-        if w.focus_edit || w.focus_window { sh.every("focus-$id", std.time.millis(1), .Focus(id)) }
+        if w.focus_edit || w.focus_window || w.overlays.search_bar.focus_chips || w.overlays.search_bar.focus_words {
+            sh.every("focus-$id", std.time.millis(1), .Focus(id))
+        }
+        if w.overlays.menu is .Some(m) && m.closing {
+            sh.every("menu-grace-$id", std.time.millis(200), .Update { id, intent: .Overlay(.Menu(.GraceTick)) })
+        }
         if w.edge_step() != 0.0 { sh.every("edge-$id", std.time.millis(16), .Update { id, intent: .EdgeScroll }) }
         let said = if w.error != "" { w.error.clone() } else { w.message.clone() }
         if said != "" { sh.every("toast-$id-$said", std.time.seconds(5), .HideToast { id, text: said }) }
@@ -275,10 +280,16 @@ fn window_update(mut app: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             .Close(_) => app.close(i)
             .Focus(_) => {
                 let root = ui.key("browser").child("window")
+                let area = root.child("workspace")
+                let toolbar = if app.windows[i].prefs.show_sidebar { area.child("sidebar").child("body") } else { area.child("main").child("titlebar").child("find") }
                 if app.windows[i].focus_edit { if app.windows[i].edit_id() is .Some(field) { cmds.focus(field) } }
+                else if app.windows[i].overlays.search_bar.focus_chips { cmds.focus(toolbar.child("search").child("chips")) }
+                else if app.windows[i].overlays.search_bar.focus_words { cmds.focus(toolbar.child("search").child("words").child("box").child("field")) }
                 else if app.windows[i].focus_window { cmds.focus(root) }
                 app.windows[i].focus_edit = false
                 app.windows[i].focus_window = false
+                app.windows[i].overlays.search_bar.focus_chips = false
+                app.windows[i].overlays.search_bar.focus_words = false
             }
             .HideToast { text, .. } => {
                 if app.windows[i].error == text { app.windows[i].error = "" }
@@ -299,7 +310,13 @@ fn window_update(mut app: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 if intent is .Run(.Quit) { app.quit = true; return }
                 let before = app.windows[i].dialog.sheet
                 let was_searching = app.windows[i].searching
-                let typed = intent is .TypeSearch(_)
+                let was_palette = app.windows[i].overlays.palette.is_some()
+                let was_goto = app.windows[i].overlays.goto.is_some()
+                let was_connect = app.windows[i].overlays.connect.is_some()
+                let was_address = app.windows[i].overlays.address.is_some()
+                let was_menu = app.windows[i].overlays.menu.is_some()
+                let was_naming = app.windows[i].overlays.search_menu is .Some(sm) && sm.naming.is_some()
+                let typed = intent is .TypeSearch(_) || intent is .Overlay(.SearchBar(.Edit(_)))
                 app.windows[i].update(move intent)
                 app.share_clipboard(i)
                 if app.windows[i].measuring != 0 && !app.windows[i].overview_visible() {
@@ -314,15 +331,45 @@ fn window_update(mut app: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 }
                 let after = app.windows[i].dialog.sheet
                 let root = ui.key("browser").child("window")
-                if after != before && after != .Closed {
-                    if after == .Palette || after == .Path || after == .RenameSearch || after == .Register || after is .Edit(_) {
+                let is_palette = app.windows[i].overlays.palette.is_some()
+                let is_goto = app.windows[i].overlays.goto.is_some()
+                let is_connect = app.windows[i].overlays.connect.is_some()
+                let is_address = app.windows[i].overlays.address.is_some()
+                let is_menu = app.windows[i].overlays.menu.is_some()
+                let is_naming = app.windows[i].overlays.search_menu is .Some(sm) && sm.naming.is_some()
+                if is_palette && !was_palette {
+                    cmds.focus(root.child("palette-overlay").child("position").child("palette").child("header").child("input"))
+                } else if is_goto && !was_goto {
+                    cmds.focus(root.child("goto-overlay").child("position").child("goto").child("header").child("input"))
+                } else if is_connect && !was_connect {
+                    cmds.focus(root.child("connect-overlay").child("position").child("connect").child("header").child("input"))
+                } else if is_address && !was_address {
+                    if app.windows[i].overlays.address is .Some(addr) {
+                        cmds.focus(root.child("workspace").child("main").child("panes").index(addr.pane).child("address-bar").child("field"))
+                    }
+                } else if is_menu && !was_menu {
+                    cmds.focus(root.child("context-menu-layer").child("menu-pos").child("context-menu"))
+                } else if is_naming && !was_naming {
+                    cmds.focus(root.child("search-menu-layer").child("pos").child("search-menu").child("rows").child("search-name").child("box").child("field"))
+                } else if after != before && after != .Closed {
+                    if after == .RenameSearch || after == .Register || after is .Edit(_) {
                         cmds.focus(root.child("backdrop").child("position").child("dialog").child("input"))
                     } else { cmds.focus(ui.Id.none()) }
-                } else if (!was_searching || after != before) && app.windows[i].searching {
+                } else if app.windows[i].overlays.search_bar.focus_chips {
                     let area = root.child("workspace")
-                    let toolbar = if app.windows[i].prefs.show_sidebar { area.child("sidebar").child("body") } else { area.child("main").child("titlebar") }
-                    cmds.focus(toolbar.child("search").child("field"))
-                } else if after != before || (was_searching && !app.windows[i].searching) { cmds.focus(root) }
+                    let toolbar = if app.windows[i].prefs.show_sidebar { area.child("sidebar").child("body") } else { area.child("main").child("titlebar").child("find") }
+                    cmds.focus(toolbar.child("search").child("chips"))
+                    app.windows[i].overlays.search_bar.focus_chips = false
+                } else if app.windows[i].overlays.search_bar.focus_words || ((!was_searching || after != before) && app.windows[i].searching) {
+                    let area = root.child("workspace")
+                    let toolbar = if app.windows[i].prefs.show_sidebar { area.child("sidebar").child("body") } else { area.child("main").child("titlebar").child("find") }
+                    cmds.focus(toolbar.child("search").child("words").child("box").child("field"))
+                    app.windows[i].overlays.search_bar.focus_words = false
+                } else if after != before || (was_searching && !app.windows[i].searching)
+                    || (was_palette && !is_palette) || (was_goto && !is_goto) || (was_connect && !is_connect)
+                    || (was_address && !is_address) || (was_menu && !is_menu) {
+                    cmds.focus(root)
+                }
                 if app.windows[i].save_prefs {
                     app.windows[i].save_prefs = false
                     let settings = app.windows[i].prefs.clone()

@@ -1,0 +1,95 @@
+namespace monodrive
+
+test "palette subsequence scorer prefers word starts and contiguous runs" {
+    let exact = palette_score("new", "New Folder") ?? -1000
+    let spread = palette_score("new", "Open Window") ?? -1000
+    assert exact > spread
+    assert palette_score("nf", "New Folder").is_some()
+    assert palette_score("xyz", "New Folder").is_none()
+}
+
+test "palette home sections, query ranking, fabricated index files, and selection guard" {
+    let b = browser(1, "/work", "/home", Settings {})
+    b.tabs[0].panes[0].accept(Listing { folder: "/work", rows: [
+        Entry { name: "notes.md", path: "/work/notes.md", kind: "file" }
+        Entry { name: "other.md", path: "/work/other.md", kind: "file" }
+    ] })
+    b.side.favorites = [Place { name: "Docs", path: "/home/Docs" }]
+    b.side.locations = [Place { name: "Backup", path: "/media/Backup", ejectable: true }]
+    b.side.remotes = ["build"]
+    b.side.remote_sources = [RemoteSource { id: "build", host: "dev@build", start: .Some("/srv") }]
+    b.choose(0, 0, ui.Mods {})
+
+    b.open_palette()
+    let .Some(pal) = b.overlays.palette else { assert false; return }
+    let rec_req = pal.recents_request
+    assert rec_req != 0
+    assert b.palette_recents_arrived(rec_req, [Entry { name: "plan.md", path: "/home/plan.md", kind: "file" }])
+    let .Some(p2) = b.overlays.palette else { assert false; return }
+    let has_actions = for r in p2.rows { if r.section == "Actions" { break true } } else { false }
+    let has_goto = for r in p2.rows { if r.section == "Go to" { break true } } else { false }
+    let has_recents = for r in p2.rows { if r.section == "Recents" { break true } } else { false }
+    assert has_actions && has_goto && has_recents
+
+    // Query includes fabricated index files (never starting index) and skips disabled rows on Step
+    if b.overlays.palette.take() is .Some(p3) {
+        p3.field.set("ren")
+        p3.files_request = 777
+        b.overlays.palette = .Some(move p3)
+        b.palette_refilter(true)
+    }
+    assert b.palette_files_arrived(777, "ren", [
+        Entry { name: "renderer.rs", path: "/home/src/renderer.rs", kind: "file" }
+    ])
+    let .Some(p4) = b.overlays.palette else { assert false; return }
+    let has_file = for r in p4.rows { if r.section == "Files" && r.title == "renderer.rs" { break true } } else { false }
+    assert has_file
+    // Active row is always enabled
+    assert p4.active is .Some(ai) && p4.rows[ai].enabled
+
+    // Selection-changed guard blocks stale selection action
+    b.tabs[0].panes[0].pick(1, ui.Mods {})
+    b.handle_palette(.Run)
+    assert b.overlays.palette.is_none()
+    assert b.error == "The selection changed while the palette was open."
+}
+
+test "palette pages open with Right, return with Esc, and support Remote/Drives actions" {
+    let b = browser(1, "/work", "/home", Settings {})
+    b.side.locations = [Place { name: "Backup", path: "/media/Backup", ejectable: true }]
+    b.side.remotes = ["build"]
+    b.side.remote_sources = [RemoteSource { id: "build", host: "dev@build", start: .Some("/srv") }]
+
+    b.open_palette()
+    // Find Remote locations page row and open with Right
+    let remote_ix: u64 = if b.overlays.palette is .Some(p) {
+        for i in 0..p.rows.len() { if p.rows[i].target == .Page(.Remote) { break i } } else { 0u64 }
+    } else { 0u64 }
+    if b.overlays.palette.take() is .Some(p) {
+        p.active = .Some(remote_ix)
+        b.overlays.palette = .Some(move p)
+    }
+    b.handle_palette(.OpenPage)
+    let .Some(rp) = b.overlays.palette else { assert false; return }
+    assert rp.page == .Remote && !rp.direct
+    assert rp.rows.len() >= 2 && rp.rows[0].title == "build"
+
+    // Forget removes remote and sends ForgetServer
+    b.outbox.clear()
+    b.handle_palette(.ForgetActive)
+    assert b.outbox.pop()?.task is .ForgetServer { target } && target == "build"
+    assert b.side.remotes.is_empty()
+
+    // Esc returns to Root rather than closing
+    b.handle_palette(.Dismiss)
+    assert b.overlays.palette is .Some(back) && back.page == .Root
+    // Second Esc closes palette
+    b.handle_palette(.Dismiss)
+    assert b.overlays.palette.is_none()
+
+    // Direct Drives page ejects drive
+    b.open_palette_page(.Drives)
+    b.outbox.clear()
+    b.handle_palette(.EjectActive)
+    assert b.outbox.pop()?.task is .Eject { mount } && mount == "/media/Backup"
+}

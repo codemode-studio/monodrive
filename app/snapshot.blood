@@ -113,11 +113,277 @@ pub fn snapshot() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, ui.Windo
     if !render_frame(mut b, mut desktop, out, "split") { return 1 }
     b.action(.SwitchPane)
     b.action(.ToggleSplit)
-    b.action(.Palette)
-    if !render_frame(mut b, mut desktop, out, "palette") { return 1 }
     b.action(.Settings)
     if !render_frame(mut b, mut desktop, out, "settings") { return 1 }
+    b.escape()
+    if !render_overlay_snapshots(mut b, mut desktop, out) { return 1 }
     0
+}
+
+priv fn render_overlay_snapshots(mut b: Browser, mut desktop: Desktop, out: str) -> bool needs { std.sys.Fs, ui.WindowHost, Native } {
+    b.update(.Theme("dark"))
+    b.update(.Palette("default"))
+    b.side.remotes = ["build", "staging"]
+    b.side.remote_sources = [
+        RemoteSource { id: "build", host: "dev@build.internal", start: .Some("/srv") }
+        RemoteSource { id: "staging", host: "deploy@staging.example.com", start: .Some("/var/www") }
+    ]
+    b.side.shares = ["smb://nas.local/Media"]
+    b.side.searches = [
+        NamedSearch { name: "Large videos", query: Query { text: "kind:video size:>100mb" } }
+        NamedSearch { name: "Recent docs", query: Query { text: "kind:document modified:7d" } }
+    ]
+    b.side.recent = [
+        Query { text: "roadmap" }
+        Query { text: "kind:image" }
+    ]
+    b.side.locations = [
+        Place { name: "File System", path: "/", total: 500000000000, free: 182000000000 }
+        Place { name: "Backup", path: "/media/Backup", ejectable: true, total: 2000000000000, free: 940000000000 }
+    ]
+
+    // 1. Context menu on a selected file (`menu.png`)
+    b.choose(0, 0, ui.Mods {})
+    b.open_pane_menu(0, .Some(0), 360.0, 140.0)
+    b.outbox.clear()
+    if !render_frame(mut b, mut desktop, out, "menu") { return false }
+
+    // 2. Open With submenu (`open-with.png`) & Always Open With (`open-with-always.png`)
+    if b.overlays.menu is .Some(m) {
+        let ow: Option<u64> = for i in 0..m.rows.len() {
+            if m.rows[i].title == "Open With" { break .Some(i) }
+        } else { .None }
+        if ow is .Some(ix) {
+            b.handle_menu(.HoverRow(ix))
+            let req = if b.overlays.menu is .Some(m2) { m2.handlers_request } else { 0u64 }
+            let _ = b.menu_handlers_loaded(req, Handlers {
+                apps: [
+                    Handler { name: "Zed", path: "/usr/bin/zed" }
+                    Handler { name: "Visual Studio Code", path: "/usr/bin/code" }
+                    Handler { name: "Text Editor", path: "/usr/bin/gnome-text-editor" }
+                ]
+                has_default: true
+                kind: "Markdown documents"
+            })
+            b.outbox.clear()
+            if !render_frame(mut b, mut desktop, out, "open-with") { return false }
+            if b.overlays.menu.take() is .Some(m3) {
+                if m3.submenu.take() is .Some(s) {
+                    let next = s
+                    next.always = true
+                    next.active = .Some(1)
+                    m3.submenu = .Some(next)
+                }
+                b.overlays.menu = .Some(move m3)
+            }
+            b.outbox.clear()
+            if !render_frame(mut b, mut desktop, out, "open-with-always") { return false }
+        }
+    }
+    b.close_overlays()
+
+    // 3. Blank-space context menu with Sort by submenu (`menu-folder-sort.png`)
+    b.open_pane_menu(0, .None, 420.0, 150.0)
+    if b.overlays.menu is .Some(m) {
+        let sort_ix: Option<u64> = for i in 0..m.rows.len() {
+            if m.rows[i].title == "Sort by" { break .Some(i) }
+        } else { .None }
+        if sort_ix is .Some(ix) { b.handle_menu(.HoverRow(ix)) }
+    }
+    b.outbox.clear()
+    if !render_frame(mut b, mut desktop, out, "menu-folder-sort") { return false }
+    b.close_overlays()
+
+    // 4. Trash context menu (`menu-trash.png`)
+    let saved_tab = b.tabs[0].panes[0].clone()
+    b.tabs[0].panes[0].history.here = Location { page: .Trash, path: b.home.clone() }
+    b.tabs[0].panes[0].accept(Listing { folder: "", rows: [
+        Entry { name: "old-draft.md", path: "/trash/old-draft.md", kind: "file", bytes: 4200, label: "Markdown", date: "Today at 10:12" }
+        Entry { name: "scratch.zip", path: "/trash/scratch.zip", kind: "file", bytes: 184000, label: "Archive", date: "Yesterday" }
+    ] })
+    b.choose(0, 0, ui.Mods {})
+    b.tabs[0].panes[0].selection.restorable = ["/trash/old-draft.md"]
+    b.open_pane_menu(0, .Some(0), 380.0, 160.0)
+    b.outbox.clear()
+    if !render_frame(mut b, mut desktop, out, "menu-trash") { return false }
+    b.close_overlays()
+
+    // 5. Recents page (`recents.png`)
+    b.tabs[0].panes[0].history.here = Location { page: .Recents, path: b.home.clone() }
+    b.tabs[0].panes[0].accept(Listing { folder: "", rows: [
+        Entry { name: "DESIGN.md", path: "${b.home}/monodrive/DESIGN.md", kind: "file", bytes: 18432, label: "Markdown", date: "Today at 14:20" }
+        Entry { name: "palette.blood", path: "${b.home}/monodrive/app/palette.blood", kind: "file", bytes: 36120, label: "Blood Source", date: "Today at 13:55" }
+        Entry { name: "notes.txt", path: "${b.home}/Documents/notes.txt", kind: "file", bytes: 1204, label: "Plain Text", date: "Yesterday at 19:02" }
+    ] })
+    b.outbox.clear()
+    if !render_frame(mut b, mut desktop, out, "recents") { return false }
+    b.tabs[0].panes[0] = move saved_tab
+
+    // 6. Command Palette: home (`palette.png`), query + fabricated files (`palette-query.png`), Remote page (`palette-remote.png`)
+    b.choose(0, 0, ui.Mods {})
+    b.open_palette()
+    let rec_req = if b.overlays.palette is .Some(p) { p.recents_request } else { 0u64 }
+    let _ = b.palette_recents_arrived(rec_req, [
+        Entry { name: "DESIGN.md", path: "${b.home}/monodrive/DESIGN.md", kind: "file" }
+        Entry { name: "README.md", path: "${b.home}/monodrive/README.md", kind: "file" }
+    ])
+    b.outbox.clear()
+    if !render_frame(mut b, mut desktop, out, "palette") { return false }
+
+    if b.overlays.palette.take() is .Some(pal) {
+        pal.field.set("ren")
+        pal.files_request = 9999
+        b.overlays.palette = .Some(move pal)
+        b.palette_refilter(true)
+    }
+    let _ = b.palette_files_arrived(9999, "ren", [
+        Entry { name: "renderer.rs", path: "${b.home}/monodrive/crates/renderer.rs", kind: "file" }
+        Entry { name: "rename.blood", path: "${b.home}/monodrive/app/rename.blood", kind: "file" }
+    ])
+    b.outbox.clear()
+    if !render_frame(mut b, mut desktop, out, "palette-query") { return false }
+
+    b.open_palette_page(.Remote)
+    b.outbox.clear()
+    if !render_frame(mut b, mut desktop, out, "palette-remote") { return false }
+    b.close_overlays()
+
+    // 7. Go to Folder (`goto.png`, `goto-error.png`)
+    b.open_goto()
+    let g_req = if b.overlays.goto is .Some(g) { g.complete_request } else { 0u64 }
+    let _ = b.goto_completions_arrived(g_req, [
+        "${b.home}/Documents", "${b.home}/Downloads", "${b.home}/Desktop", "${b.home}/Projects"
+    ])
+    b.outbox.clear()
+    if !render_frame(mut b, mut desktop, out, "goto") { return false }
+    if b.overlays.goto.take() is .Some(g) {
+        g.field.set("~/DoesNotExist")
+        g.completions = []
+        g.error = "No such file or directory: ~/DoesNotExist"
+        b.overlays.goto = .Some(move g)
+    }
+    b.outbox.clear()
+    if !render_frame(mut b, mut desktop, out, "goto-error") { return false }
+    b.close_overlays()
+
+    // 8. Inline Path Bar (`address-completions.png`, `address-error.png`)
+    b.open_address(0)
+    if b.overlays.address.take() is .Some(a) {
+        a.bar_x = b.sidebar_width() + 1.0
+        a.bar_y = b.height - b.gap() - PATH_BAR
+        a.completions = ["${b.home}/Documents", "${b.home}/Downloads", "${b.home}/Desktop"]
+        a.selected = .Some(0)
+        b.overlays.address = .Some(move a)
+    }
+    b.outbox.clear()
+    if !render_frame(mut b, mut desktop, out, "address-completions") { return false }
+    if b.overlays.address.take() is .Some(a) {
+        a.field.set("/no/such/folder")
+        a.completions = []
+        a.selected = .None
+        a.error = "“/no/such/folder” doesn’t exist."
+        b.overlays.address = .Some(move a)
+    }
+    b.outbox.clear()
+    if !render_frame(mut b, mut desktop, out, "address-error") { return false }
+    b.close_overlays()
+
+    // 9. Connect to Server (`connect.png`)
+    b.open_connect()
+    b.outbox.clear()
+    if !render_frame(mut b, mut desktop, out, "connect") { return false }
+    b.close_overlays()
+
+    // 10. Search Options Menu (`search-menu.png`) & Save Search (`search-save.png`)
+    b.overlays.search_bar.anchor_x = 8.0
+    b.overlays.search_bar.anchor_y = 34.0
+    b.overlays.search_bar.anchor_w = 224.0
+    b.search_bar_load_query(Query { text: "budget" })
+    b.open_search_menu(false)
+    if b.overlays.search_menu.take() is .Some(sm) {
+        sm.active = .Some(.Saved(0))
+        b.overlays.search_menu = .Some(move sm)
+    }
+    b.outbox.clear()
+    if !render_frame(mut b, mut desktop, out, "search-menu") { return false }
+    b.open_search_menu(true)
+    b.outbox.clear()
+    if !render_frame(mut b, mut desktop, out, "search-save") { return false }
+    b.close_overlays()
+
+    // 11. Search Filter Tokens + Value Completions (`search-filter.png`) & Token Menu (`search-token-menu.png`)
+    b.searching = true
+    b.overlays.search_bar.terms = [.Kind([.Image])]
+    b.overlays.search_bar.field.set("size:")
+    b.overlays.search_bar.field.select(5, 5)
+    b.overlays.search_bar.completions = search_complete(b.overlays.search_bar.terms, "size:", 5)
+    b.overlays.search_bar.completion_active = 0
+    b.overlays.search_bar.completion_caret = 5
+    b.outbox.clear()
+    if !render_frame(mut b, mut desktop, out, "search-filter") { return false }
+
+    b.overlays.search_bar.completions = SearchCompletions {}
+    b.overlays.search_bar.field.set("")
+    b.overlays.search_bar.selected_chip = .Some(0)
+    b.overlays.search_bar.chip_menu = .Some(0)
+    b.outbox.clear()
+    if !render_frame(mut b, mut desktop, out, "search-token-menu") { return false }
+
+    // 12. Search Typo + Wavy Underline + Did You Mean (`search-typo.png`)
+    let before_typo = b.tabs[0].panes[0].clone()
+    b.overlays.search_bar.terms = []
+    b.overlays.search_bar.selected_chip = .None
+    b.overlays.search_bar.chip_menu = .None
+    b.overlays.search_bar.field.set("kind:img ")
+    b.overlays.search_bar.field.select(9, 9)
+    b.tabs[0].panes[0].query = Query { text: "kind:img" }
+    b.tabs[0].panes[0].accept(Listing { folder: "", rows: [] })
+    b.outbox.clear()
+    if !render_frame(mut b, mut desktop, out, "search-typo") { return false }
+
+    // 13. Content Search Results with multi-line match highlights (`search-contents.png`)
+    b.searching = false
+    b.overlays.search_bar.field.set("palette")
+    b.tabs[0].panes[0].query = Query { text: "palette", contents: true }
+    b.tabs[0].panes[0].accept(Listing { folder: "", rows: [
+        Entry {
+            name: "DESIGN.md", path: "${b.home}/monodrive/DESIGN.md", kind: "file", bytes: 18432, label: "Markdown", date: "Today at 14:20"
+            lines: [
+                MatchLine { line: 42, text: "The command palette uses the floating sheet surface.", matches: [MatchSpan { start: 12, end: 19 }] }
+                MatchLine { line: 118, text: "Palette rows align icons to 16 pt with muted subtitles.", matches: [MatchSpan { start: 0, end: 7 }] }
+                MatchLine { line: 204, text: "Press Esc to leave a palette page before closing.", matches: [MatchSpan { start: 21, end: 28 }] }
+            ]
+        }
+        Entry {
+            name: "palette.blood", path: "${b.home}/monodrive/app/palette.blood", kind: "file", bytes: 36120, label: "Blood Source", date: "Today at 13:55"
+            lines: [
+                MatchLine { line: 12, text: "fn palette_score(query: str, text: str) -> Option<i64> {", matches: [MatchSpan { start: 3, end: 10 }] }
+                MatchLine { line: 284, text: "fn draw_palette(mut v: ui.View<Intent>, b: Browser, t: Theme) {", matches: [MatchSpan { start: 8, end: 15 }] }
+            ]
+        }
+    ] })
+    b.choose(0, 0, ui.Mods {})
+    b.outbox.clear()
+    if !render_frame(mut b, mut desktop, out, "search-contents") { return false }
+
+    // Light theme spot checks (`light/palette.png`, `light/menu.png`, `light/search-contents.png`)
+    let light_out = std.path.join(out, "light")
+    std.sys.Fs.make_dir_all(light_out) ?? { return false }
+    b.update(.Theme("light"))
+    b.outbox.clear()
+    if !render_frame(mut b, mut desktop, light_out, "search-contents") { return false }
+
+    b.tabs[0].panes[0] = move before_typo
+    b.overlays.search_bar = SearchBarState {}
+    b.choose(0, 0, ui.Mods {})
+    b.open_pane_menu(0, .Some(0), 360.0, 140.0)
+    b.outbox.clear()
+    if !render_frame(mut b, mut desktop, light_out, "menu") { return false }
+    b.open_palette()
+    b.outbox.clear()
+    if !render_frame(mut b, mut desktop, light_out, "palette") { return false }
+    b.close_overlays()
+    true
 }
 
 namespace monodrive.snap

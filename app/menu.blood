@@ -1,0 +1,1020 @@
+namespace monodrive
+
+const MENU_EDGES: f32 = 10.0
+const MENU_ROW_HEIGHT: f32 = 28.0
+const MENU_ROW_GAP: f32 = 2.0
+const MENU_SEPARATOR: f32 = 9.0
+const MENU_MARGIN: f32 = 8.0
+const MENU_OVERLAP: f32 = 2.0
+
+@derive(Eq, Copy)
+enum SidebarTarget {
+    Overview
+    Recents
+    Worktrees
+    Favorite(u64)
+    SavedSearch(u64)
+    Location(u64)
+    Remote(u64)
+    Share(u64)
+    Trash
+}
+
+@derive(Eq, Copy)
+enum MenuTarget {
+    Pane { pane: u64 }
+    Sidebar(SidebarTarget)
+    Tab(u64)
+}
+
+@derive(Eq)
+struct MenuChild {
+    title: str
+    keys: str = ""
+    checked: bool = false
+    separated: bool = false
+    destructive: bool = false
+    action: MenuAction = no_menu_action()
+}
+
+@derive(Eq)
+enum MenuSubmenu {
+    None
+    OpenWith
+    Commands(Vec<MenuChild>)
+    TabTransfer { moving: bool }
+}
+
+@derive(Eq)
+enum MenuAction {
+    Run(Action)
+    SidebarOpen
+    SidebarOpenTab
+    SidebarRemoveFavorite(str)
+    SidebarEject(str)
+    SidebarDisconnect(str)
+    SidebarForgetRemote(str)
+    SidebarForgetShare(str)
+    SidebarClearRecents
+    SidebarEmptyTrash
+    SidebarForgetSearch(str)
+    TabNew
+    TabClose(u64)
+    TabCloseOthers(u64)
+    TabCopyPath(u64)
+    Noop
+}
+
+priv fn no_submenu() -> MenuSubmenu { .None }
+priv fn no_menu_action() -> MenuAction { .Noop }
+
+@derive(Eq)
+struct MenuRow {
+    title: str
+    keys: str = ""
+    checked: bool = false
+    separated: bool = false
+    destructive: bool = false
+    enabled: bool = true
+    submenu: MenuSubmenu = no_submenu()
+    action: MenuAction = no_menu_action()
+}
+
+@derive(Eq)
+enum SubChoice {
+    None
+    Run(u64)
+    OpenApp(str)
+    OtherApp
+    AlwaysMenu
+    AlwaysWith(str)
+    SendToTab { ix: u64, moving: bool }
+}
+
+struct SubRow {
+    title: str
+    subtitle: str = ""
+    icon_path: str = ""
+    has_app: bool = false
+    keys: str = ""
+    checked: bool = false
+    separated: bool = false
+    choice: SubChoice = .None
+}
+
+@derive(Copy)
+struct OpenSubmenu {
+    parent: u64
+    active: Option<u64> = .None
+    has_keys: bool = false
+    always: bool = false
+}
+
+struct ContextMenu {
+    rows: Vec<MenuRow>
+    target: MenuTarget
+    x: f32
+    y: f32
+    active: Option<u64> = .None
+    files: Vec<str> = []
+    submenu: Option<OpenSubmenu> = .None
+    handlers: Option<Handlers> = .None
+    handlers_request: u64 = 0
+    closing: bool = false
+}
+
+enum MenuIntent {
+    OpenPane { pane: u64, index: Option<u64>, x: f32, y: f32 }
+    OpenKeyboard
+    OpenSidebar { target: SidebarTarget, x: f32, y: f32 }
+    OpenTab { tab: u64, x: f32, y: f32 }
+    Step(bool)
+    Run
+    EnterSubmenu
+    LeaveSubmenu
+    HoverRow(u64)
+    ClickRow(u64)
+    HoverSub(u64)
+    ClickSub(u64)
+    GraceTick
+    Jump(str)
+    Dismiss
+}
+
+fn menu_width(t: Theme) -> f32 {
+    if t.omarchy { 280.0 } else { 240.0 }
+}
+
+/// How tall a menu card is for `rows`.
+fn menu_rows_height(separated: [bool]) -> f32 {
+    let seps = 0u64
+    for s in separated { if s { seps += 1 } }
+    MENU_EDGES + (MENU_ROW_HEIGHT + MENU_ROW_GAP) * separated.len().to_f32() + MENU_SEPARATOR * seps.to_f32()
+}
+
+/// Where a menu opens: right and down from pointer, flipping left or up where
+/// the window runs out, never past `MENU_MARGIN`.
+fn place_menu(at_x: f32, at_y: f32, w: f32, h: f32, vw: f32, vh: f32) -> (f32, f32) {
+    let x = if at_x + w + MENU_MARGIN <= vw { at_x }
+        else if at_x - w >= MENU_MARGIN { at_x - w }
+        else { (vw - w - MENU_MARGIN).max(MENU_MARGIN) }
+    let y = if at_y + h + MENU_MARGIN <= vh { at_y }
+        else if at_y - h >= MENU_MARGIN { at_y - h }
+        else { (vh - h - MENU_MARGIN).max(MENU_MARGIN) }
+    (x, y)
+}
+
+/// Where a submenu opens beside its parent row, overlapping by `MENU_OVERLAP`,
+/// flipping left when the right edge runs out and clamping vertically.
+fn place_submenu(row_x: f32, row_y: f32, parent_w: f32, sub_w: f32, sub_h: f32, vw: f32, vh: f32) -> (f32, f32) {
+    let right = row_x + parent_w - MENU_OVERLAP
+    let left = row_x - sub_w + MENU_OVERLAP
+    let x = if right + sub_w + MENU_MARGIN <= vw || left < MENU_MARGIN {
+        right.min(vw - sub_w - MENU_MARGIN)
+    } else { left }
+    let lowest = vh - sub_h - MENU_MARGIN
+    (x.max(MENU_MARGIN), row_y.min(lowest).max(MENU_MARGIN))
+}
+
+/// The row after `from` whose title starts with `letter` (case-insensitive),
+/// wrapping round from the top.
+fn menu_next_starting(titles: [str], from: Option<u64>, letter: str) -> Option<u64> {
+    let n = titles.len()
+    if n == 0 || letter == "" { return .None }
+    let wanted = std.text.lower(letter)
+    let start = match from { .Some(ix) => ix + 1, .None => 0 }
+    for step in 0..n {
+        let ix = (start + step) % n
+        if titles[ix] != "" && std.text.lower(titles[ix]).starts_with(wanted) {
+            return .Some(ix)
+        }
+    }
+    .None
+}
+
+priv fn submenu_parent_for(title: str) -> Option<(str, str)> {
+    if title.starts_with("Sort by ") { return .Some(("Sort by", title[8..].clone())) }
+    if title.starts_with("Group by ") { return .Some(("Group by", title[9..].clone())) }
+    .None
+}
+
+priv fn scopes_overlap(a: [Scope], b: [Scope]) -> bool {
+    for x in a {
+        for y in b { if x == y { return true } }
+    }
+    false
+}
+
+/// Builds context menu rows for `scopes` in the menu bar's exact section order,
+/// matching `crates/monodrive/src/commands.rs::context_menu`.
+fn build_context_menu_rows(b: Browser, p: Pane, scopes: [Scope]) -> Vec<MenuRow> {
+    let rows: Vec<MenuRow> = []
+    let section = 0u64
+    let group = ""
+    let last: Option<u64> = .None
+    for cmd in b.commands {
+        if cmd.separated || group != cmd.group {
+            section += 1
+            group = cmd.group.clone()
+        }
+        if !scopes_overlap(cmd.scopes.view_of(), scopes) || command_hidden(cmd.action, b.prefs) || !enabled(cmd.action, b, p) {
+            continue
+        }
+        let keys = if cmd.shortcuts.is_empty() { "" } else { shortcut_label(cmd.shortcuts[0]) }
+        let is_checked = command_checked(cmd.action, b, p)
+        if submenu_parent_for(cmd.title) is .Some(pair) {
+            let (parent, short) = pair
+            let child = MenuChild {
+                title: move short, keys: move keys, checked: is_checked
+                destructive: cmd.destructive, action: .Run(cmd.action)
+            }
+            let found: Option<u64> = .None
+            for i in 0..rows.len() { if rows[i].title == parent { found = .Some(i); break } }
+            if found is .Some(ix) {
+                if rows[ix].submenu is .Commands(children) {
+                    let list = children.clone()
+                    list.push(move child)
+                    rows[ix].submenu = .Commands(move list)
+                }
+            } else {
+                let beside_sort = parent == "Group by" && !rows.is_empty() && rows[rows.len() - 1].title == "Sort by"
+                let sep = !beside_sort && (last is .Some(prev) && prev != section)
+                rows.push(MenuRow {
+                    title: move parent, separated: sep, submenu: .Commands([move child])
+                })
+                last = .Some(section)
+            }
+            continue
+        }
+        let sub: MenuSubmenu = if cmd.action == .OpenWith { .OpenWith }
+            else if cmd.action == .CopyToTab { .TabTransfer { moving: false } }
+            else if cmd.action == .MoveToTab { .TabTransfer { moving: true } }
+            else { .None }
+        let sep = last is .Some(prev) && prev != section
+        rows.push(MenuRow {
+            title: cmd.title.clone(), keys: move keys, checked: is_checked, separated: sep
+            destructive: cmd.destructive, submenu: move sub, action: .Run(cmd.action)
+        })
+        last = .Some(section)
+    }
+    // On Trash blank space, offer Empty Trash… at top as a destructive command.
+    if p.trash() && scopes_overlap(scopes, [.Folder]) && !p.listing.is_empty() {
+        let empty_keys = b.keys(.EmptyTrash)
+        let had = !rows.is_empty()
+        if had { rows[0].separated = true }
+        let out: Vec<MenuRow> = [MenuRow {
+            title: "Empty Trash…", keys: move empty_keys, destructive: true, action: .Run(.EmptyTrash)
+        }]
+        for r in rows { out.push(r.clone()) }
+        return move out
+    }
+    move rows
+}
+
+/// Builds context menu rows for a sidebar row.
+fn build_sidebar_menu_rows(b: Browser, target: SidebarTarget) -> Vec<MenuRow> {
+    let rows: Vec<MenuRow> = []
+    let open_keys = b.keys(.Open)
+    let tab_keys = b.keys(.OpenTab)
+    let rem_keys = b.keys(.RemoveFavorite)
+    let eject_keys = b.keys(.Eject)
+    let empty_keys = b.keys(.EmptyTrash)
+    match target {
+        .Overview | .Worktrees => {
+            rows.push(MenuRow { title: "Open", keys: move open_keys, action: .SidebarOpen })
+            rows.push(MenuRow { title: "Open in New Tab", keys: move tab_keys, action: .SidebarOpenTab })
+        }
+        .Recents => {
+            rows.push(MenuRow { title: "Open", keys: move open_keys, action: .SidebarOpen })
+            rows.push(MenuRow { title: "Open in New Tab", keys: move tab_keys, action: .SidebarOpenTab })
+            rows.push(MenuRow { title: "Clear Recents", separated: true, action: .SidebarClearRecents })
+        }
+        .Favorite(i) => {
+            if i >= b.side.favorites.len() { return move rows }
+            let place = b.side.favorites[i]
+            rows.push(MenuRow { title: "Open", keys: move open_keys, enabled: place.available, action: .SidebarOpen })
+            rows.push(MenuRow { title: "Open in New Tab", keys: move tab_keys, enabled: place.available, action: .SidebarOpenTab })
+            rows.push(MenuRow { title: "Remove from Sidebar", keys: move rem_keys, separated: true, action: .SidebarRemoveFavorite(place.path.clone()) })
+        }
+        .SavedSearch(i) => {
+            if i >= b.side.searches.len() { return move rows }
+            let saved = b.side.searches[i]
+            rows.push(MenuRow { title: "Open", keys: move open_keys, action: .SidebarOpen })
+            rows.push(MenuRow { title: "Remove from Sidebar", keys: move rem_keys, separated: true, action: .SidebarForgetSearch(saved.name.clone()) })
+        }
+        .Location(i) => {
+            if i >= b.side.locations.len() { return move rows }
+            let place = b.side.locations[i]
+            rows.push(MenuRow { title: "Open", keys: move open_keys, enabled: place.available, action: .SidebarOpen })
+            rows.push(MenuRow { title: "Open in New Tab", keys: move tab_keys, enabled: place.available, action: .SidebarOpenTab })
+            if place.ejectable {
+                rows.push(MenuRow { title: "Eject", keys: move eject_keys, separated: true, action: .SidebarEject(place.path.clone()) })
+            }
+        }
+        .Remote(i) => {
+            if i >= b.side.remotes.len() { return move rows }
+            let id = b.side.remotes[i]
+            rows.push(MenuRow { title: "Open", keys: move open_keys, action: .SidebarOpen })
+            rows.push(MenuRow { title: "Open in New Tab", keys: move tab_keys, action: .SidebarOpenTab })
+            rows.push(MenuRow { title: "Disconnect", keys: move eject_keys, separated: true, action: .SidebarDisconnect(id.clone()) })
+            rows.push(MenuRow { title: "Remove from Sidebar", keys: move rem_keys, action: .SidebarForgetRemote(id.clone()) })
+        }
+        .Share(i) => {
+            if i >= b.side.shares.len() { return move rows }
+            let addr = b.side.shares[i]
+            rows.push(MenuRow { title: "Connect", action: .SidebarOpen })
+            rows.push(MenuRow { title: "Forget Server", separated: true, action: .SidebarForgetShare(addr.clone()) })
+        }
+        .Trash => {
+            rows.push(MenuRow { title: "Open", keys: move open_keys, action: .SidebarOpen })
+            rows.push(MenuRow { title: "Open in New Tab", keys: move tab_keys, action: .SidebarOpenTab })
+            rows.push(MenuRow { title: "Empty Trash…", keys: move empty_keys, separated: true, destructive: true, action: .SidebarEmptyTrash })
+        }
+    }
+    move rows
+}
+
+/// Builds context menu rows for a tab pill.
+fn build_tab_menu_rows(b: Browser, tab_ix: u64) -> Vec<MenuRow> {
+    if tab_ix >= b.tabs.len() { return [] }
+    let rows: Vec<MenuRow> = [
+        MenuRow { title: "New Tab", keys: b.keys(.NewTab), action: .TabNew }
+        MenuRow { title: "Close Tab", keys: b.keys(.CloseTab), separated: true, action: .TabClose(tab_ix) }
+        MenuRow { title: "Close Other Tabs", enabled: b.tabs.len() > 1, action: .TabCloseOthers(tab_ix) }
+    ]
+    let tab = b.tabs[tab_ix]
+    let here = tab.panes[tab.active].history.here
+    if here.page == .Folder || here.page == .Remote {
+        rows.push(MenuRow { title: "Copy Path", keys: b.keys(.CopyPath), separated: true, action: .TabCopyPath(tab_ix) })
+    }
+    move rows
+}
+
+fn Browser.pane_scopes(b: Browser, p: Pane) -> Vec<Scope> {
+    let n = p.selection.indices.len()
+    if n == 0 || !p.selection.valid { return [.Folder] }
+    let scopes: Vec<Scope> = [.Selection]
+    if n > 1 { scopes.push(.Several) }
+    if n == 1 && p.selection.cursor is .Some(i) && i < p.listing.len() && p.listing.row(i).bundle {
+        scopes.push(.Package)
+    }
+    move scopes
+}
+
+fn ContextMenu.sub_rows(menu: ContextMenu, b: Browser) -> Vec<SubRow> {
+    let .Some(sub) = menu.submenu else { return [] }
+    if sub.parent >= menu.rows.len() { return [] }
+    match menu.rows[sub.parent].submenu {
+        .Commands(children) => {
+            let out: Vec<SubRow> = []
+            for i in 0..children.len() {
+                let c = children[i]
+                out.push(SubRow {
+                    title: c.title.clone(), keys: c.keys.clone(), checked: c.checked
+                    separated: c.separated, choice: .Run(i)
+                })
+            }
+            return move out
+        }
+        .TabTransfer { moving } => {
+            let choices = b.tab_choices()
+            let out: Vec<SubRow> = []
+            for tc in choices {
+                let ok = if moving { tc.can_move } else { tc.can_copy }
+                let subtitle = if ok { tc.subtitle.clone() }
+                    else if moving { tc.why_no_move.clone().unwrap_or(tc.subtitle.clone()) }
+                    else { tc.why_no_copy.clone().unwrap_or(tc.subtitle.clone()) }
+                out.push(SubRow {
+                    title: tc.title.clone(), subtitle: move subtitle
+                    choice: if ok { .SendToTab { ix: tc.ix, moving } } else { .None }
+                })
+            }
+            if out.is_empty() { out.push(SubRow { title: "No other tabs" }) }
+            return move out
+        }
+        .OpenWith => {
+            let .Some(h) = menu.handlers else {
+                return [SubRow { title: "Loading…" }]
+            }
+            let out: Vec<SubRow> = []
+            if sub.always {
+                let ext = if !menu.files.is_empty() { std.path.extension(menu.files[0]) ?? "" } else { "" }
+                let header = if ext != "" { "Always open .$ext with" } else { "Always open with" }
+                out.push(SubRow { title: move header })
+            }
+            for i in 0..h.apps.len() {
+                let app = h.apps[i]
+                let title = if h.has_default && i == 0 { "${app.name} (default)" } else { app.name.clone() }
+                let choice: SubChoice = if sub.always { .AlwaysWith(app.path.clone()) } else { .OpenApp(app.path.clone()) }
+                out.push(SubRow {
+                    title: move title, icon_path: app.icon.clone().unwrap_or(""), has_app: true, choice
+                })
+            }
+            if sub.always { return move out }
+            if out.is_empty() { out.push(SubRow { title: "No apps found" }) }
+            if std.os.target() is .MacOs {
+                out.push(SubRow { title: "Other…", separated: true, choice: .OtherApp })
+            }
+            if !(std.os.target() is .Windows) && menu.files.len() == 1 && !h.apps.is_empty() {
+                out.push(SubRow { title: "Always Open With…", choice: .AlwaysMenu })
+            }
+            return move out
+        }
+        .None => []
+    }
+}
+
+priv fn ContextMenu.land_on_first(mut menu: ContextMenu, b: Browser) {
+    let rows = menu.sub_rows(b)
+    let first: Option<u64> = for i in 0..rows.len() {
+        if !(rows[i].choice is .None) { break .Some(i) }
+    } else { .None }
+    if menu.submenu.take() is .Some(sub) {
+        let next = sub
+        if next.has_keys && next.active.is_none() { next.active = first }
+        menu.submenu = .Some(next)
+    }
+}
+
+fn Browser.open_pane_menu(mut b: Browser, pane: u64, index: Option<u64>, x: f32, y: f32) {
+    let t = b.active
+    if pane >= b.tabs[t].panes.len() { return }
+    b.tabs[t].active = pane
+    if index is .Some(row) && !b.tabs[t].panes[pane].selection.indices.contains(row) {
+        b.choose(pane, row, ui.Mods {})
+    } else if index is .None {
+        b.tabs[t].panes[pane].selection = Selection {}
+    }
+    let p = b.tabs[t].panes[pane]
+    let scopes = b.pane_scopes(p)
+    let rows = build_context_menu_rows(b, p, scopes.view_of())
+    if rows.is_empty() { return }
+    let files = p.paths()
+    b.close_overlays()
+    b.overlays.menu = .Some(ContextMenu {
+        rows: move rows, target: .Pane { pane }, x, y, files: move files
+    })
+}
+
+fn Browser.open_keyboard_menu(mut b: Browser) {
+    let (t, k) = b.focused()
+    let p = b.tabs[t].panes[k]
+    let x = b.sidebar_width() + 60.0
+    let y = TITLE_BAR + 40.0
+    if p.selection.cursor is .Some(ix) {
+        let view = b.layout(k)
+        let row_y = p.listing.visual_offset(ix, view) - p.scroll + TITLE_BAR + PATH_BAR + CARD_PADDING + view.row + 4.0
+        if row_y >= TITLE_BAR && row_y <= b.height - 20.0 { y = row_y }
+    }
+    let scopes = b.pane_scopes(p)
+    let rows = build_context_menu_rows(b, p, scopes.view_of())
+    if rows.is_empty() { return }
+    let files = p.paths()
+    b.close_overlays()
+    b.overlays.menu = .Some(ContextMenu {
+        rows: move rows, target: .Pane { pane: k }, x, y, files: move files
+    })
+}
+
+fn Browser.open_sidebar_menu(mut b: Browser, target: SidebarTarget, x: f32, y: f32) {
+    let rows = build_sidebar_menu_rows(b, target)
+    if rows.is_empty() { return }
+    b.close_overlays()
+    b.overlays.menu = .Some(ContextMenu { rows: move rows, target: .Sidebar(target), x, y })
+}
+
+fn Browser.open_tab_menu(mut b: Browser, tab: u64, x: f32, y: f32) {
+    let rows = build_tab_menu_rows(b, tab)
+    if rows.is_empty() { return }
+    b.close_overlays()
+    b.overlays.menu = .Some(ContextMenu { rows: move rows, target: .Tab(tab), x, y })
+}
+
+priv fn Browser.open_menu_submenu(mut b: Browser, parent: u64, keys: bool) {
+    let .Some(menu) = b.overlays.menu.take() else { return }
+    menu.closing = false
+    if parent >= menu.rows.len() || menu.rows[parent].submenu == .None {
+        b.overlays.menu = .Some(move menu)
+        return
+    }
+    if menu.rows[parent].submenu == .OpenWith && menu.handlers.is_none() && menu.handlers_request == 0 && !menu.files.is_empty() {
+        let req = b.send(.Handlers { paths: menu.files.clone() })
+        menu.handlers_request = req
+    }
+    if menu.submenu.take() is .Some(sub) && sub.parent == parent {
+        let next = sub
+        next.has_keys = keys
+        menu.submenu = .Some(next)
+    } else {
+        menu.submenu = .Some(OpenSubmenu { parent, has_keys: keys })
+    }
+    menu.land_on_first(b)
+    b.overlays.menu = .Some(move menu)
+}
+
+fn Browser.menu_handlers_loaded(mut b: Browser, id: u64, move handlers: Handlers) -> bool {
+    let .Some(menu) = b.overlays.menu.take() else { return false }
+    if menu.handlers_request != id {
+        b.overlays.menu = .Some(move menu)
+        return false
+    }
+    menu.handlers_request = 0
+    menu.handlers = .Some(move handlers)
+    menu.land_on_first(b)
+    b.overlays.menu = .Some(move menu)
+    true
+}
+
+priv fn Browser.run_menu_action(mut b: Browser, target: MenuTarget, move action: MenuAction) {
+    match move action {
+        .Run(act) => b.action(act)
+        .SidebarOpen => b.open_sidebar_target(target, false)
+        .SidebarOpenTab => b.open_sidebar_target(target, true)
+        .SidebarRemoveFavorite(path) => { let _ = b.send(.Pin { path: move path, add: false }) }
+        .SidebarEject(mount) => { let _ = b.send(.Eject { mount: move mount }) }
+        .SidebarDisconnect(source) => { let _ = b.send(.Disconnect { source: move source }) }
+        .SidebarForgetRemote(id) => { let _ = b.send(.ForgetServer { target: move id }) }
+        .SidebarForgetShare(addr) => { let _ = b.send(.ForgetServer { target: move addr }) }
+        .SidebarClearRecents => { let _ = b.send(.ClearRecents) }
+        .SidebarEmptyTrash => b.action(.EmptyTrash)
+        .SidebarForgetSearch(name) => { let _ = b.send(.ForgetSearch { name: move name }) }
+        .TabNew => b.action(.NewTab)
+        .TabClose(ix) => b.close_tab(ix)
+        .TabCloseOthers(ix) => {
+            if ix >= b.tabs.len() { return }
+            let keep = b.tabs.remove(ix) ?? { return }
+            b.tabs = [move keep]
+            b.active = 0
+            b.reveal_active_tab()
+            b.save_window = true
+        }
+        .TabCopyPath(ix) => {
+            if ix >= b.tabs.len() { return }
+            let tab = b.tabs[ix]
+            let here = tab.panes[tab.active].history.here
+            let path = if here.page == .Remote { "${here.source}:${here.path}" } else { here.path.clone() }
+            b.clipboard_write = .Some(move path)
+        }
+        .Noop => {}
+    }
+}
+
+priv fn Browser.open_sidebar_target(mut b: Browser, target: MenuTarget, new_tab: bool) {
+    let .Sidebar(st) = target else { return }
+    let loc: Option<Location> = match st {
+        .Overview => .Some(Location { page: .Overview, path: b.home.clone() })
+        .Recents => .Some(Location { page: .Recents, path: b.home.clone() })
+        .Worktrees => .Some(Location { page: .Worktrees, path: b.home.clone() })
+        .Trash => .Some(Location { page: .Trash, path: b.home.clone() })
+        .Favorite(i) => if i < b.side.favorites.len() && b.side.favorites[i].available {
+            .Some(Location { path: b.side.favorites[i].path.clone() })
+        } else { .None }
+        .SavedSearch(i) => {
+            if i < b.side.searches.len() { b.search_bar_load_query(b.side.searches[i].query.clone()) }
+            .None
+        }
+        .Location(i) => if i < b.side.locations.len() && b.side.locations[i].available {
+            .Some(Location { path: b.side.locations[i].path.clone() })
+        } else { .None }
+        .Remote(i) => if i < b.side.remotes.len() {
+            .Some(Location { page: .Remote, source: b.side.remotes[i].clone(), path: "" })
+        } else { .None }
+        .Share(i) => {
+            if i < b.side.shares.len() { b.connect_to(b.side.shares[i].clone()) }
+            .None
+        }
+    }
+    if loc is .Some(dest) {
+        if new_tab { b.tab(move dest) } else { b.visit(move dest) }
+    }
+}
+
+priv fn Browser.run_menu_sub(mut b: Browser, ix: u64) {
+    let .Some(menu) = b.overlays.menu.take() else { return }
+    let rows = menu.sub_rows(b)
+    if ix >= rows.len() || rows[ix].choice is .None {
+        b.overlays.menu = .Some(move menu)
+        return
+    }
+    match rows[ix].choice.clone() {
+        .Run(child_ix) => {
+            let act: Option<MenuAction> = if menu.submenu is .Some(sub) && sub.parent < menu.rows.len()
+                && menu.rows[sub.parent].submenu is .Commands(children) && child_ix < children.len()
+            {
+                .Some(children[child_ix].action.clone())
+            } else { .None }
+            let target = menu.target
+            b.focus_window = true
+            if act is .Some(a) { b.run_menu_action(target, move a) }
+        }
+        .OpenApp(app) => {
+            let files = menu.files.clone()
+            b.focus_window = true
+            let _ = b.send(.OpenWith { paths: move files, app: move app })
+        }
+        .AlwaysWith(app) => {
+            let files = menu.files.clone()
+            b.focus_window = true
+            if !files.is_empty() { let _ = b.send(.MakeDefault { path: files[0].clone(), app: move app }) }
+        }
+        .OtherApp => {
+            let files = menu.files.clone()
+            b.focus_window = true
+            b.open_palette_page(.OpenWith)
+            let _ = files
+        }
+        .AlwaysMenu => {
+            if menu.submenu.take() is .Some(sub) {
+                let next = sub
+                next.always = true
+                next.has_keys = true
+                next.active = .None
+                menu.submenu = .Some(next)
+            }
+            menu.land_on_first(b)
+            b.overlays.menu = .Some(move menu)
+        }
+        .SendToTab { ix: tab_ix, moving } => {
+            b.focus_window = true
+            b.send_selection_to_tab(tab_ix, moving)
+        }
+        .None => { b.overlays.menu = .Some(move menu) }
+    }
+}
+
+fn Browser.handle_menu(mut b: Browser, move intent: MenuIntent) {
+    match move intent {
+        .OpenPane { pane, index, x, y } => b.open_pane_menu(pane, index, x, y)
+        .OpenKeyboard => b.open_keyboard_menu()
+        .OpenSidebar { target, x, y } => b.open_sidebar_menu(target, x, y)
+        .OpenTab { tab, x, y } => b.open_tab_menu(tab, x, y)
+        .Dismiss => { b.overlays.menu = .None; b.focus_window = true }
+        .HoverRow(ix) => {
+            let .Some(menu) = b.overlays.menu.take() else { return }
+            if ix >= menu.rows.len() { b.overlays.menu = .Some(move menu); return }
+            menu.active = .Some(ix)
+            let has_sub = menu.rows[ix].submenu != .None
+            let same_or_none = menu.submenu is .None || (menu.submenu is .Some(s) && s.parent == ix)
+            if has_sub && same_or_none {
+                b.overlays.menu = .Some(move menu)
+                b.open_menu_submenu(ix, false)
+                return
+            }
+            if menu.submenu.is_some() { menu.closing = true }
+            b.overlays.menu = .Some(move menu)
+        }
+        .HoverSub(ix) => {
+            let .Some(menu) = b.overlays.menu.take() else { return }
+            menu.closing = false
+            if menu.submenu.take() is .Some(sub) {
+                let next = sub
+                menu.active = .Some(next.parent)
+                next.active = .Some(ix)
+                next.has_keys = true
+                menu.submenu = .Some(next)
+            }
+            b.overlays.menu = .Some(move menu)
+        }
+        .GraceTick => {
+            let .Some(menu) = b.overlays.menu.take() else { return }
+            if !menu.closing { b.overlays.menu = .Some(move menu); return }
+            menu.closing = false
+            let active = menu.active
+            if active is .Some(ix) {
+                if ix < menu.rows.len() && menu.rows[ix].submenu != .None {
+                    b.overlays.menu = .Some(move menu)
+                    b.open_menu_submenu(ix, false)
+                    return
+                }
+            }
+            menu.submenu = .None
+            b.overlays.menu = .Some(move menu)
+        }
+        .Step(down) => {
+            let .Some(menu) = b.overlays.menu.take() else { return }
+            menu.closing = false
+            let sub_has_keys = menu.submenu is .Some(sub) && sub.has_keys
+            if sub_has_keys {
+                let sub_rows = menu.sub_rows(b)
+                let enabled_ix: Vec<u64> = []
+                for i in 0..sub_rows.len() { if !(sub_rows[i].choice is .None) { enabled_ix.push(i) } }
+                if menu.submenu.take() is .Some(s) {
+                    let cur_sub = s
+                    menu.active = .Some(cur_sub.parent)
+                    if !enabled_ix.is_empty() {
+                        let at: Option<u64> = if cur_sub.active is .Some(cur) {
+                            for j in 0..enabled_ix.len() { if enabled_ix[j] == cur { break .Some(j) } } else { .None }
+                        } else { .None }
+                        let len = enabled_ix.len()
+                        let next = match (at, down) {
+                            (.None, true) => 0u64
+                            (.None, false) => len - 1
+                            (.Some(j), true) => (j + 1) % len
+                            (.Some(j), false) => (j + len - 1) % len
+                        }
+                        cur_sub.active = .Some(enabled_ix[next])
+                    }
+                    menu.submenu = .Some(cur_sub)
+                }
+                b.overlays.menu = .Some(move menu)
+                return
+            }
+            menu.submenu = .None
+            let enabled_ix: Vec<u64> = []
+            for i in 0..menu.rows.len() { if menu.rows[i].enabled { enabled_ix.push(i) } }
+            if !enabled_ix.is_empty() {
+                let at: Option<u64> = if menu.active is .Some(cur) {
+                    for j in 0..enabled_ix.len() { if enabled_ix[j] == cur { break .Some(j) } } else { .None }
+                } else { .None }
+                let len = enabled_ix.len()
+                let next = match (at, down) {
+                    (.None, true) => 0u64
+                    (.None, false) => len - 1
+                    (.Some(j), true) => (j + 1) % len
+                    (.Some(j), false) => (j + len - 1) % len
+                }
+                menu.active = .Some(enabled_ix[next])
+            }
+            b.overlays.menu = .Some(move menu)
+        }
+        .EnterSubmenu => {
+            let parent: Option<u64> = if b.overlays.menu is .Some(m)
+                && !(m.submenu is .Some(s) && s.has_keys)
+                && m.active is .Some(ix) && ix < m.rows.len() && m.rows[ix].submenu != .None
+            { .Some(ix) } else { .None }
+            if parent is .Some(ix) { b.open_menu_submenu(ix, true) }
+        }
+        .LeaveSubmenu => {
+            let .Some(menu) = b.overlays.menu.take() else { return }
+            menu.closing = false
+            if menu.submenu.take() is .Some(sub) {
+                if sub.always {
+                    let next = sub
+                    next.always = false
+                    next.active = .None
+                    menu.submenu = .Some(next)
+                    menu.land_on_first(b)
+                }
+            }
+            b.overlays.menu = .Some(move menu)
+        }
+        .ClickRow(ix) => {
+            let .Some(menu) = b.overlays.menu.take() else { return }
+            if ix >= menu.rows.len() || !menu.rows[ix].enabled { b.overlays.menu = .Some(move menu); return }
+            if menu.rows[ix].submenu != .None {
+                menu.active = .Some(ix)
+                b.overlays.menu = .Some(move menu)
+                b.open_menu_submenu(ix, true)
+                return
+            }
+            let act = menu.rows[ix].action.clone()
+            let target = menu.target
+            b.focus_window = true
+            b.run_menu_action(target, move act)
+        }
+        .ClickSub(ix) => b.run_menu_sub(ix)
+        .Run => {
+            let in_sub = b.overlays.menu is .Some(m) && m.submenu is .Some(s) && s.has_keys
+            if in_sub {
+                let ix: Option<u64> = if b.overlays.menu is .Some(m) && m.submenu is .Some(s) { s.active } else { .None }
+                if ix is .Some(i) { b.run_menu_sub(i) }
+            } else if b.overlays.menu is .Some(m) && m.active is .Some(i) {
+                b.handle_menu(.ClickRow(i))
+            }
+        }
+        .Jump(text) => {
+            let trimmed = text.trim()
+            if trimmed == "" { return }
+            let .Some(menu) = b.overlays.menu.take() else { return }
+            if menu.submenu is .Some(sub) && sub.has_keys {
+                let sub_rows = menu.sub_rows(b)
+                let titles: Vec<str> = []
+                for r in sub_rows { titles.push(if !(r.choice is .None) { r.title.clone() } else { "" }) }
+                if menu_next_starting(titles.view_of(), sub.active, trimmed) is .Some(ix) {
+                    if menu.submenu.take() is .Some(s) {
+                        let next = s
+                        menu.closing = false
+                        menu.active = .Some(next.parent)
+                        next.active = .Some(ix)
+                        menu.submenu = .Some(next)
+                    }
+                }
+            } else {
+                let titles: Vec<str> = []
+                for r in menu.rows { titles.push(if r.enabled { r.title.clone() } else { "" }) }
+                if menu_next_starting(titles.view_of(), menu.active, trimmed) is .Some(ix) {
+                    menu.closing = false
+                    menu.submenu = .None
+                    menu.active = .Some(ix)
+                }
+            }
+            b.overlays.menu = .Some(move menu)
+        }
+    }
+}
+
+priv fn menu_separator(mut v: ui.View<Intent>, t: Theme, key: str) {
+    v.col(key, ui.Box { h: .Fixed(MENU_SEPARATOR), justify: .Center }) { mut v =>
+        let style = v.style(ui.Style { bg: .Some(t.outline) })
+        v.rect("rule", ui.Box { h: .Fixed(1.0), style })
+    }
+}
+
+priv fn menu_row_ink(t: Theme, active: bool, destructive: bool, enabled: bool) -> (ui.Color, ui.Color) {
+    if !enabled { return (t.disabled, t.disabled) }
+    if destructive {
+        if active { return (white(), white()) }
+        return (t.danger, t.danger)
+    }
+    if active {
+        let on = t.on_selection
+        let muted = if t.omarchy { t.muted } else { t.on_accent }
+        return (on, muted)
+    }
+    (t.ink, t.muted)
+}
+
+fn draw_context_menu(mut v: ui.View<Intent>, b: Browser, t: Theme) {
+    let .Some(menu) = b.overlays.menu else { return }
+    let w = menu_width(t)
+    let seps: Vec<bool> = []
+    let has_checks = false
+    for r in menu.rows {
+        seps.push(r.separated)
+        if r.checked { has_checks = true }
+    }
+    let h = menu_rows_height(seps.view_of())
+    let (cx, cy) = place_menu(menu.x, menu.y, w, h, b.width, b.height)
+    let card_style = floating(mut v, t, false)
+    let max_h = (b.height - 2.0 * MENU_MARGIN).max(40.0)
+    v.stack("context-menu-layer", ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true }) }) { mut v =>
+        v.rect("outside", ui.Box.fill())
+        v.on_input { move e =>
+            match e.kind {
+                .Down { button: .Left, .. } | .Down { button: .Right, .. } => .Send(.Overlay(.Menu(.Dismiss)))
+                _ => .Pass
+            }
+        }
+        v.decorative()
+        v.col("menu-pos", ui.Box { h: .Fill, pad: ui.Insets { left: cx, top: cy } }) { mut v =>
+            v.col("context-menu", ui.Box { w: .Fixed(w), max_h, style: card_style }) { mut v =>
+                v.describe_dialog()
+                v.key(.Escape, ui.Mods {}, .Overlay(.Menu(.Dismiss)))
+                v.key(.Up, ui.Mods {}, .Overlay(.Menu(.Step(false))))
+                v.key(.Down, ui.Mods {}, .Overlay(.Menu(.Step(true))))
+                v.key(.Enter, ui.Mods {}, .Overlay(.Menu(.Run)))
+                v.key(.Right, ui.Mods {}, .Overlay(.Menu(.EnterSubmenu)))
+                v.key(.Left, ui.Mods {}, .Overlay(.Menu(.LeaveSubmenu)))
+                v.on_input { move e =>
+                    match e.kind {
+                        .Text { text } => .Send(.Overlay(.Menu(.Jump(text.clone()))))
+                        .Down { button: .Left, .. } | .Down { button: .Right, .. } => .Take
+                        _ => .Pass
+                    }
+                }
+                v.scroll("menu-rows", ui.Box { max_h: max_h - 2.0, pad: ui.Insets { left: CARD_PADDING, right: CARD_PADDING, top: CARD_PADDING, bottom: CARD_PADDING - MENU_ROW_GAP } }) { mut v =>
+                    for i in 0..menu.rows.len() {
+                        let row = menu.rows[i]
+                        if row.separated { menu_separator(mut v, t, "sep-$i") }
+                        let active = menu.active == .Some(i)
+                        let (ink, muted) = menu_row_ink(t, active, row.destructive, row.enabled)
+                        let fill: Option<ui.Color> = if active && row.enabled {
+                            .Some(if row.destructive { t.danger_fill } else { t.selection })
+                        } else { .None }
+                        let row_st = v.style(ui.Style {
+                            radius: t.row_radius, bg: fill
+                            hover_bg: if !row.enabled { .None } else if active { fill } else { .Some(t.hover) }
+                            clip_children: true
+                        })
+                        v.col("slot-$i", ui.Box { h: .Fixed(MENU_ROW_HEIGHT + MENU_ROW_GAP), pad: ui.Insets { bottom: MENU_ROW_GAP } }) { mut v =>
+                            v.row("row", ui.Box { h: .Fixed(MENU_ROW_HEIGHT), align: .Center, gap: 8.0, pad: ui.Insets.xy(8.0, 0.0), style: row_st }) { mut v =>
+                                if row.enabled { v.on_click(.Overlay(.Menu(.ClickRow(i)))) }
+                                v.describe(if !row.enabled { ui.DISABLED } else if active { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, row.title)
+                                if has_checks {
+                                    v.row("chk", ui.Box { w: .Fixed(12.0), h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                                        if row.checked { icon(mut v, "mark", .Check, 12.0, muted) }
+                                    }
+                                }
+                                fitted(mut v, "title", row.title, ink)
+                                if row.submenu != .None {
+                                    icon(mut v, "sub", .ChevronRight, 12.0, muted)
+                                } else if row.keys != "" {
+                                    label(mut v, "keys", row.keys, muted, TEXT_CAPTION)
+                                }
+                            }
+                            if row.enabled {
+                                v.on_input { move e =>
+                                    match e.kind {
+                                        .Move => if active { .Pass } else { .Send(.Overlay(.Menu(.HoverRow(i)))) }
+                                        _ => .Pass
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if menu.submenu is .Some(sub) && sub.parent < menu.rows.len() {
+            draw_context_submenu(mut v, b, t, menu, sub, cx, cy, w, max_h)
+        }
+    }
+}
+
+priv fn draw_context_submenu(mut v: ui.View<Intent>, b: Browser, t: Theme, menu: ContextMenu, sub: OpenSubmenu, cx: f32, cy: f32, w: f32, max_h: f32) {
+    let rows = menu.sub_rows(b)
+    if rows.is_empty() { return }
+    let above: Vec<bool> = []
+    for i in 0..sub.parent { above.push(menu.rows[i].separated) }
+    let top_off = menu_rows_height(above.view_of()) - MENU_EDGES + (if menu.rows[sub.parent].separated { MENU_SEPARATOR } else { 0.0 })
+    let sub_seps: Vec<bool> = []
+    let has_checks = false
+    let has_icons = false
+    let sub_h = MENU_EDGES
+    for r in rows {
+        sub_seps.push(r.separated)
+        if r.checked { has_checks = true }
+        if r.has_app { has_icons = true }
+        let rh = if r.subtitle != "" { 40.0 } else { MENU_ROW_HEIGHT }
+        sub_h += rh + MENU_ROW_GAP + (if r.separated { MENU_SEPARATOR } else { 0.0 })
+    }
+    let (sx, sy) = place_submenu(cx, cy + top_off, w, w, sub_h, b.width, b.height)
+    let card_style = floating(mut v, t, false)
+    v.col("submenu-pos", ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: false }), pad: ui.Insets { left: sx, top: sy } }) { mut v =>
+        v.col("context-submenu", ui.Box { w: .Fixed(w), max_h, style: card_style }) { mut v =>
+            v.on_input { move e =>
+                match e.kind {
+                    .Down { button: .Left, .. } | .Down { button: .Right, .. } => .Take
+                    _ => .Pass
+                }
+            }
+            v.scroll("sub-rows", ui.Box { max_h: max_h - 2.0, pad: ui.Insets { left: CARD_PADDING, right: CARD_PADDING, top: CARD_PADDING, bottom: CARD_PADDING - MENU_ROW_GAP } }) { mut v =>
+                for i in 0..rows.len() {
+                    let row = rows[i]
+                    if row.separated { menu_separator(mut v, t, "sub-sep-$i") }
+                    let on = sub.active == .Some(i)
+                    let enabled = !(row.choice is .None)
+                    let rh = if row.subtitle != "" { 40.0 } else { MENU_ROW_HEIGHT }
+                    let ink = if !enabled { t.muted } else if on { t.on_selection } else { t.ink }
+                    let muted = if !enabled { t.muted } else if on && !t.omarchy { t.on_accent } else { t.muted }
+                    let fill: Option<ui.Color> = if on && enabled { .Some(t.selection) } else { .None }
+                    let row_st = v.style(ui.Style {
+                        radius: t.row_radius, bg: fill
+                        hover_bg: if !enabled { .None } else if on { fill } else { .Some(t.hover) }
+                        clip_children: true
+                    })
+                    v.col("sub-slot-$i", ui.Box { h: .Fixed(rh + MENU_ROW_GAP), pad: ui.Insets { bottom: MENU_ROW_GAP } }) { mut v =>
+                        v.row("row", ui.Box { h: .Fixed(rh), align: .Center, gap: 8.0, pad: ui.Insets.xy(8.0, 0.0), style: row_st }) { mut v =>
+                            if enabled { v.on_click(.Overlay(.Menu(.ClickSub(i)))) }
+                            v.describe(if !enabled { ui.DISABLED } else if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, row.title)
+                            if has_checks {
+                                v.row("chk", ui.Box { w: .Fixed(12.0), h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                                    if row.checked { icon(mut v, "mark", .Check, 12.0, muted) }
+                                }
+                            }
+                            if has_icons {
+                                v.row("app-ico", ui.Box { w: .Fixed(16.0), h: .Fixed(16.0), align: .Center, justify: .Center }) { mut v =>
+                                    if row.has_app {
+                                        let tex: Option<ui.ImageId> = if row.icon_path != "" { find_texture(b.textures, row.icon_path, 32) } else { .None }
+                                        if tex is .Some(img) {
+                                            v.image("img", ui.Size { w: 16.0, h: 16.0 }, img)
+                                        } else {
+                                            file_icon(mut v, "app", .File, 16.0)
+                                        }
+                                    }
+                                }
+                            }
+                            if row.subtitle != "" {
+                                v.col("text", ui.Box { gap: 1.0, justify: .Center }) { mut v =>
+                                    fitted(mut v, "title", row.title, ink)
+                                    fitted(mut v, "sub", row.subtitle, muted, .Fill, TEXT_CAPTION)
+                                }
+                            } else {
+                                fitted(mut v, "title", row.title, ink)
+                            }
+                            if row.keys != "" { label(mut v, "keys", row.keys, muted, TEXT_CAPTION) }
+                        }
+                        if enabled {
+                            v.on_input { move e =>
+                                match e.kind {
+                                    .Move => if on { .Pass } else { .Send(.Overlay(.Menu(.HoverSub(i)))) }
+                                    _ => .Pass
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Finds an uploaded texture matching `path` and `edge`, if any.
+fn find_texture(textures: Vec<Texture>, path: str, edge: u64) -> Option<ui.ImageId> {
+    for tex in textures {
+        if tex.path == path && tex.edge == edge && !tex.image.is_none() {
+            return .Some(tex.image)
+        }
+    }
+    .None
+}
