@@ -257,6 +257,7 @@ enum Task {
     Suggest { path: str }
     Eject { mount: str }
     Pin { path: str, add: bool }
+    PinAt { paths: Vec<str>, at: u64 }
     SaveSearch { name: str, query: Query }
     SearchHistory { edit: SearchEdit }
     ForgetSearch { name: str }
@@ -279,6 +280,7 @@ enum Task {
 @derive(std.Json)
 enum Event {
     Appearance { light: bool }
+    Drag { drag: Dragged }
     Omarchy { theme: Option<Omarchy> }
     Handlers { handlers: Handlers }
     Notice { message: str }

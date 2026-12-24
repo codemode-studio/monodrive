@@ -135,6 +135,7 @@ impl Desktop {
                 crate::platform::post_event(host, EV_TICK, 0, 0);
             }
         });
+        crate::drag::listen(Some(sender.clone()));
         Ok(Self {
             browse: Queue::open("folders", sender.clone())?,
             search: Queue::open("search", sender.clone())?,
@@ -237,6 +238,7 @@ impl Desktop {
         for request in self.running.values() {
             request.cancel();
         }
+        crate::drag::listen(None);
         self.window.store(0, Ordering::Release);
         for queue in [self.operations, self.search, self.network, self.launcher] {
             drop(queue.submit);

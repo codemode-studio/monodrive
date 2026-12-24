@@ -1,0 +1,85 @@
+namespace monodrive
+
+priv fn onto(path: str, name: str, source: str = "") -> Option<Target> {
+    .Some(.Folder { spot: ui.key(path), path: path.clone(), source: source.clone(), name: name.clone() })
+}
+
+priv fn carrying(move paths: Vec<str>, move target: Option<Target>, mods: ui.Mods = ui.Mods {}, same: bool = true, source: str = "") -> Drag {
+    let into = if target is .Some(.Folder { path, .. }) { path.clone() } else { "" }
+    Drag {
+        paths: move paths, source: source.clone(), target: move target, mods, origin: Origin { tab: 0 }
+        from_device: .Some(1), asked: [(into, 9u64, .Some(if same { 1u64 } else { 2u64 }))]
+    }
+}
+
+test "a drop moves within a volume, copies across, and the keys force either" {
+    let opt = ui.Mods { opt: true }
+    let cmd = ui.Mods { cmd: true }
+    assert carrying(["/a/f"], onto("/b", "b")).says() == "Move f to b"
+    assert carrying(["/a/f"], onto("/b", "b"), ui.Mods {}, false).says() == "Copy f to b"
+    assert carrying(["/a/f"], onto("/b", "b"), opt).says() == "Copy f to b"
+    assert carrying(["/a/f", "/a/g"], onto("/b", "b"), cmd, false).says() == "Move 2 items to b"
+    assert carrying(["/a/f"], onto("/b", "b"), ui.Mods { opt: true, cmd: true }).says() == "Copy f to b"
+    // Until its volume is read, a target is a copy.
+    let unread = carrying(["/a/f"], onto("/b", "b"))
+    unread.asked.clear()
+    assert unread.says() == "Copy f to b"
+}
+
+test "a folder can't go inside itself and what is there already stays out" {
+    for into in ["/a/docs", "/a/docs/deep"] {
+        let d = carrying(["/a/docs"], onto(into, "x"))
+        assert d.says() == "\"docs\" can't go inside itself."
+        assert d.drop() is .Some(.Nothing(_))
+    }
+    // A name that only starts the same isn't inside it.
+    assert carrying(["/a/docs"], onto("/a/docs2", "docs2")).says() == "Move docs to docs2"
+    assert carrying(["/a/f"], onto("/a", "a"), ui.Mods { opt: true }).says() == "Already in a"
+    let mixed = carrying(["/a/f", "/c/g"], onto("/a", "a"))
+    assert mixed.says() == "Move g to a"
+    assert mixed.drop() is .Some(.Send { paths, .. }) && paths == ["/c/g"]
+}
+
+test "to or from a server a drop copies whatever is held" {
+    let cmd = ui.Mods { cmd: true }
+    assert carrying(["/a/f"], onto("/srv", "srv on box", "box"), cmd).drop() is .Some(.Upload { source, into, .. }) && source == "box" && into == "/srv"
+    let down = carrying(["/srv/f"], onto("/b", "b"), cmd, true, "box")
+    assert down.says() == "Copy f to b" && down.drop() is .Some(.Download { .. })
+    assert carrying(["/srv/f"], onto("/srv", "srv on box", "box"), cmd, true, "box").says() == "Already in srv on box"
+    assert carrying(["/srv/f"], .Some(.Pin(0)), cmd, true, "box").drop() is .Some(.Nothing(_))
+}
+
+test "resting on a folder opens it, and Escape puts everything back" {
+    let b = browser(1, "/work", "/", Settings {})
+    let docs = Entry { name: "docs", path: "/work/docs", kind: "dir" }
+    let a = Entry { name: "a", path: "/work/a", kind: "file" }
+    b.tabs[0].panes[0].accept(Listing { folder: "/work", rows: [move docs, move a] })
+    b.press_row(0, 1, 330.0, 114.0, ui.Mods {}, 1, 40.0, 40.0, true)
+    let row = ui.key("browser").child("window").child("workspace").child("main").child("panes").index(0).child("body").child("pad").child("files").index(0)
+    b.drag_row(330.0, 86.0, row, ui.Mods {}, false)
+    assert b.drag is .Some(d) && d.says() == "Copy a to docs"
+    assert b.springs().is_some()
+    b.update(.Spring)
+    assert b.drag is .Some(d) && d.pulsing && b.tabs[0].panes[0].history.here.path == "/work"
+    b.update(.Spring)
+    assert b.tabs[0].panes[0].history.here.path == "/work/docs"
+    // It opened, so resting there longer opens nothing more.
+    assert b.springs().is_none()
+    b.update(.Dismiss)
+    assert b.drag.is_none() && b.tabs[0].panes[0].history.here.path == "/work"
+    assert b.tabs[0].panes[0].reveal == ["/work/a"]
+}
+
+test "files let go before another app names them still land" {
+    let b = browser(1, "/work", "/", Settings {})
+    b.tabs[0].panes[0].accept(Listing { folder: "/work", rows: [Entry { name: "docs", path: "/work/docs", kind: "dir" }] })
+    let body = ui.key("browser").child("window").child("workspace").child("main").child("panes").index(0).child("body")
+    let here = ui.Rect { x: 0.0, y: 0.0, w: 10.0, h: 10.0 }
+    b.dragged(Dragged { host: 1, kind: .Move, x: 400.0, y: 300.0, mods: 0 }, body, here)
+    b.dragged(Dragged { host: 1, kind: .Drop, x: 400.0, y: 300.0, mods: 0 }, body, here)
+    assert b.outbox.is_empty() || !(b.outbox[b.outbox.len() - 1].task is .Change { .. })
+    b.dragged(Dragged { host: 1, kind: .Leave, x: 0.0, y: 0.0, mods: 0 }, body, here)
+    b.dragged(Dragged { host: 1, kind: .Enter, x: 0.0, y: 0.0, mods: 0, paths: ["/other/f"] }, body, here)
+    assert b.outbox.pop()?.task is .Change { change: .Transfer { paths, into, cut } } && paths == ["/other/f"] && into == "/work" && !cut
+    assert b.drag.is_none()
+}

@@ -41,6 +41,7 @@ enum Intent {
     WidenSidebar { x: f32, release: bool }
     DragRow { over: ui.Id, x: f32, y: f32, mods: ui.Mods, release: bool }
     DragKeys(ui.Mods)
+    Spring
     CancelDrag
     Menu { pane: u64, index: Option<u64>, x: f32, y: f32 }
     Pane(u64)
@@ -296,10 +297,9 @@ fn Browser.update(mut b: Browser, move intent: Intent) {
     let (t, k) = b.focused()
     if b.drag.is_some() {
         match intent {
-            .DragRow { .. } | .DragKeys(_) => {}
-            .Wheel { .. } | .ScrollColumn { .. } => { return }
-            .Dismiss | .CancelDrag => { b.drag = .None; return }
-            _ => b.drag = .None
+            .DragRow { .. } | .DragKeys(_) | .Spring | .Wheel { .. } | .ScrollColumn { .. } | .ScrollTrail { .. } | .ScrollTabs(_) | .EdgeScroll => {}
+            .Dismiss | .CancelDrag => { b.cancel_drag(); return }
+            _ => { return }
         }
     }
     if !(intent is .Hover(_)) && !(intent is .EdgeScroll) { b.hint = .None }
@@ -430,7 +430,8 @@ fn Browser.update(mut b: Browser, move intent: Intent) {
         }
         .DragRow { over, x, y, mods, release } => b.drag_row(x, y, over, mods, release)
         .DragKeys(mods) => if b.drag.take() is .Some(d) { d.mods = mods; b.drag = .Some(move d) }
-        .CancelDrag => { b.drag = .None; b.tab_drag = .None; b.marquee = .None }
+        .Spring => b.spring()
+        .CancelDrag => { b.grab = .None; b.tab_drag = .None; b.marquee = .None }
         .Menu { pane, index, x, y } => {
             if pane >= b.tabs[t].panes.len() { return }
             b.tabs[t].active = pane

@@ -96,7 +96,10 @@ struct Browser {
     save_prefs: bool = false
     new_window: bool = false
     close_window: bool = false
+    grab: Option<Grab> = .None
     drag: Option<Drag> = .None
+    /// The window code has the pointer for the drag.
+    holding: bool = false
     marquee: Option<Marquee> = .None
     edit: Option<Edit> = .None
     /// A request that makes an item whose name is typed once it's there.

@@ -185,6 +185,10 @@ fn window_shell(app: App, mut sh: ui.app.Shell<u64, Msg>) {
     for w in app.windows {
         let id = w.id
         if w.focus_edit || w.focus_window { sh.every("focus-$id", std.time.millis(1), .Focus(id)) }
+        if w.drag is .Some(d) && w.springs() is .Some(target) {
+            let rest = if d.pulsing { std.time.millis(150) } else { std.time.millis(850) }
+            sh.every("spring-$id-${target.spot().bits}-${d.pulsing}", rest, .Update { id, intent: .Spring })
+        }
         if w.edge_step() != 0.0 { sh.every("edge-$id", std.time.millis(16), .Update { id, intent: .EdgeScroll }) }
         let said = if w.error != "" { w.error.clone() } else { w.message.clone() }
         if said != "" { sh.every("toast-$id-$said", std.time.seconds(5), .HideToast { id, text: said }) }
@@ -387,6 +391,12 @@ fn flush(mut app: App, mut r: ui.app.Runner<u64, Msg>) needs { Native, ui.Window
     for i in 0..app.windows.len() {
         let host = r.window_handle(app.windows[i].id)
         if host != 0 {
+            let own = app.windows[i].drag is .Some(d) && !d.external
+            if own != app.windows[i].holding {
+                app.windows[i].holding = own
+                let uris = std.bytes.of_str(if app.windows[i].drag is .Some(d) && d.source == "" { file_uris(d.paths) } else { "" })
+                Native.drag_hold(host, if own { 1 } else { 0 }, uris.view_of())
+            }
             if app.windows[i].request_files || app.windows[i].publish_files {
                 let origin = app.windows[i].clipboard.owner
                 let owner = if origin != 0 { r.window_handle(origin) } else { 0u64 }
@@ -442,6 +452,16 @@ fn run_window(move folder: str, chooser: bool) -> u8 needs { Native, ui.WindowHo
         while receive(mut desktop, false, window) is .Some(reply) {
             if reply.event is .Done {
                 if app.finish_done(reply.id) is .Some(changed) { r.invalidate(changed) }
+                continue
+            }
+            if reply.event is .Drag { drag } {
+                for i in 0..app.windows.len() {
+                    if r.window_handle(app.windows[i].id) != drag.host { continue }
+                    let (over, at) = r.control_at(app.windows[i].id, drag.x, drag.y)
+                    app.windows[i].dragged(drag, over, at)
+                    r.invalidate(app.windows[i].id)
+                    break
+                }
                 continue
             }
             if reply.event is .Picture { width, height } {

@@ -1,6 +1,102 @@
 --- shell_mac.m
 +++ shell_mac.m
-@@ -1861,4 +1861,19 @@
+@@ -1355,13 +1355,88 @@
+ #endif
+ 
+-@interface UiMetalView : NSView <NSTextInputClient> {
++@interface UiMetalView : NSView <NSTextInputClient, NSDraggingSource> {
+     NSTrackingArea *_trackingArea;
+ }
+ @property (nonatomic, assign) uint64_t shellHandle;
++// The press a drag of files out of the window starts from, and whether one is under way.
++@property (nonatomic, strong) NSEvent *lastPress;
++@property (nonatomic, assign) BOOL dragsFiles;
+ @end
+ 
+ static uint32_t translate_mods(NSEventModifierFlags flags);
+ 
++extern void monodrive_drag_event(uint64_t host, uint32_t kind, float x, float y, uint32_t mods,
++                                 const uint8_t *uris, size_t len);
++enum { DRAG_ENTER = 0, DRAG_MOVE = 1, DRAG_LEAVE = 2, DRAG_DROP = 3 };
++
+ @implementation UiMetalView
++- (void)reportDrag:(uint32_t)kind at:(id<NSDraggingInfo>)info files:(NSData *)files {
++    double inv_ui = 1.0;
++    {
++        BORROW_SHELL(s, self.shellHandle);
++        if (s && s->ui_scale > 0.0f) inv_ui = 1.0 / (double)s->ui_scale;
++    }
++    NSPoint pt = info ? [self convertPoint:info.draggingLocation fromView:nil] : NSZeroPoint;
++    // AppKit keeps the keys during a drag, but still says what's held.
++    monodrive_drag_event(self.shellHandle, kind, (float)(pt.x * inv_ui), (float)(pt.y * inv_ui),
++                         translate_mods(NSEvent.modifierFlags), files.bytes, files.length);
++}
++- (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)info {
++    if (info.draggingSource != self) {
++        NSArray<NSURL *> *urls = [info.draggingPasteboard readObjectsForClasses:@[NSURL.class]
++            options:@{ NSPasteboardURLReadingFileURLsOnlyKey: @YES }];
++        NSMutableString *list = [NSMutableString string];
++        // A file reference URL names its file by number, so ask for its path.
++        for (NSURL *url in urls) {
++            NSURL *path = url.filePathURL;
++            if (path) [list appendFormat:@"%@\r\n", path.absoluteString];
++        }
++        if (!list.length) return NSDragOperationNone;
++        [self reportDrag:DRAG_ENTER at:info files:[list dataUsingEncoding:NSUTF8StringEncoding]];
++    }
++    [self reportDrag:DRAG_MOVE at:info files:nil];
++    return NSDragOperationCopy;
++}
++- (NSDragOperation)draggingUpdated:(id<NSDraggingInfo>)info {
++    [self reportDrag:DRAG_MOVE at:info files:nil];
++    return NSDragOperationCopy;
++}
++- (void)draggingExited:(id<NSDraggingInfo>)info {
++    // The window's own drag goes on outside it, over nothing here.
++    if (self.dragsFiles) monodrive_drag_event(self.shellHandle, DRAG_MOVE, -1.0f, -1.0f, 0u, NULL, 0u);
++    else [self reportDrag:DRAG_LEAVE at:info files:nil];
++}
++- (BOOL)performDragOperation:(id<NSDraggingInfo>)info {
++    [self reportDrag:DRAG_DROP at:info files:nil];
++    return YES;
++}
++// Other apps may only copy: a move they carried out couldn't be undone from here.
++- (NSDragOperation)draggingSession:(NSDraggingSession *)session sourceOperationMaskForDraggingContext:(NSDraggingContext)context {
++    (void)session; (void)context;
++    return NSDragOperationCopy;
++}
++- (void)draggingSession:(NSDraggingSession *)session endedAtPoint:(NSPoint)point operation:(NSDragOperation)operation {
++    (void)session; (void)point; (void)operation;
++    self.dragsFiles = NO;
++    // After a drop in the window there's no drag left for this to end.
++    monodrive_drag_event(self.shellHandle, DRAG_LEAVE, 0.0f, 0.0f, 0u, NULL, 0u);
++    BORROW_SHELL(s, self.shellHandle);
++    // AppKit took the release, so the scene still holds the press.
++    if (s) inbox_push(s, (HostEvent){ .kind = 5u, .a = -16, .b = -16, .t_ns = shell_now_ns(s) });
++}
++- (void)dragFiles:(NSArray<NSURL *> *)urls {
++    if (!self.lastPress || self.dragsFiles || !urls.count) return;
++    NSPoint at = [self convertPoint:self.window.mouseLocationOutsideOfEventStream fromView:nil];
++    NSMutableArray<NSDraggingItem *> *items = [NSMutableArray array];
++    for (NSURL *url in urls) {
++        NSDraggingItem *item = [[NSDraggingItem alloc] initWithPasteboardWriter:url];
++        NSImage *icon = [NSWorkspace.sharedWorkspace iconForFile:url.path];
++        [item setDraggingFrame:NSMakeRect(at.x - 16.0, at.y - 16.0, 32.0, 32.0) contents:icon];
++        [items addObject:item];
++    }
++    self.dragsFiles = YES;
++    NSDraggingSession *session = [self beginDraggingSessionWithItems:items event:self.lastPress source:self];
++    session.animatesToStartingPositionsOnCancelOrFail = NO;
++}
+ - (CALayer *)makeBackingLayer { return [CAMetalLayer layer]; }
+ - (BOOL)isFlipped { return YES; }
+@@ -1388,4 +1463,5 @@
+ 
+ - (void)mouseDown:(NSEvent *)e {
++    self.lastPress = e;
+     {
+         BORROW_SHELL(s, self.shellHandle);
+@@ -1861,4 +1937,19 @@
  }
  
 +extern uint8_t monodrive_send(const uint8_t *bytes, size_t len);
@@ -20,7 +116,7 @@
 +
  // Process-wide application delegate initialized once across all open shells.
  @interface UiAppDelegate : NSObject <NSApplicationDelegate>
-@@ -1867,4 +1882,14 @@
+@@ -1867,4 +1958,14 @@
  
  @implementation UiAppDelegate
 +- (void)application:(NSApplication *)sender openURLs:(NSArray<NSURL *> *)urls {
@@ -35,14 +131,14 @@
 +}
  - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender {
      (void)sender;
-@@ -2201,5 +2226,5 @@
+@@ -2201,5 +2302,5 @@
  }
  
 -static void ensure_app_initialized(NSString *title) {
 +static void ensure_app_initialized(void) {
      if (g_app_inited) return;
      [NSApplication sharedApplication];
-@@ -2208,5 +2233,9 @@
+@@ -2208,5 +2309,9 @@
      g_app_delegate = [[UiAppDelegate alloc] init];
      [NSApp setDelegate:g_app_delegate];
 -    build_native_menus(g_app_delegate, title);
@@ -53,35 +149,41 @@
 +    build_native_menus(g_app_delegate, appName);
      [NSApp finishLaunching];
      NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
-@@ -2340,5 +2369,5 @@
+@@ -2340,5 +2445,5 @@
          // A title that is not UTF-8 still names the window: the process's own name stands in.
          if (!tstr || tstr.length == 0) tstr = [[NSProcessInfo processInfo] processName];
 -        ensure_app_initialized(tstr);
 +        ensure_app_initialized();
          s->launch_prev_pid = g_launch_prev_pid;
  
-@@ -2960,5 +2989,5 @@
+@@ -2445,4 +2550,5 @@
+         // contentsGravity to top-left instead of kCAGravityResize (preventing frame stretch).
+         UiMetalView *mv = [[UiMetalView alloc] initWithFrame:rect];
++        [mv registerForDraggedTypes:@[NSPasteboardTypeFileURL]];
+         mv.shellHandle = handle;
+         mv.layerContentsPlacement = NSViewLayerContentsPlacementTopLeft;
+@@ -2960,5 +3066,5 @@
                                  dst->pointer_on_sibling = false;
                                  NSPoint pt = [dst->metal_view convertPoint:e.locationInWindow fromView:nil];
 -                                inbox_push(dst, (HostEvent){ .kind = 3u, .a = (int32_t)lround(pt.x * inv_ui * 16.0), .b = (int32_t)lround(pt.y * inv_ui * 16.0), .t_ns = ts });
 +                                inbox_push(dst, (HostEvent){ .kind = 3u, .mods = translate_mods(e.modifierFlags), .a = (int32_t)lround(pt.x * inv_ui * 16.0), .b = (int32_t)lround(pt.y * inv_ui * 16.0), .t_ns = ts });
                              }
                              // Forward standard-window motion to AppKit (matching LeftMouseDown/Up and
-@@ -3036,5 +3065,5 @@
+@@ -3036,5 +3142,5 @@
                              if (dst->metal_view) {
                                  NSPoint pt = [dst->metal_view convertPoint:e.locationInWindow fromView:nil];
 -                                inbox_push(dst, (HostEvent){ .kind = 5u, .a = (int32_t)lround(pt.x * inv_ui * 16.0), .b = (int32_t)lround(pt.y * inv_ui * 16.0), .t_ns = ts });
 +                                inbox_push(dst, (HostEvent){ .kind = 5u, .mods = translate_mods(e.modifierFlags), .a = (int32_t)lround(pt.x * inv_ui * 16.0), .b = (int32_t)lround(pt.y * inv_ui * 16.0), .t_ns = ts });
                                  if (!NSPointInRect(pt, dst->metal_view.bounds)) {
                                      inbox_push(dst, (HostEvent){ .kind = 3u, .a = -16, .b = -16, .t_ns = ts });
-@@ -3064,5 +3093,5 @@
+@@ -3064,5 +3170,5 @@
                                  dst->pointer_on_sibling = false;
                                  NSPoint pt = [dst->metal_view convertPoint:e.locationInWindow fromView:nil];
 -                                inbox_push(dst, (HostEvent){ .kind = 3u, .a = (int32_t)lround(pt.x * inv_ui * 16.0), .b = (int32_t)lround(pt.y * inv_ui * 16.0), .t_ns = ts });
 +                                inbox_push(dst, (HostEvent){ .kind = 3u, .mods = translate_mods(e.modifierFlags), .a = (int32_t)lround(pt.x * inv_ui * 16.0), .b = (int32_t)lround(pt.y * inv_ui * 16.0), .t_ns = ts });
                              }
                              bool precise = e.hasPreciseScrollingDeltas;
-@@ -3078,6 +3107,17 @@
+@@ -3078,6 +3184,17 @@
                          }
                      } else if (t == NSEventTypeRightMouseDown || t == NSEventTypeRightMouseUp || t == NSEventTypeRightMouseDragged) {
 +                        bool handled = false;
@@ -100,7 +202,7 @@
 +                        if (!handled && !over_overlay) {
                              end_shell_borrow(dst);
                              dst = NULL;
-@@ -3615,4 +3655,51 @@
+@@ -3615,4 +3732,68 @@
      }
  }
 +
@@ -109,6 +211,23 @@
 +uint64_t monodrive_files_owned(uint64_t host) {
 +    BORROW_SHELL(s, host);
 +    return s && s->window && NSPasteboard.generalPasteboard.changeCount == monodrive_pasteboard_change;
++}
++
++// Hands the window's drag of files to AppKit, which runs it from here on, as Finder's is.
++void monodrive_drag_hold(uint64_t host, uint64_t held, const uint8_t *uris, size_t len) {
++    if (held == 0uLL || !uris || len == 0u) return;
++    NSString *text = [[NSString alloc] initWithBytes:uris length:len encoding:NSUTF8StringEncoding];
++    NSMutableArray<NSURL *> *urls = [NSMutableArray array];
++    for (NSString *line in [text componentsSeparatedByString:@"\r\n"]) {
++        NSURL *url = line.length ? [NSURL URLWithString:line] : nil;
++        if (url.isFileURL) [urls addObject:url];
++    }
++    UiMetalView *view = nil;
++    {
++        BORROW_SHELL(s, host);
++        if (s && [s->metal_view isKindOfClass:UiMetalView.class]) view = (UiMetalView *)s->metal_view;
++    }
++    if (view) [view dragFiles:urls];
 +}
 +
 +uint64_t monodrive_files_write(uint64_t host, const uint8_t *uris, uint64_t len) {

@@ -13,5 +13,8 @@ for pair in linux:linux macos:mac; do
     diff -U2 "$old" "$pkg/$dir/$file" | sed "1s#.*#--- $file#;2s#.*#+++ $file#" >> "$name.patch" || true
   done < <(cd "$pkg/$dir" && find . -maxdepth 1 -type f ! -name '*.orig' ! -name '*.rej' | sed 's#^\./##' | sort)
 done
+# The runner is a package of its own.
+hash=$(awk -F'"' '/hash: /{h=substr($2,8)} /path: /{if($2=="pkg/ui/app")print h}' package.lock)
+diff -U2 ".blood/pkgs/$hash/runner.blood" "$pkg/app/runner.blood" | sed '1s#.*#--- runner.blood#;2s#.*#+++ runner.blood#' > runner.patch || true
 stamp=$(cat package.lock *.patch prepare | cksum)
 echo "$stamp" > ../../app/pkg/.monodrive

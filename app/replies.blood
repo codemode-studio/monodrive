@@ -25,18 +25,11 @@ fn Browser.reply(mut b: Browser, id: u64, move event: Event) {
         if event is .Overwrite { .. } && b.answering != id { return }
         if b.answering == id { b.answering = 0 }
         let read = b.reads.remove(id)
-        if event is .Device { device } {
-            if b.drag.take() is .Some(d) {
-                if id == d.from_request { d.from_device = device }
-                if id == d.to_request { d.to_device = device }
-                b.drag = .Some(move d)
-            }
-            return
-        }
+        if event is .Device { device } { b.device_read(id, device); return }
         for t in 0..b.tabs.len() {
             for k in 0..b.tabs[t].panes.len() {
                 if b.tabs[t].panes[k].request == id {
-                    if t == b.active && b.drag is .Some(d) && d.pane == k { b.drag = .None }
+                    if t == b.active { b.grab = .None }
                     b.tabs[t].panes[k].request = 0
                     let reveal = !b.tabs[t].panes[k].reveal.is_empty()
                     match move event {

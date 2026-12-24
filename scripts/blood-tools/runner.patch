@@ -1,0 +1,25 @@
+--- runner.blood
++++ runner.blood
+@@ -799,4 +799,13 @@
+ }
+ 
++/// The control drawn at a point of window `id`, and where it is; none off every control.
++pub fn Runner.control_at<WinId: std.Eq, Msg>(r: ui.app.Runner<WinId, Msg>, id: WinId, x: f32, y: f32) -> (ui.Id, ui.Rect) {
++    let nowhere = (ui.Id.none(), ui.Rect { x, y, w: 0.0, h: 0.0 })
++    let ix = r.find_slot(id).get() ?? { return nowhere }
++    let pick = r.live[ix].session.scene.pick(.Control, x, y).get() ?? { return nowhere }
++    let over = ui.Id { bits: pick.target.owner.key }
++    (over, r.live[ix].session.scene.rect_of(over) ?? ui.Rect { x, y, w: 0.0, h: 0.0 })
++}
++
+ /// Invokes `body` with the mutable `ui.Window` for `id` (e.g. for GPU media cleanup or
+ /// host-specific window knobs). Returns `false` if `id` is not open.
+@@ -1995,4 +2004,8 @@
+         let .Some(ix) = find_live_seq(r, seq) else { continue }
+         if ev.kind == ui.engine.EV_QUIT {
++            if (ev.mods & ui.QUIT_APP) != 0u32 && r.sh.quit_msg.is_some() {
++                let _ = queue_on_quit_once(mut r)
++                continue
++            }
+             let wid = r.live[ix].id
+             let slot_seq = r.live[ix].seq

@@ -1,37 +1,127 @@
 namespace monodrive
 
+/// Something under the pointer a drop can land on, and what it's outlined at.
 @derive(Eq)
-struct DropFolder {
-    spot: ui.Id
-    path: str
-    source: str = ""
+enum Target {
+    /// Into a folder, or one on the server `source`, by the name it goes by there.
+    Folder { spot: ui.Id, path: str, source: str, name: str }
+    /// Into Favorites, before the one at this position.
+    Pin(u64)
+    /// A tab that takes no drop itself, which still opens when rested on.
+    Tab { spot: ui.Id, index: u64 }
 }
 
-struct Drag {
+fn Target.spot(target: Target) -> ui.Id {
+    match target { .Folder { spot, .. } | .Tab { spot, .. } => spot, .Pin(_) => ui.Id.none() }
+}
+
+/// What a drop would do.
+@derive(Eq)
+enum Drop {
+    Send { paths: Vec<str>, into: str, moving: bool }
+    Pin { paths: Vec<str>, at: u64 }
+    Upload { paths: Vec<str>, source: str, into: str }
+    Download { paths: Vec<str>, into: str }
+    /// Nothing, and why.
+    Nothing(str)
+}
+
+/// A press on a file, which drags it once the pointer has moved.
+struct Grab {
     pane: u64
     index: u64
     item: str
     x: f32
     y: f32
-    mods: ui.Mods
+    /// Pressed inside a selection, which a click then narrows to it.
     held_selection: bool
-    source: str = ""
-    paths: Vec<str> = []
-    from_request: u64 = 0
-    from_device: Option<u64> = .None
-    to_request: u64 = 0
-    to_device: Option<u64> = .None
-    over: ui.Id = ui.Id.none()
-    target: Option<DropFolder> = .None
 }
 
-fn Drag.moving(d: Drag, to: DropFolder) -> bool {
-    if d.source != "" || to.source != "" || d.mods.opt { return false }
-    d.mods.cmd || (d.from_device.is_some() && d.from_device == d.to_device)
+/// Where a cancelled drag goes back to: the tab, and each pane it opened
+/// something in.
+struct Origin {
+    tab: u64
+    panes: Vec<(u64, u64, History, Vec<str>)> = []
+}
+
+struct Drag {
+    paths: Vec<str> = []
+    /// The server the files are on, if they are.
+    source: str = ""
+    /// They came from another app, whose drag ends itself.
+    external: bool = false
+    folders: bool = false
+    x: f32 = 0.0
+    y: f32 = 0.0
+    mods: ui.Mods = ui.Mods {}
+    target: Option<Target> = .None
+    from_request: u64 = 0
+    from_device: Option<u64> = .None
+    /// The volume of each folder met, once it's read.
+    asked: Vec<(str, u64, Option<u64>)> = []
+    /// What opened under the pointer, so it doesn't open again while it rests.
+    sprung: Option<Target> = .None
+    pulsing: bool = false
+    /// Let go before another app had named its files.
+    dropped: bool = false
+    origin: Origin
+}
+
+priv fn name_of(paths: Vec<str>, noun: str) -> str {
+    if paths.len() == 1 { std.path.file_name(paths[0]) ?? paths[0].clone() } else { "${paths.len()} $noun" }
+}
+
+fn Drag.same_volume(d: Drag, into: str) -> bool {
+    for (path, _, device) in d.asked {
+        if path == into { return device.is_some() && device == d.from_device }
+    }
+    false
+}
+
+/// Finder's rule: within a volume a drag moves and across volumes it copies;
+/// ⌥ forces a copy and ⌘ a move. A volume not read yet counts as another,
+/// since a copy can't surprise anyone.
+fn Drag.drop(d: Drag) -> Option<Drop> {
+    let .Some(target) = d.target else { return .None }
+    match target {
+        .Tab { .. } => .None
+        .Pin(at) => .Some(if d.source != "" { .Nothing("Only folders on this computer go in Favorites.") } else { .Pin { paths: d.paths.clone(), at } })
+        .Folder { path, source, name, .. } => {
+            if d.source != "" {
+                if source == "" { return .Some(.Download { paths: d.paths.clone(), into: path.clone() }) }
+                for p in d.paths {
+                    if source != d.source || (std.path.parent(p) ?? "") != path { return .Some(.Nothing("Copy between a server and this computer.")) }
+                }
+                return .Some(.Nothing("Already in $name"))
+            }
+            if source != "" { return .Some(.Upload { paths: d.paths.clone(), source: source.clone(), into: path.clone() }) }
+            let paths: Vec<str> = []
+            for p in d.paths {
+                if p == path || path.starts_with("$p/") {
+                    return .Some(.Nothing("\"${std.path.file_name(p) ?? p.clone()}\" can't go inside itself."))
+                }
+                if (std.path.parent(p) ?? "") != path { paths.push(p.clone()) }
+            }
+            if paths.is_empty() { return .Some(.Nothing("Already in $name")) }
+            .Some(.Send { paths: move paths, into: path.clone(), moving: !d.mods.opt && (d.mods.cmd || d.same_volume(path)) })
+        }
+    }
+}
+
+/// What the label by the pointer says.
+fn Drag.says(d: Drag) -> str {
+    let name = if d.target is .Some(.Folder { name, .. }) { name.clone() } else { "" }
+    match d.drop() {
+        .Some(.Send { paths, moving, .. }) => "${if moving { "Move" } else { "Copy" }} ${name_of(paths, "items")} to $name"
+        .Some(.Pin { paths, .. }) => "Pin ${name_of(paths, "folders")} to Favorites"
+        .Some(.Upload { paths, .. }) | .Some(.Download { paths, .. }) => "Copy ${name_of(paths, "items")} to $name"
+        .Some(.Nothing(why)) => why.clone()
+        .None => ""
+    }
 }
 
 fn Browser.press_row(mut b: Browser, pane: u64, index: u64, x: f32, y: f32, mods: ui.Mods, clicks: u32, left: f32, down: f32, grab: bool) {
-    b.drag = .None
+    b.grab = .None
     b.marquee = .None
     let t = b.active
     if pane >= b.tabs[t].panes.len() || index >= b.tabs[t].panes[pane].listing.len() { return }
@@ -54,12 +144,10 @@ fn Browser.press_row(mut b: Browser, pane: u64, index: u64, x: f32, y: f32, mods
     if clicks == 2 && !mods.shift && !mods.cmd { b.action(.Open); return }
     let p = b.tabs[t].panes[pane]
     if b.picker.is_some() || p.trash() || !p.selection.valid || !p.selection.indices.contains(index) { return }
-    b.drag = .Some(Drag {
-        pane, index, item: p.listing.row(index).path, x, y, mods, held_selection: keep
-        source: if p.remote() { p.history.here.source.clone() } else { "" }
-    })
+    b.grab = .Some(Grab { pane, index, item: p.listing.row(index).path, x, y, held_selection: keep })
 }
 
+/// `paths` without what's inside another of them, which goes along with it.
 priv fn outer_paths(move paths: Vec<str>) -> Vec<str> {
     if paths.len() <= 1 { return move paths }
     let all = Set.new<str>()
@@ -77,168 +165,321 @@ priv fn outer_paths(move paths: Vec<str>) -> Vec<str> {
     move out
 }
 
-priv fn folder_for(spot: ui.Id, directory: str, entry: Entry, source: str) -> Option<DropFolder> {
-    if entry.path == "" { return .None }
-    if entry.kind == "dir" && !entry.bundle {
-        return .Some(DropFolder { spot, path: entry.path.clone(), source: source.clone() })
+/// The pointer moved or came up with a file pressed. Past a few points the
+/// drag begins, with the whole selection.
+fn Browser.drag_row(mut b: Browser, x: f32, y: f32, over: ui.Id, mods: ui.Mods, release: bool) {
+    if b.marquee.is_some() { b.sweep(x, y, release); return }
+    if b.drag.is_some() { b.drag_to(x, y, over, ui.Rect { x, y, w: 0.0, h: 0.0 }, mods); if release { b.let_go() }; return }
+    let .Some(g) = b.grab.take() else { return }
+    let far = (x - g.x) * (x - g.x) + (y - g.y) * (y - g.y) >= 16.0
+    let t = b.active
+    if g.pane >= b.tabs[t].panes.len() { return }
+    let p = b.tabs[t].panes[g.pane]
+    if g.index >= p.listing.len() || p.listing.row(g.index).path != g.item { return }
+    if release {
+        if g.held_selection && !far { b.choose(g.pane, g.index, ui.Mods {}) }
+        return
     }
-    if directory == "" { return .None }
-    .Some(DropFolder { spot, path: directory.clone(), source: source.clone() })
+    if !far { b.grab = .Some(move g); return }
+    let paths = outer_paths(p.paths())
+    if paths.is_empty() { return }
+    let folders = for i in p.selection.indices.items_view() {
+        let entry = p.listing.row(i)
+        if entry.kind != "dir" || entry.bundle { break false }
+    } else { true }
+    b.begin_drag(Drag { paths: move paths, source: if p.remote() { p.history.here.source.clone() } else { "" }, folders, x, y, mods, origin: Origin { tab: t } })
+    b.drag_to(x, y, over, ui.Rect { x, y, w: 0.0, h: 0.0 }, mods)
 }
 
-fn Browser.drop_folder(b: Browser, over: ui.Id) -> Option<DropFolder> {
-    if over.is_none() || b.dialog.sheet != .Closed { return .None }
-    let area = ui.key("browser").child("window").child("workspace")
-    let places = area.child("sidebar").child("body").child("places")
-    for i in 0..b.side.favorites.len() {
-        if b.side.favorites[i].available && over == places.child("fav-$i") {
-            return .Some(DropFolder { spot: over, path: b.side.favorites[i].path.clone() })
+fn Browser.begin_drag(mut b: Browser, move d: Drag) {
+    if d.source == "" { d.from_request = b.send(.Device { paths: d.paths.clone() }) }
+    b.hint = .None
+    b.drag = .Some(move d)
+}
+
+/// The pointer is at `x`, `y`, over the control `over`, which is at `at`.
+fn Browser.drag_to(mut b: Browser, x: f32, y: f32, over: ui.Id, at: ui.Rect, mods: ui.Mods) {
+    let next = b.drop_target(over, at, y)
+    let .Some(d) = b.drag.take() else { return }
+    d.x = x
+    d.y = y
+    d.mods = mods
+    if d.target != next {
+        d.target = move next
+        d.sprung = .None
+        d.pulsing = false
+        if d.target is .Some(.Folder { path, source, .. }) && source == "" && d.source == "" {
+            let known = for (asked, _, _) in d.asked { if asked == path { break true } } else { false }
+            if !known {
+                let folder = path.clone()
+                let id = b.send(.Device { paths: [folder.clone()] })
+                d.asked.push((move folder, id, .None))
+            }
         }
     }
-    for i in 0..b.side.locations.len() {
-        if b.side.locations[i].available && over == places.child("vol-$i") {
-            return .Some(DropFolder { spot: over, path: b.side.locations[i].path.clone() })
+    b.drag = .Some(move d)
+}
+
+fn Browser.device_read(mut b: Browser, id: u64, device: Option<u64>) {
+    let .Some(d) = b.drag.take() else { return }
+    if id == d.from_request { d.from_device = device }
+    for i in 0..d.asked.len() {
+        if d.asked[i].1 == id { d.asked[i] = (d.asked[i].0.clone(), id, device) }
+    }
+    b.drag = .Some(move d)
+}
+
+/// The button came up: does what the label said, and the drag ends either way.
+fn Browser.let_go(mut b: Browser) {
+    let .Some(d) = b.drag.take() else { return }
+    if d.external && d.paths.is_empty() { d.dropped = true; b.drag = .Some(move d); return }
+    let done = match d.drop() {
+        .Some(.Send { paths, into, moving }) => { let _ = b.send_transfer(Clipboard { paths: move paths, cut: moving }, "", move into); true }
+        .Some(.Upload { paths, source, into }) => { let _ = b.send_transfer(Clipboard { paths: move paths }, move source, move into); true }
+        .Some(.Download { paths, into }) => { let _ = b.send_transfer(Clipboard { source: d.source.clone(), paths: move paths }, "", move into); true }
+        .Some(.Pin { paths, at }) => { let _ = b.send(.PinAt { paths: move paths, at }); true }
+        _ => false
+    }
+    if !done { b.go_back(d.origin) }
+}
+
+fn Browser.cancel_drag(mut b: Browser) {
+    b.grab = .None
+    if b.drag.take() is .Some(d) { b.go_back(d.origin) }
+}
+
+/// Returns the tab and the panes to where the drag began.
+priv fn Browser.go_back(mut b: Browser, origin: Origin) {
+    for (t, k, history, chosen) in origin.panes {
+        if t >= b.tabs.len() || k >= b.tabs[t].panes.len() { continue }
+        b.tabs[t].panes[k].history = history.clone()
+        b.tabs[t].panes[k].reset()
+        b.tabs[t].panes[k].reveal = chosen.clone()
+        b.load(t, k)
+    }
+    if origin.tab < b.tabs.len() && b.active != origin.tab { b.active = origin.tab; b.reveal_active_tab() }
+}
+
+/// What opens when the drag rests: a folder, a tab, a favorite or a drive.
+fn Browser.springs(b: Browser) -> Option<Target> {
+    let .Some(d) = b.drag else { return .None }
+    if !b.prefs.open_folders_while_dragging || d.target.is_none() || d.sprung == d.target { return .None }
+    match d.target {
+        .Some(.Tab { index, .. }) => { if index == b.active { return .None } }
+        .Some(.Folder { spot, path, .. }) => {
+            if b.tab_at(spot) is .Some(i) { if i == b.active { return .None } }
+            else {
+                if d.drop() is .Some(.Nothing(_)) { return .None }
+                let (t, k) = b.spring_pane(spot)
+                if b.tabs[t].panes[k].history.here.path == path || !b.opens_when_rested(spot) { return .None }
+            }
         }
+        _ => { return .None }
     }
-    let tabs = area.child("main").child("titlebar").child("tabs").child("tab")
-    for i in 0..b.tabs.len() {
-        if over != tabs.index(i) { continue }
-        let p = b.tabs[i].panes[b.tabs[i].active]
-        if !p.folder() && !p.remote() { return .None }
-        return .Some(DropFolder {
-            spot: over, path: p.history.here.path.clone(), source: if p.remote() { p.history.here.source.clone() } else { "" }
-        })
-    }
-    let panes = area.child("main").child("panes")
+    d.target.clone()
+}
+
+priv fn Browser.tab_at(b: Browser, spot: ui.Id) -> Option<u64> {
+    let tabs = tab_root()
+    for i in 0..b.tabs.len() { if spot == tabs.index(i) { return .Some(i) } }
+    .None
+}
+
+priv fn workspace_id() -> ui.Id { ui.key("browser").child("window").child("workspace") }
+priv fn tab_root() -> ui.Id { workspace_id().child("main").child("titlebar").child("tabs").child("tab") }
+priv fn pane_id(k: u64) -> ui.Id { workspace_id().child("main").child("panes").index(k) }
+
+/// A crumb and the pane's own ground take a drop but don't open.
+priv fn Browser.opens_when_rested(b: Browser, spot: ui.Id) -> bool {
     for k in 0..b.tabs[b.active].panes.len() {
-        let p = b.tabs[b.active].panes[k]
-        if p.trash() || p.preview || p.request != 0 || p.error != "" || p.access { continue }
-        let root = panes.index(k)
-        let here = if p.folder() || p.remote() { p.history.here.path.clone() } else { "" }
-        let source = if p.remote() { p.history.here.source.clone() } else { "" }
-        let body = root.child("body")
-        if here != "" && (over == body || over == root.child("empty")) {
-            return .Some(DropFolder { spot: over, path: move here, source: move source })
-        }
-        let layout = b.layout(k)
-        if here != "" && b.prefs.show_path_bar {
-            let crumbs = root.child("foot").child("crumbs").child("crumb")
-            let parts = std.text.split(here, "/")
-            let path = "/"
-            for i in 0..parts.len() {
-                if parts[i] != "" { path = std.path.join(path, parts[i]) }
-                if over == crumbs.index(i) { return .Some(DropFolder { spot: over, path: move path, source: source.clone() }) }
+        let root = pane_id(k)
+        if spot == root.child("body") || spot == root.child("empty") { return false }
+        let crumbs = root.child("foot").child("crumbs").child("crumb")
+        for i in 0..64u64 { if spot == crumbs.index(i) { return false } }
+        let columns = root.child("columns")
+        if spot == columns.child("child") || spot == columns.child("chain").child("keys") { return false }
+    }
+    true
+}
+
+/// The pane a folder opens in: the one its row is in, or for the sidebar the
+/// one commands act on.
+priv fn Browser.spring_pane(b: Browser, spot: ui.Id) -> (u64, u64) {
+    let t = b.active
+    for k in 0..b.tabs[t].panes.len() {
+        if b.row_target(k, spot).is_some() { return (t, k) }
+    }
+    (t, b.tabs[t].active)
+}
+
+fn Browser.spring(mut b: Browser) {
+    let target = b.springs().get() ?? { return }
+    let .Some(d) = b.drag.take() else { return }
+    if !d.pulsing { d.pulsing = true; b.drag = .Some(move d); return }
+    d.pulsing = false
+    d.sprung = d.target.clone()
+    match target {
+        .Tab { index, .. } => { b.active = index; b.reveal_active_tab() }
+        .Folder { spot, path, source, .. } => {
+            if b.tab_at(spot) is .Some(i) { b.active = i; b.reveal_active_tab() }
+            else {
+                let (t, k) = b.spring_pane(spot)
+                let kept = for (at, pane, _, _) in d.origin.panes { if at == t && pane == k { break true } } else { false }
+                if !kept { d.origin.panes.push((t, k, b.tabs[t].panes[k].history.clone(), b.tabs[t].panes[k].paths())) }
+                b.tabs[t].active = k
+                b.visit(if source == "" { Location { path: move path } } else { Location { page: .Remote, path: move path, source: move source } })
             }
         }
-        if p.columns() {
-            let cols = root.child("columns")
-            let chain = cols.child("chain")
-            for i in 0..p.trail.len() {
-                if over == chain.index(i) { return .Some(DropFolder { spot: over, path: p.trail[i].path.clone() }) }
-            }
-            if over == cols.child("child") && p.child.path != "" && p.child.error == "" {
-                return .Some(DropFolder { spot: over, path: p.child.path.clone() })
-            }
-            if over == chain.child("keys") { return .Some(DropFolder { spot: over, path: here.clone() }) }
-            for next in [false, true] {
-                let rows = if next { cols.child("child").child("entries") } else { chain.child("keys").child("pad").child("entries") }
-                let at = if next { visible(p.child.listing.len(), p.child.scroll, layout.height, column_pitch(layout)) }
-                    else { visible(p.listing.len(), p.scroll.clamp(0.0, layout.max_scroll), layout.height, column_pitch(layout)) }
-                for i in at.first..at.end {
-                    if rows.index(i) != over { continue }
-                    if next { return folder_for(over, p.child.path, p.child.listing.row(i), "") }
-                    return folder_for(over, here, p.listing.row(i), "")
-                }
-            }
-            continue
-        }
-        let items = body.child("pad").child("files")
-        let bands = p.listing.bands(layout, p.scroll)
-        for band in bands.rows {
-            if band.heading.is_some() { continue }
-            let id = items.index(band.first)
-            for col in 0..layout.across {
-                let i = band.first + col
-                if i >= band.end { break }
-                let row = if p.grid() { id.index(i) } else { id }
-                if over == row { return folder_for(over, here, p.listing.row(i), source) }
-            }
+        .Pin(_) => {}
+    }
+    b.drag = .Some(move d)
+}
+
+priv fn folder_target(spot: ui.Id, path: str, source: str) -> Target {
+    let name = std.path.file_name(path) ?? (if source != "" { source.clone() } else if std.os.target() is .MacOs { "Macintosh HD" } else { "File System" })
+    .Folder { spot, path: path.clone(), source: source.clone(), name: if source != "" && name != source { "$name on $source" } else { name } }
+}
+
+/// A row takes a drop if it's a folder. A file in a folder open in place gives
+/// way to that folder, and any other to what's behind it.
+priv fn row_folder(listing: Listing, i: u64, spot: ui.Id, here: str, source: str) -> Option<Target> {
+    let entry = listing.row(i)
+    if entry.path == "" { return .None }
+    if entry.kind == "dir" && !entry.bundle { return .Some(folder_target(spot, entry.path, source)) }
+    let holder = if entry.depth > 0 { std.path.parent(entry.path) ?? here.clone() } else { here.clone() }
+    if holder == "" { .None } else { .Some(folder_target(spot, holder, source)) }
+}
+
+/// What a drop on the row or cell `over` of pane `k` goes into.
+priv fn Browser.row_target(b: Browser, k: u64, over: ui.Id) -> Option<Target> {
+    let p = b.tabs[b.active].panes[k]
+    if p.trash() || p.preview || p.error != "" || p.access { return .None }
+    let root = pane_id(k)
+    let view = b.layout(k)
+    let here = if p.folder() || p.remote() { p.history.here.path.clone() } else { "" }
+    let source = if p.remote() { p.history.here.source.clone() } else { "" }
+    if p.columns() {
+        let chain = root.child("columns").child("chain")
+        let keys = chain.child("keys").child("pad").child("entries")
+        let at = visible(p.listing.len(), p.scroll.clamp(0.0, view.max_scroll), view.height, column_pitch(view))
+        for i in at.first..at.end { if over == keys.index(i) { return row_folder(p.listing, i, over, here, "") } }
+        let next = root.child("columns").child("child").child("entries")
+        let shown = visible(p.child.listing.len(), p.child.scroll, view.height, column_pitch(view))
+        for i in shown.first..shown.end { if over == next.index(i) { return row_folder(p.child.listing, i, over, p.child.path, "") } }
+        for i in 0..p.trail.len() { if over == chain.index(i) { return .Some(folder_target(over, p.trail[i].path, "")) } }
+        return .None
+    }
+    let items = root.child("body").child("pad").child("files")
+    for band in p.listing.bands(view, p.scroll).rows {
+        if band.heading.is_some() { continue }
+        let line = items.index(band.first)
+        for col in 0..view.across {
+            let i = band.first + col
+            if i >= band.end { break }
+            if over == (if p.grid() { line.index(i) } else { line }) { return row_folder(p.listing, i, over, here, source) }
         }
     }
     .None
 }
 
-fn Drag.allows(d: Drag, to: DropFolder) -> bool {
-    if to.path == "" { return false }
-    if d.source != "" || to.source != "" { return d.source == "" || to.source == "" }
-    let any = false
-    for path in d.paths {
-        if path == to.path || to.path.starts_with("$path/") { return false }
-        if (std.path.parent(path) ?? "") != to.path { any = true }
+/// What a drop at `y` on the control `over`, which is at `at`, lands on.
+fn Browser.drop_target(b: Browser, over: ui.Id, at: ui.Rect, y: f32) -> Option<Target> {
+    if over.is_none() || b.dialog.sheet != .Closed { return .None }
+    let places = workspace_id().child("sidebar").child("body").child("places")
+    let folders = b.drag is .Some(d) && d.folders
+    if folders && over == places.child("Favorites") { return .Some(.Pin(0)) }
+    for i in 0..b.side.favorites.len() {
+        if over != places.child("fav-$i") { continue }
+        // A favorite's edges pin beside it, and its middle takes the drop.
+        if folders && at.h > 0.0 {
+            if y - at.y < 7.0 { return .Some(.Pin(i)) }
+            if at.y + at.h - y < 7.0 { return .Some(.Pin(i + 1)) }
+        }
+        return if b.side.favorites[i].available { .Some(folder_target(over, b.side.favorites[i].path, "")) } else { .None }
     }
-    any
+    for i in 0..b.side.locations.len() {
+        if over == places.child("vol-$i") {
+            return if b.side.locations[i].available { .Some(folder_target(over, b.side.locations[i].path, "")) } else { .None }
+        }
+    }
+    if b.tab_at(over) is .Some(i) {
+        let p = b.tabs[i].panes[b.tabs[i].active]
+        if p.remote() { return .Some(folder_target(over, p.history.here.path, p.history.here.source)) }
+        return .Some(if p.folder() { folder_target(over, p.history.here.path, "") } else { .Tab { spot: over, index: i } })
+    }
+    for k in 0..b.tabs[b.active].panes.len() {
+        let row = b.row_target(k, over)
+        if row.is_some() { return move row }
+        let p = b.tabs[b.active].panes[k]
+        if !p.folder() && !p.remote() || p.preview { continue }
+        let root = pane_id(k)
+        let here = p.history.here
+        let source = if p.remote() { here.source.clone() } else { "" }
+        let columns = root.child("columns")
+        if over == root.child("body") || over == root.child("empty") || over == columns.child("chain").child("keys") {
+            return .Some(folder_target(over, here.path, source))
+        }
+        if over == columns.child("child") && p.child.path != "" && p.child.error == "" { return .Some(folder_target(over, p.child.path, "")) }
+        let crumbs = root.child("foot").child("crumbs").child("crumb")
+        let path = "/"
+        let parts = std.text.split(here.path, "/")
+        for i in 0..parts.len() {
+            if parts[i] != "" { path = std.path.join(path, parts[i]) }
+            if over == crumbs.index(i) { return .Some(folder_target(over, path, source)) }
+        }
+    }
+    .None
 }
 
-fn Browser.drag_row(mut b: Browser, x: f32, y: f32, over: ui.Id, mods: ui.Mods, release: bool) {
-    if b.marquee.is_some() { b.sweep(x, y, release); return }
-    let .Some(d) = b.drag.take() else { return }
-    if d.paths.is_empty() {
-        let dx = x - d.x
-        let dy = y - d.y
-        let p = b.tabs[b.active].panes[d.pane]
-        if d.index >= p.listing.len() || p.listing.row(d.index).path != d.item { return }
-        if release {
-            if d.held_selection && dx * dx + dy * dy < 16.0 { b.choose(d.pane, d.index, ui.Mods {}) }
-            return
+/// What the window hears of a drag that isn't in its scene's hands: its own
+/// once it has begun, or another app's.
+@derive(std.Json)
+struct Dragged {
+    host: u64
+    kind: DragStep
+    x: f32
+    y: f32
+    mods: u64
+    paths: Vec<str> = []
+    folders: bool = false
+}
+
+@derive(Copy, Eq, std.Json)
+enum DragStep { Enter, Move, Leave, Drop }
+
+fn Browser.dragged(mut b: Browser, step: Dragged, over: ui.Id, at: ui.Rect) {
+    // Bits as the window's events carry them: ⌘ or Ctrl, ⇧, ⌥.
+    let mods = ui.Mods { cmd: step.mods & 1u64 != 0u64, shift: step.mods & 2u64 != 0u64, opt: step.mods & 4u64 != 0u64 }
+    match step.kind {
+        .Enter => {
+            if b.drag is .Some(d) && !d.external { return }
+            let last = b.drag.take()
+            let d = Drag { paths: outer_paths(step.paths.clone()), external: true, folders: step.folders, origin: Origin { tab: b.active } }
+            let dropped = last is .Some(old) && old.dropped
+            if last is .Some(old) { d.x = old.x; d.y = old.y; d.mods = old.mods; d.target = old.target.clone() }
+            b.begin_drag(move d)
+            if dropped { b.let_go() }
         }
-        if dx * dx + dy * dy < 16.0 { b.drag = .Some(move d); return }
-        d.paths = outer_paths(p.paths())
-        if d.paths.is_empty() { return }
-        if d.source == "" { d.from_request = b.send(.Device { paths: d.paths.clone() }) }
-    }
-    d.x = x
-    d.y = y
-    d.mods = mods
-    if !release && d.over == over { b.drag = .Some(move d); return }
-    d.over = over
-    let next = b.drop_folder(over)
-    if next is .Some(target) && !d.allows(target) { next = .None }
-    if release {
-        let .Some(to) = move next else { return }
-        if d.target is .Some(shown) && shown == to {
-            let cut = d.moving(to)
-            let paths: Vec<str> = []
-            for path in d.paths {
-                if d.source != "" || to.source != "" || (std.path.parent(path) ?? "") != to.path { paths.push(path.clone()) }
-            }
-            let _ = b.send_transfer(Clipboard { source: d.source, paths: move paths, cut }, to.source, to.path)
+        .Move => {
+            if b.drag.is_none() { b.drag = .Some(Drag { external: true, origin: Origin { tab: b.active } }) }
+            b.drag_to(step.x, step.y, over, at, mods)
         }
-        return
-    }
-    if next != d.target {
-        d.to_device = .None
-        d.to_request = 0
-        if next is .Some(to) && d.source == "" && to.source == "" {
-            d.to_request = b.send(.Device { paths: [to.path.clone()] })
+        .Drop => {
+            if b.drag.is_none() { return }
+            b.drag_to(step.x, step.y, over, at, mods)
+            b.let_go()
         }
-        d.target = move next
+        .Leave => if b.drag is .Some(d) {
+            if d.external && !d.dropped { b.drag = .None }
+            else if !d.external { b.cancel_drag() }
+        }
     }
-    b.drag = .Some(move d)
 }
 
 fn drag_label(mut v: ui.View<Intent>, b: Browser, t: Theme) {
     let .Some(d) = b.drag else { return }
-    if d.paths.is_empty() { return }
-    let count = d.paths.len()
-    let name = if count == 1 { std.path.file_name(d.paths[0]) ?? d.paths[0].clone() } else { "$count items" }
-    let text = match d.target {
-        .Some(to) => {
-            let verb = if d.source != "" { "Download" } else if to.source != "" { "Upload" }
-                else if d.moving(to) { "Move" } else { "Copy" }
-            let dest = std.path.file_name(to.path) ?? to.path.clone()
-            "$verb $name to $dest"
-        }
-        .None => name.clone()
-    }
-    pointer_card(mut v, b, t, text, d.x, d.y)
+    let text = if d.external && d.paths.is_empty() { "" } else { d.says() }
+    if text == "" { return }
+    let quiet = d.drop() is .Some(.Nothing(_))
+    pointer_card(mut v, b, t, text, d.x, d.y, if quiet { t.muted } else { t.ink })
 }

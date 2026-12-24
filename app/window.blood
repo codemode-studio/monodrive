@@ -168,7 +168,7 @@ fn grip(mut v: ui.View<Intent>, key: str, width: f32, sidebar: bool) {
 
 fn draw(b: Browser, mut v: ui.View<Intent>) {
     let t = b.theme()
-    if b.drag is .Some(d) && d.target is .Some(target) { t.drop_target = target.spot }
+    if b.drag is .Some(d) && d.target is .Some(target) && !d.pulsing && !(d.drop() is .Some(.Nothing(_))) { t.drop_target = target.spot() }
     if b.hint is .Some(hint) { t.hint = hint.id }
     let (at, k) = b.focused()
     let base = v.style(ui.Style { bg: .Some(t.bg), clip_children: true })
@@ -203,7 +203,7 @@ fn draw(b: Browser, mut v: ui.View<Intent>) {
         if b.drag.is_some() { drag_label(mut v, b, t.on(t.sheet)) }
         if b.tab_drag is .Some(d) && d.moved && d.from < b.tabs.len() {
             let tab = b.tabs[d.from]
-            pointer_card(mut v, b, t.on(t.sheet), tab.panes[tab.active].history.here.title(), d.x, d.y)
+            pointer_card(mut v, b, t.on(t.sheet), tab.panes[tab.active].history.here.title(), d.x, d.y, t.ink)
         }
     }
     if b.dialog.sheet == .Closed && b.picker is .None {
@@ -217,11 +217,11 @@ fn draw(b: Browser, mut v: ui.View<Intent>) {
 }
 
 /// A 28 pt card by the pointer.
-fn pointer_card(mut v: ui.View<Intent>, b: Browser, t: Theme, text: str, x: f32, y: f32) {
+fn pointer_card(mut v: ui.View<Intent>, b: Browser, t: Theme, text: str, x: f32, y: f32, ink: ui.Color) {
     let font = ui.Font.sized(TEXT_SMALL, ui.FACE_REGULAR)
-    let wide = (v.measure_text(text, font) + 26.0).min(380.0)
-    let left = if x + 14.0 + wide > b.width - 6.0 { x - wide - 8.0 } else { x + 14.0 }
-    let top = (y + 16.0).min(b.height - 34.0)
+    let wide = (v.measure_text(text, font) + 26.0).min(360.0)
+    let left = if x + 24.0 + wide > b.width - 6.0 { x - wide - 24.0 } else { x + 24.0 }
+    let top = (y + 4.0).min(b.height - 34.0)
     let place = v.style(ui.Style { overlay: true, blocks_input: false })
     let card = v.style(ui.Style {
         radius: t.pill(28.0), bg: .Some(t.sheet), border: .Some(t.outline), border_w: 1.0
@@ -230,7 +230,7 @@ fn pointer_card(mut v: ui.View<Intent>, b: Browser, t: Theme, text: str, x: f32,
     v.col("pointer", ui.Box { style: place, pad: ui.Insets { left: left.max(6.0), top: top.max(6.0) } }) { mut v =>
         v.decorative()
         v.row("card", ui.Box { w: .Fixed(wide), h: .Fixed(28.0), align: .Center, style: card, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
-            fitted(mut v, "text", text, t.ink, .Fill, TEXT_SMALL)
+            fitted(mut v, "text", text, ink, .Fill, TEXT_SMALL)
         }
     }
 }

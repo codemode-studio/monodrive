@@ -4,6 +4,7 @@ use crate::{
     browse::{self, Browse, Listing, Query, Sidebar, store},
     changes::{self, Change, Changed, Job},
     details::{self, DetailMode, Details},
+    drag,
     plans::{self, Plan, Review},
     platform, servers,
     settings::{self, Settings},
@@ -241,6 +242,10 @@ pub(crate) enum Task {
         path: PathBuf,
         add: bool,
     },
+    PinAt {
+        paths: Vec<PathBuf>,
+        at: usize,
+    },
     SearchHistory {
         edit: SearchEdit,
     },
@@ -319,6 +324,9 @@ pub(crate) enum Event {
     },
     Appearance {
         light: bool,
+    },
+    Drag {
+        drag: drag::Dragged,
     },
     Handlers {
         handlers: platform::handlers::Handlers,
@@ -838,6 +846,10 @@ impl Worker {
                     .eject(&mount, &monodrive_core::Origin::Window);
                 tx.post(0, Event::PlacesChanged);
                 Event::Notice { message: result? }
+            }
+            Task::PinAt { paths, at } => {
+                store()?.pin_before(&paths, at, &volumes::list())?;
+                Event::PlacesChanged
             }
             Task::Pin { path, add } => {
                 let volumes = volumes::list();

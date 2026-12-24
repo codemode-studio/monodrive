@@ -26,7 +26,7 @@ chmod -R u+w "$stage/pkg"
 find "$stage/pkg" -name '*_tests.blood' -delete
 patch -s -d "$stage/pkg/ui" -p0 --no-backup-if-mismatch < accessibility.patch
 patch -s -d "$stage/pkg/ui" -p0 --no-backup-if-mismatch < pointer.patch
-patch -s -d "$stage/pkg/ui/app" -p0 --no-backup-if-mismatch < quit.patch
+patch -s -d "$stage/pkg/ui/app" -p0 --no-backup-if-mismatch < runner.patch
 patch -s -d "$stage/pkg/ui/linux" -p0 --no-backup-if-mismatch < linux.patch
 patch -s -d "$stage/pkg/ui/mac" -p0 --no-backup-if-mismatch < macos.patch
 echo "$stamp" > "$stage/pkg/.monodrive"
