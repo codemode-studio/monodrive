@@ -218,6 +218,7 @@ pub fn snapshot() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, ui.Windo
         b.prefs.background = .None
     }
     if !shoot_sharing(mut b, mut desktop, out) { return 1 }
+    if !snapshot_pages(out) { return 1 }
     0
 }
 

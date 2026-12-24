@@ -5,6 +5,9 @@ enum Msg {
     RetrySearch
     RememberSearch(u64)
     UpdateJobs
+    PollCloud
+    ActivityPeek { id: u64, gen: u64, show: bool }
+    ActivityLinger { id: u64, run: u64 }
     Scan(u64)
     Focus(u64)
     HideToast { id: u64, text: str }
@@ -78,6 +81,7 @@ fn App.close(mut app: App, index: u64) {
     for t in 0..app.windows[index].tabs.len() {
         for k in 0..app.windows[index].tabs[t].panes.len() {
             app.windows[index].cancel_search(t, k)
+            app.windows[index].leave_pages(t, k)
         }
     }
     app.windows[index].stop_measuring()
@@ -236,7 +240,7 @@ fn window_shell(app: App, mut sh: ui.app.Shell<u64, Msg>) {
     }
     for w in app.windows {
         let id = w.id
-        if w.focus_edit || w.focus_window || w.settings_ui.focus_keyboard_search || w.viewer.inspector.focus_rename || w.viewer.edit.focus_note || w.viewer.edit.focus_save_as {
+        if w.focus_edit || w.focus_window || w.pages.focus_batch || w.settings_ui.focus_keyboard_search || w.viewer.inspector.focus_rename || w.viewer.edit.focus_note || w.viewer.edit.focus_save_as {
             sh.every("focus-$id", std.time.millis(1), .Focus(id))
         }
         if w.drag is .Some(d) && w.springs() is .Some(target) {
@@ -254,11 +258,23 @@ fn window_shell(app: App, mut sh: ui.app.Shell<u64, Msg>) {
         }
         if w.edge_step() != 0.0 { sh.every("edge-$id", std.time.millis(16), .Update { id, intent: .EdgeScroll }) }
         let said = if w.error != "" { w.error.clone() } else { w.message.clone() }
-        if said != "" { sh.every("toast-$id-$said", std.time.seconds(4), .HideToast { id, text: said }) }
+        if said != "" { sh.every("toast-$id-$said", std.time.seconds(5), .HideToast { id, text: said }) }
+        for run in w.pages.activity.leaving.items_view() {
+            sh.every("linger-$id-$run", std.time.seconds(3), .ActivityLinger { id, run })
+        }
+        if w.pages.pending_peek is .Some((gen, show)) {
+            sh.every("peek-$id-$gen", std.time.millis(200), .ActivityPeek { id, gen, show })
+        }
     }
     for w in app.windows {
-        if w.busy() {
+        if w.busy() || w.pages.activity.open {
             sh.every("activity", std.time.millis(250), .UpdateJobs)
+            break
+        }
+    }
+    for w in app.windows {
+        if w.has_cloud_downloads() {
+            sh.every("cloud-dl", std.time.millis(1000), .PollCloud)
             break
         }
     }
@@ -288,7 +304,17 @@ fn render(id: u64, app: App, mut v: ui.View<Msg>) {
 fn window_update(mut app: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     let id = match msg {
         .Quit => { app.quit = true; return }
-        .Update { id, .. } | .Changed { id, .. } | .Close(id) | .Focus(id) | .HideToast { id, .. } | .Viewer { id, .. } => id
+        .Update { id, .. } | .Viewer { id, .. } | .Changed { id, .. } | .Close(id) | .Focus(id) | .HideToast { id, .. }
+        | .ActivityPeek { id, .. } | .ActivityLinger { id, .. } => id
+        .PollCloud => {
+            for w in mut app.windows {
+                if w.has_cloud_downloads() {
+                    let paths = w.running_cloud_paths()
+                    let _ = w.send(.Pages { task: .CloudProgress { paths: move paths } })
+                }
+            }
+            return
+        }
         .Save(revision) => {
             if app.revision == revision && app.dirty { app.store() }
             return
@@ -305,7 +331,7 @@ fn window_update(mut app: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .UpdateJobs => {
             for w in mut app.windows {
-                if w.busy() { w.fetch_jobs() }
+                if w.busy() || w.pages.activity.open { w.fetch_jobs() }
             }
             return
         }
@@ -342,7 +368,11 @@ fn window_update(mut app: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             .Close(_) => app.close(i)
             .Focus(_) => {
                 let root = ui.key("browser").child("window")
-                if app.windows[i].settings_ui.focus_keyboard_search {
+                if app.windows[i].pages.focus_batch {
+                    if app.windows[i].batch_focus_id() is .Some(field) { cmds.focus(field) }
+                    app.windows[i].pages.focus_batch = false
+                }
+                else if app.windows[i].settings_ui.focus_keyboard_search {
                     cmds.focus(root.child("backdrop").child("position").child("dialog").child("content").child("keyboard-search-bar").child("keyboard-search").child("field"))
                     app.windows[i].settings_ui.focus_keyboard_search = false
                 }
@@ -377,6 +407,15 @@ fn window_update(mut app: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                     }
                     .MediaTick => app.windows[i].media_tick()
                 }
+            }
+            .ActivityPeek { gen, show, .. } => {
+                app.windows[i].pages.pending_peek = .None
+                if app.windows[i].pages.activity.peek_gen == gen && !app.windows[i].pages.activity.open {
+                    app.windows[i].pages.activity.peek = show
+                }
+            }
+            .ActivityLinger { run, .. } => {
+                app.windows[i].activity_linger_done(run)
             }
             .HideToast { text, .. } => {
                 if app.windows[i].error == text { app.windows[i].error = "" }

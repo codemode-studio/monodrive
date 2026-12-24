@@ -7,41 +7,30 @@ enum Sheet {
     Menu
     Path
     Settings
-    Archive
     OpenMany
     OpenWith
     SendToTab
     Fetching
     DefaultApp
-    Activity
     Search
     RenameSearch
     Edit(Action)
-    Preparing
-    Scanning
-    Copies
     Overwrite
-    Review
     Register
 }
 
 fn Sheet.enter_confirms(sheet: Sheet) -> bool {
-    sheet != .Review && sheet != .Overwrite && sheet != .DefaultApp
+    sheet != .Overwrite && sheet != .DefaultApp
 }
 
 struct Dialog {
     sheet: Sheet = .Closed
     text: str = ""
     second: str = ""
-    batch: Batch = Batch {}
     paths: Vec<str> = []
     selected: u64 = 0
-    marked: Set<u64> = Set.new<u64>()
     scroll: f32 = 0.0
     request: u64 = 0
-    review: Option<Review> = .None
-    copies: Copies = Copies {}
-    archive: Option<Archive> = .None
     handlers: Option<Handlers> = .None
     transfer: Clipboard = Clipboard {}
     destinations: Vec<Location> = []
@@ -113,6 +102,7 @@ struct Browser {
     focus_edit: bool = false
     focus_window: bool = false
     viewer: ViewerState = ViewerState {}
+    pages: BrowserPages = BrowserPages {}
 }
 
 fn browser(id: u64, path: str, home: str, settings: Settings) -> Browser {
@@ -173,7 +163,7 @@ fn Browser.strip(b: Browser) -> Strip {
     // Four buttons on the left, New Tab, room to drag the window by, then the right's.
     let buttons = 4.0 * 28.0 + 28.0 + 24.0 + 16.0 + (if bar >= VIEWS_FIT { 4.0 * 28.0 } else { 0.0f32 })
         + (if airdrop_available() && b.picker.is_none() { 28.0f32 } else { 0.0f32 })
-        + (if b.jobs.is_empty() { 0.0f32 } else { 28.0f32 })
+        + (if b.activity_has_ring() { 28.0f32 } else { 0.0f32 })
     let inset = if !b.prefs.show_sidebar && std.os.target() is .MacOs { 82.0f32 } else { 0.0f32 }
     let room = (bar - buttons - inset).max(TAB_NARROWEST)
     let count = b.tabs.len().to_f32()
@@ -226,9 +216,13 @@ fn Browser.reserve(mut b: Browser) -> u64 {
 fn Browser.send(mut b: Browser, move task: Task) -> u64 {
     let id = b.reserve()
     match task {
-        .List { .. } | .PickList { .. } | .Search { .. } | .Remote { .. } | .Overview { .. }
-        | .OpenRemote { .. } | .Connect { .. } | .Handlers { .. } | .ReadArchive { .. }
-        | .Device { .. } | .Restorable { .. } | .Resolve { .. } | .Worktrees | .Register { .. } | .ForgetRepo { .. } | .Details { .. } | .MeasureFolder { .. } | .PdfPage { .. } => { let _ = b.reads.insert(id) }
+        .List { .. } | .PickList { .. } | .Search { .. } | .Remote { .. }
+        | .OpenRemote { .. } | .Connect { .. } | .Handlers { .. }
+        | .Device { .. } | .Restorable { .. } | .Resolve { .. } | .Register { .. } | .ForgetRepo { .. } | .Details { .. } | .MeasureFolder { .. } | .PdfPage { .. } => { let _ = b.reads.insert(id) }
+        .Pages { task: pt } => match pt {
+            .Overview { .. } | .WorktreesScan { .. } | .WorktreeStatus { .. } | .ArchivePage { .. } | .PreviewBatch { .. } | .SuggestBatch { .. } => { let _ = b.reads.insert(id) }
+            _ => {}
+        }
         _ => {}
     }
     b.outbox.push(Request { id, task: move task })
@@ -296,6 +290,7 @@ fn Browser.visit(mut b: Browser, move there: Location, select: str = "") {
 
 fn Browser.arrive(mut b: Browser, t: u64, k: u64) {
     b.cancel_search(t, k)
+    b.leave_pages(t, k)
     let here = b.tabs[t].panes[k].history.here
     if here.page == .Folder { b.tabs[t].panes[k].history.view = b.prefs.view_for(here) }
     b.tabs[t].panes[k].query = Query {}
@@ -334,7 +329,10 @@ fn Browser.close_tab(mut b: Browser, index: u64) {
         return
     }
     let closing_active = index == b.active
-    for k in 0..b.tabs[index].panes.len() { b.cancel_search(index, k) }
+    for k in 0..b.tabs[index].panes.len() {
+        b.cancel_search(index, k)
+        b.leave_pages(index, k)
+    }
     let _ = b.tabs.remove(index) ?? { return }
     if b.active > index || b.active >= b.tabs.len() { b.active -= 1 }
     if closing_active { b.reveal_active_tab() }
@@ -348,6 +346,7 @@ fn Browser.split(mut b: Browser) {
     let (t, k) = b.focused()
     if b.tabs[t].panes.len() == 2 {
         b.cancel_search(t, 1 - k)
+        b.leave_pages(t, 1 - k)
         let _ = b.tabs[t].panes.remove(1 - k) ?? { return }
         b.tabs[t].active = 0
         b.sync_localsend_looking()
@@ -376,13 +375,9 @@ fn Browser.inspect(mut b: Browser) {
 
 fn Browser.dismiss(mut b: Browser) {
     let network = (b.dialog.sheet == .Fetching || b.dialog.sheet == .Edit(.Connect)) && b.dialog.request != 0
-    if network || b.dialog.sheet == .Review || b.dialog.sheet == .Preparing || b.dialog.sheet == .Copies || b.dialog.sheet == .Scanning {
+    if network {
         let _ = b.send(.Dismiss { token: b.dialog.request })
     }
     b.dialog = Dialog {}
-}
-
-fn Browser.plan(mut b: Browser, move plan: Plan) {
-    let id = b.send(.Plan { plan: move plan })
-    b.dialog = Dialog { sheet: .Preparing, request: id }
+    if !(b.pages.modal is .None) { b.close_modal() }
 }

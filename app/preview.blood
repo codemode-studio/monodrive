@@ -449,10 +449,7 @@ fn Browser.handle_preview(mut b: Browser, move intent: PreviewIntent) {
             }
         }
         .OpenLink(url) => { let _ = b.send(.OpenUrl { url: move url }) }
-        .Download(path) => {
-            let _ = b.send(.Cloud { path: move path, download: true })
-            b.message = "Requested download"
-        }
+        .Download(path) => b.start_cloud_download(path)
         .ImageWheel { dx, dy, x, y, w, h, cmd } => {
             let (iw, ih) = b.preview_image_dims()
             if iw <= 0.0 || ih <= 0.0 { return }

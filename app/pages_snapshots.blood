@@ -1,0 +1,514 @@
+namespace monodrive
+
+priv fn render_page_shot(b: Browser, out: str, name: str) -> bool needs { ui.WindowHost } {
+    let theme: ui.tokens.Theme = if b.light() { .Light } else { .Dark }
+    let host = ui.Window.open(b.width, b.height, "Monodrive", theme, .Headless {})
+    defer host.close()
+    if !host.is_open() { return false }
+    let scene = ui.Scene.open<Intent>(2048, b.width, b.height)
+    defer scene.close()
+    let kind = scene.step_host_with(b, mut host, draw)
+    let _ = host.present(mut scene, kind, true)
+    host.screenshot(std.path.join(out, "$name.png"))
+}
+
+priv fn shot_browser(light: bool, width: f32 = 1100.0, height: f32 = 700.0) -> Browser {
+    let settings = Settings {
+        palette: "default"
+        theme: if light { "light" } else { "dark" }
+        show_worktrees: true
+    }
+    let b = browser(1, "/Users/sam/Projects", "/Users/sam", settings)
+    b.width = width
+    b.height = height
+    b.side.locations.push(SidePlace { id: "root", kind: .Drive, name: "Macintosh HD", own: "Macintosh HD", path: "/", used: .Some(0.57) })
+    b.side.locations.push(SidePlace { id: "archive", kind: .Drive, name: "Archive SSD", own: "Archive SSD", path: "/Volumes/Archive", ejects: true, used: .Some(0.8) })
+    b.side.locations.push(SidePlace { id: "icloud", kind: .Cloud, name: "iCloud Drive", own: "iCloud Drive", path: "/Users/sam/Library/Mobile Documents" })
+    for name in ["Home", "Desktop", "Documents", "Downloads", "Applications"] {
+        let path = if name == "Home" { b.home.clone() } else { std.path.join(b.home, name) }
+        b.side.favorites.push(Place { name: name.clone(), path: move path })
+    }
+    b
+}
+
+priv fn sample_overview(low: bool) -> OverviewData {
+    let cap = 1_000_000_000_000u64
+    let free = if low { 112_000_000_000u64 } else { 428_000_000_000u64 }
+    let free_text = if low { "112 GB free" } else { "428 GB free" }
+    OverviewData {
+        headline: .Some(DiskHeadline {
+            name: "Macintosh HD"
+            total: cap
+            free
+            low
+            free_text
+            total_text: "of 1 TB on Macintosh HD"
+            system: .Some(66_000_000_000)
+        })
+        bar_parts: [
+            BarPart { key: "projects", name: "Projects", bytes: 218_000_000_000 }
+            BarPart { key: "apps", name: "Apps & Models", bytes: 112_000_000_000 }
+            BarPart { key: "documents", name: "Documents and folders", bytes: 82_000_000_000 }
+            BarPart { key: "freeable", name: "Can be freed", bytes: 94_000_000_000 }
+            BarPart { key: "system", name: "System", bytes: 66_000_000_000 }
+        ]
+        parts: [
+            DiskPart { key: "freeable", name: "Can be freed", bytes: .Some(94_000_000_000), share: "9%", described: "Trash, build caches, and stale worktrees" }
+            DiskPart { key: "projects", name: "Projects", bytes: .Some(218_000_000_000), share: "22%", described: "Code repositories and worktrees" }
+            DiskPart { key: "apps", name: "Apps & Models", bytes: .Some(112_000_000_000), share: "11%", described: "Applications and local AI models" }
+            DiskPart { key: "documents", name: "Documents and folders", bytes: .Some(82_000_000_000), share: "8%", described: "Documents, Downloads, and Desktop" }
+            DiskPart { key: "system", name: "System", bytes: .Some(66_000_000_000), share: "7%", described: "Operating system and system data" }
+        ]
+        free_total: "94 GB"
+        trash_size: .Some("18.4 GB")
+        suggestions: [
+            OverviewSuggestion {
+                title: "Xcode DerivedData", why: "Rebuilt automatically by Xcode", size_text: "38.2 GB"
+                trash_path: .Some("/Users/sam/Library/Developer/Xcode/DerivedData")
+            }
+            OverviewSuggestion {
+                title: "Rust target in monodrive", why: "Rebuilt by cargo build", size_text: "19.6 GB"
+                trash_path: .Some("/Users/sam/Projects/monodrive/target")
+            }
+            OverviewSuggestion {
+                title: "3 stale Git worktrees", why: "Unchanged for over 30 days in monodrive", size_text: "4.8 GB"
+                worktrees: ["/Users/sam/.t3/worktrees/monodrive/old-1"]
+            }
+        ]
+        stuff: [
+            OverviewGroup {
+                kind: "projects", name: "Projects", here: .Some(218_000_000_000), freeable: 37_400_000_000
+                places: "2 folders"
+                spots: [
+                    OverviewSpot { name: "monodrive", path: "/Users/sam/Projects/monodrive", detail: "Code repository", location: "~/Projects", reachable: true, on_disk: .Some(124_000_000_000), freeable: 19_600_000_000 }
+                    OverviewSpot { name: "monocode", path: "/Users/sam/Projects/monocode", detail: "Code repository", location: "~/Projects", reachable: true, on_disk: .Some(94_000_000_000), freeable: 17_800_000_000 }
+                ]
+            }
+            OverviewGroup {
+                kind: "apps", name: "Applications", here: .Some(112_000_000_000), freeable: 0
+                spots: [
+                    OverviewSpot { name: "Applications", path: "/Applications", detail: "Installed apps", location: "/", reachable: true, on_disk: .Some(112_000_000_000) }
+                ]
+            }
+            OverviewGroup {
+                kind: "documents", name: "Downloads", here: .Some(46_000_000_000), freeable: 0
+                spots: [
+                    OverviewSpot { name: "Downloads", path: "/Users/sam/Downloads", detail: "Downloaded files", location: "~", reachable: true, on_disk: .Some(46_000_000_000) }
+                ]
+            }
+            OverviewGroup {
+                kind: "documents", name: "Documents", here: .Some(36_000_000_000), freeable: 0
+                spots: [
+                    OverviewSpot { name: "Documents", path: "/Users/sam/Documents", detail: "Personal documents", location: "~", reachable: true, on_disk: .Some(36_000_000_000) }
+                ]
+            }
+        ]
+        locations: [
+            OverviewLocation {
+                key: "/Volumes/Archive", name: "Archive SSD", kind: "drive", mount: .Some("/Volumes/Archive")
+                takes_trash: true, note: "660 GB free of 2 TB", state: "660 GB free"
+                scan_rows: [
+                    OverviewScanRow { name: "Backups", path: "/Volumes/Archive/Backups", detail: "412 files", on_disk: 820_000_000_000 }
+                    OverviewScanRow { name: "Raw Footage", path: "/Volumes/Archive/Raw Footage", detail: "96 files", on_disk: 520_000_000_000 }
+                ]
+            }
+            OverviewLocation {
+                key: "/Users/sam/Library/Mobile Documents", name: "iCloud Drive", kind: "cloud"
+                mount: .Some("/Users/sam/Library/Mobile Documents"), takes_trash: false
+                note: "12.4 GB downloaded on this Mac", state: "12.4 GB"
+            }
+            OverviewLocation {
+                key: "sftp://sam@studio-nas.local", name: "studio-nas", kind: "server"
+                can_connect: true, connected: false, note: "Saved SFTP server", state: "Disconnected"
+            }
+        ]
+        changes: [
+            OverviewChange { client: "Claude Code", detail: "Moved 4 screenshots to Archive · 2 minutes ago" }
+            OverviewChange { client: "Codex", detail: "Renamed 3 draft notes · 18 minutes ago" }
+        ]
+        footer: "Measured just now"
+        measuring: false
+        due: 0
+    }
+}
+
+priv fn sample_worktrees() -> WorktreesData {
+    WorktreesData {
+        repositories: [
+            RepoCard {
+                common_dir: "/Users/sam/Projects/monodrive/.git", name: "monodrive", shown_path: "~/Projects/monodrive", registered: true
+                worktrees: [
+                    WorktreeRow {
+                        path: "/Users/sam/Projects/monodrive", name: "monodrive", branch: "main", main: true, detail: "Clean"
+                    }
+                    WorktreeRow {
+                        path: "/Users/sam/.t3/worktrees/monodrive/blood-pages", name: "blood-pages", branch: "t3/blood-pages", detail: "2 modified, 1 untracked"
+                    }
+                    WorktreeRow {
+                        path: "/Users/sam/.t3/worktrees/monodrive/locked-exp", name: "locked-exp", branch: "exp/metal", locked: true, detail: "Clean"
+                    }
+                    WorktreeRow {
+                        path: "/Users/sam/.t3/worktrees/monodrive/stale-fix", name: "stale-fix", branch: "fix/sidebar", state: "missing", state_reason: "Folder not found", detail: "Folder not found"
+                    }
+                ]
+            }
+            RepoCard {
+                common_dir: "/Users/sam/Projects/monocode/.git", name: "monocode", shown_path: "~/Projects/monocode", registered: false
+                worktrees: [
+                    WorktreeRow {
+                        path: "/Users/sam/Projects/monocode", name: "monocode", branch: "main", main: true, detail: "Clean"
+                    }
+                    WorktreeRow {
+                        path: "/Users/sam/.t3/worktrees/monocode/popover-port", name: "popover-port", branch: "9a3f2c1", detached: true, detail: "Detached HEAD"
+                    }
+                ]
+            }
+        ]
+    }
+}
+
+priv fn sample_duplicates() -> DuplicatePageData {
+    DuplicatePageData {
+        folder: "/Users/sam/Downloads"
+        smaller: false
+        files: 48
+        stopped: ""
+        unreadable: 0
+        cloud: 0
+        groups: [
+            DupGroup {
+                bytes: 9_000_000, matched: "content", extra: 18_000_000
+                members: [
+                    DupMember { path: "/Users/sam/Downloads/Sequoia trip.mov", name: "Sequoia trip.mov", folder_rel: "Downloads", unshared: 9_000_000 }
+                    DupMember { path: "/Users/sam/Downloads/Videos to edit/Sequoia trip.mov", name: "Sequoia trip.mov", folder_rel: "Downloads › Videos to edit", unshared: 9_000_000 }
+                    DupMember { path: "/Users/sam/Downloads/Shared from Sam/Sequoia trip.mov", name: "Sequoia trip.mov", folder_rel: "Downloads › Shared from Sam", unshared: 9_000_000 }
+                ]
+            }
+            DupGroup {
+                bytes: 12_000_000, matched: "content", extra: 12_000_000
+                members: [
+                    DupMember { path: "/Users/sam/Downloads/Xcode_16.2.xip", name: "Xcode_16.2.xip", folder_rel: "Downloads", unshared: 12_000_000 }
+                    DupMember { path: "/Users/sam/Downloads/Old installers/Xcode_16.2.xip", name: "Xcode_16.2.xip", folder_rel: "Downloads › Old installers", unshared: 12_000_000 }
+                ]
+            }
+            DupGroup {
+                bytes: 4_000_000, matched: "sample", extra: 4_000_000
+                members: [
+                    DupMember { path: "/Users/sam/Downloads/Figma-126.4.dmg", name: "Figma-126.4.dmg", folder_rel: "Downloads", unshared: 4_000_000 }
+                    DupMember { path: "/Users/sam/Downloads/Old installers/Figma-126.4.dmg", name: "Figma-126.4.dmg", folder_rel: "Downloads › Old installers", unshared: 4_000_000 }
+                ]
+            }
+        ]
+    }
+}
+
+priv fn sample_batch_listing() -> Listing {
+    Listing {
+        folder: "/Users/sam/Downloads"
+        rows: [
+            Entry { name: "IMG_2041.JPG", path: "/Users/sam/Downloads/IMG_2041.JPG", kind: "file", label: "JPEG Image", bytes: 4_200_000, date: "Today at 10:12" }
+            Entry { name: "IMG_2042.JPG", path: "/Users/sam/Downloads/IMG_2042.JPG", kind: "file", label: "JPEG Image", bytes: 3_800_000, date: "Today at 10:13" }
+            Entry { name: "IMG_2043.JPG", path: "/Users/sam/Downloads/IMG_2043.JPG", kind: "file", label: "JPEG Image", bytes: 5_100_000, date: "Today at 10:15" }
+            Entry { name: "Notes.txt", path: "/Users/sam/Downloads/Notes.txt", kind: "file", label: "Plain Text", bytes: 1_240, date: "Yesterday at 18:40" }
+        ]
+    }
+}
+
+priv fn shoot_pages_theme(out: str, light: bool) -> bool needs { ui.WindowHost } {
+    // 1. Overview: roomy, low-disk, locations, smallest (540px narrow)
+    let ov = shot_browser(light)
+    ov.tabs[0].panes[0].history.here = Location { page: .Overview, path: "/Users/sam" }
+    ov.tabs[0].panes[0].pages.overview = .Some(sample_overview(false))
+    if !render_page_shot(ov, out, "overview-roomy") { return false }
+
+    ov.tabs[0].panes[0].pages.overview = .Some(sample_overview(true))
+    ov.tabs[0].panes[0].pages.overview_pick = ""
+    if !render_page_shot(ov, out, "overview-low") { return false }
+
+    ov.tabs[0].panes[0].pages.overview_pick = "loc:/Volumes/Archive"
+    if !render_page_shot(ov, out, "overview-locations") { return false }
+
+    let ov_small = shot_browser(light, 540.0, 620.0)
+    ov_small.prefs.show_sidebar = false
+    ov_small.tabs[0].panes[0].history.here = Location { page: .Overview, path: "/Users/sam" }
+    ov_small.tabs[0].panes[0].pages.overview = .Some(sample_overview(false))
+    if !render_page_shot(ov_small, out, "overview-smallest") { return false }
+
+    // 2. Worktrees: populated, empty, remove-dirty, remove-clean
+    let wt = shot_browser(light)
+    wt.tabs[0].panes[0].history.here = Location { page: .Worktrees, path: "/Users/sam" }
+    wt.tabs[0].panes[0].pages.worktrees = .Some(sample_worktrees())
+    wt.tabs[0].panes[0].pages.wt_selected = "/Users/sam/.t3/worktrees/monodrive/blood-pages"
+    wt.tabs[0].panes[0].pages.wt_status_path = "/Users/sam/.t3/worktrees/monodrive/blood-pages"
+    wt.tabs[0].panes[0].pages.wt_status = "2 modified, 1 untracked · 3 commits not on main"
+    if !render_page_shot(wt, out, "worktrees") { return false }
+
+    wt.pages.modal = .RemoveWorktree(WorktreeAsk {
+        title: "Move “blood-pages” to the Trash?"
+        parts: [
+            AskPart { code: false, text: "This worktree has changes that haven't been saved elsewhere:" }
+            AskPart { code: true, lines: ["M  app/overview.blood", "M  app/worktrees.blood", "?? notes.txt"] }
+            AskPart { code: false, text: "Moving it to the Trash removes the checkout and unregisters it from Git." }
+        ]
+        button: "Move to Trash Anyway"
+        caution: true
+        refused: false
+    })
+    if !render_page_shot(wt, out, "worktrees-remove-dirty") { return false }
+
+    wt.pages.modal = .RemoveWorktree(WorktreeAsk {
+        title: "Move “popover-port” to the Trash?"
+        parts: [
+            AskPart { code: false, text: "This worktree is clean and all commits are reachable from main." }
+        ]
+        button: "Move to Trash"
+        caution: false
+        refused: false
+    })
+    if !render_page_shot(wt, out, "worktrees-remove-clean") { return false }
+
+    let wt_empty = shot_browser(light)
+    wt_empty.tabs[0].panes[0].history.here = Location { page: .Worktrees, path: "/Users/sam" }
+    wt_empty.tabs[0].panes[0].pages.worktrees = .Some(WorktreesData {})
+    if !render_page_shot(wt_empty, out, "worktrees-empty") { return false }
+
+    // 3. Find Duplicates: open group + chosen, review card, empty, error
+    let dup = shot_browser(light)
+    dup.tabs[0].panes[0].history.here = Location { page: .Duplicates, path: "/Users/sam/Downloads" }
+    dup.tabs[0].panes[0].pages.duplicates.found = .Some(sample_duplicates())
+    let _ = dup.tabs[0].panes[0].pages.duplicates.open.insert("/Users/sam/Downloads/Sequoia trip.mov")
+    let _ = dup.tabs[0].panes[0].pages.duplicates.trash.insert("/Users/sam/Downloads/Videos to edit/Sequoia trip.mov")
+    dup.tabs[0].panes[0].pages.duplicates.selected = .Some(.Copy { group: 0, member: 1 })
+    if !render_page_shot(dup, out, "duplicates") { return false }
+
+    dup.pages.modal = .ReviewDuplicates(DupReviewData {
+        moving: 1
+        frees: 9_000_000
+        groups: [
+            DupReviewGroup {
+                trash: ["/Users/sam/Downloads/Videos to edit/Sequoia trip.mov"]
+                keep: ["/Users/sam/Downloads/Sequoia trip.mov", "/Users/sam/Downloads/Shared from Sam/Sequoia trip.mov"]
+            }
+        ]
+    })
+    if !render_page_shot(dup, out, "duplicates-review") { return false }
+
+    let dup_empty = shot_browser(light)
+    dup_empty.tabs[0].panes[0].history.here = Location { page: .Duplicates, path: "/Users/sam/Documents" }
+    dup_empty.tabs[0].panes[0].pages.duplicates.found = .Some(DuplicatePageData { folder: "/Users/sam/Documents", files: 12 })
+    if !render_page_shot(dup_empty, out, "duplicates-empty") { return false }
+
+    let dup_err = shot_browser(light)
+    dup_err.tabs[0].panes[0].history.here = Location { page: .Duplicates, path: "/Users/sam/Gone" }
+    dup_err.tabs[0].panes[0].pages.duplicates.error = "No such file or directory."
+    if !render_page_shot(dup_err, out, "duplicates-error") { return false }
+
+    // 4. Organize Folder page
+    let org = shot_browser(light)
+    org.tabs[0].panes[0].history.here = Location { page: .Folder, path: "/Users/sam/Downloads" }
+    org.tabs[0].panes[0].listing = sample_batch_listing()
+    org.tabs[0].panes[0].pages.organize = .Some(OrganizeState {
+        folder: "/Users/sam/Downloads"
+        proposal: .Some(OrganizeData {
+            folder: "/Users/sam/Downloads"
+            unplaced: 2
+            groups: [
+                OrganizeGroup {
+                    folder: "/Users/sam/Downloads/Images", name: "Images", reason: "3 JPEG images"
+                    items: ["IMG_2041.JPG", "IMG_2042.JPG", "IMG_2043.JPG"], total: 3
+                }
+                OrganizeGroup {
+                    folder: "/Users/sam/Downloads/Documents", name: "Documents", reason: "7 documents"
+                    items: ["Budget 2026.pdf", "Contract.pdf", "Notes.txt", "Proposal.md", "Receipt-01.pdf", "Receipt-02.pdf"], total: 7
+                }
+            ]
+        })
+    })
+    if !render_page_shot(org, out, "organize") { return false }
+
+    // 5. Archive in pane + broken archive error
+    let arc = shot_browser(light)
+    arc.tabs[0].panes[0].history.here = Location { page: .Archive, path: "/Users/sam/Downloads/release.zip", source: "/Users/sam/Downloads/release.zip" }
+    let arc_data = ArchivePageData {
+        archive: "/Users/sam/Downloads/release.zip"
+        folder: ""
+        claimed: 18_400_000
+        listed: 4
+        total: 4
+        entries: [
+            ArchiveRow { name: "docs", path: "/Users/sam/Downloads/release.zip/docs", inside: "docs", kind: "dir", label: "Folder", date: "Today at 09:00" }
+            ArchiveRow { name: "monodrive", path: "/Users/sam/Downloads/release.zip/monodrive", inside: "monodrive", kind: "file", label: "Unix Executable", bytes: 18_200_000, date: "Today at 09:00" }
+            ArchiveRow { name: "README.md", path: "/Users/sam/Downloads/release.zip/README.md", inside: "README.md", kind: "file", label: "Markdown Document", bytes: 4_800, date: "Today at 09:00" }
+            ArchiveRow { name: "../escape.sh", path: "/Users/sam/Downloads/release.zip/../escape.sh", inside: "../escape.sh", kind: "file", label: "Shell Script", bytes: 120, date: "Today at 09:00", problem: .Some("Points outside the destination folder.") }
+        ]
+    }
+    arc.tabs[0].panes[0].listing = archive_listing(arc_data)
+    arc.tabs[0].panes[0].pages.archive = .Some(move arc_data)
+    arc.tabs[0].panes[0].selection.pick(3, ui.Mods {})
+    if !render_page_shot(arc, out, "archive") { return false }
+
+    let arc_err = shot_browser(light)
+    arc_err.tabs[0].panes[0].history.here = Location { page: .Archive, path: "/Users/sam/Downloads/broken.zip", source: "/Users/sam/Downloads/broken.zip" }
+    arc_err.tabs[0].panes[0].error = "Couldn't read broken.zip: invalid Zip archive."
+    if !render_page_shot(arc_err, out, "archive-error") { return false }
+
+    // 6. Batch rename: Replace, Number, Problem (Skip N and Apply), Suggest, Narrow
+    let br = shot_browser(light)
+    br.tabs[0].panes[0].history.here = Location { page: .Folder, path: "/Users/sam/Downloads" }
+    br.tabs[0].panes[0].listing = sample_batch_listing()
+    for i in 0..3u64 { br.tabs[0].panes[0].selection.pick(i, ui.Mods { cmd: i > 0 }) }
+    let paths = br.tabs[0].panes[0].rename_paths()
+    br.tabs[0].panes[0].pages.batch = .Some(BatchState {
+        session: 1, paths: paths.clone(), mode: .Replace, find: "IMG_", with: "Sequoia_"
+        preview: .Some(BatchPreviewData {
+            renames: 3, problems: 0
+            rows: [
+                BatchRowData { path: paths[0].clone(), name: "Sequoia_2041.JPG", renamed: true }
+                BatchRowData { path: paths[1].clone(), name: "Sequoia_2042.JPG", renamed: true }
+                BatchRowData { path: paths[2].clone(), name: "Sequoia_2043.JPG", renamed: true }
+            ]
+        })
+    })
+    if !render_page_shot(br, out, "batch-rename") { return false }
+
+    br.tabs[0].panes[0].pages.batch = .Some(BatchState {
+        session: 2, paths: paths.clone(), mode: .Number, name: "Trip", start: "01", number_first: false
+        preview: .Some(BatchPreviewData {
+            renames: 3, problems: 0
+            rows: [
+                BatchRowData { path: paths[0].clone(), name: "Trip 01.JPG", renamed: true }
+                BatchRowData { path: paths[1].clone(), name: "Trip 02.JPG", renamed: true }
+                BatchRowData { path: paths[2].clone(), name: "Trip 03.JPG", renamed: true }
+            ]
+        })
+    })
+    if !render_page_shot(br, out, "batch-rename-number") { return false }
+
+    br.tabs[0].panes[0].pages.batch = .Some(BatchState {
+        session: 3, paths: paths.clone(), mode: .Replace, find: "IMG_2041", with: "Notes"
+        preview: .Some(BatchPreviewData {
+            renames: 2, problems: 1
+            rows: [
+                BatchRowData { path: paths[0].clone(), name: "Notes.JPG", renamed: false, problem: true, note: .Some("already exists") }
+                BatchRowData { path: paths[1].clone(), name: "Sequoia_2042.JPG", renamed: true }
+                BatchRowData { path: paths[2].clone(), name: "Sequoia_2043.JPG", renamed: true }
+            ]
+        })
+    })
+    if !render_page_shot(br, out, "batch-rename-problem") { return false }
+
+    br.tabs[0].panes[0].pages.batch = .Some(BatchState {
+        session: 4, paths: paths.clone(), mode: .Suggest
+        preview: .Some(BatchPreviewData {
+            renames: 2, problems: 0
+            rows: [
+                BatchRowData { path: paths[0].clone(), name: "Sequoia Ridge Sunset.JPG", renamed: true }
+                BatchRowData { path: paths[1].clone(), name: "Trailhead Sign.JPG", renamed: true }
+                BatchRowData { path: paths[2].clone(), name: "IMG_2043.JPG", renamed: false, note: .Some("no title found") }
+            ]
+        })
+    })
+    if !render_page_shot(br, out, "batch-rename-suggest") { return false }
+
+    let br_narrow = shot_browser(light, 540.0, 620.0)
+    br_narrow.prefs.show_sidebar = false
+    br_narrow.tabs[0].panes[0].history.here = Location { page: .Folder, path: "/Users/sam/Downloads" }
+    br_narrow.tabs[0].panes[0].listing = sample_batch_listing()
+    for i in 0..3u64 { br_narrow.tabs[0].panes[0].selection.pick(i, ui.Mods { cmd: i > 0 }) }
+    br_narrow.tabs[0].panes[0].pages.batch = br.tabs[0].panes[0].pages.batch.clone()
+    if !render_page_shot(br_narrow, out, "batch-rename-narrow") { return false }
+
+    // 7. Trash bar, Empty Trash card, Recents bar, Unavailable
+    let tr = shot_browser(light)
+    tr.tabs[0].panes[0].history.here = Location { page: .Trash, path: "/Users/sam/.Trash" }
+    tr.tabs[0].panes[0].listing = Listing {
+        folder: "/Users/sam/.Trash"
+        rows: [
+            Entry { name: "Old Draft.pdf", path: "/Users/sam/.Trash/Old Draft.pdf", kind: "file", label: "PDF Document", bytes: 2_400_000, date: "Today at 11:00" }
+            Entry { name: "Screenshot.png", path: "/Users/sam/.Trash/Screenshot.png", kind: "file", label: "PNG Image", bytes: 840_000, date: "Yesterday" }
+        ]
+    }
+    tr.tabs[0].panes[0].selection.pick(0, ui.Mods {})
+    if !render_page_shot(tr, out, "trash") { return false }
+
+    tr.pages.modal = .EmptyTrash(EmptyTrashData {
+        count: 2, hidden: 0, message: "2 items will be erased for good."
+    })
+    if !render_page_shot(tr, out, "empty-trash") { return false }
+
+    let rec = shot_browser(light)
+    rec.tabs[0].panes[0].history.here = Location { page: .Recents, path: "/Users/sam" }
+    rec.tabs[0].panes[0].listing = sample_batch_listing()
+    if !render_page_shot(rec, out, "recents") { return false }
+
+    let unavail = shot_browser(light)
+    unavail.tabs[0].panes[0].history.here = Location { page: .Folder, path: "/Volumes/Archive" }
+    unavail.tabs[0].panes[0].history.back.push(Location { path: "/Users/sam" })
+    unavail.tabs[0].panes[0].error = "Archive isn't connected right now."
+    if !render_page_shot(unavail, out, "unavailable") { return false }
+
+    // 8. Activity: popover (`jobs`), waiting ring (`ring-waiting`), cloud downloads (`downloads`)
+    let act = shot_browser(light)
+    act.tabs[0].panes[0].history.here = Location { page: .Folder, path: "/Users/sam/Downloads" }
+    act.tabs[0].panes[0].listing = sample_batch_listing()
+    act.jobs = [
+        Job {
+            id: 1, run: 1, started: 100, kind: "copy", title: "Copying 4 items to Archive", state: "running"
+            bytes: 340_000_000, total: 500_000_000, progress: 0.68, caption: "340 MB of 500 MB"
+            current_item: .Some("Sequoia trip.mov")
+            tasks: [
+                JobTask { name: "Budget 2026.pdf", status: "done" }
+                JobTask { name: "Sequoia trip.mov", status: "active" }
+                JobTask { name: "IMG_2041.JPG", status: "waiting" }
+                JobTask { name: "IMG_2042.JPG", status: "waiting" }
+            ]
+        }
+        Job {
+            id: 2, run: 2, started: 101, kind: "move", agent: .Some("claude-code"), title: "Moving Notes.txt to Documents", state: "waiting"
+            waiting: .Some("/Users/sam/Documents/Notes.txt"), detail: "Notes.txt already exists in Documents."
+        }
+        Job {
+            id: 3, run: 3, started: 102, kind: "trash", title: "Moving 2 items to Trash", state: "failed"
+            detail: "Sequoia-4K.mov isn't downloaded on this Mac.", detail_danger: true
+            refused_cloud: .Some("/Users/sam/Library/Mobile Documents/Sequoia-4K.mov")
+        }
+    ]
+    let _ = act.pages.activity.listed.insert(1)
+    act.pages.activity.open = true
+    if !render_page_shot(act, out, "jobs") { return false }
+
+    act.pages.activity.open = false
+    act.jobs = [
+        Job {
+            id: 2, run: 2, started: 101, kind: "move", title: "Moving Notes.txt to Documents", state: "waiting"
+            bytes: 400, total: 1000, progress: 0.4
+            waiting: .Some("/Users/sam/Documents/Notes.txt"), detail: "Notes.txt already exists in Documents."
+        }
+    ]
+    if !render_page_shot(act, out, "ring-waiting") { return false }
+
+    let dl = shot_browser(light)
+    dl.tabs[0].panes[0].history.here = Location { page: .Folder, path: "/Users/sam/Library/Mobile Documents" }
+    dl.tabs[0].panes[0].listing = Listing {
+        folder: "/Users/sam/Library/Mobile Documents"
+        rows: [
+            Entry { name: "Presentation.key", path: "/Users/sam/Library/Mobile Documents/Presentation.key", kind: "file", label: "Keynote", bytes: 42_000_000, date: "Today", cloud: true }
+            Entry { name: "Sequoia-4K.mov", path: "/Users/sam/Library/Mobile Documents/Sequoia-4K.mov", kind: "file", label: "Movie", bytes: 6_200_000_000, date: "Yesterday", cloud: true }
+            Entry { name: "Archive-2025.zip", path: "/Users/sam/Library/Mobile Documents/Archive-2025.zip", kind: "file", label: "ZIP Archive", bytes: 890_000_000, date: "Last week", cloud: true }
+            Entry { name: "Notes.md", path: "/Users/sam/Library/Mobile Documents/Notes.md", kind: "file", label: "Markdown", bytes: 4_200, date: "Today", cloud: false }
+        ]
+    }
+    dl.pages.downloads.insert("/Users/sam/Library/Mobile Documents/Sequoia-4K.mov", .Running)
+    dl.pages.downloads.insert("/Users/sam/Library/Mobile Documents/Archive-2025.zip", .Failed("Not enough free space."))
+    if !render_page_shot(dl, out, "downloads") { return false }
+
+    true
+}
+
+fn snapshot_pages(out: str) -> bool needs { std.sys.Fs, ui.WindowHost } {
+    let light_out = std.path.join(out, "light")
+    std.sys.Fs.make_dir_all(light_out) ?? { return false }
+    if !shoot_pages_theme(out, false) { return false }
+    if !shoot_pages_theme(light_out, true) { return false }
+    true
+}

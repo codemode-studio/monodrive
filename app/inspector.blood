@@ -443,8 +443,7 @@ fn Browser.handle_inspector(mut b: Browser, move intent: InspectorIntent) {
         }
         .NavigateWhere { path, select } => b.visit(Location { path: move path }, select)
         .CloudAction { path, download } => {
-            let _ = b.send(.Cloud { path: move path, download })
-            b.message = if download { "Requested download" } else { "Requested removal of download" }
+            if download { b.start_cloud_download(path) } else { let _ = b.send(.Pages { task: .CloudRemove { path: move path } }) }
         }
         .StartRename { path } => {
             let name = std.path.file_name(path) ?? { return }

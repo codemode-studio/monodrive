@@ -121,22 +121,24 @@ fn row_input(mut v: ui.View<Intent>, pane: u64, index: u64, grab: f32, corner_x:
 /// file, and one past it starts a rectangle.
 struct Name { text: str, reach: f32 }
 
-fn file_row(mut v: ui.View<Intent>, r: Rows, p: Pane, i: u64, top: f32, editing: Option<Edit>) {
+fn file_row(mut v: ui.View<Intent>, b: Browser, r: Rows, p: Pane, i: u64, top: f32, editing: Option<Edit>) {
     let t = r.t
     let view = r.view
     let entry = p.listing.row(i)
     let selected = p.selection.indices.contains(i)
+    let batch_open = p.pages.batch.is_some()
+    let hot = selected && r.active && !batch_open
     let dir = entry.kind == "dir" && !entry.bundle
     let shown = shown_columns(view.width)
     let found = p.query.text != "" || p.history.here.page == .Recents
     let tree = p.tree()
-    let ink = if selected && r.active { t.on_selection } else if entry.path == "" { t.disabled } else { t.ink }
+    let ink = if hot { t.on_selection } else if entry.path == "" { t.disabled } else { t.ink }
     let muted = if selected { ink } else { t.muted }
     let above = !selected || i == 0 || !p.selection.indices.contains(i - 1) || p.listing.starts_group(i)
     let below = !selected || !p.selection.indices.contains(i + 1) || p.listing.starts_group(i + 1)
     let radius = t.row_radius
     let target = !t.drop_target.is_none() && t.drop_target == v.scope_id().index(i)
-    let fill = if selected { if r.active { t.selection } else { t.selected } } else if i % 2 == 1 { if r.has_bg { t.wash(0.03, true) } else { t.stripe } } else if r.has_bg { ui.Color.clear() } else { t.ground }
+    let fill = if selected { if hot { t.selection } else { t.selected } } else if i % 2 == 1 { if r.has_bg { t.wash(0.03, true) } else { t.stripe } } else if r.has_bg { ui.Color.clear() } else { t.ground }
     let style = v.style(ui.Style {
         border: .Some(t.accent), border_w: if target { 2.0 } else { 0.0 }
         bg: .Some(fill), hover_bg: .Some(if selected { fill } else { t.hover }), clip_children: true
@@ -152,10 +154,12 @@ fn file_row(mut v: ui.View<Intent>, r: Rows, p: Pane, i: u64, top: f32, editing:
         + (if shown.kind { KIND_WIDTH + 12.0 } else { 0.0f32 }) + (if entry.cloud { 18.0f32 } else { 0.0f32 })
     let room = (view.width - 2.0 * CARD_PADDING - taken).max(24.0).min(360.0)
     let (text, wide) = cut_name(mut v, entry.name, room, ui.Font.sized(view.text, ui.FACE_REGULAR))
-    let grab = if selected { view.width } else { 11.0 + lead + view.icon + 8.0 + wide + 4.0 }
+    let grab = if batch_open || p.history.here.page == .Archive { 0.0f32 } else if selected { view.width } else { 11.0 + lead + view.icon + 8.0 + wide + 4.0 }
     let renaming = editing is .Some(edit) && edit.path == entry.path
+    let batch_editing = p.pages.batch is .Some(batch) && batch.editing_path == entry.path
+    let archive_prob: Option<str> = if p.history.here.page == .Archive && p.query.text == "" { p.archive_problem(entry.path) } else { .None }
     v.row_ix(i, ui.Box { h: .Fixed(view.row), align: .Center, pad: ui.Insets.xy(11.0, 0.0), gap: 12.0, style }) { mut v =>
-        if !renaming { v.on_click(.Select { pane: r.k, index: i }) }
+        if !renaming && !batch_editing { v.on_click(.Select { pane: r.k, index: i }) }
         v.describe(if selected { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, entry.name)
         v.row("name", ui.Box { h: .Fill, align: .Center, gap: 8.0 }) { mut v =>
             if tree {
@@ -171,7 +175,26 @@ fn file_row(mut v: ui.View<Intent>, r: Rows, p: Pane, i: u64, top: f32, editing:
             }
             file_icon(mut v, "file", file_glyph(entry), view.icon)
             if renaming && editing is .Some(edit) { rename_field(mut v, t, edit, room, view) }
-            else if entry.detail != "" {
+            else if p.pages.batch is .Some(batch) && selected && batch.editing_path == entry.path {
+                suggestion_edit_field(mut v, t, batch, room, view)
+            } else if p.pages.batch is .Some(batch) && selected && batch.row_for(entry.path) is .Some(prow) {
+                let face = if prow.renamed { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }
+                let name_ink = if prow.problem { t.danger } else { ink }
+                let (shown_name, shown_w) = cut_name(mut v, prow.name, room, ui.Font.sized(view.text, face))
+                let name_style = text_style(mut v, name_ink, view.text, face)
+                if batch.mode == .Suggest && batch.sending == 0 {
+                    v.row("suggest-name", ui.Box { w: .Fixed(shown_w.ceil() + 2.0), h: .Fill, align: .Center }) { mut v =>
+                        v.on_click(.Pages(.BatchEditStart { pane: r.k, path: entry.path.clone(), name: prow.name.clone() }))
+                        v.describe(0, "Edit suggested name ${prow.name}")
+                        v.text_box("label", shown_name, .Fill, .Fixed(view.text + 4.0), name_style)
+                    }
+                } else {
+                    v.text_box("label", shown_name, .Fixed(shown_w.ceil() + 2.0), .Fixed(view.text + 4.0), name_style)
+                }
+                if prow.note is .Some(note) {
+                    fitted(mut v, "note", note, if prow.problem { t.danger } else { t.muted }, .Fill, TEXT_SMALL)
+                }
+            } else if entry.detail != "" {
                 v.col("result", ui.Box { gap: 1.0, justify: .Center }) { mut v =>
                     fitted(mut v, "label", entry.name, ink, .Fill, view.text)
                     fitted(mut v, "match", entry.detail, muted, .Fill, TEXT_SMALL)
@@ -179,7 +202,7 @@ fn file_row(mut v: ui.View<Intent>, r: Rows, p: Pane, i: u64, top: f32, editing:
                 }
             } else {
                 fitted(mut v, "label", text, ink, .Fixed(wide.ceil() + 1.0), view.text)
-                if entry.cloud { cloud_mark(mut v, t, entry, r.k, i, 14.0, if selected { ink } else { t.glyph }) }
+                if entry.cloud { cloud_badge(mut v, b, t, entry, r.k, 14.0, if hot { ink } else { t.glyph }) }
                 if found { fitted(mut v, "parent", std.path.parent(entry.path) ?? "", muted, .Fill, view.text) }
             }
         }
@@ -188,18 +211,15 @@ fn file_row(mut v: ui.View<Intent>, r: Rows, p: Pane, i: u64, top: f32, editing:
             let size = if entry.kind == "file" { size_text(entry.bytes) } else { "--" }
             fitted(mut v, "size", size, muted, .Fixed(SIZE_WIDTH), view.text, .Right)
         }
-        if shown.kind { fitted(mut v, "kind", entry.label, muted, .Fixed(KIND_WIDTH), view.text) }
+        if shown.kind {
+            if archive_prob.is_some() {
+                fitted(mut v, "kind", "Can't extract", if hot { ink } else { t.danger }, .Fixed(KIND_WIDTH), view.text)
+            } else {
+                fitted(mut v, "kind", entry.label, muted, .Fixed(KIND_WIDTH), view.text)
+            }
+        }
     }
-    if !renaming { row_input(mut v, r.k, i, grab, 0.0, top) }
-}
-
-/// The badge after the name of a file that's still in the cloud, which a press downloads.
-fn cloud_mark(mut v: ui.View<Intent>, t: Theme, entry: Entry, k: u64, index: u64, side: f32, ink: ui.Color) {
-    v.row("cloud", ui.Box { w: .Fixed(side), h: .Fixed(side + 4.0), align: .Center }) { mut v =>
-        v.on_click(.DownloadRow { pane: k, index })
-        v.describe(0, "Download ${entry.name}")
-        icon(mut v, "mark", .CloudDownload, side, ink)
-    }
+    if !renaming && !batch_editing { row_input(mut v, r.k, i, grab, 0.0, top) }
 }
 
 /// A grid cell's name in at most two lines: the first breaks where it would
@@ -238,7 +258,7 @@ priv fn cut_middle(mut v: ui.View<Intent>, name: str, room: f32, font: ui.Font) 
     }
 }
 
-fn grid_row(mut v: ui.View<Intent>, r: Rows, p: Pane, band: Band, top: f32, textures: Vec<Texture>, label_size: f32, editing: Option<Edit>) {
+fn grid_row(mut v: ui.View<Intent>, b: Browser, r: Rows, p: Pane, band: Band, top: f32, textures: Vec<Texture>, label_size: f32, editing: Option<Edit>) {
     let t = r.t
     let view = r.view
     v.row_ix(band.first, ui.Box { h: .Fixed(view.row), pad: ui.Insets.xy(3.0, 0.0) }) { mut v =>
@@ -272,7 +292,7 @@ fn grid_row(mut v: ui.View<Intent>, r: Rows, p: Pane, band: Band, top: f32, text
                         fitted(mut v, "first", first, ink, .Fill, label_size, .Center)
                         if second != "" { fitted(mut v, "second", second, ink, .Fill, label_size, .Center) }
                     }
-                    if entry.cloud { cloud_mark(mut v, t, entry, r.k, i, 12.0, if selected { ink } else { t.glyph }) }
+                    if entry.cloud { cloud_badge(mut v, b, t, entry, r.k, 12.0, if hot { ink } else { t.glyph }) }
                 }
             }
             if !renaming { row_input(mut v, r.k, i, view.cell, col.to_f32() * view.cell, top) }
@@ -321,8 +341,8 @@ fn files(mut v: ui.View<Intent>, b: Browser, t: Theme, p: Pane, k: u64, view: La
                         top += view.head
                         continue
                     }
-                    if p.grid() { grid_row(mut v, rows, p, band, top, b.textures, row_metrics(b.prefs.grid_label).text, b.edit) }
-                    else { file_row(mut v, rows, p, band.first, top, b.edit) }
+                    if p.grid() { grid_row(mut v, b, rows, p, band, top, b.textures, row_metrics(b.prefs.grid_label).text, b.edit) }
+                    else { file_row(mut v, b, rows, p, band.first, top, b.edit) }
                     top += view.row
                 }
             }
@@ -381,7 +401,7 @@ fn footer(mut v: ui.View<Intent>, t: Theme, p: Pane, view: Layout, k: u64) {
 /// fit whole, the rest in one "…".
 priv fn crumbs(mut v: ui.View<Intent>, t: Theme, p: Pane, k: u64, room: f32) {
     let steps: Vec<(str, str)> = []
-    if p.remote() || p.folder() {
+    if p.remote() || p.folder() || (p.history.here.page == .Archive && p.query.text == "") {
         let here = p.history.here
         let path = here.path.clone()
         while path != "/" && path != "" && path != "." {

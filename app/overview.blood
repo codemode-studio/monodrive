@@ -1,0 +1,593 @@
+namespace monodrive
+
+const TEXT_DISPLAY: f32 = 22.0
+priv const OVERVIEW_ROW: f32 = 40.0
+priv const OVERVIEW_LINE: f32 = 16.0
+priv const OVERVIEW_BAR: f32 = 12.0
+priv const OVERVIEW_SWATCH: f32 = 8.0
+priv const OVERVIEW_FADED: f32 = 0.4
+priv const OVERVIEW_PICKER_MIN: f32 = 220.0
+priv const OVERVIEW_LIST_MIN: f32 = 420.0
+priv const OVERVIEW_SIZE_SLOT: f32 = 72.0
+priv const OVERVIEW_ACTION_SLOT: f32 = 20.0
+priv const OVERVIEW_FREE_ACTION: f32 = 112.0
+
+@derive(std.Json)
+struct OverviewData {
+    headline: Option<DiskHeadline> = .None
+    bar_parts: Vec<BarPart> = []
+    parts: Vec<DiskPart> = []
+    free_total: str = ""
+    suggestions: Vec<OverviewSuggestion> = []
+    trash_size: Option<str> = .None
+    stuff: Vec<OverviewGroup> = []
+    locations: Vec<OverviewLocation> = []
+    changes: Vec<OverviewChange> = []
+    footer: str = ""
+    measuring: bool = false
+    due: u64 = 0
+}
+
+@derive(std.Json)
+struct DiskHeadline {
+    name: str
+    total: u64
+    free: u64
+    low: bool
+    free_text: str
+    total_text: str
+    system: Option<u64> = .None
+}
+
+@derive(std.Json)
+struct BarPart {
+    key: str
+    name: str
+    bytes: u64
+}
+
+@derive(std.Json)
+struct DiskPart {
+    key: str
+    name: str
+    bytes: Option<u64> = .None
+    share: str = ""
+    described: str = ""
+}
+
+@derive(std.Json)
+struct OverviewSuggestion {
+    title: str
+    why: str
+    size_text: str
+    trash_path: Option<str> = .None
+    worktrees: Vec<str> = []
+}
+
+@derive(std.Json)
+struct OverviewGroup {
+    kind: str
+    name: str
+    here: Option<u64> = .None
+    freeable: u64 = 0
+    partial: bool = false
+    places: str = ""
+    spots: Vec<OverviewSpot> = []
+}
+
+@derive(std.Json)
+struct OverviewSpot {
+    name: str
+    path: str
+    detail: str
+    location: str
+    reachable: bool
+    on_disk: Option<u64> = .None
+    partial: bool = false
+    freeable: u64 = 0
+}
+
+@derive(std.Json)
+struct OverviewLocation {
+    key: str
+    name: str
+    kind: str
+    mount: Option<str> = .None
+    can_connect: bool = false
+    connected: bool = false
+    takes_trash: bool = false
+    note: str = ""
+    state: str = ""
+    scan_rows: Vec<OverviewScanRow> = []
+}
+
+@derive(std.Json)
+struct OverviewScanRow {
+    name: str
+    path: str
+    detail: str
+    on_disk: u64
+    partial: bool = false
+}
+
+@derive(std.Json)
+struct OverviewChange {
+    client: str
+    detail: str
+}
+
+priv fn overview_tint(t: Theme, kind: str) -> ui.Color {
+    match kind {
+        "freeable" => tint_green(t)
+        "documents" => tint_blue(t)
+        "projects" => tint_pink(t)
+        "pictures" => tint_orange(t)
+        "media" => tint_purple(t)
+        "cloud" => tint_cyan(t)
+        "apps" => tint_indigo(t)
+        "developer" => tint_yellow(t)
+        "system" => t.glyph
+        _ => t.disabled
+    }
+}
+
+priv fn overview_amount(bytes: u64) -> str {
+    let n = bytes.to_f64()
+    let (value, unit) = if n >= 1000000000000.0 { (n / 1000000000000.0, "TB") }
+        else if n >= 1000000000.0 { (n / 1000000000.0, "GB") }
+        else if n >= 1000000.0 { (n / 1000000.0, "MB") }
+        else { (n / 1000.0, "KB") }
+    let whole = (value + 0.5).to_u64()
+    if value >= 100.0 || (value - value.floor()) < 0.05 { return "$whole $unit" }
+    let tenths = (value * 10.0 + 0.5).to_u64()
+    if tenths % 10 == 0 { "${tenths / 10} $unit" } else { "${tenths / 10}.${tenths % 10} $unit" }
+}
+
+priv fn overview_size_label(bytes: Option<u64>, partial: bool, measuring: bool) -> str {
+    match bytes {
+        .Some(b) => if partial { "${overview_amount(b)}+" } else { overview_amount(b) }
+        .None => if measuring { "Measuring…" } else { "Not measured" }
+    }
+}
+
+/// Ordered pick keys: startup disk parts, other locations, then agent changes.
+fn overview_picks(data: OverviewData) -> Vec<str> {
+    let out: Vec<str> = []
+    for part in data.parts { out.push("part:${part.key}") }
+    for loc in data.locations { out.push("loc:${loc.key}") }
+    if !data.changes.is_empty() { out.push("changes") }
+    out
+}
+
+/// Active pick: user's choice if still present, else Freeable when low, else largest kind.
+fn overview_picked(p: Pane, data: OverviewData) -> str {
+    let picks = overview_picks(data)
+    if p.pages.overview_pick != "" && picks.contains(p.pages.overview_pick) {
+        return p.pages.overview_pick.clone()
+    }
+    if data.headline is .Some(disk) && disk.low && picks.contains("part:freeable") {
+        return "part:freeable"
+    }
+    for pick in picks {
+        if pick.starts_with("part:") && pick != "part:freeable" && pick != "part:other" {
+            return pick.clone()
+        }
+    }
+    if !picks.is_empty() { picks[0].clone() } else { "" }
+}
+
+fn Browser.step_overview(mut b: Browser, down: bool) {
+    let (t, k) = b.focused()
+    let .Some(data) = b.tabs[t].panes[k].pages.overview else { return }
+    let picks = overview_picks(data)
+    if picks.is_empty() { return }
+    let current = overview_picked(b.tabs[t].panes[k], data)
+    let found: Option<u64> = for i in 0..picks.len() {
+        if picks[i] == current { break .Some(i) }
+    } else { .None }
+    let next = match found {
+        .None => 0u64
+        .Some(at) => if down { if at + 1 < picks.len() { at + 1 } else { at } }
+            else if at > 0 { at - 1 } else { 0u64 }
+    }
+    b.tabs[t].panes[k].pages.overview_pick = picks[next].clone()
+}
+
+priv fn swatch_dot(mut v: ui.View<Intent>, t: Theme, key: str, kind: str) {
+    let dot = v.style(ui.Style { bg: .Some(overview_tint(t, kind)), radius: OVERVIEW_SWATCH / 2.0 })
+    v.rect(key, ui.Box { w: .Fixed(OVERVIEW_SWATCH), h: .Fixed(OVERVIEW_SWATCH), style: dot })
+}
+
+priv fn mark_slot(mut v: ui.View<Intent>, key: str, body: |mut ui.View<Intent>| -> ()) {
+    v.row(key, ui.Box { w: .Fixed(16.0), h: .Fixed(16.0), align: .Center, justify: .Center }) { mut v =>
+        body(mut v)
+    }
+}
+
+priv fn overview_section_label(mut v: ui.View<Intent>, t: Theme, key: str, title: str) {
+    let shown = if t.omarchy { std.text.upper(title) } else { title.clone() }
+    let ink = if t.omarchy { t.accent } else { t.muted }
+    let size = if t.omarchy { TEXT_CAPTION } else { TEXT_SMALL }
+    v.row(key, ui.Box { h: .Fixed(28.0), pad: ui.Insets { left: 8.0, right: 8.0, top: 8.0 }, align: .Center }) { mut v =>
+        label(mut v, "title", shown, ink, size, ui.FACE_MEDIUM)
+    }
+}
+
+priv fn overview_disk_bar(mut v: ui.View<Intent>, t: Theme, data: OverviewData, disk: DiskHeadline, picked_part: str, width: f32, k: u64) {
+    let total = disk.total
+    if total == 0 { return }
+    let bar_w = (width - 32.0).max(40.0)
+    let r = t.pill(OVERVIEW_BAR)
+    v.row("disk-bar", ui.Box { w: .Fixed(bar_w), h: .Fixed(OVERVIEW_BAR) }) { mut v =>
+        let used_w = 0.0f32
+        let count = data.bar_parts.len()
+        for i in 0..count {
+            let part = data.bar_parts[i]
+            let raw = bar_w * (part.bytes.to_f64() / total.to_f64()).to_f32()
+            let seg_w = raw.max(3.0).min((bar_w - used_w).max(0.0))
+            if seg_w <= 0.0 { continue }
+            used_w += seg_w
+            let color = overview_tint(t, part.key)
+            let faded = picked_part != "" && picked_part != part.key
+            let fill = if faded { ui.Color.over_srgb(t.base, color, OVERVIEW_FADED) } else { color }
+            let left_r = if i == 0 { r } else { 0.0f32 }
+            let right_r = if i + 1 == count && disk.free == 0 { r } else { 0.0f32 }
+            let style = v.style(ui.Style {
+                bg: .Some(fill)
+                radii: .Some(ui.CornerRadii { tl: left_r, bl: left_r, tr: right_r, br: right_r })
+            })
+            v.rect("part-${part.key}", ui.Box { w: .Fixed(seg_w), h: .Fixed(OVERVIEW_BAR), style })
+            v.on_click(.Pages(.OverviewPick { pane: k, pick: "part:${part.key}" }))
+            v.describe(0, part.name)
+        }
+        let free_w = (bar_w - used_w).max(0.0)
+        if free_w > 0.0 {
+            let left_r = if count == 0 { r } else { 0.0f32 }
+            let style = v.style(ui.Style {
+                bg: .Some(t.selected)
+                radii: .Some(ui.CornerRadii { tl: left_r, bl: left_r, tr: r, br: r })
+            })
+            v.rect("free", ui.Box { w: .Fixed(free_w), h: .Fixed(OVERVIEW_BAR), style })
+        }
+    }
+}
+
+priv fn overview_headline(mut v: ui.View<Intent>, t: Theme, data: OverviewData, disk: DiskHeadline, picked: str, width: f32, k: u64) {
+    let picked_part = if picked.starts_with("part:") { picked[5..].clone() } else { "" }
+    v.col("headline", ui.Box { pad: ui.Insets { left: 16.0, right: 16.0, top: 16.0, bottom: 12.0 }, gap: 12.0 }) { mut v =>
+        v.row("summary", ui.Box { align: .End, gap: 8.0 }) { mut v =>
+            label(mut v, "free", disk.free_text, t.ink, TEXT_DISPLAY, ui.FACE_SEMIBOLD)
+            v.row("total-wrap", ui.Box { w: .Fill, pad: ui.Insets { bottom: 2.0 } }) { mut v =>
+                fitted(mut v, "total", disk.total_text, t.muted, .Fill, TEXT_BODY)
+            }
+        }
+        overview_disk_bar(mut v, t, data, disk, picked_part, width, k)
+    }
+}
+
+priv fn overview_pick_row(mut v: ui.View<Intent>, t: Theme, k: u64, pick: str, name: str, trail: str, caption_trail: bool, chosen: bool, mark: |mut ui.View<Intent>| -> ()) {
+    let style = v.style(ui.Style {
+        radius: t.row_radius
+        bg: if chosen { .Some(t.selected) } else { .None }
+        hover_bg: .Some(if chosen { t.selected } else { t.hover })
+        clip_children: true
+    })
+    v.row("pick-$pick", ui.Box { h: .Fixed(32.0), pad: ui.Insets.xy(8.0, 0.0), align: .Center, gap: 8.0, style }) { mut v =>
+        v.on_click(.Pages(.OverviewPick { pane: k, pick: pick.clone() }))
+        v.describe(if chosen { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, name)
+        mark_slot(mut v, "mark", mark)
+        fitted(mut v, "name", name, t.ink, .Fill, TEXT_BODY)
+        if trail != "" {
+            label(mut v, "trail", trail, if caption_trail { t.muted } else { t.ink }, if caption_trail { TEXT_CAPTION } else { TEXT_BODY })
+        }
+    }
+}
+
+priv fn overview_picker_items(mut v: ui.View<Intent>, t: Theme, data: OverviewData, picked: str, k: u64) {
+    if data.headline is .Some(disk) {
+        overview_section_label(mut v, t, "sec-disk", disk.name)
+    }
+    for part in data.parts {
+        let pick = "part:${part.key}"
+        let trail = overview_size_label(part.bytes, false, data.measuring)
+        overview_pick_row(mut v, t, k, pick.clone(), part.name, trail, false, picked == pick) { mut v =>
+            swatch_dot(mut v, t, "dot", part.key)
+        }
+    }
+    if !data.locations.is_empty() {
+        overview_section_label(mut v, t, "sec-loc", "Other locations")
+        for loc in data.locations {
+            let pick = "loc:${loc.key}"
+            let glyph: Glyph = if loc.kind == "cloud" { .Cloud }
+                else if loc.kind == "share" || loc.kind == "sftp" || loc.kind == "server" { .Server }
+                else { .HardDrive }
+            let ink = if loc.connected || loc.mount.is_some() { t.glyph } else { t.disabled }
+            let trail = if loc.state != "" { loc.state.clone() } else { loc.note.clone() }
+            overview_pick_row(mut v, t, k, pick.clone(), loc.name, trail, true, picked == pick) { mut v =>
+                icon(mut v, "icon", glyph, 16.0, ink)
+            }
+        }
+    }
+    if !data.changes.is_empty() {
+        overview_section_label(mut v, t, "sec-agents", "Agents")
+        let count = "${data.changes.len()}"
+        overview_pick_row(mut v, t, k, "changes", "Changed by agents", count, true, picked == "changes") { mut v =>
+            icon(mut v, "bot", .Bot, 16.0, t.glyph)
+        }
+    }
+}
+
+priv fn overview_page_header(mut v: ui.View<Intent>, t: Theme, title: str, detail: str, mark: |mut ui.View<Intent>| -> (), end: |mut ui.View<Intent>| -> ()) {
+    v.row("page-head", ui.Box { pad: ui.Insets { left: 8.0, right: 8.0, top: 16.0, bottom: 8.0 }, align: .Start, gap: 12.0 }) { mut v =>
+        v.col("lead", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
+            v.row("title-row", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                mark_slot(mut v, "mark", mark)
+                fitted(mut v, "title", title, t.ink, .Fill, TEXT_TITLE)
+            }
+            let style = text_style(mut v, t.muted, TEXT_BODY)
+            v.text_box("detail", detail, .Fill, .Hug, style)
+        }
+        v.col("end", ui.Box { w: .Hug, align: .End }) { mut v =>
+            end(mut v)
+        }
+    }
+}
+
+priv fn overview_figure(mut v: ui.View<Intent>, t: Theme, size: str, share: str) {
+    v.col("figure", ui.Box { w: .Hug, align: .End, gap: 4.0 }) { mut v =>
+        label(mut v, "size", size, t.ink, TEXT_TITLE, ui.FACE_SEMIBOLD)
+        if share != "" { label(mut v, "share", share, t.muted, TEXT_CAPTION) }
+    }
+}
+
+priv fn overview_stuff_row(mut v: ui.View<Intent>, t: Theme, key: str, glyph: Glyph, tint: ui.Color, title: str, detail: str, share: f32, freeable: f32, size: str, bar_w: f32, has_room: bool, interactive: bool, click: Option<Intent>, end_btn: |mut ui.View<Intent>| -> ()) {
+    let style = v.style(ui.Style {
+        radius: t.row_radius
+        hover_bg: if interactive { .Some(t.hover) } else { .None }
+        clip_children: true
+    })
+    let s = share.clamp(0.0, 1.0)
+    let f = freeable.clamp(0.0, s)
+    let track = v.style(ui.Style { radius: t.pill(4.0), bg: .Some(t.selected), clip_children: true })
+    let fill_w = if s > 0.0 { (bar_w * s).max(3.0) } else { 0.0f32 }
+    let green_w = if f > 0.0 && fill_w > 0.0 { (fill_w * (f / s)).max(2.0).min(fill_w) } else { 0.0f32 }
+    v.row(key, ui.Box { h: .Fixed(OVERVIEW_ROW), pad: ui.Insets { left: 8.0, right: if has_room { 4.0 } else { 8.0 } }, align: .Center, gap: 8.0, style }) { mut v =>
+        if click is .Some(intent) { v.on_click(intent.clone()); v.describe(0, title) }
+        icon(mut v, "glyph", glyph, 16.0, tint)
+        v.col("text", ui.Box { w: .Fill, justify: .Center }) { mut v =>
+            fitted(mut v, "title", title, t.ink, .Fill, TEXT_BODY)
+            fitted(mut v, "detail", detail, t.muted, .Fill, TEXT_SMALL)
+        }
+        v.row("bar", ui.Box { w: .Fixed(bar_w), h: .Fixed(4.0), style: track }) { mut v =>
+            if fill_w > 0.0 {
+                let main_w = (fill_w - green_w).max(0.0)
+                let r = t.pill(4.0)
+                if main_w > 0.0 {
+                    let main_style = v.style(ui.Style {
+                        bg: .Some(tint)
+                        radii: .Some(ui.CornerRadii { tl: r, bl: r, tr: if green_w > 0.0 { 0.0 } else { r }, br: if green_w > 0.0 { 0.0 } else { r } })
+                    })
+                    v.rect("main", ui.Box { w: .Fixed(main_w), h: .Fixed(4.0), style: main_style })
+                }
+                if green_w > 0.0 {
+                    let green_style = v.style(ui.Style {
+                        bg: .Some(tint_green(t))
+                        radii: .Some(ui.CornerRadii { tl: if main_w > 0.0 { 0.0 } else { r }, bl: if main_w > 0.0 { 0.0 } else { r }, tr: r, br: r })
+                    })
+                    v.rect("freeable", ui.Box { w: .Fixed(green_w), h: .Fixed(4.0), style: green_style })
+                }
+            }
+        }
+        fitted(mut v, "size", size, t.ink, .Fixed(OVERVIEW_SIZE_SLOT), TEXT_BODY, .Right)
+        if has_room {
+            v.row("end", ui.Box { w: .Fixed(OVERVIEW_ACTION_SLOT), h: .Fixed(20.0), align: .Center, justify: .Center }) { mut v =>
+                end_btn(mut v)
+            }
+        }
+    }
+}
+
+priv fn overview_free_row(mut v: ui.View<Intent>, t: Theme, key: str, glyph: Glyph, title: str, why: str, size: str, btn: |mut ui.View<Intent>| -> ()) {
+    v.row(key, ui.Box { min_h: OVERVIEW_ROW, pad: ui.Insets.xy(8.0, 4.0), align: .Center, gap: 8.0 }) { mut v =>
+        icon(mut v, "glyph", glyph, 16.0, tint_green(t))
+        v.col("text", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
+            fitted(mut v, "title", title, t.ink, .Fill, TEXT_BODY)
+            let style = text_style(mut v, t.muted, TEXT_SMALL)
+            v.text_box("why", why, .Fill, .Hug, style)
+        }
+        fitted(mut v, "size", size, t.ink, .Fixed(OVERVIEW_SIZE_SLOT), TEXT_BODY, .Right)
+        v.row("act", ui.Box { w: .Fixed(OVERVIEW_FREE_ACTION), justify: .End, align: .Center }) { mut v =>
+            btn(mut v)
+        }
+    }
+}
+
+priv fn overview_picked_page(mut v: ui.View<Intent>, t: Theme, p: Pane, k: u64, data: OverviewData, picked: str, list_w: f32) {
+    let bar_w = (list_w * 0.24).clamp(60.0, 200.0)
+    if picked == "changes" {
+        overview_page_header(mut v, t, "Changed by agents", "What agents changed in the last day.",
+            |mut v| { icon(mut v, "bot", .Bot, 16.0, t.glyph) }, |_| {})
+        for i in 0..data.changes.len() {
+            let change = data.changes[i]
+            v.row("change-$i", ui.Box { h: .Fixed(OVERVIEW_ROW), pad: ui.Insets.xy(8.0, 0.0), align: .Center, gap: 8.0 }) { mut v =>
+                icon(mut v, "bot", .Bot, 16.0, t.glyph)
+                v.col("text", ui.Box { w: .Fill, justify: .Center }) { mut v =>
+                    fitted(mut v, "title", change.client, t.ink, .Fill, TEXT_BODY)
+                    fitted(mut v, "detail", change.detail, t.muted, .Fill, TEXT_SMALL)
+                }
+            }
+        }
+        return
+    }
+    if picked.starts_with("loc:") {
+        let target = picked[4..].clone()
+        let found: Option<OverviewLocation> = .None
+        for loc in data.locations {
+            if loc.key == target { found = .Some(loc.clone()); break }
+        }
+        let .Some(loc) = found else { return }
+        let scanning = loc.mount is .Some(m) && p.pages.overview_scanning == m
+        let state_text = if scanning {
+            if loc.note != "" { "${loc.note} · scanning…" } else { "Scanning…" }
+        } else { loc.state.clone() }
+        let glyph: Glyph = if loc.kind == "share" || loc.kind == "sftp" { .Server } else { .HardDrive }
+        let mark_ink = if loc.connected { t.glyph } else { t.disabled }
+        overview_page_header(mut v, t, loc.name, state_text,
+            |mut v| { icon(mut v, "loc", glyph, 16.0, mark_ink) },
+            |mut v| {
+                if loc.mount is .Some(mount) {
+                    if scanning { button(mut v, t, "cancel-scan", "Cancel", .Pages(.OverviewCancelScan(k))) }
+                    else { button(mut v, t, "scan", "Scan", .Pages(.OverviewScan { pane: k, mount: mount.clone() })) }
+                } else if loc.can_connect {
+                    button(mut v, t, "connect", "Connect…", .Run(.Connect))
+                }
+            })
+        let most = 1u64
+        for row in loc.scan_rows { if row.on_disk > most { most = row.on_disk } }
+        let row_ink = if loc.mount.is_some() { t.glyph } else { t.disabled }
+        for i in 0..loc.scan_rows.len() {
+            let row = loc.scan_rows[i]
+            let share = row.on_disk.to_f64() / most.to_f64()
+            let size = overview_size_label(.Some(row.on_disk), row.partial, false)
+            let click: Option<Intent> = if loc.mount.is_some() { .Some(.GoIn { pane: k, path: row.path.clone() }) } else { .None }
+            overview_stuff_row(mut v, t, "scan-$i", .Folder, row_ink, row.name, row.detail, share.to_f32(), 0.0, size, bar_w, loc.takes_trash, loc.mount.is_some(), click) { mut v =>
+                if loc.takes_trash {
+                    row_tool(mut v, t, "trash", .Trash, "Move to Trash", .Pages(.OverviewTrashRow { pane: k, path: row.path.clone() }))
+                }
+            }
+        }
+        return
+    }
+    if !picked.starts_with("part:") { return }
+    let key = picked[5..].clone()
+    let chosen: Option<DiskPart> = .None
+    for part in data.parts {
+        if part.key == key { chosen = .Some(part.clone()); break }
+    }
+    let .Some(part) = chosen else { return }
+    let header_size = if key == "freeable" && part.bytes.is_some() { data.free_total.clone() }
+        else { overview_size_label(part.bytes, false, data.measuring) }
+    overview_page_header(mut v, t, part.name, part.described,
+        |mut v| { swatch_dot(mut v, t, "dot", part.key) },
+        |mut v| { overview_figure(mut v, t, header_size, part.share) })
+    if key == "freeable" {
+        for i in 0..data.suggestions.len() {
+            let sug = data.suggestions[i]
+            if sug.trash_path is .Some(dir) {
+                overview_free_row(mut v, t, "sug-$i", .Folder, sug.title, sug.why, sug.size_text) { mut v =>
+                    button(mut v, t, "clean", "Move to Trash", .Pages(.OverviewClean { pane: k, path: dir.clone() }))
+                }
+            } else {
+                overview_free_row(mut v, t, "sug-$i", .GitBranch, sug.title, sug.why, sug.size_text) { mut v =>
+                    button(mut v, t, "review", "Review…", .Pages(.OverviewReviewWorktrees { pane: k, worktrees: sug.worktrees.clone() }))
+                }
+            }
+        }
+        if data.trash_size is .Some(trash_size) {
+            overview_free_row(mut v, t, "trash", .Trash, "Items in the Trash", "Emptying the Trash gives their space back.", trash_size) { mut v =>
+                button(mut v, t, "empty", "Empty Trash…", .RunIn { pane: k, action: .EmptyTrash }, .Caution)
+            }
+        }
+        return
+    }
+    if key == "other" { return }
+    let groups: Vec<OverviewGroup> = []
+    let most = 1u64
+    let room = false
+    for g in data.stuff {
+        if g.kind != key { continue }
+        if g.here is .Some(h) && h > most { most = h }
+        if g.spots.len() > 1 { room = true }
+        if g.kind == "cloud" {
+            for s in g.spots { if s.reachable { room = true; break } }
+        }
+        groups.push(g.clone())
+    }
+    let system_bytes: Option<u64> = if key == "system" && data.headline is .Some(disk) { disk.system } else { .None }
+    if system_bytes is .Some(b) && b > most { most = b }
+    let tint = overview_tint(t, key)
+    let glyph: Glyph = if key == "cloud" { .Cloud } else { .Folder }
+    if system_bytes is .Some(b) {
+        let share = (b.to_f64() / most.to_f64()).to_f32()
+        let sys_name = if std.os.target() is .MacOs { "macOS" } else { "System" }
+        overview_stuff_row(mut v, t, "sys-vol", .HardDrive, tint, sys_name, "Its own volumes", share, 0.0, overview_amount(b), bar_w, room, false, .None) { _ => }
+    }
+    for i in 0..groups.len() {
+        let g = groups[i]
+        if g.spots.len() == 1 {
+            let spot = g.spots[0]
+            let share = match spot.on_disk { .Some(b) => (b.to_f64() / most.to_f64()).to_f32(), .None => 0.0f32 }
+            let free_s = (spot.freeable.to_f64() / most.to_f64()).to_f32()
+            let size = overview_size_label(spot.on_disk, spot.partial, data.measuring)
+            let click: Option<Intent> = if spot.reachable { .Some(.GoIn { pane: k, path: spot.path.clone() }) } else { .None }
+            let is_cloud = key == "cloud" && spot.reachable
+            overview_stuff_row(mut v, t, "spot-$i", glyph, tint, g.name, spot.detail, share, free_s, size, bar_w, room, spot.reachable, click) { mut v =>
+                if is_cloud {
+                    row_tool(mut v, t, "evict", .Cloud, "Remove Download", .Pages(.OverviewRemoveDownload { pane: k, path: spot.path.clone() }))
+                }
+            }
+            continue
+        }
+        let open = p.pages.overview_open.contains(g.name)
+        let share = match g.here { .Some(b) => (b.to_f64() / most.to_f64()).to_f32(), .None => 0.0f32 }
+        let free_s = (g.freeable.to_f64() / most.to_f64()).to_f32()
+        let size = overview_size_label(g.here, g.partial, data.measuring)
+        overview_stuff_row(mut v, t, "grp-$i", glyph, tint, g.name, g.places, share, free_s, size, bar_w, room, true, .Some(.Pages(.OverviewToggleGroup { pane: k, name: g.name.clone() }))) { mut v =>
+            icon(mut v, "chev", if open { .ChevronDown } else { .ChevronRight }, 12.0, t.glyph)
+        }
+        if open {
+            v.col("grp-sub-$i", ui.Box { pad: ui.Insets { left: 16.0 }, gap: 2.0 }) { mut v =>
+                for j in 0..g.spots.len() {
+                    let spot = g.spots[j]
+                    let s_share = match spot.on_disk { .Some(b) => (b.to_f64() / most.to_f64()).to_f32(), .None => 0.0f32 }
+                    let s_free = (spot.freeable.to_f64() / most.to_f64()).to_f32()
+                    let s_size = overview_size_label(spot.on_disk, spot.partial, data.measuring)
+                    let s_click: Option<Intent> = if spot.reachable { .Some(.GoIn { pane: k, path: spot.path.clone() }) } else { .None }
+                    let is_cloud = key == "cloud" && spot.reachable
+                    overview_stuff_row(mut v, t, "sub-$j", glyph, tint, spot.name, spot.detail, s_share, s_free, s_size, bar_w, room, spot.reachable, s_click) { mut v =>
+                        if is_cloud {
+                            row_tool(mut v, t, "evict", .Cloud, "Remove Download", .Pages(.OverviewRemoveDownload { pane: k, path: spot.path.clone() }))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn overview_page(mut v: ui.View<Intent>, t: Theme, p: Pane, k: u64, width: f32) {
+    let .Some(data) = p.pages.overview else {
+        v.col("loading", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            label(mut v, "text", "Loading…", t.muted)
+        }
+        return
+    }
+    let picked = overview_picked(p, data)
+    if data.headline is .Some(disk) {
+        overview_headline(mut v, t, data, disk, picked, width, k)
+    }
+    line(mut v, t, "head-rule")
+    let narrow = width < OVERVIEW_PICKER_MIN + OVERVIEW_LIST_MIN
+    if narrow {
+        v.scroll("overview-narrow", ui.Box { h: .Fill, pad: ui.Insets { left: 8.0, right: 8.0, bottom: 16.0 }, gap: 2.0 }) { mut v =>
+            overview_picker_items(mut v, t, data, picked, k)
+            overview_picked_page(mut v, t, p, k, data, picked, width - 16.0)
+        }
+    } else {
+        let picker_w = (width * 0.3).max(OVERVIEW_PICKER_MIN)
+        let list_w = (width - picker_w - 1.0).max(200.0)
+        v.row("overview-cols", ui.Box { h: .Fill }) { mut v =>
+            v.scroll("picker", ui.Box { w: .Fixed(picker_w), h: .Fill, pad: ui.Insets { left: 8.0, right: 8.0, bottom: 8.0 }, gap: 2.0 }) { mut v =>
+                overview_picker_items(mut v, t, data, picked, k)
+            }
+            v.rect("col-rule", ui.Box { w: .Fixed(1.0), h: .Fill, style: v.style(ui.Style { bg: .Some(t.line) }) })
+            v.scroll("picked-$picked", ui.Box { w: .Fixed(list_w), h: .Fill, pad: ui.Insets { left: 8.0, right: 8.0, bottom: 16.0 }, gap: 2.0 }) { mut v =>
+                overview_picked_page(mut v, t, p, k, data, picked, list_w - 16.0)
+            }
+        }
+    }
+    line(mut v, t, "foot-rule")
+    v.row("overview-foot", ui.Box { h: .Fixed(PATH_BAR - 1.0), pad: ui.Insets.xy(16.0, 0.0), align: .Center }) { mut v =>
+        fitted(mut v, "status", data.footer, t.muted, .Fill, TEXT_SMALL)
+    }
+}

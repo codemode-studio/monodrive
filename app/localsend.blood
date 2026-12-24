@@ -968,7 +968,7 @@ priv fn localsend_offer_sheet(mut v: ui.View<Intent>, b: Browser, t: Theme) {
     let offer = b.localsend.offers[0]
     let width = 420.0f32.min(b.width - 24.0)
     let left = (b.width - width) * 0.5
-    let top = (b.height * 0.16).min(106.0)
+    let top = b.sheet_top()
     let is_text = offer.text.is_some()
     let title = if is_text {
         "${offer.from} wants to send you text"
@@ -1029,7 +1029,7 @@ priv fn localsend_pin_sheet(mut v: ui.View<Intent>, b: Browser, t: Theme) {
     let .Some(entry) = b.localsend.pin else { return }
     let width = 420.0f32.min(b.width - 24.0)
     let left = (b.width - width) * 0.5
-    let top = (b.height * 0.16).min(106.0)
+    let top = b.sheet_top()
     let alias = entry.wanted.device.alias
     let (said, ink) = if entry.wanted.wrong {
         ("$alias didn't take that PIN.", t.danger)

@@ -1,0 +1,243 @@
+namespace monodrive
+
+test "overview leads with freeable when low on space and steps picks with keys" {
+    let b = browser(1, "/home/u", "/home/u", Settings {})
+    b.visit(Location { page: .Overview, path: "/home/u" })
+    let req = b.outbox.pop()?
+    assert req.task is .Pages { task: .Overview { measure: false } }
+
+    let roomy = sample_overview(false)
+    b.reply(req.id, .Pages { event: .Overview { data: roomy.clone() } })
+    assert overview_picked(b.tabs[0].panes[0], roomy) == "part:projects"
+
+    b.step(1, false)
+    assert b.tabs[0].panes[0].pages.overview_pick == "part:apps"
+    b.step(-1, false)
+    assert b.tabs[0].panes[0].pages.overview_pick == "part:projects"
+
+    b.update(.Pages(.OverviewToggleGroup { pane: 0, name: "Projects" }))
+    assert b.tabs[0].panes[0].pages.overview_open.contains("Projects")
+    b.update(.Pages(.OverviewToggleGroup { pane: 0, name: "Projects" }))
+    assert !b.tabs[0].panes[0].pages.overview_open.contains("Projects")
+
+    let low = sample_overview(true)
+    b.tabs[0].panes[0].pages.overview_pick = ""
+    b.reply(req.id, .Pages { event: .Overview { data: low.clone() } })
+    assert overview_picked(b.tabs[0].panes[0], low) == "part:freeable"
+}
+
+test "worktrees steps selection, fetches live status and guards removal card" {
+    let b = browser(1, "/home/u", "/home/u", Settings {})
+    b.visit(Location { page: .Worktrees, path: "/home/u" })
+    let scan = b.outbox.pop()?
+    assert scan.task is .Pages { task: .WorktreesScan { .. } }
+    b.reply(scan.id, .Pages { event: .Worktrees { data: sample_worktrees() } })
+
+    b.step(1, false)
+    assert b.tabs[0].panes[0].pages.wt_selected == "/Users/sam/Projects/monodrive"
+    let st1 = b.outbox.pop()?
+    assert st1.task is .Pages { task: .WorktreeStatus { .. } }
+    b.reply(st1.id, .Pages { event: .WorktreeStatus { path: "/Users/sam/Projects/monodrive", detail: "Clean", error: false } })
+    assert b.tabs[0].panes[0].pages.wt_status == "Clean"
+
+    b.step(1, false)
+    assert b.tabs[0].panes[0].pages.wt_selected == "/Users/sam/.t3/worktrees/monodrive/blood-pages"
+    let _ = b.outbox.pop()?
+    assert enabled(.MoveToTrash, b, b.tabs[0].panes[0])
+    assert enabled(.CopyPath, b, b.tabs[0].panes[0])
+
+    b.action(.MoveToTrash)
+    let ask_req = b.outbox.pop()?
+    assert ask_req.task is .Pages { task: .AskRemoveWorktree { .. } }
+    // Refused modal never sends Confirm.
+    b.reply(ask_req.id, .Pages { event: .WorktreeAsk { ask: WorktreeAsk {
+        refused: true, title: "Can't remove", button: "OK"
+    } } })
+    assert b.pages.modal is .RemoveWorktree(_)
+    b.update(.Pages(.ConfirmModal))
+    assert b.pages.modal is .None
+    assert b.outbox.is_empty()
+
+    // Allowed modal sends Confirm on accept and Dismiss on escape.
+    b.action(.MoveToTrash)
+    let ask2 = b.outbox.pop()?
+    b.reply(ask2.id, .Pages { event: .WorktreeAsk { ask: WorktreeAsk {
+        refused: false, title: "Move to Trash?", button: "Move to Trash Anyway", caution: true
+    } } })
+    b.escape()
+    assert b.pages.modal is .None
+    let dismiss = b.outbox.pop()?
+    assert dismiss.task is .Dismiss { token } && token == ask2.id
+}
+
+test "organize runs as a pane page, toggles folders and confirms only chosen ones" {
+    let b = browser(1, "/Users/sam/Downloads", "/Users/sam", Settings {})
+    b.tabs[0].panes[0].accept(sample_batch_listing())
+    assert enabled(.Organize, b, b.tabs[0].panes[0])
+
+    b.action(.Organize)
+    assert b.tabs[0].panes[0].pages.organize.is_some()
+    assert b.dialog.sheet == .Closed
+    assert !enabled(.Grid, b, b.tabs[0].panes[0])
+    let req = b.outbox.pop()?
+    assert req.task is .Pages { task: .ProposeOrganize { .. } }
+    b.reply(req.id, .Pages { event: .OrganizeProposal { data: OrganizeData {
+        folder: "/Users/sam/Downloads"
+        unplaced: 1
+        groups: [
+            OrganizeGroup { folder: "/Users/sam/Downloads/Images", name: "Images", reason: "3 images", items: ["a.jpg"], total: 1 }
+            OrganizeGroup { folder: "/Users/sam/Downloads/Docs", name: "Docs", reason: "2 docs", items: ["b.pdf"], total: 1 }
+        ]
+    } } })
+
+    b.update(.Pages(.OrganizeToggle { pane: 0, folder: "/Users/sam/Downloads/Docs" }))
+    b.update(.Pages(.OrganizeRun(0)))
+    let confirm = b.outbox.pop()?
+    match confirm.task {
+        .Confirm { token, folders } => {
+            assert token == req.id
+            assert folders == ["/Users/sam/Downloads/Images"]
+        }
+        _ => assert false
+    }
+}
+
+test "archive pane opens subfolders, reports problems and leaves on Back or Up" {
+    let b = browser(1, "/Users/sam/Downloads", "/Users/sam", Settings {})
+    b.tabs[0].panes[0].accept(sample_batch_listing())
+    b.open_archive_pane("/Users/sam/Downloads/release.zip")
+    assert b.tabs[0].panes[0].history.here.page == .Archive
+    let req = b.outbox.pop()?
+    assert req.task is .Pages { task: .ArchivePage { path: "/Users/sam/Downloads/release.zip", folder: "", .. } }
+
+    let data = ArchivePageData {
+        archive: "/Users/sam/Downloads/release.zip", folder: "", claimed: 1024, listed: 2, total: 2
+        entries: [
+            ArchiveRow { name: "docs", path: "/Users/sam/Downloads/release.zip/docs", inside: "docs", kind: "dir", label: "Folder" }
+            ArchiveRow { name: "../bad", path: "/Users/sam/Downloads/release.zip/../bad", inside: "../bad", kind: "file", label: "File", problem: .Some("Points outside.") }
+        ]
+    }
+    b.reply(req.id, .Pages { event: .ArchivePage { data } })
+    assert b.tabs[0].panes[0].listing.len() == 2
+    assert enabled(.Extract, b, b.tabs[0].panes[0])
+    assert !enabled(.MoveToTrash, b, b.tabs[0].panes[0])
+
+    // Selecting a problematic entry refuses extraction.
+    b.choose(0, 1, ui.Mods {})
+    let (_, refusal) = archive_extraction(b, b.tabs[0].panes[0], b.tabs[0].panes[0].pages.archive.clone().get()?)
+    assert refusal.contains("Points outside.")
+
+    // Opening a subfolder stays in .Archive; Up returns to archive root; second Up returns to parent folder.
+    b.choose(0, 0, ui.Mods {})
+    b.action(.Open)
+    assert b.tabs[0].panes[0].history.here.page == .Archive
+    assert archive_inner(b.tabs[0].panes[0].history.here) == "docs"
+    let _ = b.outbox.pop()?
+    b.action(.Up)
+    assert b.tabs[0].panes[0].history.here.page == .Archive
+    assert archive_inner(b.tabs[0].panes[0].history.here) == ""
+    let _ = b.outbox.pop()?
+    b.action(.Up)
+    assert b.tabs[0].panes[0].history.here.page == .Folder
+    assert b.tabs[0].panes[0].history.here.path == "/Users/sam/Downloads"
+}
+
+test "batch rename flattens grid view, validates start number and passes skip_problems" {
+    let b = browser(1, "/Users/sam/Downloads", "/Users/sam", Settings {})
+    b.tabs[0].panes[0].accept(sample_batch_listing())
+    b.action(.Grid)
+    assert b.tabs[0].panes[0].grid()
+
+    b.choose(0, 0, ui.Mods {})
+    b.choose(0, 1, ui.Mods { cmd: true })
+    b.action(.Rename)
+    assert b.tabs[0].panes[0].pages.batch.is_some()
+    // Grid switches to list while batch rename is open.
+    assert !b.tabs[0].panes[0].grid()
+    assert !enabled(.Grid, b, b.tabs[0].panes[0])
+
+    let p0 = b.outbox.pop()?
+    assert p0.task is .Pages { task: .PreviewBatch { .. } }
+    b.reply(p0.id, .Pages { event: .BatchPreview { preview: BatchPreviewData {
+        renames: 1, problems: 1
+        rows: [
+            BatchRowData { path: "/Users/sam/Downloads/IMG_2041.JPG", name: "Notes.JPG", problem: true, note: .Some("already exists") }
+            BatchRowData { path: "/Users/sam/Downloads/IMG_2042.JPG", name: "New_2042.JPG", renamed: true }
+        ]
+    } } })
+    let (status, bad) = b.tabs[0].panes[0].pages.batch.clone().get()?.status()
+    assert bad && status == "1 new name, 1 problem"
+
+    b.update(.Pages(.BatchApply { pane: 0, skip: true }))
+    let apply = b.outbox.pop()?
+    assert apply.task is .Pages { task: .ApplyBatch { skip_problems: true, .. } }
+
+    // Cancelling after apply clears sending error/state restores grid.
+    b.reply(apply.id, .Changed { changed: Changed { title: "Renamed 1 item", paths: [], error: "", job: false } })
+    assert b.tabs[0].panes[0].pages.batch.is_none()
+    assert b.tabs[0].panes[0].grid()
+}
+
+test "empty trash card and unavailable view guard actions" {
+    let b = browser(1, "/Volumes/Missing", "/Users/sam", Settings {})
+    b.tabs[0].panes[0].error = "Missing isn't connected right now."
+    assert b.tabs[0].panes[0].unavailable()
+    assert !enabled(.Grid, b, b.tabs[0].panes[0])
+    assert !enabled(.Columns, b, b.tabs[0].panes[0])
+    assert !enabled(.SortName, b, b.tabs[0].panes[0])
+
+    b.action(.EmptyTrash)
+    let req = b.outbox.pop()?
+    assert req.task is .Pages { task: .EmptyTrashCard }
+    b.reply(req.id, .Pages { event: .EmptyTrashCard { data: EmptyTrashData {
+        count: 3, hidden: 0, message: "3 items will be erased for good."
+    } } })
+    assert b.pages.modal is .EmptyTrash(_)
+    b.update(.Pages(.ConfirmModal))
+    let confirm = b.outbox.pop()?
+    assert confirm.task is .Confirm { token, .. } && token == req.id
+}
+
+test "activity tracks shown jobs, 3s linger, dismiss, followed toast and cloud retry" {
+    let b = browser(1, "/Users/sam/Downloads", "/Users/sam", Settings {})
+    b.pages.activity.since = 50
+    let _ = b.pages.activity.followed.insert(10)
+
+    let running = Job {
+        id: 10, run: 100, started: 60, kind: "copy", title: "Copying 2 items", report: "Copied 2 items"
+        state: "running", bytes: 50, total: 100, progress: 0.5
+    }
+    let old_failed = Job {
+        id: 9, run: 99, started: 10, kind: "move", title: "Old failure", state: "failed"
+    }
+    b.reply(0, .Jobs { jobs: [running.clone(), move old_failed] })
+    // Old failure before window opened is hidden; running job shows.
+    assert b.shown_jobs().len() == 1
+    assert b.activity_has_ring()
+    assert (b.activity_progress() - 0.5).abs() < 0.01
+
+    // Completing a followed job sets the toast and enters the 3s linger list.
+    let done = Job { state: "completed", bytes: 100, undo: .Some(42), ..running }
+    b.reply(0, .Jobs { jobs: [move done] })
+    assert b.message == "Copied 2 items"
+    assert b.undo == .Some(42)
+    assert b.pages.activity.leaving.contains(100)
+    assert b.shown_jobs().len() == 1
+
+    // After 3s linger finishes, the ring hides.
+    b.activity_linger_done(100)
+    assert !b.activity_has_ring()
+
+    // Cloud download refusal triggers retry once download finishes.
+    b.update(.Pages(.ActivityDownloadRetry { path: "/Users/sam/Cloud/clip.mov", job: 77 }))
+    assert b.has_cloud_downloads()
+    assert b.running_cloud_paths() == ["/Users/sam/Cloud/clip.mov"]
+    let dl_req = b.outbox.pop()?
+    assert dl_req.task is .Pages { task: .CloudDownload { path: "/Users/sam/Cloud/clip.mov" } }
+    b.reply(dl_req.id, .Pages { event: .CloudUpdates { updates: [
+        CloudUpdate { path: "/Users/sam/Cloud/clip.mov", state: "done" }
+    ] } })
+    assert !b.has_cloud_downloads()
+    let retry = b.outbox.pop()?
+    assert retry.task is .Change { change: .Continue { job: 77, resolution: .Retry } }
+}

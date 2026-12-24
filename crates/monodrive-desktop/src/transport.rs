@@ -1,5 +1,5 @@
 use crate::localsend;
-use crate::service::{Event, Request, Sender, Shared, Task, Worker};
+use crate::service::{Event, PagesTask, Request, Sender, Shared, Task, Worker};
 use monodrive_core::{servers::Cancel, storage::Progress};
 use serde::Serialize;
 use std::{
@@ -175,6 +175,15 @@ impl Desktop {
             | Task::Overview {
                 measure: true,
                 progress,
+            }
+            | Task::Pages {
+                task:
+                    PagesTask::Overview {
+                        measure: true,
+                        progress,
+                    }
+                    | PagesTask::OverviewScan { progress, .. }
+                    | PagesTask::ScanDuplicates { progress, .. },
             } => Some(Cancellation::Scan(Arc::downgrade(progress))),
             Task::Connect { cancel, .. } => Some(Cancellation::Connect(Arc::downgrade(cancel))),
             Task::OpenRemote { cancel, .. }
@@ -232,7 +241,13 @@ impl Desktop {
             | Task::Edit {
                 task: crate::edits::EditTask::Open { .. },
             }
-            | Task::Suggest { .. } => &self.preview,
+            | Task::Suggest { .. }
+            | Task::Pages {
+                task:
+                    PagesTask::ArchivePage { .. }
+                    | PagesTask::PreviewBatch { .. }
+                    | PagesTask::SuggestBatch { .. },
+            } => &self.preview,
             Task::Search { .. } => &self.search,
             Task::Overview { .. }
             | Task::Cleanup { .. }
@@ -242,7 +257,26 @@ impl Desktop {
             | Task::Plan { .. }
             | Task::FindDuplicates { .. }
             | Task::ReviewCopies { .. }
-            | Task::Dismiss { .. } => &self.analysis,
+            | Task::Dismiss { .. }
+            | Task::Pages {
+                task:
+                    PagesTask::Overview { .. }
+                    | PagesTask::OverviewScan { .. }
+                    | PagesTask::WorktreesScan { .. }
+                    | PagesTask::WorktreeStatus { .. }
+                    | PagesTask::AskRemoveWorktree { .. }
+                    | PagesTask::ScanDuplicates { .. }
+                    | PagesTask::ReviewDuplicates { .. }
+                    | PagesTask::ProposeOrganize { .. }
+                    | PagesTask::EmptyTrashCard,
+            } => &self.analysis,
+            Task::Pages {
+                task:
+                    PagesTask::CloudDownload { .. }
+                    | PagesTask::CloudProgress { .. }
+                    | PagesTask::CloudRemove { .. }
+                    | PagesTask::OverviewRemoveDownload { .. },
+            } => &self.launcher,
             Task::Connect { .. }
             | Task::Remote { .. }
             | Task::Disconnect { .. }

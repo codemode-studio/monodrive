@@ -104,8 +104,8 @@ fn title_bar(mut v: ui.View<Intent>, b: Browser, p: Pane, t: Theme) {
             v.row("find", ui.Box { w: .Fixed(200.0) }) { mut v => search_field(mut v, b, t, p) }
         }
         if b.width - b.sidebar_width() >= VIEWS_FIT {
-            let listed = p.history.here.page != .Overview && p.history.here.page != .Worktrees
-                && p.history.here.page != .AirDrop && p.history.here.page != .LocalSend && p.error == ""
+            let listed = p.history.here.page != .Overview && p.history.here.page != .Worktrees && p.history.here.page != .Duplicates && p.history.here.page != .AirDrop && p.history.here.page != .LocalSend
+                && p.pages.organize.is_none() && !p.unavailable() && p.error == ""
             tool(mut v, t, "list", .ViewList, "View as List", .Run(.List), view_state(listed && enabled(.List, b, p), !p.grid() && !p.columns()), .Below, b.keys(.List))
             tool(mut v, t, "grid", .ViewGrid, "View as Grid", .Run(.Grid), view_state(listed && enabled(.Grid, b, p), p.grid()), .Below, b.keys(.Grid))
             tool(mut v, t, "columns", .ViewColumns, "View as Columns", .Run(.Columns), view_state(listed && enabled(.Columns, b, p), p.columns()), .Below, b.keys(.Columns))
@@ -114,8 +114,8 @@ fn title_bar(mut v: ui.View<Intent>, b: Browser, p: Pane, t: Theme) {
             }
         }
         share_button(mut v, b, p, t)
-        if b.picker is .None && !b.jobs.is_empty() {
-            tool(mut v, t, "activity", .ArrowDownCircle, "Activity", .Run(.Activity), .Normal, .Below, b.keys(.Activity))
+        if b.picker is .None {
+            activity_ring(mut v, b, t)
         }
     }
 }

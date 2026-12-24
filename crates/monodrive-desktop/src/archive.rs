@@ -32,12 +32,160 @@ struct Member {
     detail: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub(crate) struct ArchivePageData {
+    pub(crate) archive: String,
+    pub(crate) folder: String,
+    pub(crate) stamp: String,
+    pub(crate) claimed: u64,
+    pub(crate) listed: u64,
+    pub(crate) total: u64,
+    pub(crate) refusal_kind: &'static str,
+    pub(crate) refusal_count: u64,
+    pub(crate) refusal_text: String,
+    pub(crate) entries: Vec<ArchiveRow>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub(crate) struct ArchiveRow {
+    pub(crate) name: String,
+    pub(crate) path: String,
+    pub(crate) inside: String,
+    pub(crate) kind: entries::Kind,
+    pub(crate) label: String,
+    pub(crate) bytes: u64,
+    pub(crate) modified: u64,
+    pub(crate) date: String,
+    pub(crate) problem: Option<String>,
+}
+
 fn stamp(path: &Path) -> Result<String, String> {
     cloud::refuse_placeholder(path)?;
     cloud::without_downloads(|| {
         let file = File::open(path).map_err(|e| cloud::read_error(path, &e))?;
         let id = disk::stamp_open(&file).map_err(|e| format!("{}: {e}", path.display()))?;
         serde_json::to_string(&id).map_err(|e| e.to_string())
+    })
+}
+
+pub(crate) fn list_page(path: &Path, folder: &str, sort: Sort) -> Result<ArchivePageData, String> {
+    if !path.is_absolute() || path.to_str().is_none() {
+        return Err("Choose an archive with an absolute UTF-8 path.".into());
+    }
+    if sizes::needs_consent(path) {
+        return Err("Open this folder to grant access first.".into());
+    }
+    let parts = if folder.is_empty() {
+        Vec::new()
+    } else {
+        archives::parts(folder)?
+    };
+    let folder = parts.join("/");
+    let parent = (!parts.is_empty()).then(|| parts[..parts.len() - 1].join("/"));
+    let before = stamp(path)?;
+    let open = CoreArchive::open(path)?;
+    if stamp(path)? != before {
+        return Err(format!(
+            "{} changed while it was being read.",
+            path.display()
+        ));
+    }
+    let mut level = open.level(&folder);
+    if let Some(parent) = &parent
+        && level.entries.is_empty()
+    {
+        let target = path.join(&folder);
+        let upper = open.level(parent);
+        if !upper
+            .entries
+            .iter()
+            .any(|e| e.kind == Kind::Dir && e.path == target)
+            || upper.problems.contains_key(&target)
+        {
+            return Err(format!(
+                "{} isn’t a folder in the archive.",
+                archives::printable(&folder)
+            ));
+        }
+    }
+    entries::sort(&mut level.entries, sort);
+    let refusal = if open.too_large() {
+        Some(Refusal::TooLarge)
+    } else {
+        open.refusal()
+    };
+    let (refusal_kind, refusal_count, refusal_text) = match refusal {
+        Some(Refusal::TooMany) => (
+            "too_many",
+            open.total,
+            format!(
+                "Shows {} of its {} entries, too many to extract.",
+                open.listed(),
+                open.total
+            ),
+        ),
+        Some(Refusal::TooLarge) => (
+            "too_large",
+            0,
+            "Claims to expand more than 1,100 times its size, as zip bombs do.".into(),
+        ),
+        Some(Refusal::Unextractable(1)) => (
+            "unextractable",
+            1,
+            "1 entry can't be extracted, so Extract All won't run.".into(),
+        ),
+        Some(Refusal::Unextractable(n)) => (
+            "unextractable",
+            n as u64,
+            format!("{n} entries can't be extracted, so Extract All won't run."),
+        ),
+        None => ("", 0, String::new()),
+    };
+    let mut minute = None;
+    let mut date = String::new();
+    let mut entries = Vec::with_capacity(level.entries.len());
+    for row in level.entries {
+        let problem = level.problems.get(&row.path).cloned();
+        let inside = row
+            .path
+            .strip_prefix(path)
+            .ok()
+            .and_then(Path::to_str)
+            .unwrap_or("")
+            .to_owned();
+        let formatted_date = if row.modified == 0 {
+            "--".to_string()
+        } else {
+            if minute != Some(row.modified / 60) {
+                minute = Some(row.modified / 60);
+                date = crate::browse::date(row.modified);
+            }
+            date.clone()
+        };
+        let label = row.kind_label();
+        entries.push(ArchiveRow {
+            name: row.name,
+            path: row.path.display().to_string(),
+            inside,
+            kind: row.kind,
+            label,
+            bytes: row.size,
+            modified: row.modified,
+            date: formatted_date,
+            problem,
+        });
+    }
+    Ok(ArchivePageData {
+        archive: path.display().to_string(),
+        folder,
+        stamp: before,
+        claimed: open.claimed(),
+        listed: open.listed() as u64,
+        total: open.total,
+        refusal_kind,
+        refusal_count,
+        refusal_text,
+        entries,
     })
 }
 
@@ -387,5 +535,34 @@ mod tests {
         let docs = read(&path, "docs").unwrap();
         assert!(docs.warning.contains("1,100"));
         assert!(docs.entries.iter().all(|m| m.entry.is_none()));
+    }
+
+    #[test]
+    fn list_page_reports_claimed_size_and_per_row_problems() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("site.zip");
+        let mut zip = ZipWriter::new(File::create(&path).unwrap());
+        zip.start_file("index.html", SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(b"hello world").unwrap();
+        zip.start_file("fonts/a.woff", SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(b"1234").unwrap();
+        zip.finish().unwrap();
+
+        let root = list_page(&path, "", Sort::default()).unwrap();
+        assert_eq!(root.claimed, 15);
+        assert_eq!(root.listed, 2);
+        assert!(root.refusal_text.is_empty());
+        assert_eq!(root.entries.len(), 2);
+        assert_eq!(root.entries[0].name, "fonts");
+        assert_eq!(root.entries[0].kind, Kind::Dir);
+        assert_eq!(root.entries[1].name, "index.html");
+        assert_eq!(root.entries[1].inside, "index.html");
+
+        let fonts = list_page(&path, "fonts", Sort::default()).unwrap();
+        assert_eq!(fonts.folder, "fonts");
+        assert_eq!(fonts.entries.len(), 1);
+        assert_eq!(fonts.entries[0].name, "a.woff");
     }
 }

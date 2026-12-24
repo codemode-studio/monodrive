@@ -3,6 +3,11 @@ namespace monodrive
 fn bindings(mut v: ui.View<Intent>, b: Browser, p: Pane, k: u64) {
     let mods = ui.Mods {}
     v.key(.Escape, mods, .Dismiss)
+    if !(b.pages.modal is .None) {
+        v.key(.Enter, mods, .Pages(.ConfirmModal))
+        return
+    }
+    if b.pages.activity.open { return }
     if b.dialog.sheet != .Closed {
         if b.dialog.sheet.enter_confirms() { v.key(.Enter, mods, .Accept) }
         v.key(.Up, mods, .NavigateDialog(-1))
@@ -10,6 +15,10 @@ fn bindings(mut v: ui.View<Intent>, b: Browser, p: Pane, k: u64) {
         return
     }
     if localsend_bindings(mut v, b, p) { return }
+    if p.pages.organize.is_some() {
+        v.key(.Enter, mods, .Pages(.OrganizeRun(k)))
+        return
+    }
     if b.picker.is_some() {
         v.key(.Enter, mods, .Pick)
         if b.editing_name { return }
@@ -130,13 +139,22 @@ fn pane_view(mut v: ui.View<Intent>, b: Browser, p: Pane, k: u64, t: Theme) {
             if b.prefs.show_path_bar { footer(mut v, t, p, layout, k) }
             return
         }
-        if p.query.text == "" && p.error == "" {
-            if p.history.here.page == .Overview && p.storage is .Some(disk) {
-                overview_page(mut v, t, p, k, disk, layout.width, b.measuring != 0)
+        if p.pages.organize.is_some() {
+            organize_page(mut v, t, p, k)
+            if b.prefs.show_path_bar { footer(mut v, t, p, layout, k) }
+            return
+        }
+        if p.query.text == "" {
+            if p.history.here.page == .Overview {
+                overview_page(mut v, t, p, k, layout.width)
                 return
             }
-            if p.history.here.page == .Worktrees && (p.request == 0 || !p.trees.is_empty()) {
-                worktrees_page(mut v, t, p, k, layout.width)
+            if p.history.here.page == .Worktrees {
+                worktrees_page(mut v, t, p, k, focused)
+                return
+            }
+            if p.history.here.page == .Duplicates {
+                duplicates_page(mut v, t, p, k, focused)
                 return
             }
             if p.history.here.page == .AirDrop {
@@ -148,9 +166,22 @@ fn pane_view(mut v: ui.View<Intent>, b: Browser, p: Pane, k: u64, t: Theme) {
                 return
             }
         }
+        if p.unavailable() {
+            unavailable_view(mut v, t, p, k)
+            return
+        }
         if p.trash() { trash_bar(mut v, t, p, k, layout.width) }
-        if !p.grid() && !p.columns() && !p.listing.is_empty() { header(mut v, t, p, layout.width, k) }
-        if p.columns() && (!p.listing.is_empty() || !p.trail.is_empty()) { columns_view(mut v, b, t, p, k, layout) }
+        recents_bar(mut v, t, p, k)
+        archive_bar(mut v, b, t, p, k)
+        batch_bar(mut v, t, p, k, layout.width)
+        let archive_error = p.history.here.page == .Archive && p.query.text == "" && p.error != ""
+        if !p.grid() && !p.columns() && (!p.listing.is_empty() || archive_error) { header(mut v, t, p, layout.width, k) }
+        if archive_error {
+            v.col("archive-err", ui.Box { h: .Fill, align: .Center, justify: .Center, pad: ui.Insets.xy(24.0, 0.0) }) { mut v =>
+                let err_style = text_style(mut v, t.muted, TEXT_BODY, ui.FACE_REGULAR, .Center)
+                v.text_box("msg", p.error, .Fixed(460.0), .Hug, err_style)
+            }
+        } else if p.columns() && (!p.listing.is_empty() || !p.trail.is_empty()) { columns_view(mut v, b, t, p, k, layout) }
         else if p.listing.is_empty() { empty(mut v, t, p, k) }
         else { files(mut v, b, t, p, k, layout) }
         if b.prefs.show_path_bar { footer(mut v, t, p, layout, k) }
@@ -236,16 +267,30 @@ fn draw(b: Browser, mut v: ui.View<Intent>) {
         toast(mut v, b, t)
         localsend_transfer_toast(mut v, b, t)
         tip(mut v, b, t.on(t.sheet))
+        activity_popover(mut v, b, t.on(t.sheet))
         dialog(mut v, b, b.tabs[at].panes[k], t.on(t.sheet))
         localsend_overlays(mut v, b, t.on(t.sheet))
+        page_modal(mut v, b, t.on(t.sheet))
         if b.drag.is_some() { drag_label(mut v, b, t.on(t.sheet)) }
         if b.tab_drag is .Some(d) && d.moved && d.from < b.tabs.len() {
             let tab = b.tabs[d.from]
             pointer_card(mut v, b, t.on(t.sheet), tab.panes[tab.active].history.here.title(), d.x, d.y, t.ink)
         }
     }
-    if b.dialog.sheet == .Closed && b.picker is .None && !b.tabs[at].panes[k].preview && b.viewer.inspector.rename.is_none() && !b.viewer.edit.active && !b.localsend_overlay_open() {
-        let on_page = b.tabs[at].panes[k].history.here.page == .AirDrop || b.tabs[at].panes[k].history.here.page == .LocalSend
+    let active_pane = b.tabs[at].panes[k]
+    let type_search = b.dialog.sheet == .Closed
+        && b.pages.modal is .None
+        && !b.pages.activity.open
+        && b.picker is .None
+        && active_pane.pages.batch.is_none()
+        && active_pane.pages.organize.is_none()
+        && !active_pane.unavailable()
+        && active_pane.history.here.page != .Overview
+        && active_pane.history.here.page != .Worktrees
+        && active_pane.history.here.page != .Duplicates
+        && !active_pane.preview && b.viewer.inspector.rename.is_none() && !b.viewer.edit.active && !b.localsend_overlay_open()
+    if type_search {
+        let on_page = active_pane.history.here.page == .AirDrop || active_pane.history.here.page == .LocalSend
         v.on_input { move event =>
             match event.kind {
                 .Text { text } => if on_page { .Pass } else { .Send(.TypeSearch(text.clone())) }

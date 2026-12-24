@@ -68,6 +68,323 @@ pub(crate) struct Destination {
     heading: usize,
 }
 
+/// Find Duplicates page result matching GPUI's `DuplicatesPage`.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct DuplicatePageData {
+    pub(crate) folder: String,
+    pub(crate) smaller: bool,
+    pub(crate) files: u64,
+    pub(crate) stopped: String,
+    pub(crate) unreadable: u64,
+    pub(crate) cloud: u64,
+    pub(crate) groups: Vec<DupGroup>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct DupGroup {
+    pub(crate) bytes: u64,
+    pub(crate) matched: &'static str,
+    pub(crate) extra: u64,
+    pub(crate) members: Vec<DupMember>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct DupMember {
+    pub(crate) path: String,
+    pub(crate) name: String,
+    pub(crate) folder_rel: String,
+    pub(crate) unshared: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct DupReviewData {
+    pub(crate) moving: u64,
+    pub(crate) frees: u64,
+    pub(crate) groups: Vec<DupReviewGroup>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct DupReviewGroup {
+    pub(crate) trash: Vec<String>,
+    pub(crate) keep: Vec<String>,
+}
+
+/// Organize Folder page proposal matching GPUI's `rename::Review`.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct OrganizeData {
+    pub(crate) folder: String,
+    pub(crate) unplaced: u64,
+    pub(crate) groups: Vec<OrganizeGroup>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct OrganizeGroup {
+    pub(crate) folder: String,
+    pub(crate) name: String,
+    pub(crate) reason: String,
+    pub(crate) items: Vec<String>,
+    pub(crate) total: u64,
+}
+
+/// Batch rename live preview matching GPUI's `BatchRename::preview`.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct BatchPreviewData {
+    pub(crate) renames: u64,
+    pub(crate) problems: u64,
+    pub(crate) rows: Vec<BatchRowData>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct BatchRowData {
+    pub(crate) path: String,
+    pub(crate) name: String,
+    pub(crate) renamed: bool,
+    pub(crate) problem: bool,
+    pub(crate) note: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct SuggestedName {
+    pub(crate) path: String,
+    pub(crate) name: Option<String>,
+    pub(crate) error: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct EmptyTrashData {
+    pub(crate) count: u64,
+    pub(crate) hidden: u64,
+    pub(crate) message: String,
+}
+
+const DUPLICATES_FLOOR: u64 = 1_000_000;
+
+/// Scans `folder` for Find Duplicates' pane page, keeping verified and unverified
+/// groups, notices and progress, without mutating disk.
+pub(crate) fn scan_duplicates_page(
+    folder: &Path,
+    smaller: bool,
+    progress: &Progress,
+    on_reading: impl Fn(),
+) -> Result<(DuplicateScan, DuplicatePageData), String> {
+    absolute(folder)?;
+    if sizes::needs_consent(folder) {
+        return Err("Open this folder to grant access first.".into());
+    }
+    let floor = if smaller { 1 } else { DUPLICATES_FLOOR };
+    let report = storage::scan(folder, progress, None)?;
+    on_reading();
+    let mut duplicates = report.duplicates(&|size| size >= floor, progress, None);
+    let stopped = report.stopped.or(duplicates.stopped);
+    for group in &mut duplicates.groups {
+        group
+            .members
+            .retain(|member| member.path.to_str().is_some());
+    }
+    duplicates.groups.retain(|group| group.members.len() > 1);
+    let files = report.root().usage.files;
+    let unreadable = (report.unreadable.len() + duplicates.unreadable.len()) as u64;
+    let cloud = duplicates.not_downloaded.len() as u64;
+    let stopped_str = match stopped {
+        Some(Stop::Cancelled) => "cancelled".to_string(),
+        Some(Stop::Budget) => "budget".to_string(),
+        Some(Stop::Deadline) => "deadline".to_string(),
+        None => String::new(),
+    };
+    let groups = duplicates
+        .groups
+        .iter()
+        .map(|group| {
+            let unshared_sum: u64 = group.members.iter().map(|m| m.unshared).sum();
+            let most = group.members.iter().map(|m| m.unshared).max().unwrap_or(0);
+            let extra = unshared_sum.saturating_sub(most);
+            let matched = match group.matched {
+                Match::Content => "content",
+                Match::Sample => "sample",
+                Match::Size => "size",
+            };
+            let members = group
+                .members
+                .iter()
+                .filter_map(|member| {
+                    let path_str = member.path.to_str()?.to_owned();
+                    let name = paths::name(&member.path);
+                    let folder_rel = member
+                        .path
+                        .parent()
+                        .map(|parent| within(parent, folder))
+                        .unwrap_or_default();
+                    Some(DupMember {
+                        path: path_str,
+                        name,
+                        folder_rel,
+                        unshared: member.unshared,
+                    })
+                })
+                .collect();
+            DupGroup {
+                bytes: group.size,
+                matched,
+                extra,
+                members,
+            }
+        })
+        .collect();
+    let page = DuplicatePageData {
+        folder: folder.display().to_string(),
+        smaller,
+        files,
+        stopped: stopped_str,
+        unreadable,
+        cloud,
+        groups,
+    };
+    Ok((DuplicateScan { duplicates }, page))
+}
+
+fn within(folder: &Path, looked: &Path) -> String {
+    let level = |p: &Path| {
+        if p == Path::new("/") {
+            "/".to_string()
+        } else {
+            paths::name(p)
+        }
+    };
+    match folder.strip_prefix(looked) {
+        Ok(rest) => std::iter::once(level(looked))
+            .chain(rest.iter().map(|part| part.to_string_lossy().into_owned()))
+            .collect::<Vec<_>>()
+            .join(" › "),
+        Err(_) => paths::abbreviate(folder),
+    }
+}
+
+pub(crate) fn propose_organize_page(folder: PathBuf) -> Result<(OrganizeData, Request), String> {
+    absolute(&folder)?;
+    let proposal = organize::propose(&folder)?;
+    let groups = proposal
+        .groups
+        .iter()
+        .map(|group| {
+            let items = group
+                .items
+                .iter()
+                .take(6)
+                .filter_map(|item| item.path.file_name())
+                .map(|name| name.to_string_lossy().into_owned())
+                .collect();
+            OrganizeGroup {
+                folder: group.folder.display().to_string(),
+                name: group.name(),
+                reason: group.reason.clone(),
+                items,
+                total: group.items.len() as u64,
+            }
+        })
+        .collect();
+    let data = OrganizeData {
+        folder: folder.display().to_string(),
+        unplaced: proposal.unplaced as u64,
+        groups,
+    };
+    Ok((
+        data,
+        Request::Organize {
+            groups: proposal.groups,
+        },
+    ))
+}
+
+pub(crate) fn preview_batch_rename(
+    paths: &[PathBuf],
+    rule: &rename::Rule,
+    folder: &Path,
+) -> Result<(BatchPreviewData, rename::Fingerprint), String> {
+    for path in paths {
+        absolute(path)?;
+    }
+    let plan = rename::Plan::new(paths, rule);
+    let mut renames = 0u64;
+    let mut problems = 0u64;
+    let mut rows = Vec::with_capacity(plan.rows.len());
+    for row in &plan.rows {
+        let old = paths::name(&row.path);
+        let name = if row.name.is_empty() {
+            old.clone()
+        } else {
+            row.name.clone()
+        };
+        let (renamed, problem, note) = match &row.status {
+            rename::Status::Ok => {
+                renames += 1;
+                (true, false, Some(old))
+            }
+            rename::Status::Unchanged => (false, false, None),
+            rename::Status::Invalid(why) | rename::Status::Collision(why) => {
+                problems += 1;
+                (
+                    false,
+                    true,
+                    Some(crate::changes::short_reason(why, [folder])),
+                )
+            }
+        };
+        rows.push(BatchRowData {
+            path: row.path.display().to_string(),
+            name,
+            renamed,
+            problem,
+            note,
+        });
+    }
+    let fingerprint = plan.fingerprint();
+    Ok((
+        BatchPreviewData {
+            renames,
+            problems,
+            rows,
+        },
+        fingerprint,
+    ))
+}
+
+pub(crate) fn suggest_batch_names(paths: &[PathBuf], sentence_case: bool) -> Vec<SuggestedName> {
+    let style = if sentence_case {
+        monodrive_core::naming::Style::Sentence
+    } else {
+        monodrive_core::naming::Style::Hyphens
+    };
+    paths
+        .iter()
+        .map(|path| match monodrive_core::naming::suggest(path, style) {
+            Ok(name) => SuggestedName {
+                path: path.display().to_string(),
+                name: Some(name),
+                error: None,
+            },
+            Err(why) => SuggestedName {
+                path: path.display().to_string(),
+                name: None,
+                error: Some(why),
+            },
+        })
+        .collect()
+}
+
+pub(crate) fn prepare_empty_trash_card() -> Result<(EmptyTrashData, Request), String> {
+    let (review, request) = prepare_empty_trash()?;
+    let Request::EmptyTrash { ref items } = request else {
+        unreachable!()
+    };
+    let hidden = items.iter().filter(|item| is_hidden_trash(item)).count() as u64;
+    let data = EmptyTrashData {
+        count: items.len() as u64,
+        hidden,
+        message: review.detail,
+    };
+    Ok((data, request))
+}
+
 /// Cached duplicate scan held until the user selects copies for review.
 pub(crate) struct DuplicateScan {
     duplicates: Duplicates,
@@ -182,6 +499,53 @@ impl DuplicateScan {
             items,
         };
         Ok((review, cleanup.request()))
+    }
+
+    /// Builds the Review Duplicates card without consuming the scan so
+    /// cancelling returns to choosing copies.
+    pub(crate) fn review_card(
+        &self,
+        trash: &[PathBuf],
+    ) -> Result<(DupReviewData, Request), String> {
+        if trash.is_empty() {
+            return Err("Select at least one verified duplicate copy to move to the Trash.".into());
+        }
+        for path in trash {
+            absolute(path)?;
+        }
+        let cleanup =
+            self.duplicates
+                .cleanup(trash)
+                .map_err(|why| match self.duplicates.stopped {
+                    Some(stop) => format!("{why}\n{}", stopped_scan(stop)),
+                    None => why,
+                })?;
+        let moving: usize = cleanup.groups.iter().map(|group| group.trash.len()).sum();
+        if moving == 0 {
+            return Err("No verified duplicate copies to move to the Trash.".into());
+        }
+        let groups = cleanup
+            .groups
+            .iter()
+            .map(|group| DupReviewGroup {
+                trash: group
+                    .trash
+                    .iter()
+                    .map(|seen| crate::changes::short_reason(&seen.path.display().to_string(), []))
+                    .collect(),
+                keep: group
+                    .keep
+                    .iter()
+                    .map(|seen| crate::changes::short_reason(&seen.path.display().to_string(), []))
+                    .collect(),
+            })
+            .collect();
+        let data = DupReviewData {
+            moving: moving as u64,
+            frees: cleanup.frees,
+            groups,
+        };
+        Ok((data, cleanup.request()))
     }
 }
 

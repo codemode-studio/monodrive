@@ -1,16 +1,13 @@
 namespace monodrive
 
 fn Browser.reply(mut b: Browser, id: u64, move event: Event) {
+    if event is .Pages { event: pe } {
+        if id != 0 && id != b.measuring { let _ = b.reads.remove(id) }
+        b.reply_pages(id, pe.clone())
+        return
+    }
     if id != 0 {
         if id == b.measuring {
-            if event is .Overview { storage } {
-                for tab in mut b.tabs {
-                    for p in mut tab.panes {
-                        if p.history.here.page == .Overview && p.query.text == "" { p.storage = .Some(storage.clone()) }
-                    }
-                }
-                return
-            }
             b.measuring = 0
             let _ = b.reads.remove(id)
             if event is .Failed { error } { b.error = error.clone() }
@@ -61,6 +58,7 @@ fn Browser.reply(mut b: Browser, id: u64, move event: Event) {
                                 b.tabs[t].panes[k].remember = id
                             }
                             b.tabs[t].panes[k].accept(move listing)
+                            if t == b.active { b.sync_batch_selection(k) }
                         }
                         .Remote { path, listing } => {
                             b.tabs[t].panes[k].history.here.path = move path
@@ -68,8 +66,6 @@ fn Browser.reply(mut b: Browser, id: u64, move event: Event) {
                         }
                         .Indexing { progress } => b.tabs[t].panes[k].indexing = move progress
                         .Access => b.tabs[t].panes[k].access = true
-                        .Overview { storage } => b.tabs[t].panes[k].storage = .Some(move storage)
-                        .Worktrees { trees } => b.tabs[t].panes[k].trees = move trees
                         .Failed { error } => {
                             b.tabs[t].panes[k].reset()
                             b.tabs[t].panes[k].error = move error
@@ -147,12 +143,6 @@ fn Browser.reply(mut b: Browser, id: u64, move event: Event) {
         .Notice { message } => b.message = move message
         .Agents { agents } => b.settings_agents_reply(id, move agents)
         .SettingsOp { ev } => b.settings_reply(id, move ev)
-        .Archive { archive } => {
-            if b.dialog.sheet == .Archive && b.dialog.request == id {
-                b.dialog.archive = .Some(move archive)
-                b.dialog.request = 0
-            }
-        }
         .Overwrite { path } => b.dialog = Dialog { sheet: .Overwrite, text: move path }
         .Appearance { light } => b.system_light = light
         .Omarchy { theme } => {
@@ -184,26 +174,6 @@ fn Browser.reply(mut b: Browser, id: u64, move event: Event) {
                 b.dialog.selected = 0
             }
         }
-        .Duplicates { groups } => {
-            if b.dialog.sheet == .Scanning && b.dialog.request == id {
-                if groups.is_empty() {
-                    b.message = "No duplicate files found"
-                    b.dialog = Dialog {}
-                } else {
-                    b.dialog.sheet = .Copies
-                    b.dialog.copies = copies(move groups)
-                }
-            } else { let _ = b.send(.Dismiss { token: id }) }
-        }
-        .Review { review } => {
-            if b.dialog.sheet == .Preparing && b.dialog.request == id {
-                b.dialog.sheet = .Review
-                for i in 0..review.folders.len() { let _ = b.dialog.marked.insert(i) }
-                b.dialog.review = .Some(move review)
-            } else {
-                let _ = b.send(.Dismiss { token: id })
-            }
-        }
         .Suggested { name } => {
             if b.suggesting == id && b.edit.take() is .Some(edit) {
                 edit.field.set(name)
@@ -215,12 +185,14 @@ fn Browser.reply(mut b: Browser, id: u64, move event: Event) {
         .Changed { changed } => {
             if b.inspector_renamed(id, changed.error) { return }
             if b.edited(id, changed.error) { return }
+            if b.pages_changed_reply(id, .Some(changed.clone()), changed.error.clone()) { return }
             let made = id == b.naming && id != 0
             if made { b.naming = 0 }
             if made && changed.error == "" && changed.paths.len() == 1 { b.name_next = changed.paths[0].clone() }
             b.error = changed.error
             b.message = if changed.job { "" } else { changed.title }
             b.undo = changed.undo
+            if changed.job_id is .Some(jid) { let _ = b.pages.activity.followed.insert(jid) }
             if changed.job { b.fetch_jobs() }
             if !changed.paths.is_empty() {
                 let folder = std.path.parent(changed.paths[0]) ?? ""
@@ -258,11 +230,9 @@ fn Browser.reply(mut b: Browser, id: u64, move event: Event) {
         .Failed { error } => {
             if b.edited(id, error) { return }
             if b.settings_failed(id, error) { return }
+            if b.pages_changed_reply(id, .None, error.clone()) { return }
             if b.dialog.request == id {
-                if b.dialog.sheet == .Preparing && b.dialog.paths.len() > 1 {
-                    b.dialog.sheet = .Edit(.Rename)
-                    b.dialog.request = 0
-                } else if b.dialog.sheet == .Preparing || b.dialog.sheet == .Scanning || b.dialog.sheet == .Archive || b.dialog.sheet == .OpenWith || b.dialog.sheet == .Fetching { b.dialog = Dialog {} }
+                if b.dialog.sheet == .OpenWith || b.dialog.sheet == .Fetching { b.dialog = Dialog {} }
                 else { b.dialog.request = 0 }
             }
             b.undo = .None
@@ -295,8 +265,13 @@ fn Sidebar.ejectable(s: Sidebar, path: str) -> Option<str> {
 priv fn Browser.places_changed(mut b: Browser, move places: Sidebar) {
     for t in 0..b.tabs.len() {
         for k in 0..b.tabs[t].panes.len() {
-            let here = b.tabs[t].panes[k].history.here
+            let p = b.tabs[t].panes[k]
+            let here = p.history.here
             if here.page != .Folder { continue }
+            if p.unavailable() && !p.access {
+                b.refresh(t, k)
+                continue
+            }
             let i = b.side.volume(here.path).get() ?? { continue }
             let old = b.side.locations[i]
             if old.path == "/" { continue }
@@ -348,7 +323,7 @@ fn Browser.receive_jobs(mut b: Browser, move jobs: Vec<Job>) {
         } else { false }
         if seen { continue }
         if job.upload is .Some(folder) { let _ = uploads.insert(folder.clone()) }
-        if problem && b.dialog.sheet != .Activity && b.job_alert == "" {
+        if problem && !b.pages.activity.open && b.job_alert == "" {
             b.job_alert = if job.state == "waiting" { "${job.title} needs a decision." } else { "${job.title} ${job.state}." }
         }
     }
@@ -364,5 +339,6 @@ fn Browser.receive_jobs(mut b: Browser, move jobs: Vec<Job>) {
         }
     }
     if !unresolved { b.job_alert = "" }
+    b.activity_on_jobs(jobs.clone())
     b.jobs = move jobs
 }

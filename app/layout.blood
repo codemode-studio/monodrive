@@ -26,6 +26,9 @@ fn Browser.boxy(b: Browser) -> bool { b.prefs.workspace_style == "boxy" }
 
 fn Browser.gap(b: Browser) -> f32 { if b.boxy() { 0.0 } else { 8.0 } }
 
+/// How far down a sheet's card opens.
+fn Browser.sheet_top(b: Browser) -> f32 { (b.width * 0.16).min(b.height * 0.4) }
+
 fn Browser.sidebar_width(b: Browser) -> f32 {
     if b.prefs.show_sidebar { b.prefs.sidebar_width.clamp(160.0, 400.0).min((b.width - 300.0).max(160.0)) } else { 0.0 }
 }
@@ -65,7 +68,8 @@ fn Browser.layout(b: Browser, k: u64) -> Layout {
     let tray = if b.picker is .Some(d) { if d.save && !d.directory { 84.0f32 } else { 47.0f32 } } else { 0.0f32 }
     let bars = if p.preview { 40.0f32 } else {
         (if grid || p.columns() { 0.0f32 } else { PATH_BAR })
-            + (if p.trash() || p.history.here.page == .Recents { 40.0f32 } else { 0.0f32 })
+            + (if p.trash() || (p.history.here.page == .Recents && p.query.text == "") || (p.history.here.page == .Archive && p.query.text == "") { 40.0f32 } else { 0.0f32 })
+            + batch_bar_height(p, width)
             + 2.0 * CARD_PADDING
     }
     let foot = if b.prefs.show_path_bar { PATH_BAR } else { 0.0f32 }

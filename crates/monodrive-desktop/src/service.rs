@@ -97,6 +97,131 @@ impl Sender {
 enum Pending {
     Operation(ops::Request),
     Cleanup(PathBuf),
+    Fingerprint(monodrive_core::ops::rename::Fingerprint),
+}
+
+#[derive(Deserialize)]
+pub(crate) enum PagesTask {
+    Overview {
+        measure: bool,
+        #[serde(skip)]
+        progress: Arc<monodrive_core::storage::Progress>,
+    },
+    OverviewScan {
+        mount: PathBuf,
+        #[serde(skip)]
+        progress: Arc<monodrive_core::storage::Progress>,
+    },
+    OverviewClean {
+        path: PathBuf,
+    },
+    OverviewTrashRow {
+        path: PathBuf,
+    },
+    OverviewRemoveDownload {
+        path: PathBuf,
+    },
+    WorktreesScan {
+        #[serde(default)]
+        suggested: Vec<PathBuf>,
+    },
+    WorktreeStatus {
+        path: PathBuf,
+    },
+    AskRemoveWorktree {
+        repo: PathBuf,
+        path: PathBuf,
+    },
+    ScanDuplicates {
+        folder: PathBuf,
+        smaller: bool,
+        #[serde(skip)]
+        progress: Arc<monodrive_core::storage::Progress>,
+    },
+    ReviewDuplicates {
+        token: u64,
+        trash: Vec<PathBuf>,
+    },
+    ProposeOrganize {
+        folder: PathBuf,
+    },
+    PreviewBatch {
+        paths: Vec<PathBuf>,
+        rule: monodrive_core::ops::rename::Rule,
+        folder: PathBuf,
+    },
+    SuggestBatch {
+        paths: Vec<PathBuf>,
+        sentence_case: bool,
+    },
+    ApplyBatch {
+        preview_token: u64,
+        paths: Vec<PathBuf>,
+        rule: monodrive_core::ops::rename::Rule,
+        skip_problems: bool,
+    },
+    ArchivePage {
+        path: PathBuf,
+        folder: String,
+        sort: Sort,
+    },
+    EmptyTrashCard,
+    CloudDownload {
+        path: PathBuf,
+    },
+    CloudProgress {
+        paths: Vec<PathBuf>,
+    },
+    CloudRemove {
+        path: PathBuf,
+    },
+}
+
+#[derive(Serialize)]
+pub(crate) enum PagesEvent {
+    Overview {
+        data: storage::OverviewData,
+    },
+    Worktrees {
+        data: storage::WorktreesData,
+    },
+    WorktreeStatus {
+        path: String,
+        detail: String,
+        error: bool,
+    },
+    WorktreeAsk {
+        ask: storage::WorktreeAsk,
+    },
+    DuplicatesProgress {
+        items: u64,
+        read: u64,
+        reading: bool,
+    },
+    DuplicatesFound {
+        data: plans::DuplicatePageData,
+    },
+    DuplicatesReview {
+        review: plans::DupReviewData,
+    },
+    OrganizeProposal {
+        data: plans::OrganizeData,
+    },
+    BatchPreview {
+        preview: plans::BatchPreviewData,
+    },
+    BatchSuggestions {
+        rows: Vec<plans::SuggestedName>,
+    },
+    ArchivePage {
+        data: crate::archive::ArchivePageData,
+    },
+    EmptyTrashCard {
+        data: plans::EmptyTrashData,
+    },
+    CloudUpdates {
+        updates: Vec<changes::CloudUpdate>,
+    },
 }
 
 #[derive(Deserialize)]
@@ -108,6 +233,9 @@ pub(crate) enum SearchEdit {
 
 #[derive(Deserialize)]
 pub(crate) enum Task {
+    Pages {
+        task: PagesTask,
+    },
     Overview {
         measure: bool,
         #[serde(skip)]
@@ -358,6 +486,9 @@ pub(crate) enum OpenKind {
 
 #[derive(Serialize)]
 pub(crate) enum Event {
+    Pages {
+        event: PagesEvent,
+    },
     #[cfg(target_os = "linux")]
     Omarchy {
         theme: Option<omarchy::Theme>,
@@ -599,8 +730,193 @@ impl Worker {
         self.volumes = volumes::watch(move || volumes.post(0, Event::PlacesChanged)).ok();
     }
 
+    fn run_pages(&mut self, id: u64, task: PagesTask, tx: &Sender) -> Result<Event, String> {
+        let pages = |event: PagesEvent| Event::Pages { event };
+        let event = match task {
+            PagesTask::Overview { measure: false, .. } => pages(PagesEvent::Overview {
+                data: storage::overview_page()?,
+            }),
+            PagesTask::Overview {
+                measure: true,
+                progress,
+            } => {
+                storage::measure_overview_page(&progress, |data| {
+                    tx.post(id, pages(PagesEvent::Overview { data }));
+                })?;
+                Event::Done
+            }
+            PagesTask::OverviewScan { mount, progress } => pages(PagesEvent::Overview {
+                data: storage::scan_overview_location(&mount, &progress)?,
+            }),
+            PagesTask::OverviewClean { path } => Event::Changed {
+                changed: changes::outcome(storage::clean(&path, self.client()?)?, true),
+            },
+            PagesTask::OverviewTrashRow { path } => Event::Changed {
+                changed: changes::outcome(
+                    storage::trash_overview_scan_row(&path, self.client()?)?,
+                    true,
+                ),
+            },
+            PagesTask::OverviewRemoveDownload { path } => Event::Notice {
+                message: storage::remove_overview_download(&path)?,
+            },
+            PagesTask::WorktreesScan { suggested } => pages(PagesEvent::Worktrees {
+                data: storage::worktrees_page(&suggested)?,
+            }),
+            PagesTask::WorktreeStatus { path } => {
+                let shown = path.display().to_string();
+                match storage::worktree_status_line(&path) {
+                    Ok(detail) => pages(PagesEvent::WorktreeStatus {
+                        path: shown,
+                        detail,
+                        error: false,
+                    }),
+                    Err(detail) => pages(PagesEvent::WorktreeStatus {
+                        path: shown,
+                        detail,
+                        error: true,
+                    }),
+                }
+            }
+            PagesTask::AskRemoveWorktree { repo, path } => {
+                let (ask, request) = storage::ask_remove_worktree(&repo, &path);
+                if let Some(request) = request {
+                    tx.hold(id, Pending::Operation(request));
+                }
+                pages(PagesEvent::WorktreeAsk { ask })
+            }
+            PagesTask::ScanDuplicates {
+                folder,
+                smaller,
+                progress,
+            } => {
+                let tx_read = tx.clone();
+                let progress_read = progress.clone();
+                let (scan, data) =
+                    plans::scan_duplicates_page(&folder, smaller, &progress, || {
+                        tx_read.post(
+                            id,
+                            Event::Pages {
+                                event: PagesEvent::DuplicatesProgress {
+                                    items: progress_read.items(),
+                                    read: progress_read.read(),
+                                    reading: true,
+                                },
+                            },
+                        );
+                    })?;
+                if !data.groups.is_empty() {
+                    self.scans.insert(id, scan);
+                }
+                pages(PagesEvent::DuplicatesFound { data })
+            }
+            PagesTask::ReviewDuplicates { token, trash } => {
+                let scan = self.scans.get(&token).ok_or("This scan has expired.")?;
+                let (review, request) = scan.review_card(&trash)?;
+                tx.hold(id, Pending::Operation(request));
+                pages(PagesEvent::DuplicatesReview { review })
+            }
+            PagesTask::ProposeOrganize { folder } => {
+                let (data, request) = plans::propose_organize_page(folder)?;
+                tx.hold(id, Pending::Operation(request));
+                pages(PagesEvent::OrganizeProposal { data })
+            }
+            PagesTask::PreviewBatch {
+                paths,
+                rule,
+                folder,
+            } => {
+                let (preview, fp) = plans::preview_batch_rename(&paths, &rule, &folder)?;
+                tx.hold(id, Pending::Fingerprint(fp));
+                pages(PagesEvent::BatchPreview { preview })
+            }
+            PagesTask::SuggestBatch {
+                paths,
+                sentence_case,
+            } => pages(PagesEvent::BatchSuggestions {
+                rows: plans::suggest_batch_names(&paths, sentence_case),
+            }),
+            PagesTask::ApplyBatch {
+                preview_token,
+                paths,
+                rule,
+                skip_problems,
+            } => {
+                let preview = match tx.take(preview_token) {
+                    Some(Pending::Fingerprint(fp)) => Some(fp),
+                    _ => None,
+                };
+                let request = ops::Request::RenameMany {
+                    paths,
+                    rule,
+                    preview,
+                    skip_problems,
+                };
+                Event::Changed {
+                    changed: changes::submit(self.client()?, request)?,
+                }
+            }
+            PagesTask::ArchivePage { path, folder, sort } => pages(PagesEvent::ArchivePage {
+                data: crate::archive::list_page(&path, &folder, sort)?,
+            }),
+            PagesTask::EmptyTrashCard => {
+                let (data, request) = plans::prepare_empty_trash_card()?;
+                tx.hold(id, Pending::Operation(request));
+                pages(PagesEvent::EmptyTrashCard { data })
+            }
+            PagesTask::CloudDownload { path } => {
+                let update = changes::cloud_download(&path);
+                if update.state == "done"
+                    && let Some(parent) = path.parent()
+                {
+                    tx.post(
+                        0,
+                        Event::FolderChanged {
+                            path: parent.to_path_buf(),
+                        },
+                    );
+                }
+                pages(PagesEvent::CloudUpdates {
+                    updates: vec![update],
+                })
+            }
+            PagesTask::CloudProgress { paths } => {
+                let updates = changes::cloud_progress(&paths);
+                let mut refreshed = std::collections::HashSet::new();
+                for (path, update) in paths.iter().zip(&updates) {
+                    if update.state == "done"
+                        && let Some(parent) = path.parent()
+                        && refreshed.insert(parent.to_path_buf())
+                    {
+                        tx.post(
+                            0,
+                            Event::FolderChanged {
+                                path: parent.to_path_buf(),
+                            },
+                        );
+                    }
+                }
+                pages(PagesEvent::CloudUpdates { updates })
+            }
+            PagesTask::CloudRemove { path } => {
+                let message = changes::cloud_remove(&path)?;
+                if let Some(parent) = path.parent() {
+                    tx.post(
+                        0,
+                        Event::FolderChanged {
+                            path: parent.to_path_buf(),
+                        },
+                    );
+                }
+                Event::Notice { message }
+            }
+        };
+        Ok(event)
+    }
+
     pub(crate) fn run(&mut self, id: u64, task: Task, tx: &Sender) -> Result<Event, String> {
         let result = match task {
+            Task::Pages { task } => self.run_pages(id, task, tx)?,
             Task::Show { paths, from } => Event::OpenWindow {
                 target: OpenTarget::of(paths, from),
             },
@@ -753,14 +1069,18 @@ impl Worker {
             },
             Task::ForgetRepo { path } => {
                 store()?.forget_repository(&path)?;
-                Event::Worktrees {
-                    trees: storage::worktrees()?,
+                Event::Pages {
+                    event: PagesEvent::Worktrees {
+                        data: storage::worktrees_page(&[])?,
+                    },
                 }
             }
             Task::Register { path } => {
                 storage::register(&path)?;
-                Event::Worktrees {
-                    trees: storage::worktrees()?,
+                Event::Pages {
+                    event: PagesEvent::Worktrees {
+                        data: storage::worktrees_page(&[])?,
+                    },
                 }
             }
             Task::ReadArchive { path, folder } => Event::Archive {
@@ -858,6 +1178,9 @@ impl Worker {
                     }
                     Pending::Cleanup(path) => {
                         changes::outcome(storage::clean(&path, self.client()?)?, true)
+                    }
+                    Pending::Fingerprint(_) => {
+                        return Err("This review has expired.".into());
                     }
                 };
                 Event::Changed { changed }

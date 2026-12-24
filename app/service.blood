@@ -8,7 +8,7 @@ struct Order {
 }
 
 @derive(std.Json, Eq, Copy)
-enum Page { Folder, Trash, Recents, Overview, Worktrees, Remote, AirDrop, LocalSend }
+enum Page { Folder, Trash, Recents, Overview, Worktrees, Remote, Duplicates, Archive, AirDrop, LocalSend }
 
 @derive(std.Json)
 struct Browse {
@@ -377,6 +377,7 @@ struct Changed {
     paths: Vec<str>
     error: str
     job: bool
+    job_id: Option<u64> = .None
 }
 
 @derive(std.Json)
@@ -385,11 +386,24 @@ struct Job {
     undo: Option<u64> = .None
     waiting: Option<str> = .None
     id: u64
+    run: u64 = 0
+    started: u64 = 0
+    kind: str = ""
+    origin_window: bool = true
+    agent: Option<str> = .None
     title: str
+    report: str = ""
     state: str
-    bytes: u64
-    total: u64
-    error: str
+    bytes: u64 = 0
+    total: u64 = 0
+    progress: f32 = 0.0
+    caption: str = ""
+    current_item: Option<str> = .None
+    detail: str = ""
+    detail_danger: bool = false
+    refused_cloud: Option<str> = .None
+    error: str = ""
+    tasks: Vec<JobTask> = []
 }
 
 @derive(std.Json, Copy)
@@ -416,9 +430,7 @@ enum Change {
 
 @derive(std.Json)
 enum Task {
-    Overview { measure: bool }
-    Cleanup { path: str }
-    Worktrees
+    Pages { task: PagesTask }
     Register { path: str }
     ForgetRepo { path: str }
     Open { path: str }
@@ -426,15 +438,10 @@ enum Task {
     OpenWith { paths: Vec<str>, app: str }
     MakeDefault { path: str, app: str }
     Resolve { path: str, tab: bool }
-    ReadArchive { path: str, folder: str }
-    Cloud { path: str, download: bool }
     Agents
     ConfigureAgent { name: str, add: bool }
     Reveal { path: str }
     Terminal { path: str, terminal: Option<str> = .None }
-    FindDuplicates { folder: str }
-    ReviewCopies { token: u64, trash: Vec<str> }
-    Plan { plan: Plan }
     Confirm { token: u64, folders: Vec<str> }
     Dismiss { token: u64 }
     Start { folder: str, chooser: bool }
@@ -484,6 +491,7 @@ enum Task {
 
 @derive(std.Json)
 enum Event {
+    Pages { event: PagesEvent }
     Appearance { light: bool }
     Drag { drag: Dragged }
     Omarchy { theme: Option<Omarchy> }
@@ -491,12 +499,7 @@ enum Event {
     Notice { message: str }
     Agents { agents: Vec<Agent> }
     SettingsOp { ev: SettingsEvent }
-    Archive { archive: Archive }
     Resolved { path: str, kind: OpenKind, tab: bool }
-    Overview { storage: Storage }
-    Worktrees { trees: Vec<Tree> }
-    Duplicates { groups: Vec<DuplicateGroup> }
-    Review { review: Review }
     OpenWindow { target: OpenTarget }
     HandedOff
     Picker { dialog: Picker }
@@ -614,66 +617,4 @@ fn decode_reply(mut desktop: Desktop, size: u64) -> Option<Reply> {
         return .Some(Reply { id: 0, event: .Failed { error: "Couldn’t read the desktop service reply." } })
     }
     .Some(move reply)
-}
-
-@derive(std.Json, Copy, Eq)
-enum SpotAction { Open, Cleanup, EmptyTrash, Worktrees, None }
-
-@derive(std.Json)
-struct Spot {
-    action: SpotAction
-    name: str
-    path: str
-    detail: str
-    bytes: Option<u64>
-}
-
-@derive(std.Json)
-struct Section {
-    title: str
-    rows: Vec<Spot>
-}
-
-@derive(std.Json)
-struct Storage {
-    capacity: u64
-    free: u64
-    trash: u64
-    sections: Vec<Section>
-}
-
-@derive(std.Json)
-struct Tree {
-    common_dir: str
-    repo: str
-    path: str
-    name: str
-    branch: str
-    detail: str
-    removable: bool
-}
-
-@derive(std.Json)
-enum Plan {
-    EmptyTrash
-    Organize { folder: str }
-    BatchRename { paths: Vec<str>, rule: RenameRule, skip_problems: bool }
-    SuggestNames { paths: Vec<str>, sentence_case: bool = false }
-    RemoveWorktree { repo: str, path: str }
-}
-
-@derive(std.Json)
-struct Destination {
-    folder: str
-    heading: u64
-}
-
-@derive(std.Json)
-struct Review {
-    folders: Vec<Destination> = []
-    renames: Vec<RenameRow> = []
-    title: str
-    detail: str
-    confirm: str
-    items: Vec<str>
 }

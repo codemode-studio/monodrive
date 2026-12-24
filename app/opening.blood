@@ -54,7 +54,7 @@ fn Browser.open_local(mut b: Browser, path: str, kind: OpenKind, new_tab: bool) 
     else if b.picker.is_some() { b.pick() }
     else if kind == .Archive {
         if b.prefs.extract_archives_on_open { b.extract(path) }
-        else { b.read_archive(path, "") }
+        else { b.open_archive_pane(path) }
     } else { let _ = b.send(.Open { path: path.clone() }) }
 }
 
