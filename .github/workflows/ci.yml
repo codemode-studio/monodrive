@@ -24,6 +24,7 @@ jobs:
       pull-requests: read
     outputs:
       code: ${{ steps.files.outputs.code }}
+      bench: ${{ steps.files.outputs.bench }}
     steps:
       - id: files
         uses: actions/github-script@v8
@@ -31,14 +32,19 @@ jobs:
           script: |
             // Files that no build, lint or test of the app reads. website/ has its own workflow.
             const docs = /(\.md$|^public\/|^assets\/|^website\/|^\.agents\/|^\.claude\/|^LICENSE$|^NOTICE$)/;
+            // What the core and search suites build and read. No GPUI, so an
+            // app change can't move them.
+            const measured = /^(crates\/monodrive-(core|bench)\/|benchmarks\/|scripts\/bench$|Cargo\.(toml|lock)$|\.github\/workflows\/ci\.yml$)/;
             const files = await github.paginate(github.rest.pulls.listFiles, {
               ...context.repo,
               pull_number: context.payload.pull_request.number,
               per_page: 100,
             });
             const code = files.some((file) => !docs.test(file.filename));
-            core.info(`${files.length} files, code changed: ${code}`);
+            const bench = files.some((file) => measured.test(file.filename));
+            core.info(`${files.length} files, code changed: ${code}, benchmarks changed: ${bench}`);
             core.setOutput("code", code);
+            core.setOutput("bench", bench);
 
   macos:
     name: macOS
@@ -125,11 +131,12 @@ jobs:
   # The PR against its base, the builds taking turns on one hosted Mac, as a
   # comment the bot edits in place. A shared VM is noisy, so this reports and
   # never fails; the quiet Mac's bench.yml gates main. A fork's token can't
-  # comment, so its table goes to the run's summary only.
+  # comment, so its table goes to the run's summary only. It follows macOS, the
+  # required check, so the two never compete for a Mac.
   bench:
     name: Benchmarks
-    needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.code == 'true' }}
+    needs: [changes, macos]
+    if: needs.changes.outputs.bench == 'true'
     runs-on: namespace-profile-donnes
     timeout-minutes: 60
     permissions:
