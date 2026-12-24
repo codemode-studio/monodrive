@@ -95,6 +95,9 @@ struct Browser {
     outbox: Vec<Request> = []
     save_window: bool = false
     save_prefs: bool = false
+    frame_moved: bool = false
+    /// The interface scale this window was last given, in percent.
+    zoom: u64 = 100
     new_window: bool = false
     close_window: bool = false
     /// What to ask of the window itself: minimize, or hide and show apps.

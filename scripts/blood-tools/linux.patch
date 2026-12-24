@@ -404,7 +404,34 @@
 -#endif
  #if UI_LINUX_HAS_TEXT_INPUT
      caps |= UI_CAP_IME;
-@@ -2299,25 +2370,10 @@
+@@ -2227,9 +2298,23 @@
+     BORROW_SHELL(s, host);
+     if (!s || s->dead || scale_milli == 0uLL) return 0u;
+-    if (scale_milli < 750uLL) scale_milli = 750uLL;
+-    if (scale_milli > 1600uLL) scale_milli = 1600uLL;
++    if (scale_milli < 500uLL) scale_milli = 500uLL;
++    uint64_t most = s->is_panel ? 1600uLL : 2000uLL;
++    if (scale_milli > most) scale_milli = most;
+     float next_ui = (float)scale_milli / 1000.0f;
+-    if (fabsf(next_ui - ui_scale_of(s)) < 0.0005f) return 1u;
++    float was = ui_scale_of(s);
++    if (fabsf(next_ui - was) < 0.0005f) return 1u;
+     s->ui_scale = next_ui;
++    if (!s->is_panel) {
++        // Panels resize to their logical content. Document windows zoom in place.
++        if (s->w_pt != s->zoom_pt[0] || s->h_pt != s->zoom_pt[1]) {
++            s->zoom_full[0] = (float)s->w_pt * was;
++            s->zoom_full[1] = (float)s->h_pt * was;
++        }
++        s->zoom_pt[0] = (uint32_t)fmaxf(roundf(s->zoom_full[0] / next_ui), 1.0f);
++        s->zoom_pt[1] = (uint32_t)fmaxf(roundf(s->zoom_full[1] / next_ui), 1.0f);
++        set_size(s, s->zoom_pt[0], s->zoom_pt[1]);
++        resize_gpu_for_shell(s);
++        return 1u;
++    }
+     sync_wayland_min_size(s);
+     sync_x11_min_size(s);
+@@ -2299,25 +2384,10 @@
      uint64_t focus_id, uint64_t focus_changed
  ) {
 -#if UI_LINUX_HAS_ATSPI && UI_LINUX_A11Y_ENABLED
@@ -435,7 +462,7 @@
 +    return 1u;
  }
  uint64_t blood_ui_a11y_announce(uint64_t host, const uint8_t *text, uint64_t text_len, uint64_t polite) {
-@@ -2403,10 +2459,40 @@
+@@ -2403,10 +2473,40 @@
  
  #ifndef UI_LINUX_SHELL_UNITY
 -UI_LINUX_INTERNAL uint64_t wayland_clipboard_read(LinuxShell *s, uint8_t *out, uint64_t cap);
@@ -480,7 +507,7 @@
 +
  // Windowed hosts delegate to Wayland wl_data_device or X11 CLIPBOARD (with a per-window local
  // buffer while owning the selection or when the protocol is unavailable). Headless shells return 0
-@@ -2415,6 +2501,6 @@
+@@ -2415,6 +2515,6 @@
      BORROW_SHELL(s, host);
      if (!s || s->dead) return 0uLL;
 -    if (s->kind == UI_SURFACE_WAYLAND) return wayland_clipboard_read(s, out, cap);
@@ -489,7 +516,7 @@
 +    if (s->kind == UI_SURFACE_XCB) return x11_clipboard_read(s, out, cap, false);
      return 0uLL;
  }
-@@ -2424,6 +2510,6 @@
+@@ -2424,6 +2524,6 @@
      if (!s || s->dead || (len > 0uLL && !text) || len > (4uLL * 1024uLL * 1024uLL)) return 0uLL;
      if (len > 0uLL && ui_utf8_clamp(text, (size_t)len, (size_t)len) != (size_t)len) return 0uLL;
 -    if (s->kind == UI_SURFACE_WAYLAND) return wayland_clipboard_write(s, text, (size_t)len);
@@ -515,7 +542,14 @@
 +    atomic_bool   drag_own;
      UiSurfaceKind kind;
      UiGpu        *gpu;
-@@ -163,4 +172,6 @@
+@@ -105,4 +114,6 @@
+     float         scale;
+     float         ui_scale;
++    float         zoom_full[2]; // The size zooming keeps, unscaled, and the points it last came to.
++    uint32_t      zoom_pt[2];
+     float         min_w_pt;
+     float         min_h_pt;
+@@ -163,4 +174,6 @@
      bool                  has_active_out;
      struct wl_surface    *wl_surf;
 +    struct org_kde_kwin_blur_manager *blur_mgr;
@@ -793,7 +827,7 @@
 +    if (cs && cs->src == src && cs->buf && cs->len > 0u && (cs->files ? !strcmp(mime, "text/uri-list") : wl_clip_mime_rank(mime) > 0)) {
          wl_clip_write_fd(fd, cs->buf, cs->len);
      }
-@@ -388,4 +482,18 @@
+@@ -388,6 +482,20 @@
  }
  
 +UI_LINUX_INTERNAL void wayland_blur(LinuxShell *s, bool on) {
@@ -811,7 +845,10 @@
 +}
 +
  static void toplevel_min_size(LinuxShell *s) {
-     float ui_sc = ui_scale_of(s);
+-    float ui_sc = ui_scale_of(s);
++    float ui_sc = s->is_panel ? ui_scale_of(s) : 1.0f;
+     int32_t mw = s->min_w_pt > 0.0f ? (int32_t)lroundf(s->min_w_pt * ui_sc) : 0;
+     int32_t mh = s->min_h_pt > 0.0f ? (int32_t)lroundf(s->min_h_pt * ui_sc) : 0;
 @@ -491,4 +599,8 @@
          xkb_state_update_mask(s->xkb_st, dep, lat, lock, 0, 0, grp);
          ui_linux_push(s, (HostEvent){ .kind = EV_MODS, .mods = xkb_mods(s->xkb_st), .t_ns = mono_ns() });
@@ -971,6 +1008,13 @@
          ? ui_measure_find_reg_locked(t, face) : NULL;
 --- x11_linux.c
 +++ x11_linux.c
+@@ -107,5 +107,5 @@
+ static void x11_apply_min_size(LinuxShell *s) {
+     uint32_t hints[18];
+-    x11_pack_size_hints(s->min_w_pt, s->min_h_pt, effective_scale(s), hints);
++    x11_pack_size_hints(s->min_w_pt, s->min_h_pt, s->is_panel ? effective_scale(s) : s->scale, hints);
+     if (s->x11_positioned) {
+         // Preserve explicit placement across minimum-size changes. Static gravity
 @@ -163,8 +163,16 @@
      xcb_atom_t        atom_targets;
      xcb_atom_t        atom_utf8;

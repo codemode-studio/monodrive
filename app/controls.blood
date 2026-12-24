@@ -16,14 +16,28 @@ priv const TIP_REST: ui.motion.Spring = ui.motion.Spring { duration: 0.6, bounce
 fn hinted(mut v: ui.View<Intent>, t: Theme, title: str, keys: str, at: Tip) {
     let id = v.last_id()
     let shown = t.hint == id
+    v.on_input { move e => hint_reply(e, id, shown, title, keys, at) }
+}
+
+/// `hinted`, for a control whose press needs to know where it is.
+fn hinted_press(mut v: ui.View<Intent>, t: Theme, title: str, at: Tip, press: |ui.Rect| -> Intent) {
+    let id = v.last_id()
+    let shown = t.hint == id
     v.on_input { move e =>
         match e.kind {
-            .Move => if shown || e.captured_over.is_some() { .Pass } else {
-                .Send(.Hover(Hint { id, title: title.clone(), keys: keys.clone(), at, over: e.rect }))
-            }
-            .Leave => if shown { .Send(.Unhover) } else { .Pass }
-            _ => .Pass
+            .Down { button: .Left, .. } => .Send(press(e.rect))
+            _ => hint_reply(e, id, shown, title, "", at)
         }
+    }
+}
+
+priv fn hint_reply(e: ui.InputEvent, id: ui.Id, shown: bool, title: str, keys: str, at: Tip) -> ui.Reply<Intent> {
+    match e.kind {
+        .Move => if shown || e.captured_over.is_some() { .Pass } else {
+            .Send(.Hover(Hint { id, title: title.clone(), keys: keys.clone(), at, over: e.rect }))
+        }
+        .Leave => if shown { .Send(.Unhover) } else { .Pass }
+        _ => .Pass
     }
 }
 

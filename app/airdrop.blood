@@ -92,7 +92,7 @@ fn airdrop_page(mut v: ui.View<Intent>, b: Browser, t: Theme) {
         }
     }
     line(mut v, t, "header-rule")
-    let drop_id = v.scope_id().child("airdrop-drop")
+    let drop_id = v.scope_id().child("airdrop-wrap").child("airdrop-drop")
     let outlined = !t.drop_target.is_none() && t.drop_target == drop_id
     let zone = v.style(ui.Style {
         radius: t.card_radius, border_w: 1.0

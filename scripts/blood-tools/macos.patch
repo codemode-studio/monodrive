@@ -202,10 +202,9 @@
 +                        if (!handled && !over_overlay) {
                              end_shell_borrow(dst);
                              dst = NULL;
-@@ -3615,4 +3732,87 @@
-     }
+@@ -3616,4 +3733,87 @@
  }
-+
+ 
 +static NSInteger monodrive_pasteboard_change = -1;
 +
 +uint64_t monodrive_files_owned(uint64_t host) {
@@ -288,5 +287,13 @@
 +        return data.length;
 +    }
 +}
- 
++
  uint64_t blood_ui_clipboard_read(uint64_t host, uint8_t *out, uint64_t cap) {
+     BORROW_SHELL(s, host);
+@@ -4102,5 +4302,5 @@
+     BORROW_SHELL(s, host);
+     if (!s || scale_milli == 0uLL) return 0u;
+-    if (scale_milli < 750uLL) scale_milli = 750uLL;
++    if (scale_milli < 500uLL) scale_milli = 500uLL;
+     // Panels resize to their logical content. Document windows zoom in place.
+     if (s->is_panel) {

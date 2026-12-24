@@ -202,7 +202,7 @@ fn worktrees_page(mut v: ui.View<Intent>, t: Theme, p: Pane, k: u64, active: boo
                     label(mut v, "name", repo.name, tc.ink, TEXT_BODY, ui.FACE_SEMIBOLD)
                     fitted(mut v, "path", repo.shown_path, tc.muted, .Fill, TEXT_SMALL)
                     if repo.registered && head_over {
-                        row_tool(mut v, tc, "forget", .Cancel, "Remove from List", .ForgetRepo { pane: k, path: repo.common_dir.clone() })
+                        row_tool(mut v, tc, "forget", .Cancel, "Remove from List", .ForgetRepo(repo.common_dir.clone()))
                     }
                     label(mut v, "count", wt_counted(repo.worktrees.len(), "worktree"), tc.muted, TEXT_SMALL)
                 }

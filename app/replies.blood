@@ -13,6 +13,17 @@ fn Browser.reply(mut b: Browser, id: u64, move event: Event) {
             if event is .Failed { error } { b.error = error.clone() }
             return
         }
+        if id == b.pages.repo_req {
+            b.pages.repo_req = 0
+            let _ = b.reads.remove(id)
+            if event is .Failed { error } { b.error = error.clone() }
+            for t in 0..b.tabs.len() {
+                for k in 0..b.tabs[t].panes.len() {
+                    if b.tabs[t].panes[k].history.here.page == .Worktrees { b.rescan_worktrees(t, k) }
+                }
+            }
+            return
+        }
         if id == b.job_request { b.job_request = 0 }
         if id == b.clipboard.pending {
             b.clipboard.pending = 0
@@ -44,7 +55,7 @@ fn Browser.reply(mut b: Browser, id: u64, move event: Event) {
             let hit_i = b.inspector_land_failed(id, error.clone())
             let hit_p = b.preview_land_failed(id, error.clone())
             let hit_e = b.edit_handle_failed(id, error.clone())
-            if hit_i || hit_p || hit_e { return }
+            if hit_i || hit_p || hit_e || b.batch_land_failed(id, error) { return }
         }
         for t in 0..b.tabs.len() {
             for k in 0..b.tabs[t].panes.len() {

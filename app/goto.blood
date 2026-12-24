@@ -651,12 +651,6 @@ fn draw_address_popover(mut v: ui.View<Intent>, b: Browser, t: Theme) {
     v.col("address-popover-layer", ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: false }), pad: ui.Insets { left, top } }) { mut v =>
         let bot = if addr.completions.is_empty() { CARD_PADDING } else { CARD_PADDING - MENU_ROW_GAP }
         v.col("address-completions", ui.Box { w: .Fixed(w), style: card_style, pad: ui.Insets { left: CARD_PADDING, right: CARD_PADDING, top: CARD_PADDING, bottom: bot } }) { mut v =>
-            v.on_input { move e =>
-                match e.kind {
-                    .Down { button: .Left, .. } => .Take
-                    _ => .Pass
-                }
-            }
             if addr.error != "" {
                 wrapped_error_lines(mut v, "address-error", addr.error, t.danger, w - 2.0 * CARD_PADDING - 16.0)
             }
@@ -682,6 +676,12 @@ fn draw_address_popover(mut v: ui.View<Intent>, b: Browser, t: Theme) {
                         }
                     }
                 }
+            }
+        }
+        v.on_input { move e =>
+            match e.kind {
+                .Down { button: .Left, .. } => .Take
+                _ => .Pass
             }
         }
     }

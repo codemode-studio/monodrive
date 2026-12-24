@@ -654,7 +654,6 @@ priv fn render_overlay_snapshots(mut b: Browser, mut desktop: Desktop, out: str)
     // 10. Search Options Menu (`search-menu.png`) & Save Search (`search-save.png`)
     b.overlays.search_bar.anchor_x = 8.0
     b.overlays.search_bar.anchor_y = 34.0
-    b.overlays.search_bar.anchor_w = 224.0
     b.search_bar_load_query(Query { text: "budget" })
     b.open_search_menu(false)
     if b.overlays.search_menu.take() is .Some(sm) {

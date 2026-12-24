@@ -543,6 +543,71 @@ test "the key a window sends for Show Hidden Files turns them on" {
     assert a.windows[0].prefs.show_hidden
 }
 
+test "every way a window sends plus zooms in" {
+    let shift = ui.Mods { cmd: true, shift: true }
+    let sent: [(ui.KeyIn, ui.Mods); 4] = [
+        (.Char { ch: '+' }, ui.Mods { cmd: true }), (.Char { ch: '=' }, ui.Mods { cmd: true })
+        (.Char { ch: '+' }, shift), (.Char { ch: '=' }, shift)
+    ]
+    for (key, mods) in sent {
+        let a = App { windows: [two_files()] }
+        let scene = ui.Scene.open<Msg>(4096, 1100.0, 700.0)
+        defer scene.close()
+        let before = a.windows[0].prefs.ui_scale
+        route(mut scene, mut a, .Key { key, mods })
+        assert a.windows[0].prefs.ui_scale > before
+    }
+}
+
+test "a letter typed in a context menu moves to a row that starts with it" {
+    let a = App { windows: [two_files()] }
+    let scene = ui.Scene.open<Msg>(4096, 1100.0, 700.0)
+    defer scene.close()
+    ui.dispatch_with(mut scene, mut a, .Update { id: 1, intent: .Menu { pane: 0, index: .None, x: 400.0, y: 300.0 } }, first_window, dispatch)
+    route(mut scene, mut a, .Commit { text: "n" })
+    assert a.windows[0].overlays.menu is .Some(m) && m.active is .Some(i) && m.rows[i].title.starts_with("N")
+}
+
+test "Received Text names itself under the pointer and still opens on a press" {
+    let b = browser(1, "/work", "/", Settings { localsend: true })
+    b.visit(Location { page: .LocalSend, path: "/work" })
+    b.localsend.messages = [LocalSendMessage { at: 1, from: "Pixel", text: "Hello", when: "Now" }]
+    let a = App { windows: [move b] }
+    let scene = ui.Scene.open<Msg>(4096, 1100.0, 700.0)
+    defer scene.close()
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(a, mut shell, ui.OutlineText {}, first_window)
+    let (x, y) = match scene.rect_of(pane_id(0).child("localsend-header").child("localsend-history")) {
+        .Some(r) => (r.x + 12.0, r.y + 12.0)
+        .None => (0.0f32, 0.0f32)
+    }
+    route(mut scene, mut a, .Move { x, y })
+    assert a.windows[0].hint is .Some(hint) && hint.title == "Received Text"
+    route(mut scene, mut a, .Down { x, y })
+    assert a.windows[0].localsend.history.is_some()
+}
+
+test "search suggestions open under the search bar wherever it is" {
+    for sidebar in [true, false] {
+        let b = browser(1, "/work", "/", Settings { show_sidebar: sidebar })
+        b.motion.sync_sidebar(sidebar, b.sidebar_full_width())
+        b.motion.settle_all()
+        let a = App { windows: [move b] }
+        let scene = ui.Scene.open<Msg>(4096, 1100.0, 700.0)
+        defer scene.close()
+        let shell = ui.FakeShell {}
+        let _ = scene.step_with(a, mut shell, ui.OutlineText {}, first_window)
+        ui.dispatch_with(mut scene, mut a, .Update { id: 1, intent: .Run(.Search) }, first_window, dispatch)
+        route(mut scene, mut a, .Commit { text: "k" })
+        let _ = scene.step_with(a, mut shell, ui.OutlineText {}, first_window)
+        let area = ui.key("browser").child("window").child("workspace")
+        let holder = if sidebar { area.child("sidebar").child("body") } else { area.child("main").child("titlebar").child("find") }
+        let bar = scene.rect_of(holder.child("search"))
+        assert bar is .Some(r) && a.windows[0].overlays.search_bar.anchor_x == r.x
+            && a.windows[0].overlays.search_bar.anchor_y == r.y + r.h
+    }
+}
+
 test "what is typed after opening Batch Rename goes in its first field" {
     let b = two_files()
     b.action(.SelectAll)
@@ -594,6 +659,17 @@ test "a video being edited offers Save As" {
     let _ = scene.step_with(a, mut shell, ui.OutlineText {}, first_window)
     let surface = pane_id(0).child("preview").child("edit-surface")
     assert scene.a11y.node(surface.child("save-menu-wrap").child("save-menu").child("save-as")).is_some()
+}
+
+test "a window being resized saves its size once it rests" {
+    let a = App { windows: [browser(1, "/work", "/", Settings { window_size: "last-used" })], started: true }
+    a.windows[0].zoom = 200
+    let scene = ui.Scene.open<Msg>(4096, 1100.0, 700.0)
+    defer scene.close()
+    ui.dispatch_with(mut scene, mut a, .Changed { id: 1, width: 900.0, height: 640.0, focused: true }, first_window, dispatch)
+    assert !a.windows[0].save_prefs && a.windows[0].frame_moved
+    ui.dispatch_with(mut scene, mut a, .FrameSettled(1), first_window, dispatch)
+    assert a.windows[0].save_prefs && a.windows[0].prefs.window_frame is .Some(f) && f.width == 1800.0
 }
 
 test "a preference that comes back with a reply is saved without another touch" {

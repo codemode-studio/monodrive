@@ -27,14 +27,8 @@ fn share_button(mut v: ui.View<Intent>, b: Browser, p: Pane, t: Theme) {
         }
     }
     if active {
-        v.on_input { move e =>
-            match e.kind {
-                .Down { button: .Left, .. } => .Send(.ShareAt { x: e.rect.x + e.rect.w * 0.5, y: TITLE_BAR })
-                _ => .Pass
-            }
-        }
-    }
-    hinted(mut v, t, "Share", "", .Below)
+        hinted_press(mut v, t, "Share", .Below) { r => .ShareAt { x: r.x + r.w * 0.5, y: TITLE_BAR } }
+    } else { hinted(mut v, t, "Share", "", .Below) }
 }
 
 fn Browser.share_at(mut b: Browser, x: f32, y: f32) {

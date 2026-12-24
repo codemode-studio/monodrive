@@ -766,7 +766,6 @@ struct SearchBarState {
     completion_caret: u64 = 0
     anchor_x: f32 = 8.0
     anchor_y: f32 = 36.0
-    anchor_w: f32 = 224.0
     focus_chips: bool = false
     focus_words: bool = false
 }
@@ -798,7 +797,8 @@ struct SearchMenu {
 
 enum SearchBarIntent {
     Edit(ui.FieldChange)
-    Focus(bool)
+    Focus { left: f32, bottom: f32 }
+    Blur
     BackIntoChips
     StepChip(bool)
     LeaveChips(bool)
@@ -813,7 +813,6 @@ enum SearchBarIntent {
     AcceptCompletion(Option<u64>)
     DismissCompletions
     ApplySuggestion { bad: str, suggested: str }
-    Anchor(ui.Rect)
     Clear
 }
 
@@ -926,16 +925,14 @@ fn Browser.clear_search_bar(mut b: Browser) {
 
 fn Browser.handle_search_bar(mut b: Browser, move intent: SearchBarIntent) {
     match move intent {
-        .Anchor(rect) => {
-            b.overlays.search_bar.anchor_x = rect.x
-            b.overlays.search_bar.anchor_y = rect.y + rect.h
-            b.overlays.search_bar.anchor_w = rect.w
+        .Focus { left, bottom } => {
+            b.searching = true
+            b.overlays.search_bar.anchor_x = left
+            b.overlays.search_bar.anchor_y = bottom
         }
-        .Focus(on) => {
-            b.searching = on
-            if !on {
-                b.overlays.search_bar.completions = SearchCompletions {}
-            }
+        .Blur => {
+            b.searching = false
+            b.overlays.search_bar.completions = SearchCompletions {}
         }
         .Edit(change) => {
             let before = b.overlays.search_bar.field.value.clone()
@@ -1130,7 +1127,6 @@ fn Browser.handle_search_menu(mut b: Browser, move intent: SearchMenuIntent) {
             if anchor is .Some(r) {
                 b.overlays.search_bar.anchor_x = r.x
                 b.overlays.search_bar.anchor_y = r.y + r.h
-                b.overlays.search_bar.anchor_w = r.w
             }
             if b.overlays.search_menu.is_some() {
                 b.overlays.search_menu = .None
@@ -1336,6 +1332,9 @@ fn draw_search_field(mut v: ui.View<Intent>, b: Browser, t: Theme, p: Pane) {
     let box_st = v.style(ui.Style {
         bg: t.search_bg, border: .Some(border), border_w: 1.0, radius: t.pill(28.0), clip_children: true
     })
+    let chips_w = 0.0f32
+    for term in sb.terms { chips_w += v.measure_text(term.label(), ui.Font.sized(TEXT_SMALL, ui.FACE_REGULAR)) + 20.0 }
+    let words_x = 28.0 + chips_w.min(144.0)
     let completing = sb.show_completions(b.searching)
     let placeholder = search_placeholder(p, !sb.terms.is_empty())
     v.row("search", ui.Box { h: .Fixed(28.0), style: box_st, align: .Center, pad: ui.Insets.xy(4.0, 0.0), gap: 4.0 }) { mut v =>
@@ -1410,8 +1409,8 @@ fn draw_search_field(mut v: ui.View<Intent>, b: Browser, t: Theme, p: Pane) {
                 }
                 v.on_input { move e =>
                     match e.kind {
-                        .Focus => .Send(.Overlay(.SearchBar(.Focus(true))))
-                        .Blur => .Send(.Overlay(.SearchBar(.Focus(false))))
+                        .Focus => .Send(.Overlay(.SearchBar(.Focus { left: e.rect.x - words_x, bottom: e.rect.y + (e.rect.h + 28.0) / 2.0 })))
+                        .Blur => .Send(.Overlay(.SearchBar(.Blur)))
                         _ => .Pass
                     }
                 }

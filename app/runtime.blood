@@ -8,6 +8,7 @@ enum Msg {
     PollCloud
     ActivityPeek { id: u64, gen: u64, show: bool }
     ActivityLinger { id: u64, run: u64 }
+    FrameSettled(u64)
     Scan(u64)
     Focus(u64)
     MotionTick(u64)
@@ -37,7 +38,6 @@ struct App {
     front: u64 = 1
     observed: Vec<str> = []
     applied_font: str = ""
-    applied_scale: u64 = 100
     revision: u64 = 0
     dirty: bool = false
     started: bool = false
@@ -429,6 +429,7 @@ fn window_shell(app: App, mut sh: ui.app.Shell<u64, Msg>) {
         if w.viewer.inspector.schedule_patience is .Some(tok) {
             sh.every("insp-pat-$id-$tok", std.time.millis(250), .Viewer { id, msg: .InspectorPatience(tok) })
         }
+        if w.frame_moved { sh.every("frame-$id-${w.width}-${w.height}", std.time.millis(300), .FrameSettled(id)) }
         if w.media_needs_tick() {
             sh.every("media-$id", std.time.millis(250), .Viewer { id, msg: .MediaTick })
         }
@@ -535,7 +536,7 @@ fn window_update(mut app: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             return
         }
         .Update { id, .. } | .Viewer { id, .. } | .Changed { id, .. } | .Close(id) | .Focus(id) | .MotionTick(id) | .LoadingSlow { id, .. } | .HideToast { id, .. }
-        | .ActivityPeek { id, .. } | .ActivityLinger { id, .. } => id
+        | .ActivityPeek { id, .. } | .ActivityLinger { id, .. } | .FrameSettled(id) => id
         .Save(revision) => {
             if app.revision == revision && app.dirty { app.store() }
             return
@@ -684,11 +685,16 @@ fn window_update(mut app: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 if resized {
                     app.windows[i].reveal_active_tab()
                     app.windows[i].sync_inspector(false)
+                    let zoom = app.windows[i].zoom.to_f32() / 100.0
                     if app.windows[i].prefs.window_size == "last-used" && width >= 540.0 && height >= 340.0 {
-                        app.windows[i].prefs.window_frame = .Some(WindowFrame { x: 0.0, y: 0.0, width, height })
-                        app.windows[i].save_prefs = true
+                        app.windows[i].prefs.window_frame = .Some(WindowFrame { x: 0.0, y: 0.0, width: width * zoom, height: height * zoom })
+                        app.windows[i].frame_moved = true
                     }
                 }
+            }
+            .FrameSettled(_) => {
+                app.windows[i].frame_moved = false
+                app.windows[i].save_prefs = true
             }
             .Update { intent, .. } => {
                 if intent is .Run(.Quit) { app.quit = true; return }
@@ -871,20 +877,17 @@ fn flush(mut app: App, mut r: ui.app.Runner<u64, Msg>) needs { Native, ui.Window
             r.font(ui.FACE_USER, want_font.clone())
             app.applied_font = move want_font
         }
-        let want_scale = clamp_u64(w0.prefs.ui_scale, 50, 200)
-        if want_scale != app.applied_scale {
-            app.applied_scale = want_scale
-            for i in 0..app.windows.len() {
-                let wid = app.windows[i].id
-                r.with_window(wid) { mut sh => let _ = sh.set_ui_scale(want_scale * 10u64) }
-                r.invalidate(wid)
-            }
-        }
     }
     for i in 0..app.windows.len() {
         let host = r.window_handle(app.windows[i].id)
         if host != 0 {
             app.windows[i].blurs = app.blurs
+            let zoom = clamp_u64(app.windows[i].prefs.ui_scale, 50, 200)
+            if zoom != app.windows[i].zoom {
+                app.windows[i].zoom = zoom
+                let _ = r.with_window(app.windows[i].id) { mut window => let _ = window.set_ui_scale(zoom * 10u64) }
+                r.invalidate(app.windows[i].id)
+            }
             let glass = app.windows[i].theme().glass
             if glass != app.windows[i].glass {
                 app.windows[i].glass = glass

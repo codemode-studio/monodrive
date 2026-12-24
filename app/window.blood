@@ -31,6 +31,10 @@ fn bindings(mut v: ui.View<Intent>, b: Browser, p: Pane, k: u64) {
             if shortcut(key) is .Some(pair) {
                 let (input, mods) = pair
                 v.key(input, mods, .Run(command.action))
+                if input == (ui.KeyIn.Char { ch: '+' }) {
+                    v.key(input, ui.Mods { shift: true, ..mods }, .Run(command.action))
+                    v.key(.Char { ch: '=' }, ui.Mods { shift: true, ..mods }, .Run(command.action))
+                }
             }
         }
     }

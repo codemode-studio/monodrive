@@ -746,13 +746,6 @@ fn draw_context_menu(mut v: ui.View<Intent>, b: Browser, t: Theme) {
                 v.key(.Enter, ui.Mods {}, .Overlay(.Menu(.Run)))
                 v.key(.Right, ui.Mods {}, .Overlay(.Menu(.EnterSubmenu)))
                 v.key(.Left, ui.Mods {}, .Overlay(.Menu(.LeaveSubmenu)))
-                v.on_input { move e =>
-                    match e.kind {
-                        .Text { text } => .Send(.Overlay(.Menu(.Jump(text.clone()))))
-                        .Down { button: .Left, .. } | .Down { button: .Right, .. } => .Take
-                        _ => .Pass
-                    }
-                }
                 v.scroll("menu-rows", ui.Box { max_h: max_h - 2.0, pad: ui.Insets { left: CARD_PADDING, right: CARD_PADDING, top: CARD_PADDING, bottom: CARD_PADDING - MENU_ROW_GAP } }) { mut v =>
                     for i in 0..menu.rows.len() {
                         let row = menu.rows[i]
@@ -795,6 +788,13 @@ fn draw_context_menu(mut v: ui.View<Intent>, b: Browser, t: Theme) {
                     }
                 }
             }
+            v.on_input { move e =>
+                match e.kind {
+                    .Text { text } => .Send(.Overlay(.Menu(.Jump(text.clone()))))
+                    .Down { button: .Left, .. } | .Down { button: .Right, .. } => .Take
+                    _ => .Pass
+                }
+            }
         }
         if menu.submenu is .Some(sub) && sub.parent < menu.rows.len() {
             draw_context_submenu(mut v, b, t, menu, sub, cx, cy, w, max_h)
@@ -823,12 +823,6 @@ priv fn draw_context_submenu(mut v: ui.View<Intent>, b: Browser, t: Theme, menu:
     let card_style = floating(mut v, t, false)
     v.col("submenu-pos", ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: false }), pad: ui.Insets { left: sx, top: sy } }) { mut v =>
         v.col("context-submenu", ui.Box { w: .Fixed(w), max_h, style: card_style }) { mut v =>
-            v.on_input { move e =>
-                match e.kind {
-                    .Down { button: .Left, .. } | .Down { button: .Right, .. } => .Take
-                    _ => .Pass
-                }
-            }
             v.scroll("sub-rows", ui.Box { max_h: max_h - 2.0, pad: ui.Insets { left: CARD_PADDING, right: CARD_PADDING, top: CARD_PADDING, bottom: CARD_PADDING - MENU_ROW_GAP } }) { mut v =>
                 for i in 0..rows.len() {
                     let row = rows[i]
@@ -885,6 +879,12 @@ priv fn draw_context_submenu(mut v: ui.View<Intent>, b: Browser, t: Theme, menu:
                         }
                     }
                 }
+            }
+        }
+        v.on_input { move e =>
+            match e.kind {
+                .Down { button: .Left, .. } | .Down { button: .Right, .. } => .Take
+                _ => .Pass
             }
         }
     }

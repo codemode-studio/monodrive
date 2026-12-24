@@ -734,13 +734,7 @@ priv fn localsend_header(mut v: ui.View<Intent>, b: Browser, t: Theme) {
                 icon(mut v, "glyph", .Clock, 14.0, if open || over { t.ink } else { t.glyph })
             }
         }
-        v.on_input { move e =>
-            match e.kind {
-                .Down { button: .Left, .. } => .Send(.LocalSend(.ToggleHistory(e.rect)))
-                _ => .Pass
-            }
-        }
-        hinted(mut v, t, "Received Text", "", .Below)
+        hinted_press(mut v, t, "Received Text", .Below) { r => .LocalSend(.ToggleHistory(r)) }
     }
     line(mut v, t, "header-rule")
 }

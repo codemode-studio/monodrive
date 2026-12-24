@@ -262,6 +262,31 @@ fn Browser.preview_batch(mut b: Browser, k: u64) {
     b.tabs[t].panes[k].pages.batch = .Some(move batch)
 }
 
+/// Says why a preview or a name's suggestion failed. False when neither was asked for by `id`.
+fn Browser.batch_land_failed(mut b: Browser, id: u64, error: str) -> bool {
+    for tab in mut b.tabs {
+        for p in mut tab.panes {
+            let .Some(batch) = p.pages.batch.take() else { continue }
+            let asked = batch.preview_req == id || batch.reading_req == id
+            if batch.preview_req == id {
+                batch.preview_req = 0
+                batch.again = false
+                batch.preview = .None
+            }
+            if batch.reading_req == id {
+                batch.reading_req = 0
+                for path in batch.paths {
+                    if !batch.suggested.contains(path) { batch.suggest_errors.insert(path.clone(), error.clone()) }
+                }
+            }
+            if asked { batch.error = error.clone() }
+            p.pages.batch = .Some(move batch)
+            if asked { return true }
+        }
+    }
+    false
+}
+
 fn Browser.apply_batch(mut b: Browser, k: u64, skip: bool) {
     let t = b.active
     if k >= b.tabs[t].panes.len() { return }

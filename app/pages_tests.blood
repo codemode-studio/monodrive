@@ -26,6 +26,18 @@ test "overview leads with freeable when low on space and steps picks with keys" 
     assert overview_picked(b.tabs[0].panes[0], low) == "part:freeable"
 }
 
+test "adding or removing a repository scans again and keeps the page when it fails" {
+    let b = browser(1, "/home/u", "/home/u", Settings {})
+    b.visit(Location { page: .Worktrees, path: "/home/u" })
+    b.reply(b.outbox.pop()?.id, .Pages { event: .Worktrees { data: sample_worktrees() } })
+    b.tabs[0].panes[0].pages.wt_suggested = ["/found/by/index"]
+    b.update(.ForgetRepo("/gone/.git"))
+    let forget = b.outbox.pop()?
+    b.reply(forget.id, .Failed { error: "Not a repository" })
+    assert b.error == "Not a repository" && b.tabs[0].panes[0].pages.worktrees.is_some()
+    assert b.outbox.pop()?.task is .Pages { task: .WorktreesScan { suggested } } && suggested == ["/found/by/index"]
+}
+
 test "worktrees steps selection, fetches live status and guards removal card" {
     let b = browser(1, "/home/u", "/home/u", Settings {})
     b.visit(Location { page: .Worktrees, path: "/home/u" })
@@ -140,6 +152,24 @@ test "archive pane opens subfolders, reports problems and leaves on Back or Up" 
     b.action(.Up)
     assert b.tabs[0].panes[0].history.here.page == .Folder
     assert b.tabs[0].panes[0].history.here.path == "/Users/sam/Downloads"
+}
+
+test "a Batch Rename preview that fails says so and the next one is asked for" {
+    let b = browser(1, "/Users/sam/Downloads", "/Users/sam", Settings {})
+    b.tabs[0].panes[0].accept(sample_batch_listing())
+    b.action(.SelectAll)
+    b.action(.Rename)
+    let asked = b.outbox.pop()?
+    b.reply(asked.id, .Failed { error: "Can't read the folder." })
+    let (status, bad) = b.tabs[0].panes[0].pages.batch.clone().get()?.status()
+    assert bad && status == "Can't read the folder."
+    b.update(.Pages(.BatchMode { pane: 0, mode: .Suggest }))
+    let names = for i in 0..b.outbox.len() {
+        if b.outbox[i].task is .Pages { task: .SuggestBatch { .. } } { break b.outbox[i].id }
+    } else { 0u64 }
+    assert names != 0
+    b.reply(names, .Failed { error: "No text found." })
+    assert b.tabs[0].panes[0].pages.batch is .Some(batch) && batch.reading_req == 0
 }
 
 test "batch rename flattens grid view, validates start number and passes skip_problems" {

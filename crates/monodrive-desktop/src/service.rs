@@ -1187,19 +1187,11 @@ impl Worker {
             },
             Task::ForgetRepo { path } => {
                 store()?.forget_repository(&path)?;
-                Event::Pages {
-                    event: PagesEvent::Worktrees {
-                        data: storage::worktrees_page(&[])?,
-                    },
-                }
+                Event::Done
             }
             Task::Register { path } => {
                 storage::register(&path)?;
-                Event::Pages {
-                    event: PagesEvent::Worktrees {
-                        data: storage::worktrees_page(&[])?,
-                    },
-                }
+                Event::Done
             }
             Task::ReadArchive { path, folder } => Event::Archive {
                 archive: crate::archive::read(&path, &folder)?,

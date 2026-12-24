@@ -67,7 +67,7 @@ enum Intent {
     Dismiss
     ClearMessage
     Register(u64)
-    ForgetRepo { pane: u64, path: str }
+    ForgetRepo(str)
     Job(Change)
     Viewer(ViewerIntent)
     LocalSend(LocalSendIntent)
@@ -148,8 +148,7 @@ fn Browser.accept(mut b: Browser) {
         }
         .Register => {
             if text == "" { return }
-            let id = b.send(.Register { path: move text })
-            b.tabs[t].panes[k].request = id
+            b.pages.repo_req = b.send(.Register { path: move text })
             b.dialog = Dialog {}
         }
         .OpenMany => {
@@ -433,10 +432,7 @@ fn Browser.update(mut b: Browser, move intent: Intent) {
             b.tabs[t].active = pane
             b.dialog = Dialog { sheet: .Register }
         }
-        .ForgetRepo { pane, path } => {
-            let id = b.send(.ForgetRepo { path: move path })
-            b.tabs[t].panes[pane].request = id
-        }
+        .ForgetRepo(path) => b.pages.repo_req = b.send(.ForgetRepo { path: move path })
         .Job(change) => {
             b.undo = .None
             b.job_alert = ""

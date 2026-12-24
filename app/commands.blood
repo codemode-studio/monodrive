@@ -397,7 +397,6 @@ pub fn shortcut_for(keys: str, os: std.os.Os) -> Option<(ui.KeyIn, ui.Mods)> {
     // A window names the key itself, so what Shift makes of it is that key and Shift.
     match parsed.key {
         .Char { ch: '>' } => .Some((ui.KeyIn.Char { ch: '.' }, ui.Mods { shift: true, ..mods }))
-        .Char { ch: '+' } => .Some((ui.KeyIn.Char { ch: '=' }, ui.Mods { shift: true, ..mods }))
         key => .Some((key, mods))
     }
 }

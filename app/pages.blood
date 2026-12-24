@@ -150,6 +150,7 @@ struct PanePages {
 struct BrowserPages {
     modal: PageModal = .None
     modal_req: u64 = 0
+    repo_req: u64 = 0
     modal_token: u64 = 0
     activity: ActivityState = ActivityState {}
     downloads: Map<str, CloudDownloadState> = Map.new<str, CloudDownloadState>()
@@ -392,9 +393,7 @@ fn Browser.update_pages(mut b: Browser, move intent: PagesIntent) {
         .WorktreesRescan(pane) => {
             if pane < b.tabs[t].panes.len() {
                 b.tabs[t].active = pane
-                let suggested = b.tabs[t].panes[pane].pages.wt_suggested.clone()
-                let req = b.send(.Pages { task: .WorktreesScan { suggested: move suggested } })
-                b.tabs[t].panes[pane].request = req
+                b.rescan_worktrees(t, pane)
             }
         }
         .WorktreeClick { pane, path, double } => {
@@ -574,6 +573,11 @@ fn Browser.update_pages(mut b: Browser, move intent: PagesIntent) {
         .CloseModal => b.close_modal()
         .ConfirmModal => b.confirm_modal()
     }
+}
+
+fn Browser.rescan_worktrees(mut b: Browser, t: u64, k: u64) {
+    let suggested = b.tabs[t].panes[k].pages.wt_suggested.clone()
+    b.tabs[t].panes[k].request = b.send(.Pages { task: .WorktreesScan { suggested: move suggested } })
 }
 
 fn Browser.reply_pages(mut b: Browser, id: u64, move event: PagesEvent) {
