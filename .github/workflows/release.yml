@@ -131,7 +131,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+      # The cache ci.yml's macOS job saves.
       - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: macos
+          save-if: "false"
       - name: Design
         run: scripts/check design
       - name: Format

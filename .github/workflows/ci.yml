@@ -12,6 +12,8 @@ concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
+# Only main saves Rust caches. Each is about 1.1 GB of the repository's 10 GB,
+# so a set per pull request evicts main's, the only ones they can all restore.
 jobs:
   # macOS is a required check, so the workflow can't use paths-ignore: a
   # workflow that never starts leaves the check pending. A job skipped by its
@@ -52,6 +54,8 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Design
         run: scripts/check design
       - name: Format
@@ -90,6 +94,8 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Format
         run: scripts/check format
       - name: Clippy
@@ -117,6 +123,8 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Clippy
         run: scripts/check clippy
       - name: Tests
