@@ -28,6 +28,18 @@ struct Query {
     folder: Option<str> = .None
 }
 
+/// A location the sidebar leaves out, connected or not.
+@derive(std.Json)
+struct HiddenPlace { id: str, name: str }
+
+@derive(std.Json, Copy)
+struct WindowFrame {
+    x: f32
+    y: f32
+    width: f32
+    height: f32
+}
+
 /// The preferences both desktops keep in settings.json, by the names GPUI's
 /// `Preferences` gives them. What isn't here stays in the file as it is.
 @derive(std.Json)
@@ -47,6 +59,7 @@ struct Settings {
     saturation: Option<u64> = .None
     dark_lightness: Option<u64> = .None
     colored_sidebar_icons: bool = true
+    app_icon: Option<str> = .None
     sidebar_art: Option<str> = .None
     workspace_style: str = "rounded"
     ui_scale: u64 = 100
@@ -71,8 +84,10 @@ struct Settings {
     shortcuts: Map<str, Option<str>> = Map.new<str, Option<str>>()
     window_size: str = "reasonable"
     window_placement: str = "tiled"
+    window_frame: Option<WindowFrame> = .None
     agents_change_files: bool = true
     agents_all_tools: bool = false
+    update_channel: str = "stable"
     onboarding_version: u64 = 0
     localsend: bool = false
     localsend_receive: bool = false
@@ -85,6 +100,7 @@ struct Settings {
     notify_worktrees: bool = true
     notify_worktrees_over: u64 = 20
     share_usage: bool = false
+    usage_id: Option<str> = .None
 }
 
 @derive(Copy, std.Json)
@@ -150,6 +166,7 @@ struct Sidebar {
     folders: Map<str, str> = Map.new<str, str>()
     favorites: Vec<Place> = []
     locations: Vec<SidePlace> = []
+    hidden: Vec<HiddenPlace> = []
     searches: Vec<NamedSearch> = []
     recent: Vec<Query> = []
     remotes: Vec<str> = []
@@ -414,7 +431,7 @@ enum Task {
     Agents
     ConfigureAgent { name: str, add: bool }
     Reveal { path: str }
-    Terminal { path: str }
+    Terminal { path: str, terminal: Option<str> = .None }
     FindDuplicates { folder: str }
     ReviewCopies { token: u64, trash: Vec<str> }
     Plan { plan: Plan }
@@ -438,7 +455,7 @@ enum Task {
     OpenUrl { url: str }
     Media { task: MediaTask }
     Edit { task: EditTask }
-    Suggest { path: str }
+    Suggest { path: str, sentence_case: bool = false }
     Eject { mount: str }
     Pin { path: str, add: bool }
     EditSidebar { edit: SideEdit }
@@ -448,6 +465,7 @@ enum Task {
     ForgetSearch { name: str }
     ClearRecents
     Settings { settings: Settings }
+    SettingsOp { op: SettingsTask }
     Remember { session: str }
     Change { change: Change }
     Device { paths: Vec<str> }
@@ -472,6 +490,7 @@ enum Event {
     Handlers { handlers: Handlers }
     Notice { message: str }
     Agents { agents: Vec<Agent> }
+    SettingsOp { ev: SettingsEvent }
     Archive { archive: Archive }
     Resolved { path: str, kind: OpenKind, tab: bool }
     Overview { storage: Storage }
@@ -639,7 +658,7 @@ enum Plan {
     EmptyTrash
     Organize { folder: str }
     BatchRename { paths: Vec<str>, rule: RenameRule, skip_problems: bool }
-    SuggestNames { paths: Vec<str> }
+    SuggestNames { paths: Vec<str>, sentence_case: bool = false }
     RemoveWorktree { repo: str, path: str }
 }
 

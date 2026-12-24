@@ -1,0 +1,213 @@
+namespace monodrive
+
+priv fn code_box(mut v: ui.View<Intent>, b: Browser, t: Theme, id: str, text: str, width: f32) {
+    let copied = b.settings_ui.copied == id
+    let box_style = v.style(ui.Style {
+        radius: t.card_radius, bg: .Some(t.well), border_w: 1.0, border: .Some(t.line)
+    })
+    let wt = t.on(t.well)
+    v.row(id, ui.Box { min_h: 36.0, pad: ui.Insets { left: 12.0, right: 6.0, top: 6.0, bottom: 6.0 }, align: .Start, gap: 12.0, style: box_style }) { mut v =>
+        v.col("code", ui.Box { w: .Fill, pad: ui.Insets { top: 4.0 } }) { mut v =>
+            wrapped(mut v, "lines", text, wt.ink, (width - 110.0).max(120.0))
+        }
+        let lbl = if copied { "Copied" } else { "Copy" }
+        let btn_style = v.style(ui.Style {
+            radius: t.pill(24.0), bg: .Some(wt.hover), hover_bg: .Some(wt.selected), pressed_bg: .Some(wt.pressed)
+        })
+        v.row("copy-btn", ui.Box { w: .Hug, h: .Fixed(24.0), pad: ui.Insets.xy(10.0, 0.0), align: .Center, gap: 4.0, style: btn_style }) { mut v =>
+            v.on_click(.Settings(.CopyText { key: id.clone(), text: text.clone() }))
+            v.describe(0u8, lbl)
+            if copied { icon(mut v, "check", .Check, 12.0, wt.muted) }
+            label(mut v, "label", lbl, wt.ink, TEXT_SMALL)
+        }
+    }
+}
+
+priv fn step_row(mut v: ui.View<Intent>, t: Theme, key: str, number: u64, text: str, below: |mut ui.View<Intent>|) {
+    let badge = v.style(ui.Style { radius: 9.0, bg: .Some(t.hover) })
+    v.row(key, ui.Box { align: .Start, gap: 12.0 }) { mut v =>
+        v.row("num", ui.Box { w: .Fixed(18.0), h: .Fixed(18.0), align: .Center, justify: .Center, style: badge }) { mut v =>
+            label(mut v, "n", "$number", t.muted, TEXT_CAPTION)
+        }
+        v.col("body", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
+            let s = text_style(mut v, t.ink, TEXT_SMALL)
+            v.text_box("text", text, .Fill, .Hug, s)
+            below(mut v)
+        }
+    }
+}
+
+priv fn mcp_tools_rows(mut v: ui.View<Intent>, pt: Theme, offered: Vec<McpTool>) {
+    for i in 0..offered.len() {
+        let tool = offered[i]
+        if i > 0 { line(mut v, pt, "rule-tool-$i") }
+        v.col("tool-$i", ui.Box { pad: ui.Insets.xy(0.0, 8.0), gap: 2.0 }) { mut v =>
+            label(mut v, "name", tool.name, pt.ink, TEXT_SMALL, ui.FACE_MONO)
+            let desc_s = text_style(mut v, pt.muted, TEXT_CAPTION)
+            v.text_box("desc", tool.description, .Fill, .Hug, desc_s)
+        }
+    }
+}
+
+priv fn mcp_server_card(mut v: ui.View<Intent>, b: Browser, t: Theme, pt: Theme, box_w: f32) {
+    v.col("server", ui.Box { pad: ui.Insets.xy(0.0, 12.0), gap: 12.0 }) { mut v =>
+        v.row("head", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
+            let badge = v.style(ui.Style { radius: t.pill(32.0), bg: .Some(pt.hover) })
+            v.row("bot-badge", ui.Box { w: .Fixed(32.0), h: .Fixed(32.0), align: .Center, justify: .Center, style: badge }) { mut v =>
+                icon(mut v, "bot", .Bot, 16.0, pt.ink)
+            }
+            v.col("copy", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                label(mut v, "title", "Local MCP server", pt.ink, TEXT_BODY)
+                let desc_s = text_style(mut v, pt.muted, TEXT_CAPTION)
+                v.text_box("desc", "Works with any agent that runs MCP servers over stdio. Each agent session starts its own.", .Fill, .Hug, desc_s)
+            }
+        }
+        code_box(mut v, b, pt, "copy-server", b.settings_ui.meta.mcp_command, box_w)
+    }
+}
+
+priv fn mcp_agents_setup(mut v: ui.View<Intent>, b: Browser, t: Theme, pt: Theme, detected: Vec<Agent>, selected: Option<Agent>, box_w: f32) {
+    if !b.settings_ui.agents_loaded { return }
+    line(mut v, pt, "rule-agents")
+    if detected.is_empty() {
+        v.col("none", ui.Box { pad: ui.Insets.xy(0.0, 12.0) }) { mut v =>
+            let s = text_style(mut v, pt.muted, TEXT_CAPTION)
+            v.text_box("msg", "No coding agents found. The command above works with any that runs MCP servers.", .Fill, .Hug, s)
+        }
+        return
+    }
+    let .Some(agent) = selected else { return }
+    let ink_sel = color_rgb_u32(t.ink)
+    let ink_dim = color_rgb_u32(t.glyph)
+    v.col("setup", ui.Box { pad: ui.Insets.xy(0.0, 12.0), gap: 16.0 }) { mut v =>
+        let per_row = 4u64
+        let rows = (detected.len() + per_row - 1) / per_row
+        v.col("agent-pills", ui.Box { gap: 6.0 }) { mut v =>
+            for r in 0..rows {
+                v.row("pill-row-$r", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                    for c in 0..per_row {
+                        let idx = r * per_row + c
+                        if idx >= detected.len() { break }
+                        let each = detected[idx]
+                        let is_sel = each.name == agent.name
+                        let pill_style = v.style(ui.Style {
+                            radius: t.pill(24.0), border_w: 1.0
+                            border: .Some(if is_sel { pt.selected } else { pt.line })
+                            bg: if is_sel { .Some(pt.selected) } else { .None }
+                            hover_bg: .Some(if is_sel { pt.selected } else { pt.hover })
+                        })
+                        let dot_style = v.style(ui.Style { radius: 3.0, bg: .Some(t.success) })
+                        v.row("agent-$idx", ui.Box { w: .Hug, h: .Fixed(24.0), pad: ui.Insets.xy(10.0, 0.0), align: .Center, gap: 6.0, style: pill_style }) { mut v =>
+                            v.on_click(.Settings(.SelectAgent(each.name.clone())))
+                            v.describe(if is_sel { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, each.name)
+                            let rgb = if is_sel { ink_sel } else { ink_dim }
+                            if find_asset(b.settings_ui.assets, agent_icon_key(each.icon, rgb)) is .Some(img) {
+                                v.image("ic", ui.Size { w: 14.0, h: 14.0 }, img)
+                            }
+                            label(mut v, "name", each.name, if is_sel { pt.ink } else { pt.muted }, TEXT_SMALL, if is_sel { ui.FACE_MEDIUM } else { ui.FACE_REGULAR })
+                            if each.added {
+                                v.rect("dot", ui.Box { w: .Fixed(6.0), h: .Fixed(6.0), style: dot_style })
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let running = b.settings_ui.agent_job == agent.name
+        let failed = b.settings_ui.agent_error != ""
+        let about_text = if failed { b.settings_ui.agent_error.clone() }
+            else if agent.added { agent.then.clone() }
+            else { agent.adds.clone() }
+        v.row("selected-agent", ui.Box { align: .Center, gap: 16.0 }) { mut v =>
+            v.col("copy", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                label(mut v, "name", agent.name, pt.ink, TEXT_BODY)
+                let about_s = text_style(mut v, if failed { t.danger } else { pt.muted }, TEXT_CAPTION)
+                v.text_box("about", about_text, .Fill, .Hug, about_s)
+            }
+            if running {
+                let lbl = if b.settings_ui.agent_job_add { "Adding…" } else { "Removing…" }
+                button(mut v, pt, "agent-action", lbl, .None, .Disabled)
+            } else if failed {
+                button(mut v, pt, "agent-action", "Try Again", .Settings(.ApplyAgent { name: agent.name.clone(), add: !agent.added }), .Caution)
+            } else if agent.added {
+                let remove = b.settings_ui.agent_over
+                let lbl = if remove { "Remove" } else { "Added" }
+                let btn_s = v.style(ui.Style {
+                    radius: t.pill(24.0), bg: .Some(pt.hover), hover_bg: .Some(pt.selected), pressed_bg: .Some(pt.pressed)
+                })
+                v.row("agent-action", ui.Box { w: .Hug, min_w: 112.0, h: .Fixed(24.0), pad: ui.Insets.xy(12.0, 0.0), align: .Center, justify: .Center, gap: 6.0, style: btn_s }) { mut v =>
+                    v.on_click(.Settings(.ApplyAgent { name: agent.name.clone(), add: false }))
+                    v.describe(0u8, "Remove from ${agent.name}")
+                    if !remove { icon(mut v, "check", .Check, 12.0, t.success) }
+                    label(mut v, "label", lbl, pt.ink, TEXT_SMALL)
+                }
+                v.on_input { move e =>
+                    match e.kind {
+                        .Move => if remove { .Pass } else { .Send(.Settings(.HoverAgentAction(true))) }
+                        .Leave => if remove { .Send(.Settings(.HoverAgentAction(false))) } else { .Pass }
+                        _ => .Pass
+                    }
+                }
+            } else {
+                button(mut v, pt, "agent-action", "Add to ${agent.name}", .Settings(.ApplyAgent { name: agent.name.clone(), add: true }), .Primary)
+            }
+        }
+
+        let by_hand = b.settings_ui.by_hand
+        v.row("agent-by-hand", ui.Box { w: .Hug, align: .Center, gap: 4.0 }) { mut v =>
+            v.on_click(.Settings(.ToggleByHand))
+            v.describe(if by_hand { ui.EXPANDED } else { 0u8 }, "Do it yourself")
+            icon(mut v, "caret", if by_hand { .ChevronDown } else { .ChevronRight }, 12.0, pt.glyph)
+            label(mut v, "label", "Do it yourself", pt.muted, TEXT_CAPTION)
+        }
+        if by_hand {
+            let code = agent.code.clone()
+            step_row(mut v, pt, "step-1", 1, agent.step) { mut v =>
+                code_box(mut v, b, pt, "copy-setup", code, box_w - 30.0)
+            }
+            step_row(mut v, pt, "step-2", 2, agent.then) { _ => {} }
+        }
+    }
+}
+
+fn settings_agents(mut v: ui.View<Intent>, b: Browser, t: Theme, pt: Theme, inner_w: f32) {
+    let p = b.prefs
+    let box_w = (inner_w - 26.0).max(200.0)
+    let detected: Vec<Agent> = []
+    for a in b.settings_ui.agents {
+        if a.detected { detected.push(a.clone()) }
+    }
+    let selected: Option<Agent> = .None
+    for a in detected {
+        if a.name == b.settings_ui.selected_agent { selected = .Some(a.clone()); break }
+    }
+    if selected is .None && !detected.is_empty() {
+        selected = .Some(detected[0].clone())
+    }
+
+    settings_group(mut v, t, "mcp-group", "MCP", "Agents run Monodrive as an MCP server and search the same index as this window.") { mut v =>
+        mcp_server_card(mut v, b, t, pt, box_w)
+        mcp_agents_setup(mut v, b, t, pt, detected, selected, box_w)
+    }
+
+    settings_group(mut v, t, "agents-files", "Files", "") { mut v =>
+        settings_row(mut v, pt, "agents-change-files", "Let agents change files", "Trash, put back, rename, create, copy, move, undo and redo. Off, agents can only read.", true) { mut v =>
+            settings_switch(mut v, pt, "sw-change", "Let agents change files", p.agents_change_files, .Normal, .Settings(.ToggleAgentsChangeFiles))
+        }
+        settings_row(mut v, pt, "agents-all-tools", "Management tools", "Also offer places, servers, saved searches, Git, saved commands, edits and organize. Each costs an agent's context; new sessions pick this up.", false) { mut v =>
+            settings_switch(mut v, pt, "sw-all-tools", "Management tools", p.agents_all_tools, .Normal, .Settings(.ToggleAgentsAllTools))
+        }
+    }
+
+    let offered: Vec<McpTool> = []
+    for tool in b.settings_ui.meta.mcp_tools {
+        if (!p.agents_all_tools && !tool.core) || (!p.localsend && tool.localsend) { continue }
+        offered.push(tool.clone())
+    }
+    if !offered.is_empty() {
+        settings_group(mut v, t, "agents-tools", "Tools", "What agents can call. The ones that change files need Let agents change files.") { mut v =>
+            mcp_tools_rows(mut v, pt, offered)
+        }
+    }
+}

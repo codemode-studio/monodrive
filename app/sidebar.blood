@@ -338,11 +338,14 @@ priv fn Browser.side_slot(b: Browser, row: SideRow, y: f32) -> Option<u64> {
     .Some(to)
 }
 
-priv fn Theme.place_ink(t: Theme, prefs: Settings, kind: Syntax, selected: bool, dimmed: bool) -> ui.Color {
-    if dimmed { return t.disabled }
+fn Theme.place_ink(t: Theme, prefs: Settings, kind: Syntax, state: ToolState) -> ui.Color {
+    if state == .Disabled { return t.disabled }
+    let selected = state == .Selected
     if t.omarchy && prefs.colored_sidebar_icons { return t.syntax_ink(kind, if selected { 1.0 } else { 0.8 }) }
     if selected { t.ink } else { t.glyph }
 }
+
+priv fn place_state(selected: bool, dimmed: bool) -> ToolState { if dimmed { .Disabled } else if selected { .Selected } else { .Normal } }
 
 priv fn glyph_kind(glyph: Glyph) -> Syntax {
     match glyph {
@@ -390,7 +393,7 @@ priv fn page_row(mut v: ui.View<Intent>, b: Browser, t: Theme, key: str, title: 
     v.col(key, frame) { mut v =>
         side_opens(mut v, row, look, title)
         v.row("line", ui.Box { h: .Fixed(24.0), align: .Center, gap: 8.0 }) { mut v =>
-            icon(mut v, "glyph", glyph, 16.0, t.place_ink(b.prefs, glyph_kind(glyph), selected, false))
+            icon(mut v, "glyph", glyph, 16.0, t.place_ink(b.prefs, glyph_kind(glyph), place_state(selected, false)))
             side_name(mut v, title, if selected { t.ink } else { t.muted })
         }
     }
@@ -432,7 +435,7 @@ priv fn favorite_row(mut v: ui.View<Intent>, b: Browser, t: Theme, i: u64) {
         side_opens(mut v, row, look, title)
         v.row("line", ui.Box { h: .Fixed(30.0), align: .Center, gap: 8.0 }) { mut v =>
             if editing { handle(mut v, t, row) }
-            icon(mut v, "glyph", glyph, 16.0, t.place_ink(b.prefs, glyph_kind(glyph), selected, !place.available))
+            icon(mut v, "glyph", glyph, 16.0, t.place_ink(b.prefs, glyph_kind(glyph), place_state(selected, !place.available)))
             v.col("words", ui.Box { justify: .Center }) { mut v =>
                 side_name(mut v, title, ink)
                 if !place.available { fitted(mut v, "why", place.reason, t.disabled, .Fill, TEXT_CAPTION) }
@@ -465,9 +468,9 @@ priv fn place_row(mut v: ui.View<Intent>, b: Browser, t: Theme, i: u64) {
         v.row("line", ui.Box { h: .Fixed(24.0), align: .Center, gap: 8.0 }) { mut v =>
             if editing { handle(mut v, t, row) }
             if place.kind == .LocalSend {
-                localsend_logo(mut v, "glyph", 16.0, t.place_ink(b.prefs, .Property, selected, place.hidden))
+                localsend_logo(mut v, "glyph", 16.0, t.place_ink(b.prefs, .Property, place_state(selected, place.hidden)))
             } else {
-                icon(mut v, "glyph", glyph, 16.0, t.place_ink(b.prefs, glyph_kind(glyph), selected, place.hidden))
+                icon(mut v, "glyph", glyph, 16.0, t.place_ink(b.prefs, glyph_kind(glyph), place_state(selected, place.hidden)))
             }
             if naming && b.sidebar.naming is .Some(n) {
                 let style = v.style(ui.Style {
@@ -530,18 +533,19 @@ fn Place.title(place: Place, home: str) -> str {
 }
 
 fn sidebar(mut v: ui.View<Intent>, b: Browser, p: Pane, window: Theme) {
-    let t = window.on(window.bg)
+    let t = window.on_shell()
     t.side_hover = window.side_hover
     t.side_selected = window.side_selected
     let full = b.picker is .None
     let width = b.sidebar_width()
     let pad = ui.Insets { left: 8.0, right: 8.0, top: if std.os.target() is .MacOs { TITLE_BAR } else { 6.0 }, bottom: 6.0 }
     let clip = v.style(ui.Style { clip_children: true })
+    let art: Option<ui.ImageId> = if b.active_sidebar_art() is .Some(name) { find_asset(b.settings_ui.assets, sidebar_art_key(name, b.light())) } else { .None }
     v.stack("sidebar", ui.Box { w: .Fixed(width), h: .Fill, style: clip }) { mut v =>
-        if b.prefs.palette == "blood" && !b.sidebar_art.image.is_none() {
-            v.col("blood-wash", ui.Box { w: .Fixed(width), h: .Fill }) { mut v =>
+        if art is .Some(image) {
+            v.col("wash", ui.Box { w: .Fixed(width), h: .Fill }) { mut v =>
                 v.row("art", ui.Box { w: .Fixed(width), h: .Fixed(SIDEBAR_ART_H.to_f32()), justify: .End, style: clip }) { mut v =>
-                    v.image("glow", ui.Size { w: SIDEBAR_ART_W.to_f32(), h: SIDEBAR_ART_H.to_f32() }, b.sidebar_art.image)
+                    v.image("glow", ui.Size { w: SIDEBAR_ART_W.to_f32(), h: SIDEBAR_ART_H.to_f32() }, image)
                 }
             }
         }

@@ -50,3 +50,24 @@ pub extern "C" fn monodrive_mcp(profile: u8) -> i32 {
 pub extern "C" fn monodrive_version() {
     println!("Monodrive {}", monodrive_core::VERSION);
 }
+
+/// Sets the Linux UI font family from a UTF-8 byte slice.
+///
+/// # Safety
+/// If `len > 0`, `bytes` must be valid for reads of `len` bytes for the duration of this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn monodrive_set_font(bytes: *const u8, len: usize) {
+    #[cfg(target_os = "linux")]
+    {
+        if bytes.is_null() || len == 0 {
+            omarchy::set_font("");
+            return;
+        }
+        let slice = unsafe { std::slice::from_raw_parts(bytes, len) };
+        if let Ok(family) = std::str::from_utf8(slice) {
+            omarchy::set_font(family);
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = (bytes, len);
+}

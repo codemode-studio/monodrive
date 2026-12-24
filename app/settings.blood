@@ -1,146 +1,977 @@
 namespace monodrive
 
-@derive(Copy, Eq)
-enum Preference { Hidden, Path, Sidebar, Worktrees, Inspector, FoldersFirst, Thumbnails, Extract }
-
-fn Browser.light(b: Browser) -> bool {
-    b.prefs.theme == "light" || (b.prefs.theme == "system" && b.system_light)
+@derive(std.Json)
+struct TerminalOption {
+    id: str
+    name: str
 }
 
-fn Browser.toggle(mut b: Browser, pref: Preference) {
-    match pref {
-        .Hidden => {
-            b.prefs.show_hidden = !b.prefs.show_hidden
-            b.reload(true)
-        }
-        .Path => b.prefs.show_path_bar = !b.prefs.show_path_bar
-        .Sidebar => b.prefs.show_sidebar = !b.prefs.show_sidebar
-        .Worktrees => b.prefs.show_worktrees = !b.prefs.show_worktrees
-        .Inspector => { b.prefs.show_inspector = !b.prefs.show_inspector; b.inspect() }
-        .Extract => b.prefs.extract_archives_on_open = !b.prefs.extract_archives_on_open
-        .Thumbnails => b.prefs.thumbnails = !b.prefs.thumbnails
-        .FoldersFirst => {
-            b.prefs.sort.folders_first = !b.prefs.sort.folders_first
-            for t in 0..b.tabs.len() {
-                for k in 0..b.tabs[t].panes.len() {
-                    b.tabs[t].panes[k].history.sort.folders_first = b.prefs.sort.folders_first
-                }
-            }
-            b.save_window = true
-            b.reload()
-        }
-    }
-    b.save_prefs = true
+@derive(std.Json)
+struct DefaultBrowserStatus {
+    available: bool = false
+    group: str = "File Browser"
+    active: bool = false
+    enabled: bool = false
+    summary: str = "Folders other apps open, open here."
 }
 
-fn setting(mut v: ui.View<Intent>, t: Theme, title: str, on: bool, pref: Preference) {
-    switch_row(mut v, t, title, on, .Toggle(pref))
+@derive(std.Json)
+struct McpTool {
+    name: str
+    description: str
+    core: bool = true
+    localsend: bool = false
 }
 
-fn switch_row(mut v: ui.View<Intent>, t: Theme, title: str, on: bool, move intent: Intent) {
-    v.row(title, ui.Box { h: .Fixed(32.0), align: .Center, gap: 10.0 }) { mut v =>
-        v.on_click(intent.clone())
-        v.describe_switch(on)
-        v.describe(0, title)
-        fitted(mut v, "name", title, t.ink)
-        let rail = v.style(ui.Style { bg: .Some(if on { t.accent } else { t.selected }), corners: .Capsule })
-        let thumb = v.style(ui.Style { bg: .Some(ui.Color.srgb(255, 255, 255, 1.0)), corners: .Capsule })
-        v.row("switch", ui.Box {
-            w: .Fixed(32.0), h: .Fixed(19.0), style: rail, pad: ui.Insets.all(2.0)
-            align: .Center, justify: if on { .End } else { .Start }
-        }) { mut v =>
-            v.decorative()
-            v.rect("thumb", ui.Box { w: .Fixed(15.0), h: .Fixed(15.0), style: thumb })
-        }
-    }
-}
-
-fn settings_view(mut v: ui.View<Intent>, b: Browser, t: Theme) {
-    v.row("heading", ui.Box { align: .Center }) { mut v =>
-        label(mut v, "name", "Settings", t.ink, 16.0, ui.FACE_SEMIBOLD)
-        v.space()
-        button(mut v, t, "agents", "Agents", .Agents)
-        tool(mut v, t, "close", .Cancel, "Close Settings", .Dismiss)
-    }
-    line(mut v, t)
-    let h = (b.height - 200.0).clamp(120.0, 420.0)
-    v.scroll("preferences", ui.Box { h: .Fixed(h), gap: 4.0 }) { mut v =>
-        label(mut v, "appearance", "Appearance", t.muted, 12.0, ui.FACE_MEDIUM)
-        v.row("theme", ui.Box { h: .Fixed(34.0), gap: 6.0, align: .Center }) { mut v =>
-            fitted(mut v, "name", "Theme", t.ink)
-            for name in ["System", "Dark", "Light"] {
-                let value = std.text.lower(name)
-                let selected = value == b.prefs.theme
-                button(mut v, t, name, name, .Theme(value.clone()), if selected { .Primary } else { .Plain })
-            }
-        }
-        v.row("palette", ui.Box { h: .Fixed(34.0), gap: 6.0, align: .Center }) { mut v =>
-            fitted(mut v, "name", "Color preset", t.ink)
-            for name in ["Default", "Blood"] {
-                let value = std.text.lower(name)
-                let selected = value == b.prefs.palette || (value == "default" && b.prefs.palette != "blood")
-                button(mut v, t, name, name, .Palette(value.clone()), if selected { .Primary } else { .Plain })
-            }
-        }
-        setting(mut v, t, "Show sidebar", b.prefs.show_sidebar, .Sidebar)
-        setting(mut v, t, "Show Worktrees", b.prefs.show_worktrees, .Worktrees)
-        setting(mut v, t, "Show path bar", b.prefs.show_path_bar, .Path)
-        setting(mut v, t, "Show inspector", b.prefs.show_inspector, .Inspector)
-        line(mut v, t, "rule-files")
-        label(mut v, "files", "Files and folders", t.muted, 12.0, ui.FACE_MEDIUM)
-        v.row("default-view", ui.Box { h: .Fixed(34.0), gap: 6.0, align: .Center }) { mut v =>
-            fitted(mut v, "name", "Default view", t.ink)
-            for name in ["List", "Grid", "Columns"] {
-                let value = std.text.lower(name)
-                button(mut v, t, name, name, .DefaultView(value.clone()), if value == b.prefs.view { .Primary } else { .Plain })
-            }
-        }
-        if !b.prefs.folder_views.is_empty() {
-            button(mut v, t, "reset-views", "Reset Folder Views", .ResetViews)
-        }
-        setting(mut v, t, "Show hidden files", b.prefs.show_hidden, .Hidden)
-        setting(mut v, t, "Keep folders on top", b.prefs.sort.folders_first, .FoldersFirst)
-        setting(mut v, t, "Show thumbnails", b.prefs.thumbnails, .Thumbnails)
-        setting(mut v, t, "Extract archives when opening", b.prefs.extract_archives_on_open, .Extract)
-        v.row("grid-size", ui.Box { h: .Fixed(34.0), gap: 6.0, align: .Center }) { mut v =>
-            fitted(mut v, "name", "Icon size", t.ink)
-            for size in [48u64, 72u64, 96u64, 128u64, 160u64] {
-                button(mut v, t, "size-$size", "$size", .GridSize(size), if size == b.prefs.grid_icon { .Primary } else { .Plain })
-            }
-        }
-        localsend_settings_rows(mut v, b, t)
-    }
+@derive(std.Json)
+struct SettingsMeta {
+    version: str = ""
+    terminals: Vec<TerminalOption> = []
+    tiling: bool = false
+    default_browser: DefaultBrowserStatus = DefaultBrowserStatus {}
+    mcp_command: str = "monodrive mcp"
+    mcp_tools: Vec<McpTool> = []
+    app_icon_bundled: Option<str> = .None
+    usage_available: bool = false
 }
 
 @derive(std.Json)
 struct Agent {
     name: str
-    detected: bool
-    added: bool
-    manual: str
+    icon: str = ""
+    detected: bool = false
+    added: bool = false
+    adds: str = ""
+    then: str = ""
+    step: str = ""
+    code: str = ""
+    manual: str = ""
 }
 
-fn agents_view(mut v: ui.View<Intent>, b: Browser, t: Theme) {
-    v.row("heading", ui.Box { h: .Fixed(30.0), align: .Center, gap: 8.0 }) { mut v =>
-        tool(mut v, t, "back", .ChevronLeft, "Settings", .Run(.Settings))
-        fitted(mut v, "name", "Agents", t.ink, .Fill, 16.0)
-        tool(mut v, t, "close", .Cancel, "Close Settings", .Dismiss)
+@derive(std.Json)
+enum SettingsTask {
+    Meta { terminal: Option<str> }
+    SetDefaultBrowser { on: bool }
+    ApplyPlacement { placement: str }
+    OpenSystemNotifications
+    ChooseBackground
+    SidebarArt { icon: str, light: bool, width: u64, height: u64 }
+    BackgroundImage { path: str, effect: str, width: u64, height: u64, opacity: u64, empty: bool }
+    AgentIcon { icon: str, rgb: u32, size: u64 }
+    AppIconPreview { icon: str, size: u64 }
+    UsageOpen { id: str }
+    NewUsageId
+}
+
+@derive(std.Json)
+enum SettingsEvent {
+    Meta { meta: SettingsMeta }
+    DefaultBrowser { status: DefaultBrowserStatus }
+    BackgroundChosen { path: str }
+    UsageId { id: str }
+}
+
+@derive(Copy, Eq)
+enum SettingsPage { General, Window, Appearance, Keyboard, Agents, Notifications }
+
+const SETTINGS_PAGES: [SettingsPage; 6] = [.General, .Window, .Appearance, .Keyboard, .Agents, .Notifications]
+
+fn SettingsPage.label(page: SettingsPage) -> str {
+    match page {
+        .General => "General"
+        .Window => "Window"
+        .Appearance => "Appearance"
+        .Keyboard => "Keyboard"
+        .Agents => "Agents"
+        .Notifications => "Notifications"
     }
-    line(mut v, t)
-    if b.dialog.agents.is_empty() { label(mut v, "wait", "Checking agents…", t.muted); return }
-    let h = (b.height - 200.0).clamp(120.0, 396.0)
-    v.scroll("agents", ui.Box { h: .Fixed(h), gap: 4.0 }) { mut v =>
-        for i in 0..b.dialog.agents.len() {
-            let agent = b.dialog.agents[i]
-            v.row_ix(i, ui.Box { h: .Fixed(40.0), gap: 8.0, align: .Center }) { mut v =>
-                if agent.added { icon(mut v, "check", .Check, 14.0, t.accent) }
-                fitted(mut v, "name", agent.name, t.ink)
-                button(mut v, t, "setup", "Copy Setup", .CopySetup(i))
-                if (agent.detected || agent.added) && b.dialog.request == 0 {
-                    let title = if agent.added { "Remove Server" } else { "Add MCP Server" }
-                    button(mut v, t, "apply", title, .ConfigureAgent { name: agent.name.clone(), add: !agent.added })
+}
+
+fn SettingsPage.icon(page: SettingsPage) -> Glyph {
+    match page {
+        .General => .Sliders
+        .Window => .AppWindow
+        .Appearance => .Palette
+        .Keyboard => .Keyboard
+        .Agents => .Bot
+        .Notifications => .Bell
+    }
+}
+
+fn SettingsPage.nav_id(page: SettingsPage) -> str {
+    "nav-${page.label()}"
+}
+
+struct SettingsMenu {
+    id: str
+    anchor: ui.Rect
+    width: f32
+    active: u64
+}
+
+struct SettingsUi {
+    page: SettingsPage = .General
+    meta: SettingsMeta = SettingsMeta {}
+    meta_loaded: bool = false
+    menu: Option<SettingsMenu> = .None
+    copied: str = ""
+    agents: Vec<Agent> = []
+    agents_loaded: bool = false
+    selected_agent: str = "Claude Code"
+    agent_job: str = ""
+    agent_job_add: bool = true
+    agent_error: str = ""
+    agent_over: bool = false
+    by_hand: bool = false
+    recording: str = ""
+    recording_context: str = ""
+    recording_error: str = ""
+    keyboard_search: str = ""
+    focus_keyboard_search: bool = false
+    default_browser_req: u64 = 0
+    bg_choose_req: u64 = 0
+    agents_req: u64 = 0
+    meta_req: u64 = 0
+    usage_req: u64 = 0
+    assets: Vec<AssetTex> = []
+}
+
+enum SettingsIntent {
+    Page(SettingsPage)
+    StepPage(i64)
+    RestoreDefaults
+    OpenMenu { id: str, anchor: ui.Rect, width: f32, selected: u64 }
+    CloseMenu
+    MenuHover(u64)
+    MenuStep(i64)
+    MenuAccept
+    SetTheme(str)
+    SetPalette(str)
+    SetAccent(Option<u32>)
+    SetHue(u64)
+    SetSaturation(u64)
+    SetDarkLightness(u64)
+    SetSidebarOpacity(u64)
+    ToggleMainPaneGlass
+    ToggleColoredSidebarIcons
+    SetAppIcon(str)
+    SetSidebarArt(str)
+    ChooseBackground
+    RemoveBackground
+    SetBackgroundEffect(str)
+    SetBackgroundScope(str)
+    SetBackgroundEmpty(u64)
+    SetBackgroundFolder(u64)
+    SetWorkspaceStyle(str)
+    SetUiScale(u64)
+    SetWindowSize(str)
+    SetWindowPlacement(str)
+    SetView(str)
+    ResetFolderViews
+    TogglePathBar
+    ToggleOpenWhileDragging
+    ToggleWorktrees
+    ShowDrive(str)
+    SetGridIcon(u64)
+    SetGridLabel(str)
+    ToggleThumbnails
+    ToggleSentenceCase
+    SetRowSize(str)
+    ToggleHidden
+    SetSortBy(str)
+    SetSortDesc(bool)
+    ToggleFoldersFirst
+    SetGroup(Option<str>)
+    ToggleExtract
+    SetTerminal(str)
+    ToggleDefaultBrowser
+    SetUpdateChannel(str)
+    ToggleShareUsage
+    ToggleNotifications
+    OpenSystemNotifications
+    ToggleNotifyOffers
+    ToggleNotifyEnded
+    ToggleNotifyLowDisk
+    ToggleNotifyWorktrees
+    SetNotifyWorktreesOver(u64)
+    ToggleAgentsChangeFiles
+    ToggleAgentsAllTools
+    KeyboardSearch(str)
+    ClearKeyboardSearch
+    FocusKeyboardSearch
+    StartRecording { id: str, context: str }
+    StopRecording
+    RecordKey { key: ui.KeyIn, mods: ui.Mods }
+    ResetShortcut { id: str, context: str }
+    SelectAgent(str)
+    StepAgent(i64)
+    ApplyAgent { name: str, add: bool }
+    HoverAgentAction(bool)
+    ToggleByHand
+    CopyText { key: str, text: str }
+}
+
+const ACCENTS: [(u32, str); 6] = [
+    (0x4da3f5u32, "Blue"),
+    (0x8b5cf6u32, "Violet"),
+    (0xec4899u32, "Pink"),
+    (0xef4444u32, "Red"),
+    (0xf59e0bu32, "Orange"),
+    (0x10b981u32, "Green")
+]
+
+const APP_ICONS: [(str, str); 6] = [
+    ("classic", "Classic"),
+    ("blood", "Blood"),
+    ("nightly", "Nightly"),
+    ("daylight", "Daylight"),
+    ("aurora", "Aurora"),
+    ("liftoff", "Liftoff")
+]
+
+const BG_EFFECTS: [(str, str, str); 5] = [
+    ("none", "None", "Shows the original artwork."),
+    ("dither", "Dither", "Rebuilds the artwork with a dithered color palette."),
+    ("ascii", "ASCII", "Recreates the artwork with colored characters on black."),
+    ("halftone", "Halftone", "Recreates the artwork with colored print dots on black."),
+    ("scanlines", "Scanlines", "Adds a pronounced horizontal display-line texture.")
+]
+
+fn Browser.light(b: Browser) -> bool {
+    b.prefs.theme == "light" || (b.prefs.theme == "system" && b.system_light)
+}
+
+fn Browser.open_settings(mut b: Browser, page: SettingsPage = .General) {
+    b.dialog = Dialog { sheet: .Settings }
+    b.settings_ui.page = page
+    b.settings_ui.menu = .None
+    b.settings_ui.copied = ""
+    b.settings_ui.recording = ""
+    b.settings_ui.recording_context = ""
+    b.settings_ui.recording_error = ""
+    let term = b.prefs.terminal.clone()
+    let id = b.send(.SettingsOp { op: .Meta { terminal: move term } })
+    b.settings_ui.meta_req = id
+    if page == .Agents { b.refresh_agents() }
+}
+
+fn Browser.refresh_agents(mut b: Browser) {
+    let id = b.send(.Agents)
+    b.settings_ui.agents_req = id
+}
+
+fn Browser.settings_escape(mut b: Browser) -> bool {
+    if b.settings_ui.menu.is_some() {
+        b.settings_ui.menu = .None
+        return true
+    }
+    if b.settings_ui.recording != "" {
+        b.settings_ui.recording = ""
+        b.settings_ui.recording_context = ""
+        b.settings_ui.recording_error = ""
+        return true
+    }
+    if b.settings_ui.page == .Keyboard && b.settings_ui.keyboard_search != "" {
+        b.settings_ui.keyboard_search = ""
+        return true
+    }
+    false
+}
+
+priv fn Browser.sync_panes_sort(mut b: Browser) {
+    for t in 0..b.tabs.len() {
+        for k in 0..b.tabs[t].panes.len() {
+            b.tabs[t].panes[k].history.sort = b.prefs.sort.clone()
+            b.tabs[t].panes[k].history.group = b.prefs.group.clone()
+        }
+    }
+    b.save_window = true
+    b.reload()
+}
+
+priv fn Browser.sync_panes_default_view(mut b: Browser) {
+    for t in 0..b.tabs.len() {
+        for k in 0..b.tabs[t].panes.len() {
+            let here = b.tabs[t].panes[k].history.here
+            if here.page == .Folder {
+                let want = b.prefs.view_for(here)
+                if b.tabs[t].panes[k].history.view != want {
+                    b.tabs[t].panes[k].history.view = move want
+                    b.load_column(t, k)
                 }
             }
         }
+    }
+    b.save_window = true
+}
+
+@overflow(wrap)
+fn Browser.settings_menu_items(b: Browser, id: str) -> Vec<(str, Option<(u32, u32)>, bool, SettingsIntent)> {
+    let items: Vec<(str, Option<(u32, u32)>, bool, SettingsIntent)> = []
+    if id == "palette" {
+        let light = b.light()
+        if b.omarchy is .Some(desktop) {
+            items.push(("Omarchy", .Some((desktop.surface, desktop.accent)), b.prefs.palette == OMARCHY, .SetPalette(OMARCHY)))
+        }
+        for i in 0..PRESETS.len() {
+            let pid = PRESETS[i].0
+            let plbl = PRESETS[i].1
+            let sw = preset(pid, light)
+            items.push((plbl.clone(), .Some((sw.surface, sw.accent)), b.prefs.palette == pid, .SetPalette(pid.clone())))
+        }
+    } else if id == "ui-scale" {
+        for pct in UI_SCALE_PERCENTS {
+            items.push(("$pct%", .None, b.prefs.ui_scale == pct, .SetUiScale(pct)))
+        }
+    } else if id == "terminal" {
+        let chosen = b.prefs.active_terminal()
+        if b.settings_ui.meta.terminals.is_empty() {
+            let def = Settings.default_terminal()
+            let name = if def == "terminal" { "Terminal" } else { "Default Terminal" }
+            items.push((name, .None, true, .SetTerminal(def)))
+        } else {
+            for term in b.settings_ui.meta.terminals {
+                items.push((term.name.clone(), .None, term.id == chosen, .SetTerminal(term.id.clone())))
+            }
+        }
+    } else if id == "background-effect" {
+        for i in 0..BG_EFFECTS.len() {
+            let eid = BG_EFFECTS[i].0
+            let elbl = BG_EFFECTS[i].1
+            items.push((elbl.clone(), .None, b.prefs.background_effect == eid, .SetBackgroundEffect(eid.clone())))
+        }
+    } else if id == "notify-worktrees-over" {
+        for gb in WORKTREE_LIMITS {
+            items.push(("$gb GB", .None, b.prefs.notify_worktrees_over == gb, .SetNotifyWorktreesOver(gb)))
+        }
+    }
+    move items
+}
+
+fn Browser.settings_update(mut b: Browser, move intent: SettingsIntent) {
+    match move intent {
+        .Page(page) => {
+            if b.settings_ui.page == .Keyboard && page != .Keyboard { b.settings_ui.keyboard_search = "" }
+            b.settings_ui.page = page
+            b.settings_ui.menu = .None
+            b.settings_ui.copied = ""
+            b.settings_ui.recording = ""
+            b.settings_ui.recording_context = ""
+            b.settings_ui.recording_error = ""
+            if page == .Agents { b.refresh_agents() }
+        }
+        .StepPage(delta) => {
+            let at = 0u64
+            for i in 0..SETTINGS_PAGES.len() {
+                if SETTINGS_PAGES[i] == b.settings_ui.page { at = i; break }
+            }
+            let next = step_index(at, delta, SETTINGS_PAGES.len())
+            b.settings_update(.Page(SETTINGS_PAGES[next]))
+        }
+        .RestoreDefaults => {
+            match b.settings_ui.page {
+                .General => {
+                    b.prefs.restore_general()
+                    b.sync_panes_sort()
+                    b.reload(true)
+                }
+                .Window => {
+                    b.prefs.restore_window()
+                    b.sync_panes_default_view()
+                    let _ = b.send(.SettingsOp { op: .ApplyPlacement { placement: b.prefs.window_placement.clone() } })
+                }
+                .Appearance => b.prefs.restore_appearance(b.omarchy)
+                .Keyboard => {
+                    b.prefs.shortcuts.clear()
+                    b.settings_ui.recording = ""
+                    b.settings_ui.recording_error = ""
+                }
+                .Agents => b.prefs.restore_agents()
+                .Notifications => b.prefs.restore_notifications()
+            }
+            b.save_prefs = true
+        }
+        .OpenMenu { id, anchor, width, selected } => {
+            if b.settings_ui.menu is .Some(open) && open.id == id {
+                b.settings_ui.menu = .None
+            } else {
+                b.settings_ui.menu = .Some(SettingsMenu { id: move id, anchor, width, active: selected })
+            }
+        }
+        .CloseMenu => b.settings_ui.menu = .None
+        .MenuHover(ix) => {
+            if b.settings_ui.menu.take() is .Some(m) {
+                m.active = ix
+                b.settings_ui.menu = .Some(move m)
+            }
+        }
+        .MenuStep(delta) => {
+            if b.settings_ui.menu.take() is .Some(m) {
+                let items = b.settings_menu_items(m.id)
+                if !items.is_empty() {
+                    m.active = step_index(m.active, delta, items.len())
+                }
+                b.settings_ui.menu = .Some(move m)
+            }
+        }
+        .MenuAccept => {
+            if b.settings_ui.menu.take() is .Some(m) {
+                let items = b.settings_menu_items(m.id)
+                if m.active < items.len() {
+                    b.settings_update(items[m.active].3.clone())
+                }
+            }
+        }
+        .SetTheme(theme) => { b.prefs.theme = move theme; b.save_prefs = true }
+        .SetPalette(id) => { b.prefs.apply_palette(id, b.omarchy); b.save_prefs = true }
+        .SetAccent(color) => { b.prefs.accent = color; b.save_prefs = true }
+        .SetHue(v) => { b.prefs.hue = .Some(clamp_u64(v, 0, 360)); b.save_prefs = true }
+        .SetSaturation(v) => { b.prefs.saturation = .Some(clamp_u64(v, 0, 100)); b.save_prefs = true }
+        .SetDarkLightness(v) => { b.prefs.dark_lightness = .Some(clamp_u64(v, 0, 30)); b.save_prefs = true }
+        .SetSidebarOpacity(v) => { b.prefs.sidebar_opacity = clamp_u64(v, 15, 100); b.save_prefs = true }
+        .ToggleMainPaneGlass => { b.prefs.main_pane_glass = !b.prefs.main_pane_glass; b.save_prefs = true }
+        .ToggleColoredSidebarIcons => { b.prefs.colored_sidebar_icons = !b.prefs.colored_sidebar_icons; b.save_prefs = true }
+        .SetAppIcon(icon) => { b.prefs.app_icon = .Some(move icon); b.save_prefs = true }
+        .SetSidebarArt(icon) => { b.prefs.sidebar_art = .Some(move icon); b.save_prefs = true }
+        .ChooseBackground => {
+            let id = b.send(.SettingsOp { op: .ChooseBackground })
+            b.settings_ui.bg_choose_req = id
+        }
+        .RemoveBackground => { b.prefs.background = .None; b.save_prefs = true }
+        .SetBackgroundEffect(effect) => { b.prefs.background_effect = move effect; b.save_prefs = true }
+        .SetBackgroundScope(scope) => { b.prefs.background_scope = move scope; b.save_prefs = true }
+        .SetBackgroundEmpty(v) => { b.prefs.background_empty = clamp_u64(v, 5, 65); b.save_prefs = true }
+        .SetBackgroundFolder(v) => { b.prefs.background_folder = clamp_u64(v, 5, 65); b.save_prefs = true }
+        .SetWorkspaceStyle(style) => { b.prefs.workspace_style = move style; b.save_prefs = true }
+        .SetUiScale(pct) => { b.prefs.ui_scale = clamp_u64(pct, 50, 200); b.save_prefs = true }
+        .SetWindowSize(size) => { b.prefs.window_size = move size; b.save_prefs = true }
+        .SetWindowPlacement(placement) => {
+            b.prefs.window_placement = placement.clone()
+            let _ = b.send(.SettingsOp { op: .ApplyPlacement { placement: move placement } })
+            b.save_prefs = true
+        }
+        .SetView(view) => {
+            b.prefs.view = move view
+            b.sync_panes_default_view()
+            b.save_prefs = true
+        }
+        .ResetFolderViews => {
+            b.prefs.folder_views.clear()
+            b.sync_panes_default_view()
+            b.save_prefs = true
+        }
+        .TogglePathBar => { b.prefs.show_path_bar = !b.prefs.show_path_bar; b.save_prefs = true }
+        .ToggleOpenWhileDragging => { b.prefs.open_folders_while_dragging = !b.prefs.open_folders_while_dragging; b.save_prefs = true }
+        .ToggleWorktrees => { b.prefs.show_worktrees = !b.prefs.show_worktrees; b.save_prefs = true }
+        .ShowDrive(id) => {
+            for i in 0..b.side.hidden.len() {
+                if b.side.hidden[i].id != id { continue }
+                let place = b.side.hidden.remove(i) ?? { return }
+                b.edit_side(.Hide { id: place.id, name: place.name, hide: false })
+                return
+            }
+        }
+        .SetGridIcon(size) => { b.prefs.grid_icon = clamp_u64(size, 48, 160); b.save_prefs = true }
+        .SetGridLabel(size) => { b.prefs.grid_label = move size; b.save_prefs = true }
+        .ToggleThumbnails => { b.prefs.thumbnails = !b.prefs.thumbnails; b.save_prefs = true }
+        .ToggleSentenceCase => { b.prefs.sentence_case_names = !b.prefs.sentence_case_names; b.save_prefs = true }
+        .SetRowSize(size) => { b.prefs.row_size = move size; b.save_prefs = true }
+        .ToggleHidden => { b.prefs.show_hidden = !b.prefs.show_hidden; b.reload(true); b.save_prefs = true }
+        .SetSortBy(by) => { b.prefs.sort.by = move by; b.sync_panes_sort(); b.save_prefs = true }
+        .SetSortDesc(desc) => { b.prefs.sort.descending = desc; b.sync_panes_sort(); b.save_prefs = true }
+        .ToggleFoldersFirst => { b.prefs.sort.folders_first = !b.prefs.sort.folders_first; b.sync_panes_sort(); b.save_prefs = true }
+        .SetGroup(group) => { b.prefs.group = move group; b.sync_panes_sort(); b.save_prefs = true }
+        .ToggleExtract => { b.prefs.extract_archives_on_open = !b.prefs.extract_archives_on_open; b.save_prefs = true }
+        .SetTerminal(term) => { b.prefs.terminal = .Some(move term); b.save_prefs = true }
+        .ToggleDefaultBrowser => {
+            if !b.settings_ui.meta.default_browser.enabled || b.settings_ui.default_browser_req != 0 { return }
+            let want = !b.settings_ui.meta.default_browser.active
+            let id = b.send(.SettingsOp { op: .SetDefaultBrowser { on: want } })
+            b.settings_ui.default_browser_req = id
+        }
+        .SetUpdateChannel(ch) => { b.prefs.update_channel = move ch; b.save_prefs = true }
+        .ToggleShareUsage => {
+            b.prefs.share_usage = !b.prefs.share_usage
+            if !b.prefs.share_usage {
+                b.prefs.usage_id = .None
+                b.save_prefs = true
+            } else if b.prefs.usage_id.is_none() {
+                let id = b.send(.SettingsOp { op: .NewUsageId })
+                b.settings_ui.usage_req = id
+                b.save_prefs = true
+            } else {
+                b.save_prefs = true
+            }
+        }
+        .ToggleNotifications => { b.prefs.notifications = !b.prefs.notifications; b.save_prefs = true }
+        .OpenSystemNotifications => { let _ = b.send(.SettingsOp { op: .OpenSystemNotifications }) }
+        .ToggleNotifyOffers => { b.prefs.notify_localsend_offers = !b.prefs.notify_localsend_offers; b.save_prefs = true }
+        .ToggleNotifyEnded => { b.prefs.notify_localsend_ended = !b.prefs.notify_localsend_ended; b.save_prefs = true }
+        .ToggleNotifyLowDisk => { b.prefs.notify_low_disk = !b.prefs.notify_low_disk; b.save_prefs = true }
+        .ToggleNotifyWorktrees => { b.prefs.notify_worktrees = !b.prefs.notify_worktrees; b.save_prefs = true }
+        .SetNotifyWorktreesOver(gb) => { b.prefs.notify_worktrees_over = gb; b.save_prefs = true }
+        .ToggleAgentsChangeFiles => { b.prefs.agents_change_files = !b.prefs.agents_change_files; b.save_prefs = true }
+        .ToggleAgentsAllTools => { b.prefs.agents_all_tools = !b.prefs.agents_all_tools; b.save_prefs = true }
+        .KeyboardSearch(text) => { b.settings_ui.keyboard_search = move text }
+        .ClearKeyboardSearch => {
+            b.settings_ui.keyboard_search = ""
+            b.settings_ui.focus_keyboard_search = true
+        }
+        .FocusKeyboardSearch => {
+            if b.settings_ui.page == .Keyboard { b.settings_ui.focus_keyboard_search = true }
+        }
+        .StartRecording { id, context } => {
+            b.settings_ui.recording = move id
+            b.settings_ui.recording_context = move context
+            b.settings_ui.recording_error = ""
+        }
+        .StopRecording => {
+            b.settings_ui.recording = ""
+            b.settings_ui.recording_context = ""
+        }
+        .RecordKey { key, mods } => {
+            if b.settings_ui.recording == "" { return }
+            let id = b.settings_ui.recording.clone()
+            let ctx = b.settings_ui.recording_context.clone()
+            if key == .Tab && !(mods.cmd || mods.ctrl || mods.opt) {
+                b.settings_ui.recording = ""
+                b.settings_ui.recording_context = ""
+                b.settings_ui.recording_error = ""
+                return
+            }
+            match record_shortcut(key, mods, id, ctx, b.commands, b.prefs.shortcuts, std.os.target()) {
+                .Cancel => {
+                    b.settings_ui.recording = ""
+                    b.settings_ui.recording_context = ""
+                    b.settings_ui.recording_error = ""
+                }
+                .Clear => {
+                    b.prefs.shortcuts.insert(move id, .None)
+                    b.settings_ui.recording = ""
+                    b.settings_ui.recording_context = ""
+                    b.settings_ui.recording_error = ""
+                    b.save_prefs = true
+                }
+                .Set(mac) => {
+                    b.prefs.shortcuts.insert(move id, .Some(move mac))
+                    b.settings_ui.recording = ""
+                    b.settings_ui.recording_context = ""
+                    b.settings_ui.recording_error = ""
+                    b.save_prefs = true
+                }
+                .Error(err) => {
+                    b.settings_ui.recording_error = move err
+                }
+            }
+        }
+        .ResetShortcut { id, context: _ } => {
+            for c in b.commands {
+                if c.id != id { continue }
+                if reset_shortcut_conflict(c, b.commands, b.prefs.shortcuts, std.os.target()) is .Some(err) {
+                    b.settings_ui.recording_error = move err
+                    return
+                }
+                let _ = b.prefs.shortcuts.remove(id)
+                b.settings_ui.recording_error = ""
+                b.save_prefs = true
+                return
+            }
+        }
+        .SelectAgent(name) => {
+            b.settings_ui.selected_agent = move name
+            b.settings_ui.copied = ""
+            b.settings_ui.agent_over = false
+            b.settings_ui.agent_error = ""
+        }
+        .StepAgent(delta) => {
+            let detected: Vec<str> = []
+            for a in b.settings_ui.agents {
+                if a.detected { detected.push(a.name.clone()) }
+            }
+            if detected.is_empty() { return }
+            let at = 0u64
+            for i in 0..detected.len() {
+                if detected[i] == b.settings_ui.selected_agent { at = i; break }
+            }
+            let next = step_index(at, delta, detected.len())
+            b.settings_update(.SelectAgent(detected[next].clone()))
+        }
+        .ApplyAgent { name, add } => {
+            if b.settings_ui.agent_job != "" { return }
+            b.settings_ui.agent_job = name.clone()
+            b.settings_ui.agent_job_add = add
+            b.settings_ui.agent_error = ""
+            let id = b.send(.ConfigureAgent { name: move name, add })
+            b.settings_ui.agents_req = id
+        }
+        .HoverAgentAction(over) => { b.settings_ui.agent_over = over }
+        .ToggleByHand => { b.settings_ui.by_hand = !b.settings_ui.by_hand }
+        .CopyText { key, text } => {
+            b.clipboard_write = .Some(move text)
+            b.settings_ui.copied = move key
+        }
+    }
+}
+
+fn Browser.settings_reply(mut b: Browser, id: u64, move event: SettingsEvent) {
+    match move event {
+        .Meta { meta } => {
+            if b.settings_ui.meta_req == id { b.settings_ui.meta_req = 0 }
+            b.settings_ui.meta = move meta
+            b.settings_ui.meta_loaded = true
+        }
+        .DefaultBrowser { status } => {
+            if b.settings_ui.default_browser_req == id { b.settings_ui.default_browser_req = 0 }
+            b.settings_ui.meta.default_browser = move status
+        }
+        .BackgroundChosen { path } => {
+            if b.settings_ui.bg_choose_req == id { b.settings_ui.bg_choose_req = 0 }
+            b.prefs.background = .Some(move path)
+            b.save_prefs = true
+        }
+        .UsageId { id: uid } => {
+            if b.settings_ui.usage_req == id { b.settings_ui.usage_req = 0 }
+            if b.prefs.share_usage && b.prefs.usage_id.is_none() {
+                b.prefs.usage_id = .Some(move uid)
+                b.save_prefs = true
+            }
+        }
+    }
+}
+
+fn Browser.settings_agents_reply(mut b: Browser, id: u64, move agents: Vec<Agent>) {
+    if b.settings_ui.agents_req == id { b.settings_ui.agents_req = 0 }
+    b.settings_ui.agent_job = ""
+    b.settings_ui.agent_over = false
+    b.settings_ui.agent_error = ""
+    b.settings_ui.agents_loaded = true
+    let has_selected = false
+    let first_detected = ""
+    for a in agents {
+        if a.detected {
+            if first_detected == "" { first_detected = a.name.clone() }
+            if a.name == b.settings_ui.selected_agent { has_selected = true }
+        }
+    }
+    if !has_selected && first_detected != "" {
+        b.settings_ui.selected_agent = move first_detected
+    }
+    b.settings_ui.agents = move agents
+}
+
+fn Browser.settings_failed(mut b: Browser, id: u64, error: str) -> bool {
+    if id != 0 && id == b.settings_ui.agents_req {
+        b.settings_ui.agents_req = 0
+        b.settings_ui.agent_job = ""
+        b.settings_ui.agent_error = error.clone()
+        return true
+    }
+    if id != 0 && id == b.settings_ui.bg_choose_req {
+        b.settings_ui.bg_choose_req = 0
+        b.error = error.clone()
+        return true
+    }
+    if id != 0 && id == b.settings_ui.default_browser_req {
+        b.settings_ui.default_browser_req = 0
+        b.settings_ui.meta.default_browser.summary = error.clone()
+        return true
+    }
+    false
+}
+
+// --- Shared Settings sheet layout & controls ---
+
+fn settings_group(mut v: ui.View<Intent>, t: Theme, key: str, title: str, description: str, body: |mut ui.View<Intent>|) {
+    let plate_bg = t.stripe
+    let plate = v.style(ui.Style {
+        radius: t.card_radius, bg: .Some(plate_bg), border_w: 1.0, border: .Some(t.line), clip_children: true
+    })
+    let pt = t.on(plate_bg)
+    v.col(key, ui.Box { gap: 8.0 }) { mut v =>
+        v.col("head", ui.Box { pad: ui.Insets.xy(13.0, 0.0), gap: 2.0 }) { mut v =>
+            v.row("title", ui.Box { h: .Fixed(21.0), align: .Center }) { mut v => label(mut v, "text", title, t.ink, TEXT_BODY, ui.FACE_SEMIBOLD) }
+            if description != "" { settings_words(mut v, t, description, TEXT_SMALL, 2.0) }
+        }
+        v.col("plate", ui.Box { pad: ui.Insets.xy(12.0, 0.0), style: plate }) { mut v =>
+            body(mut v)
+        }
+    }
+    let _ = pt
+}
+
+/// A description, with `lead` over and under it for the line height GPUI gives it.
+priv fn settings_words(mut v: ui.View<Intent>, t: Theme, words: str, size: f32, lead: f32) {
+    v.col("desc", ui.Box { pad: ui.Insets.xy(0.0, lead) }) { mut v =>
+        let style = text_style(mut v, t.muted, size)
+        v.text_box("text", words, .Fill, .Hug, style)
+    }
+}
+
+fn settings_row(mut v: ui.View<Intent>, t: Theme, key: str, title: str, description: str, first: bool, control: |mut ui.View<Intent>|) {
+    if !first { line(mut v, t, "rule-$key") }
+    v.row(key, ui.Box { min_h: 44.0, pad: ui.Insets.xy(0.0, 10.0), align: .Center, gap: 24.0 }) { mut v =>
+        v.col("copy", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+            v.row("title", ui.Box { h: .Fixed(21.0), align: .Center }) { mut v => label(mut v, "text", title, t.ink, TEXT_BODY) }
+            if description != "" { settings_words(mut v, t, description, TEXT_CAPTION, 1.0) }
+        }
+        v.row("control", ui.Box { w: .Hug, align: .Center }) { mut v =>
+            control(mut v)
+        }
+    }
+}
+
+fn settings_row_with_inline(mut v: ui.View<Intent>, t: Theme, key: str, title: str, description: str, first: bool, inline: |mut ui.View<Intent>|, control: |mut ui.View<Intent>|) {
+    if !first { line(mut v, t, "rule-$key") }
+    v.row(key, ui.Box { min_h: 44.0, pad: ui.Insets.xy(0.0, 10.0), align: .Center, gap: 24.0 }) { mut v =>
+        v.col("copy", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+            v.row("title-row", ui.Box { h: .Fixed(21.0), align: .Center, gap: 6.0 }) { mut v =>
+                label(mut v, "title", title, t.ink, TEXT_BODY)
+                inline(mut v)
+            }
+            if description != "" { settings_words(mut v, t, description, TEXT_CAPTION, 1.0) }
+        }
+        v.row("control", ui.Box { w: .Hug, align: .Center }) { mut v =>
+            control(mut v)
+        }
+    }
+}
+
+fn settings_switch(mut v: ui.View<Intent>, t: Theme, key: str, title: str, on: bool, state: ToolState, move intent: Intent) {
+    let enabled = state != .Disabled
+    v.row(key, ui.Box { w: .Hug, h: .Fixed(24.0), align: .Center }) { mut v =>
+        if enabled { v.on_click(intent.clone()) }
+        v.describe_switch(on)
+        v.describe(if enabled { 0u8 } else { ui.DISABLED }, title)
+        switch_face(mut v, t, on, state)
+    }
+}
+
+fn swatch_box(mut v: ui.View<Intent>, t: Theme, key: str, surface: u32, accent: u32) {
+    let outer = v.style(ui.Style {
+        radius: t.thumb_radius, bg: .Some(rgb(surface)), border_w: 1.0, border: .Some(t.at(0.2))
+    })
+    let dot = v.style(ui.Style { radius: 3.0, bg: .Some(rgb(accent)) })
+    v.row(key, ui.Box { w: .Fixed(14.0), h: .Fixed(14.0), align: .Center, justify: .Center, style: outer }) { mut v =>
+        v.decorative()
+        v.rect("dot", ui.Box { w: .Fixed(6.0), h: .Fixed(6.0), style: dot })
+    }
+}
+
+/// A pop-up menu button, matching GPUI's Settings popup control.
+fn settings_popup(
+    mut v: ui.View<Intent>,
+    b: Browser,
+    t: Theme,
+    id: str,
+    label_text: str,
+    width: f32,
+    current: str,
+    icon_pair: Option<(u32, u32)>,
+    selected: u64,
+    dimmed: bool = false
+) {
+    let open = b.settings_ui.menu is .Some(m) && m.id == id
+    let style = v.style(ui.Style {
+        radius: t.pill(24.0), bg: .Some(if open { t.selected } else { t.hover }), hover_bg: .Some(t.selected)
+        opacity: if dimmed { 0.4 } else { 1.0 }
+    })
+    let left_pad = if icon_pair.is_some() { 8.0f32 } else { 12.0f32 }
+    v.row(id, ui.Box { w: .Fixed(width), h: .Fixed(24.0), align: .Center, gap: 6.0, pad: ui.Insets { left: left_pad, right: 6.0 }, style }) { mut v =>
+        v.describe(if open { ui.EXPANDED } else { 0u8 }, "$label_text: $current")
+        if icon_pair is .Some(pair) { swatch_box(mut v, t, "swatch", pair.0, pair.1) }
+        fitted(mut v, "label", current, t.ink, .Fill, TEXT_SMALL)
+        icon(mut v, "caret", .ChevronDown, 12.0, t.glyph)
+    }
+    v.on_input { move e =>
+        match e.kind {
+            .Down { button: .Left, .. } => .Send(.Settings(.OpenMenu { id: id.clone(), anchor: e.rect, width, selected }))
+            _ => .Pass
+        }
+    }
+}
+
+fn settings_popup_overlay(mut v: ui.View<Intent>, b: Browser, t: Theme) {
+    let .Some(menu) = b.settings_ui.menu else { return }
+    let items = b.settings_menu_items(menu.id)
+    if items.is_empty() { return }
+    let w = menu.width.max(120.0)
+    let row_h = 28.0f32
+    let list_h = (items.len().to_f32() * row_h + 10.0).min(358.0)
+    let left = (menu.anchor.x + menu.anchor.w - w).clamp(8.0, (b.width - w - 8.0).max(8.0))
+    let below = menu.anchor.y + menu.anchor.h + 4.0
+    let top = if below + list_h + 8.0 <= b.height { below } else { (menu.anchor.y - list_h - 4.0).max(8.0) }
+    let scrim = v.style(ui.Style { overlay: true })
+    let card = floating(mut v, t, false)
+    v.stack("menu-layer", ui.Box { h: .Fill, style: scrim }) { mut v =>
+        v.rect("menu-dismiss", ui.Box.fill())
+        v.on_click(.Settings(.CloseMenu))
+        v.decorative()
+        v.col("menu-pos", ui.Box { h: .Fill, pad: ui.Insets { left, top } }) { mut v =>
+            v.col("menu", ui.Box { w: .Fixed(w), h: .Fixed(list_h), pad: ui.Insets.all(5.0), style: card }) { mut v =>
+                v.key(.Up, ui.Mods {}, .Settings(.MenuStep(-1)))
+                v.key(.Down, ui.Mods {}, .Settings(.MenuStep(1)))
+                v.key(.Enter, ui.Mods {}, .Settings(.MenuAccept))
+                v.key(.Space, ui.Mods {}, .Settings(.MenuAccept))
+                v.key(.Escape, ui.Mods {}, .Settings(.CloseMenu))
+                v.scroll("menu-items", ui.Box { h: .Fill }) { mut v =>
+                    for i in 0..items.len() {
+                        let (lbl, sw, chosen, intent) = items[i].clone()
+                        let active = i == menu.active
+                        let row_bg = v.style(ui.Style {
+                            radius: t.row_radius, bg: if active { .Some(t.accent) } else { .None }
+                            hover_bg: .Some(t.accent), clip_children: true
+                        })
+                        let ink = if active { t.on_accent } else { t.ink }
+                        v.row("item-$i", ui.Box { h: .Fixed(row_h), pad: ui.Insets.xy(8.0, 0.0), align: .Center, gap: 6.0, style: row_bg }) { mut v =>
+                            v.on_click(.Settings(move intent))
+                            v.describe(if chosen { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, lbl)
+                            v.row("lead", ui.Box { w: .Fixed(14.0), h: .Fixed(14.0), align: .Center, justify: .Center }) { mut v =>
+                                if chosen { icon(mut v, "check", .Check, 12.0, ink) }
+                            }
+                            if sw is .Some(pair) { swatch_box(mut v, t, "swatch", pair.0, pair.1) }
+                            fitted(mut v, "label", lbl, ink, .Fill, TEXT_SMALL)
+                        }
+                        v.on_input { move e =>
+                            match e.kind {
+                                .Move => if active { .Pass } else { .Send(.Settings(.MenuHover(i))) }
+                                _ => .Pass
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The accent color dot picker: Theme's own accent first, then Monocode's six accents.
+fn accent_picker(mut v: ui.View<Intent>, b: Browser, t: Theme) {
+    let theme_accent = swatch_for(b.prefs.palette, b.light(), b.omarchy).accent
+    v.row("accent", ui.Box { w: .Hug, h: .Fixed(24.0), align: .Center, gap: 8.0 }) { mut v =>
+        accent_dot(mut v, t, "accent-0", "Theme", theme_accent, b.prefs.accent.is_none(), .SetAccent(.None))
+        for i in 0..ACCENTS.len() {
+            let (color, name) = ACCENTS[i]
+            let chosen = b.prefs.accent is .Some(c) && c == color
+            accent_dot(mut v, t, "accent-${i + 1}", name, color, chosen, .SetAccent(.Some(color)))
+        }
+    }
+}
+
+priv fn accent_dot(mut v: ui.View<Intent>, t: Theme, key: str, name: str, color: u32, selected: bool, move intent: SettingsIntent) {
+    let outer = v.style(ui.Style {
+        radius: 9.0, bg: .Some(rgb(color)), border_w: 1.0, border: .Some(t.at(0.2))
+    })
+    let inner = v.style(ui.Style { radius: 3.0, bg: .Some(white()) })
+    v.row(key, ui.Box { w: .Fixed(18.0), h: .Fixed(18.0), align: .Center, justify: .Center, style: outer }) { mut v =>
+        v.on_click(.Settings(intent.clone()))
+        v.describe(if selected { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, name)
+        if selected { v.rect("dot", ui.Box { w: .Fixed(6.0), h: .Fixed(6.0), style: inner }) }
+    }
+}
+
+/// The full Settings sheet overlay, matching GPUI's `crates/monodrive/src/settings.rs`.
+fn settings_sheet(mut v: ui.View<Intent>, b: Browser, window_t: Theme) {
+    let t = window_t.on(window_t.sheet)
+    let narrow = b.width < 640.0
+    let nav_w = if narrow { 46.0f32 } else { 200.0f32 }
+    let card_w = (b.width - 48.0).clamp(320.0, 880.0)
+    let card_h = (b.height - 64.0).clamp(260.0, 640.0)
+    let left = ((b.width - card_w) * 0.5).max(8.0)
+    let top = (40.0 + ((b.height - 40.0 - 24.0 - card_h) * 0.5).max(0.0)).max(24.0)
+    let dim = v.style(ui.Style { overlay: true, bg: .Some(ui.Color.srgb(0, 0, 0, 0.36)) })
+    let card_style = floating(mut v, t, true)
+    let nav_border = v.style(ui.Style { bg: .Some(t.line) })
+    let plate_t = t.on(t.stripe)
+
+    v.stack("backdrop", ui.Box { h: .Fill, style: dim }) { mut v =>
+        v.rect("outside", ui.Box.fill())
+        v.on_click(.Dismiss)
+        v.decorative()
+        v.col("position", ui.Box { h: .Fill, pad: ui.Insets { left, top } }) { mut v =>
+            v.row("dialog", ui.Box { w: .Fixed(card_w), h: .Fixed(card_h), style: card_style }) { mut v =>
+                v.describe_dialog()
+                if b.settings_ui.recording != "" {
+                    // Capture all keys for shortcut recording ahead of sheet shortcuts.
+                    v.on_input { move e =>
+                        match e.kind {
+                            .Key { key, .. } => .Send(.Settings(.RecordKey { key, mods: e.mods }))
+                            .Down { button: .Left, .. } => .Pass
+                            _ => .Pass
+                        }
+                    }
+                } else {
+                    v.key(.Escape, ui.Mods {}, .Dismiss)
+                    if b.settings_ui.menu.is_none() {
+                        v.key(.Up, ui.Mods {}, .Settings(.StepPage(-1)))
+                        v.key(.Down, ui.Mods {}, .Settings(.StepPage(1)))
+                        if shortcut("cmd-f") is .Some(pair) {
+                            v.key(pair.0, pair.1, .Settings(.FocusKeyboardSearch))
+                        }
+                    }
+                }
+                // Left navigation rail.
+                v.col("nav", ui.Box { w: .Fixed(nav_w), h: .Fill, pad: ui.Insets.all(CARD_PADDING), gap: 2.0 }) { mut v =>
+                    for page in SETTINGS_PAGES {
+                        let active = page == b.settings_ui.page
+                        let row_s = v.style(ui.Style {
+                            radius: t.row_radius, bg: if active { .Some(t.selected) } else { .None }
+                            hover_bg: .Some(if active { t.selected } else { t.hover }), clip_children: true
+                        })
+                        v.row(page.nav_id(), ui.Box { h: .Fixed(28.0), pad: ui.Insets.xy(8.0, 0.0), align: .Center, gap: 8.0, style: row_s }) { mut v =>
+                            v.on_click(.Settings(.Page(page)))
+                            v.describe(if active { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, page.label())
+                            icon(mut v, "icon", page.icon(), 16.0, if active { t.ink } else { t.glyph })
+                            if !narrow { label(mut v, "label", page.label(), if active { t.ink } else { t.muted }, TEXT_BODY) }
+                        }
+                    }
+                }
+                v.rect("nav-rule", ui.Box { w: .Fixed(1.0), h: .Fill, style: nav_border })
+                // Right content column: header + optional search + scrolling page.
+                v.col("content", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                    v.row("heading", ui.Box { h: .Fixed(TITLE_BAR), pad: ui.Insets.xy(16.0, 0.0), align: .Center, gap: 8.0 }) { mut v =>
+                        label(mut v, "root", "Settings", t.muted, TEXT_BODY)
+                        label(mut v, "slash", "/", t.disabled, TEXT_BODY)
+                        label(mut v, "page", b.settings_ui.page.label(), t.ink, TEXT_BODY, ui.FACE_MEDIUM)
+                        v.space()
+                        let restore_s = v.style(ui.Style {
+                            radius: t.pill(24.0), bg: .Some(ui.Color.clear()), hover_bg: .Some(t.hover), pressed_bg: .Some(t.selected)
+                        })
+                        v.row("restore-defaults", ui.Box { w: .Hug, h: .Fixed(24.0), pad: ui.Insets.xy(8.0, 0.0), align: .Center, gap: 6.0, style: restore_s }) { mut v =>
+                            v.on_click(.Settings(.RestoreDefaults))
+                            v.describe(0u8, "Restore defaults")
+                            icon(mut v, "icon", .RotateCcw, 12.0, t.glyph)
+                            label(mut v, "label", "Restore Defaults", t.muted, TEXT_SMALL)
+                        }
+                        tool(mut v, t, "close", .Cancel, "Close", .Dismiss)
+                    }
+                    line(mut v, t, "head-rule")
+                    let page_w = (card_w - nav_w - 1.0).min(620.0)
+                    let side_pad = (((card_w - nav_w - 1.0) - page_w) * 0.5).max(0.0)
+                    if b.settings_ui.page == .Keyboard {
+                        settings_keyboard_search(mut v, b, t, side_pad)
+                    }
+                    let search_h = if b.settings_ui.page == .Keyboard { 53.0f32 } else { 0.0f32 }
+                    let scroll_h = (card_h - TITLE_BAR - 1.0 - search_h).max(80.0)
+                    let scroll_clip = v.style(ui.Style { clip_children: true })
+                    v.scroll("preferences", ui.Box { h: .Fixed(scroll_h), style: scroll_clip }) { mut v =>
+                        v.col("center", ui.Box { pad: ui.Insets { left: side_pad + 24.0, right: side_pad + 24.0, top: 24.0, bottom: 24.0 }, gap: 24.0 }) { mut v =>
+                            match b.settings_ui.page {
+                                .General => settings_general(mut v, b, t, plate_t)
+                                .Window => settings_window(mut v, b, t, plate_t)
+                                .Appearance => settings_appearance(mut v, b, t, plate_t, page_w - 48.0)
+                                .Keyboard => settings_keyboard(mut v, b, t, plate_t)
+                                .Agents => settings_agents(mut v, b, t, plate_t, page_w - 48.0)
+                                .Notifications => settings_notifications(mut v, b, t, plate_t)
+                            }
+                            if b.error != "" {
+                                let err_style = text_style(mut v, t.danger, TEXT_SMALL)
+                                v.text_box("error", b.error, .Fill, .Hug, err_style)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        settings_popup_overlay(mut v, b, t)
     }
 }

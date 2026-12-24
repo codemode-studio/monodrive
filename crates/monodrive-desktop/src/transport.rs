@@ -215,6 +215,8 @@ impl Desktop {
             | Task::LocalSend {
                 task: localsend::Task::ChooseFiles { .. } | localsend::Task::ChooseFolder,
             } => &self.launcher,
+            Task::SettingsOp { op } if op.is_picture() => &self.pictures,
+            Task::SettingsOp { .. } => &self.launcher,
             Task::Picture { .. }
             | Task::PdfPage { .. }
             | Task::Edit {

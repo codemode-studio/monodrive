@@ -308,7 +308,8 @@ priv fn Browser.tab_at(b: Browser, spot: ui.Id) -> Option<u64> {
 
 priv fn workspace_id() -> ui.Id { ui.key("browser").child("window").child("workspace") }
 priv fn tab_root() -> ui.Id { workspace_id().child("main").child("titlebar").child("tabs").child("tab") }
-priv fn pane_id(k: u64) -> ui.Id { workspace_id().child("main").child("panes").index(k) }
+/// The node holding what pane `k` shows.
+fn pane_id(k: u64) -> ui.Id { workspace_id().child("main").child("panes").index(k).child("pane-body") }
 
 /// A crumb and the pane's own ground take a drop but don't open.
 priv fn Browser.opens_when_rested(b: Browser, spot: ui.Id) -> bool {

@@ -7,7 +7,6 @@ enum Sheet {
     Menu
     Path
     Settings
-    Agents
     Archive
     OpenMany
     OpenWith
@@ -43,7 +42,6 @@ struct Dialog {
     review: Option<Review> = .None
     copies: Copies = Copies {}
     archive: Option<Archive> = .None
-    agents: Vec<Agent> = []
     handlers: Option<Handlers> = .None
     transfer: Clipboard = Clipboard {}
     destinations: Vec<Location> = []
@@ -78,7 +76,7 @@ struct Browser {
     localsend: LocalSendState = LocalSendState {}
     airdrop: AirDropState = AirDropState {}
     textures: Vec<Texture> = []
-    sidebar_art: SidebarArt = SidebarArt {}
+    settings_ui: SettingsUi = SettingsUi {}
     clipboard: Clipboard = Clipboard {}
     share_clipboard: bool = false
     request_files: bool = false
@@ -205,7 +203,10 @@ fn Browser.move_tab(mut b: Browser, from: u64, to: u64) {
 /// The shortcut `action` answers to now, as this platform writes it.
 fn Browser.keys(b: Browser, action: Action) -> str {
     for c in b.commands {
-        if c.action == action { return if c.shortcuts.is_empty() { "" } else { shortcut_label(c.shortcuts[0]) } }
+        if c.action == action {
+            let keys = c.effective_shortcuts(b.prefs.shortcuts)
+            return if keys.is_empty() { "" } else { shortcut_label(keys[0]) }
+        }
     }
     ""
 }

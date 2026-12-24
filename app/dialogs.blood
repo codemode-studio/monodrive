@@ -41,7 +41,8 @@ fn palette(mut v: ui.View<Intent>, b: Browser, p: Pane, t: Theme) {
     v.scroll("results-$start", ui.Box { h: .Fixed(list_height), gap: 1.0 }) { mut v =>
         for i in start..indices.len() {
             let c = b.commands[indices[i]]
-            let detail = if c.shortcuts.is_empty() { "" } else { shortcut_label(c.shortcuts[0]) }
+            let keys = c.effective_shortcuts(b.prefs.shortcuts)
+            let detail = if keys.is_empty() { "" } else { shortcut_label(keys[0]) }
             choice(mut v, t, "cmd-$i", c.display(b), detail, b.dialog.selected == i, .Run(c.action), if c.destructive { .Destructive } else { .Plain })
         }
     }
@@ -211,8 +212,7 @@ fn dialog_body(mut v: ui.View<Intent>, b: Browser, p: Pane, t: Theme) {
             button(mut v, t, "cancel", "Cancel", .Dismiss)
         }
         .Activity => activity(mut v, b, t)
-        .Settings => settings_view(mut v, b, t)
-        .Agents => agents_view(mut v, b, t)
+        .Settings => {}
         .Archive => archive_view(mut v, t, b)
         .SendToTab => tab_choices(mut v, t, d, b)
         .OpenWith | .DefaultApp => applications(mut v, t, d, b.height)
@@ -237,8 +237,12 @@ fn dialog_body(mut v: ui.View<Intent>, b: Browser, p: Pane, t: Theme) {
 
 fn dialog(mut v: ui.View<Intent>, b: Browser, p: Pane, t: Theme) {
     if b.dialog.sheet == .Closed { return }
+    if b.dialog.sheet == .Settings {
+        settings_sheet(mut v, b, t)
+        return
+    }
     let menu = b.dialog.sheet == .Menu
-    let wide = match b.dialog.sheet { .Settings | .Agents | .Archive | .Review | .Copies => true, _ => false }
+    let wide = match b.dialog.sheet { .Archive | .Review | .Copies => true, _ => false }
     let width = (if menu { 272.0f32 } else if wide { 580.0f32 } else { 452.0f32 }).min(b.width - 24.0)
     let x = if menu { b.dialog.x.clamp(8.0, (b.width - width - 8.0).max(8.0)) } else { (b.width - width) * 0.5 }
     let top = if menu { b.dialog.y.clamp(8.0, (b.height - 588.0).max(8.0)) } else { (b.height * 0.16).min(106.0) }

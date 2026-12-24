@@ -108,6 +108,12 @@ fn fullness(volume: &Volume) -> Option<f32> {
         .then(|| (volume.total.saturating_sub(volume.free) as f64 / volume.total as f64) as f32)
 }
 
+#[derive(Serialize)]
+pub(crate) struct Hidden {
+    id: String,
+    name: String,
+}
+
 /// Every location, hidden ones marked, in the order they're drawn: the saved
 /// one, then the startup disk, the cloud folders, the other drives, the
 /// servers, AirDrop and LocalSend.
@@ -225,6 +231,18 @@ pub(crate) fn cloud_space() -> Vec<(PathBuf, Option<u64>)> {
             Some((folder.path, free))
         })
         .collect()
+}
+
+/// What Locations leaves out, connected or not.
+pub(crate) fn hidden() -> Result<Vec<Hidden>, String> {
+    let saved: Vec<NamedDrive> = settings::load()?.get("hidden_drives");
+    Ok(saved
+        .into_iter()
+        .map(|hidden| Hidden {
+            id: serde_json::to_string(&Place::Drive(hidden.drive)).unwrap_or_default(),
+            name: hidden.name,
+        })
+        .collect())
 }
 
 pub(crate) fn edit(edit: Edit) -> Result<(), String> {

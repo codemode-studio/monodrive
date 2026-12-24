@@ -221,14 +221,6 @@ priv fn initials_of(raw: str) -> str {
     move out
 }
 
-priv fn abbreviate_path(path: str, home: str) -> str {
-    if path == home { return "~" }
-    if home != "" && home != "/" && path.starts_with("$home/") {
-        return "~/${path[(home.len() + 1)..path.len()]}"
-    }
-    path.clone()
-}
-
 priv fn truncate_chars(text: str, limit: u64) -> str {
     let pos = 0u64
     let seen = 0u64
@@ -1109,42 +1101,6 @@ fn localsend_transfer_toast(mut v: ui.View<Intent>, b: Browser, window: Theme) {
                 label(mut v, "bytes", "${size_text(transfer.done)} of ${size_text(transfer.total)}", t.muted, TEXT_SMALL)
             }
             button(mut v, t, "localsend-cancel", "Cancel", .LocalSend(.CancelTransfer(transfer.key)), .Ghost)
-        }
-    }
-}
-
-/// The LocalSend rows in Settings › General.
-fn localsend_settings_rows(mut v: ui.View<Intent>, b: Browser, t: Theme) {
-    line(mut v, t, "rule-localsend")
-    label(mut v, "localsend-heading", "LocalSend", t.muted, 12.0, ui.FACE_MEDIUM)
-    switch_row(mut v, t, "Use LocalSend", b.prefs.localsend, .LocalSend(.ToggleEnabled))
-    if !b.prefs.localsend { return }
-    switch_row(mut v, t, "Receive files", b.prefs.localsend_receive, .LocalSend(.ToggleReceive))
-    let folder = abbreviate_path(localsend_save_folder(b), b.home)
-    v.row("localsend-folder", ui.Box { h: .Fixed(40.0), align: .Center, gap: 10.0 }) { mut v =>
-        v.col("words", ui.Box { w: .Fill, justify: .Center }) { mut v =>
-            fitted(mut v, "name", "Save to", t.ink)
-            fitted(mut v, "path", folder, t.muted, .Fill, TEXT_CAPTION)
-        }
-        button(mut v, t, "choose", "Choose…", .LocalSend(.ChooseFolder))
-    }
-    let pin_said = match b.prefs.localsend_pin {
-        .Some(pin) => "Senders type $pin."
-        .None => "Anyone nearby can offer you files."
-    }
-    v.row("localsend-pin-row", ui.Box { h: .Fixed(40.0), align: .Center, gap: 10.0 }) { mut v =>
-        v.col("words", ui.Box { w: .Fill, justify: .Center }) { mut v =>
-            fitted(mut v, "name", "Require a PIN", t.ink)
-            fitted(mut v, "sub", pin_said, t.muted, .Fill, TEXT_CAPTION)
-        }
-        if b.prefs.localsend_pin.is_some() {
-            button(mut v, t, "new-pin", "New PIN", .LocalSend(.NewPin))
-        }
-        v.row("pin-toggle", ui.Box { w: .Hug, align: .Center }) { mut v =>
-            v.on_click(.LocalSend(.TogglePin))
-            v.describe_switch(b.prefs.localsend_pin.is_some())
-            v.describe(0, "Require a PIN")
-            switch_face(mut v, t, b.prefs.localsend_pin.is_some())
         }
     }
 }

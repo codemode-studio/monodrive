@@ -143,6 +143,16 @@ fn switch_face(mut v: ui.View<Intent>, t: Theme, on: bool, state: ToolState = .N
     }
 }
 
+fn switch_row(mut v: ui.View<Intent>, t: Theme, title: str, on: bool, move intent: Intent) {
+    v.row(title, ui.Box { h: .Fixed(32.0), align: .Center, gap: 10.0 }) { mut v =>
+        v.on_click(intent.clone())
+        v.describe_switch(on)
+        v.describe(0, title)
+        fitted(mut v, "name", title, t.ink)
+        switch_face(mut v, t, on)
+    }
+}
+
 /// Values side by side in one pill, the chosen one raised.
 fn segmented(mut v: ui.View<Intent>, t: Theme, key: str, names: [str], chosen: u64, enabled: bool, pick: |u64| -> Intent) {
     let track = v.style(ui.Style { radius: t.pill(24.0), bg: .Some(t.hover) })

@@ -470,13 +470,11 @@ priv fn edit_dims(b: Browser) -> (f32, f32) {
 }
 
 fn Browser.edit_note_id(pane: u64) -> ui.Id {
-    ui.key("browser").child("window").child("workspace").child("main").child("panes")
-        .index(pane).child("edit-surface").child("note-wrap").child("note-card").child("field")
+    pane_id(pane).child("preview").child("edit-surface").child("note-wrap").child("note-card").child("field")
 }
 
 fn Browser.edit_save_as_id(pane: u64) -> ui.Id {
-    ui.key("browser").child("window").child("workspace").child("main").child("panes")
-        .index(pane).child("edit-surface").child("save-as-wrap").child("save-as-card").child("field")
+    pane_id(pane).child("preview").child("edit-surface").child("save-as-wrap").child("save-as-card").child("field")
 }
 
 priv fn screen_to_pixel(b: Browser, x: f32, y: f32, box_w: f32, box_h: f32) -> Option<EditPt> {

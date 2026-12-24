@@ -24,11 +24,17 @@ pub(crate) fn open(path: &Path) -> Result<(), String> {
     run_open(&abs)
 }
 
-/// Opens macOS Terminal at `folder`, reusing `monodrive_core::apps`'s `NSWorkspace` path.
-pub(crate) fn terminal(folder: &Path) -> Result<(), String> {
+/// Opens the configured macOS terminal at `folder`, reusing `monodrive_core::apps`'s `NSWorkspace` path.
+pub(crate) fn terminal(folder: &Path, chosen: Option<&str>) -> Result<(), String> {
     let abs = super::existing_dir(folder)?;
-    let app = monodrive_core::apps::with_bundle_id(APPLE_TERMINAL_ID)
-        .ok_or_else(|| "Terminal isn't installed.".to_string())?;
+    let (bundle_id, name) = match chosen.unwrap_or("terminal") {
+        "iterm" => ("com.googlecode.iterm2", "iTerm"),
+        "ghostty" => ("com.mitchellh.ghostty", "Ghostty"),
+        "warp" => ("dev.warp.Warp-Stable", "Warp"),
+        _ => (APPLE_TERMINAL_ID, "Terminal"),
+    };
+    let app = monodrive_core::apps::with_bundle_id(bundle_id)
+        .ok_or_else(|| format!("{name} isn't installed."))?;
     monodrive_core::apps::open_with(&[abs], &app.path)
 }
 

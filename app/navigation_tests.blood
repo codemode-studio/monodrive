@@ -146,7 +146,7 @@ test "a folder launch received before initialization uses the user's home and se
     assert a.windows[1].home == "/home/user"
     assert a.windows[1].prefs.show_hidden
     assert a.windows[1].tabs[0].panes[0].history.here.path == "/other"
-    a.windows[0].update(.Theme("dark"))
+    a.windows[0].update(.Settings(.SetTheme("dark")))
     a.apply(Reply { id: 0, event: .Appearance { light: true } })
     assert !a.windows[0].light()
     assert a.windows[1].light()

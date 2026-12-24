@@ -163,10 +163,14 @@ pub(crate) fn open(path: &Path) -> Result<(), String> {
     }
 }
 
-/// Opens a terminal window at `folder` via `xdg-terminal-exec`, `$TERMINAL`,
-/// or the first installed known emulator.
-pub(crate) fn terminal(folder: &Path) -> Result<(), String> {
+/// Opens a terminal window at `folder` using the configured `terminal`, or
+/// `xdg-terminal-exec`, `$TERMINAL`, or the first installed known emulator.
+pub(crate) fn terminal(folder: &Path, chosen: Option<&str>) -> Result<(), String> {
     let abs = super::existing_dir(folder)?;
+    if let Some(id) = chosen.filter(|id| !id.is_empty() && *id != "system") {
+        let mut command = terminal_command(OsStr::new(id), &abs);
+        return spawn_detached(&mut command).map_err(|err| format!("{id} couldn't start: {err}"));
+    }
     let env_term = std::env::var_os("TERMINAL").filter(|value| !value.is_empty());
     let mut candidates: Vec<OsString> = Vec::with_capacity(2 + FALLBACK_TERMINALS.len());
     candidates.push(OsString::from("xdg-terminal-exec"));

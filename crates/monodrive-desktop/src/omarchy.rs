@@ -49,3 +49,19 @@ pub(crate) fn read() -> Option<Theme> {
 pub(crate) fn watch(changed: impl Fn(Option<Theme>) + Send + Sync + 'static) -> Option<Watching> {
     omarchy::watch(move || changed(read()))
 }
+
+/// Applies `family` as the Linux text renderer's UI font (empty restores desktop default).
+pub(crate) fn set_font(family: &str) {
+    #[cfg(not(test))]
+    {
+        unsafe extern "C" {
+            fn monodrive_ui_font(family: *const std::ffi::c_char);
+        }
+        let cleaned = family.replace('\0', "");
+        if let Ok(name) = std::ffi::CString::new(cleaned) {
+            unsafe { monodrive_ui_font(name.as_ptr()) };
+        }
+    }
+    #[cfg(test)]
+    let _ = family;
+}

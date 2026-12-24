@@ -55,7 +55,7 @@ test "resting on a folder opens it, and Escape puts everything back" {
     let a = Entry { name: "a", path: "/work/a", kind: "file" }
     b.tabs[0].panes[0].accept(Listing { folder: "/work", rows: [move docs, move a] })
     b.press_row(0, 1, 330.0, 114.0, ui.Mods {}, 1, 40.0, 40.0, true)
-    let row = ui.key("browser").child("window").child("workspace").child("main").child("panes").index(0).child("body").child("pad").child("files").index(0)
+    let row = pane_id(0).child("body").child("pad").child("files").index(0)
     b.drag_row(330.0, 86.0, row, ui.Mods {}, false)
     assert b.drag is .Some(d) && d.says() == "Copy a to docs"
     assert b.springs().is_some()
@@ -73,7 +73,7 @@ test "resting on a folder opens it, and Escape puts everything back" {
 test "files let go before another app names them still land" {
     let b = browser(1, "/work", "/", Settings {})
     b.tabs[0].panes[0].accept(Listing { folder: "/work", rows: [Entry { name: "docs", path: "/work/docs", kind: "dir" }] })
-    let body = ui.key("browser").child("window").child("workspace").child("main").child("panes").index(0).child("body")
+    let body = pane_id(0).child("body")
     let here = ui.Rect { x: 0.0, y: 0.0, w: 10.0, h: 10.0 }
     b.dragged(Dragged { host: 1, kind: .Move, x: 400.0, y: 300.0, mods: 0 }, body, here)
     b.dragged(Dragged { host: 1, kind: .Drop, x: 400.0, y: 300.0, mods: 0 }, body, here)
@@ -118,7 +118,7 @@ test "LocalSend and AirDrop drops follow GPUI rules and label wording" {
     // Dropping on a device tile sends directly to that device.
     let _ = b.outbox.pop()?
     b.localsend.devices = [pixel.clone()]
-    let tile = ui.key("browser").child("window").child("workspace").child("main").child("panes").index(0)
+    let tile = pane_id(0)
         .child("localsend-devices").child("row-0").child("dev-0")
     assert b.drop_target(tile, empty_rect, 0.0) == .Some(.LocalSend { spot: tile, device: pixel.clone() })
     b.drag = .Some(carrying(["/work/a.txt"], .Some(.LocalSend { spot: tile, device: pixel })))

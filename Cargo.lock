@@ -3895,6 +3895,7 @@ dependencies = [
  "objc2-pdf-kit",
  "png",
  "pulldown-cmark",
+ "resvg",
  "serde",
  "serde_json",
  "syntect",

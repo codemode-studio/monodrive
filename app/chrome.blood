@@ -26,7 +26,8 @@ fn search_field(mut v: ui.View<Intent>, b: Browser, t: Theme, p: Pane) {
             }
         }
         if p.query.text == "" && !b.searching && !p.query.contents && p.query.folder.is_none() {
-            label(mut v, "key", shortcut_label("cmd-f"), t.muted, 11.0)
+            let key = b.keys(.Search)
+            if key != "" { label(mut v, "key", key, t.muted, 11.0) }
         } else {
             tool(mut v, t, "clear", .Cancel, "Clear Search", .ClearSearch)
         }

@@ -67,7 +67,7 @@ test "pointer and assistive activation address the scrolled rows of the active p
     route(mut scene, mut a, .Down { x: 345.0, y: 86.0 })
     route(mut scene, mut a, .Up { x: 345.0, y: 86.0 })
     assert a.windows[0].tabs[0].panes[0].paths() == ["/work/folder-10"]
-    let pane = ui.key("browser").child("window").child("workspace").child("main").child("panes").index(0)
+    let pane = pane_id(0)
     let row = pane.child("body").child("pad").child("files").index(11)
     route(mut scene, mut a, .Activate { id: row })
     assert a.windows[0].tabs[0].panes[0].paths() == ["/work/folder-11"]
@@ -193,7 +193,7 @@ test "arrow keys in a Save filename move the caret without leaving the folder" {
 }
 
 test "assistive technology gets button names and the current value of each switch" {
-    let b = browser(1, "/work", "/", Settings { show_sidebar: true })
+    let b = browser(1, "/work", "/", Settings { show_hidden: true })
     b.action(.Settings)
     let a = App { windows: [move b] }
     let scene = ui.Scene.open<Msg>(2048, 1100.0, 700.0)
@@ -201,14 +201,15 @@ test "assistive technology gets button names and the current value of each switc
     let shell = ui.FakeShell {}
     let _ = scene.step_with(a, mut shell, ui.OutlineText {}, first_window)
     let dialog = ui.key("browser").child("window").child("backdrop").child("position").child("dialog")
-    let close = scene.a11y.node(dialog.child("heading").child("close"))
+    let content = dialog.child("content")
+    let close = scene.a11y.node(content.child("heading").child("close"))
     assert close is .Some(button) && button.role == .Button && button.label_len > 0
-    let sidebar = dialog.child("preferences").child("Show sidebar")
-    assert scene.a11y.node(sidebar) is .Some(toggle) && toggle.role == .Switch
+    let hidden = content.child("preferences").child("center").child("files").child("plate").child("show-hidden").child("control").child("sw-hidden")
+    assert scene.a11y.node(hidden) is .Some(toggle) && toggle.role == .Switch
         && toggle.label_len > 0 && toggle.flags & ui.CHECKED != 0u8
-    ui.dispatch_with(mut scene, mut a, .Update { id: 1, intent: .Toggle(.Sidebar) }, first_window, dispatch)
+    ui.dispatch_with(mut scene, mut a, .Update { id: 1, intent: .Settings(.ToggleHidden) }, first_window, dispatch)
     let _ = scene.step_with(a, mut shell, ui.OutlineText {}, first_window)
-    assert scene.a11y.node(sidebar) is .Some(off) && off.flags & ui.CHECKED == 0u8
+    assert scene.a11y.node(hidden) is .Some(off) && off.flags & ui.CHECKED == 0u8
 }
 
 test "dragging a selection into a folder keeps every file and Escape cancels the drop" {

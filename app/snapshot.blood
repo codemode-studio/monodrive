@@ -12,7 +12,7 @@ priv fn settle(mut b: Browser, mut desktop: Desktop, host: u64) -> bool needs { 
         for req in work {
             match req.task {
                 .List { .. } | .Details { .. } | .Picture { .. } | .MeasureFolder { .. }
-                | .ForgetSizes | .PdfPage { .. } | .Edit { .. } | .Dismiss { .. } => {}
+                | .ForgetSizes | .Agents | .SettingsOp { .. } | .PdfPage { .. } | .Edit { .. } | .Dismiss { .. } => {}
                 _ => return false
             }
             if !submit(req) { return false }
@@ -43,10 +43,10 @@ priv fn render_frame(mut b: Browser, mut desktop: Desktop, out: str, name: str) 
     let kind = scene.step_host_with(b, mut host, draw)
     let _ = host.present(mut scene, kind, true)
     b.textures.clear()
-    b.sidebar_art = SidebarArt {}
     b.viewer.preview.pdf_image = ui.ImageId.none()
     b.viewer.preview.pdf_loaded_path = ""
     b.viewer.edit.image = ui.ImageId.none()
+    b.settings_ui.assets.clear()
     host.screenshot(std.path.join(out, "$name.png"))
 }
 
@@ -93,28 +93,28 @@ pub fn snapshot() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, ui.Windo
     }
     b.action(.Grid)
     if !render_frame(mut b, mut desktop, out, "grid") { return 1 }
-    b.update(.Theme("light"))
+    b.update(.Settings(.SetTheme("light")))
     b.action(.List)
     if !render_frame(mut b, mut desktop, out, "light") { return 1 }
-    b.update(.Theme("dark"))
-    b.update(.Palette("blood"))
+    b.update(.Settings(.SetTheme("dark")))
+    b.update(.Settings(.SetPalette("blood")))
     if !render_frame(mut b, mut desktop, out, "blood") { return 1 }
-    b.update(.Theme("light"))
+    b.update(.Settings(.SetTheme("light")))
     if !render_frame(mut b, mut desktop, out, "blood-light") { return 1 }
-    b.update(.Theme("dark"))
+    b.update(.Settings(.SetTheme("dark")))
     b.action(.Settings)
     if !render_frame(mut b, mut desktop, out, "settings-blood") { return 1 }
     b.escape()
-    b.update(.Palette("default"))
+    b.update(.Settings(.SetPalette("default")))
     if sample(mut b, .Document, "DESIGN.md") {
         b.action(.ToggleInspector)
         if !render_frame(mut b, mut desktop, out, "inspector-file") { return 1 }
         b.prefs.workspace_style = "boxy"
         if !render_frame(mut b, mut desktop, out, "inspector-boxy") { return 1 }
         b.prefs.workspace_style = "rounded"
-        b.update(.Theme("light"))
+        b.update(.Settings(.SetTheme("light")))
         if !render_frame(mut b, mut desktop, out, "light-inspector-file") { return 1 }
-        b.update(.Theme("dark"))
+        b.update(.Settings(.SetTheme("dark")))
         if sample(mut b, .Folder, "app") {
             if !render_frame(mut b, mut desktop, out, "inspector-folder") { return 1 }
         }
@@ -149,9 +149,9 @@ pub fn snapshot() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, ui.Windo
     if sample(mut b, .Document, "README.md") {
         b.action(.QuickLook)
         if !render_frame(mut b, mut desktop, out, "preview") { return 1 }
-        b.update(.Theme("light"))
+        b.update(.Settings(.SetTheme("light")))
         if !render_frame(mut b, mut desktop, out, "light-preview") { return 1 }
-        b.update(.Theme("dark"))
+        b.update(.Settings(.SetTheme("dark")))
         b.handle_preview(.ToggleRichSource)
         if !render_frame(mut b, mut desktop, out, "preview-source") { return 1 }
         b.escape()
@@ -173,8 +173,50 @@ pub fn snapshot() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, ui.Windo
     b.action(.Palette)
     if !render_frame(mut b, mut desktop, out, "palette") { return 1 }
     b.action(.Settings)
-    if !render_frame(mut b, mut desktop, out, "settings") { return 1 }
+    if !render_frame(mut b, mut desktop, out, "settings-general") { return 1 }
+    b.update(.Settings(.Page(.Window)))
+    if !render_frame(mut b, mut desktop, out, "settings-window") { return 1 }
+    b.update(.Settings(.Page(.Appearance)))
+    if !render_frame(mut b, mut desktop, out, "settings-appearance") { return 1 }
+    b.update(.Settings(.OpenMenu { id: "palette", anchor: ui.Rect { x: 775.0, y: 206.0, w: 150.0, h: 24.0 }, width: 150.0, selected: 0 }))
+    if !render_frame(mut b, mut desktop, out, "settings-menu") { return 1 }
+    b.update(.Settings(.CloseMenu))
+    b.update(.Settings(.Page(.Keyboard)))
+    if !render_frame(mut b, mut desktop, out, "settings-keyboard") { return 1 }
+    b.update(.Settings(.Page(.Agents)))
+    if !render_frame(mut b, mut desktop, out, "settings-agents") { return 1 }
+    b.update(.Settings(.Page(.Notifications)))
+    if !render_frame(mut b, mut desktop, out, "settings-notifications") { return 1 }
     b.escape()
+
+    // Light Settings snapshots.
+    let light_out = std.path.join(out, "light")
+    std.sys.Fs.make_dir_all(light_out) ?? { return 1 }
+    b.update(.Settings(.SetTheme("light")))
+    b.open_settings(.General)
+    if !render_frame(mut b, mut desktop, light_out, "settings-general") { return 1 }
+    b.update(.Settings(.Page(.Window)))
+    if !render_frame(mut b, mut desktop, light_out, "settings-window") { return 1 }
+    b.update(.Settings(.Page(.Appearance)))
+    if !render_frame(mut b, mut desktop, light_out, "settings-appearance") { return 1 }
+    b.escape()
+    b.update(.Settings(.SetTheme("dark")))
+
+    // Sidebar art snapshots.
+    for art in ["aurora", "daylight", "liftoff", "nightly"] {
+        b.update(.Settings(.SetSidebarArt(art.clone())))
+        if !render_frame(mut b, mut desktop, out, "sidebar-$art") { return 1 }
+    }
+    b.update(.Settings(.SetSidebarArt("classic")))
+
+    // Background image snapshot (uses assets/app-icons/aurora.png if present under folder).
+    let bg_sample = std.path.join(folder, "assets/app-icons/aurora.png")
+    if std.sys.Fs.exists(bg_sample) ?? false {
+        b.prefs.background = .Some(move bg_sample)
+        b.prefs.background_folder = 32
+        if !render_frame(mut b, mut desktop, out, "background") { return 1 }
+        b.prefs.background = .None
+    }
     if !shoot_sharing(mut b, mut desktop, out) { return 1 }
     0
 }
@@ -188,9 +230,9 @@ priv fn shoot_sharing(mut b: Browser, mut desktop: Desktop, out: str) -> bool ne
     b.airdrop = AirDropState { me: "Sam Rivera", discoverable: .Some(.ContactsOnly), live: false }
     b.tabs[0].panes[0].history.here = Location { page: .AirDrop, path: b.home.clone() }
     if !render_frame(mut b, mut desktop, out, "airdrop") { return false }
-    b.update(.Theme("light"))
+    b.update(.Settings(.SetTheme("light")))
     if !render_frame(mut b, mut desktop, out, "airdrop-light") { return false }
-    b.update(.Theme("dark"))
+    b.update(.Settings(.SetTheme("dark")))
 
     let pixel = LocalSendDevice {
         alias: "Pixel 8", fingerprint: "FP-PIXEL-8", kind: .Phone, model: .Some("Pixel 8"), host: "127.0.0.1", port: 53317u16, https: true
@@ -210,9 +252,9 @@ priv fn shoot_sharing(mut b: Browser, mut desktop: Desktop, out: str) -> bool ne
         LocalSendMessage { at: 1000, from: "MacBook Air", text: "Check the release notes before shipping.", when: "Yesterday at 19:05" }
     ]
     if !render_frame(mut b, mut desktop, out, "localsend") { return false }
-    b.update(.Theme("light"))
+    b.update(.Settings(.SetTheme("light")))
     if !render_frame(mut b, mut desktop, out, "localsend-light") { return false }
-    b.update(.Theme("dark"))
+    b.update(.Settings(.SetTheme("dark")))
 
     b.localsend.menu = .Some(DeviceMenu {
         tile: 0, device: pixel.clone(), rect: ui.Rect { x: 264.0, y: 136.0, w: 120.0, h: 126.0 }

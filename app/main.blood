@@ -14,6 +14,7 @@ pub extern service Native {
     fn mcp(profile: u8) -> i32 = "monodrive_mcp"
     fn owner() -> i32 = "monodrive_owner"
     fn version() = "monodrive_version"
+    fn set_font(bytes: [u8]) = "monodrive_set_font"
 }
 
 @derive(Eq, Show)

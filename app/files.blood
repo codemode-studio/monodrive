@@ -22,6 +22,8 @@ struct Rows {
     view: Layout
     /// The files a dialog of another app can't take.
     dims: bool = false
+    /// When a background image sits behind the files, row fills stay see-through.
+    has_bg: bool = false
 }
 
 @derive(Copy)
@@ -134,7 +136,7 @@ fn file_row(mut v: ui.View<Intent>, r: Rows, p: Pane, i: u64, top: f32, editing:
     let below = !selected || !p.selection.indices.contains(i + 1) || p.listing.starts_group(i + 1)
     let radius = t.row_radius
     let target = !t.drop_target.is_none() && t.drop_target == v.scope_id().index(i)
-    let fill = if selected { if r.active { t.selection } else { t.selected } } else if i % 2 == 1 { t.stripe } else { t.ground }
+    let fill = if selected { if r.active { t.selection } else { t.selected } } else if i % 2 == 1 { if r.has_bg { t.wash(0.03, true) } else { t.stripe } } else if r.has_bg { ui.Color.clear() } else { t.ground }
     let style = v.style(ui.Style {
         border: .Some(t.accent), border_w: if target { 2.0 } else { 0.0 }
         bg: .Some(fill), hover_bg: .Some(if selected { fill } else { t.hover }), clip_children: true
@@ -307,7 +309,8 @@ fn space_input(mut v: ui.View<Intent>, k: u64, pad: f32) {
 fn files(mut v: ui.View<Intent>, b: Browser, t: Theme, p: Pane, k: u64, view: Layout) {
     let bands = p.listing.bands(view, p.scroll)
     let focused = b.tabs[b.active].active == k
-    let rows = Rows { t: t.clone(), active: focused, ink: t.ink, k, view, dims: b.picker is .Some(d) && d.directory }
+    let has_bg = b.pane_background_key(k).is_some()
+    let rows = Rows { t: t.clone(), active: focused, ink: t.ink, k, view, dims: b.picker is .Some(d) && d.directory, has_bg }
     v.stack("body", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
         v.col("pad", ui.Box { h: .Fill, pad: ui.Insets.all(CARD_PADDING) }) { mut v =>
             v.list("files", ui.Box.fill(), bands.at) { mut v =>

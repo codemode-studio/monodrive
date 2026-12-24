@@ -40,6 +40,7 @@ struct Theme {
     pane: ui.Color
     sheet: ui.Color
     card: ui.Color
+    well: ui.Color = ui.Color.clear()
     ink: ui.Color
     muted: ui.Color
     glyph: ui.Color
@@ -80,13 +81,17 @@ fn Theme.at(t: Theme, alpha: f32) -> ui.Color {
 }
 
 /// The same theme, drawing on `base`.
-fn Theme.on(t: Theme, base: ui.Color) -> Theme {
+fn Theme.on(t: Theme, base: ui.Color) -> Theme { t.over(base, false) }
+
+/// The same theme, drawing on the window itself, which the desktop shows through.
+fn Theme.on_shell(t: Theme) -> Theme { t.over(t.bg, t.glass) }
+
+priv fn Theme.over(t: Theme, base: ui.Color, see: bool) -> Theme {
     let next = Theme { base, ..t }
     next.ink = t.content
     next.muted = next.at(0.65)
     next.glyph = next.at(0.55)
     next.disabled = next.at(0.3)
-    let see = t.glass && (base == t.bg || (t.pane_glass && base == t.pane))
     next.ground = if see { ui.Color.clear() } else { base }
     next.stripe = next.wash(0.03, see)
     next.line = next.wash(0.06, see)
@@ -94,12 +99,13 @@ fn Theme.on(t: Theme, base: ui.Color) -> Theme {
     next.hover = next.wash(0.08, see)
     next.selected = next.wash(0.14, see)
     next.pressed = next.wash(0.2, see)
+    next.well = ui.Color.over_srgb(t.base, ui.Color.srgb(0, 0, 0, 1.0), if t.light { 0.04 } else { 0.2 })
     next
 }
 
 /// `at(alpha)` as a fill, or over glass the see-through one that comes out
 /// the same on the surface's own color.
-priv fn Theme.wash(t: Theme, alpha: f32, see: bool) -> ui.Color {
+fn Theme.wash(t: Theme, alpha: f32, see: bool) -> ui.Color {
     let solid = t.at(alpha)
     if !see { return solid }
     let span = luminance(t.content) - luminance(t.base)
@@ -215,14 +221,18 @@ fn theme(light: bool, prefs: Settings, omarchy: Option<Omarchy>, behind: Backdro
         base.pill_radius = corners.min(4.0)
     }
     if base.glass { base.root = base.bg.with_alpha((prefs.sidebar_opacity.to_f32() / 100.0).clamp(0.15, 1.0)) }
-    let t = base.on(base.pane)
-    let side = base.on(base.bg)
+    let t = base.over(base.pane, base.glass && base.pane_glass)
+    let side = base.on_shell()
     t.side_hover = side.hover
-    t.side_selected = side.selected
+    t.side_selected = if t.omarchy { side.at(0.06) } else { side.selected }
     if blood {
         // The crimson art runs behind the sidebar, so its fills stay see-through.
         t.side_hover = if light { accent.with_alpha(0.09) } else { ruby.with_alpha(0.11) }
         t.side_selected = accent.with_alpha(if light { 0.18 } else { 0.28 })
+        t.search_bg = .Some(if light { pane.with_alpha(0.72) } else { shell.with_alpha(0.55) })
+    } else if prefs.sidebar_art is .Some(art) && art != "classic" {
+        t.side_hover = t.content.with_alpha(0.08)
+        t.side_selected = t.content.with_alpha(0.14)
         t.search_bg = .Some(if light { pane.with_alpha(0.72) } else { shell.with_alpha(0.55) })
     }
     t

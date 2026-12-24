@@ -352,6 +352,7 @@ pub(crate) struct Sidebar {
     folders: std::collections::HashMap<String, String>,
     favorites: Vec<Place>,
     pub(crate) locations: Vec<Location>,
+    hidden: Vec<sidebar::Hidden>,
     searches: Vec<NamedSearch>,
     recent: Vec<Query>,
     remotes: Vec<String>,
@@ -394,6 +395,7 @@ pub(crate) fn sidebar() -> Result<Sidebar, String> {
             .collect(),
         favorites,
         locations: sidebar::locations()?,
+        hidden: sidebar::hidden()?,
         searches,
         recent: store
             .recent_searches()?
