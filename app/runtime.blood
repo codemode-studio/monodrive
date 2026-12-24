@@ -25,6 +25,7 @@ struct App {
     waiting: bool = false
     early: Vec<Reply> = []
     quit: bool = false
+    blurs: bool = false
 }
 
 fn App.add(mut app: App, move here: Location) {
@@ -174,7 +175,7 @@ fn window_shell(app: App, mut sh: ui.app.Shell<u64, Msg>) {
         sh.window_with(id, if here == "/" { "Monodrive" } else { "$here — Monodrive" }, ui.app.WindowSpec {
             kind: .Standard {
                 initial_size: ui.app.Size.new(1100.0, 700.0), min: .Some(ui.app.Size.new(540.0, 340.0))
-                toolbar: .Unified { sidebar_w: w.sidebar_width() }, close: .Ask, tabbed: true
+                toolbar: .Unified { sidebar_w: 0.0 }, close: .Ask, tabbed: true
             }
             theme: if w.light() { .Light } else { .Dark }
             capacity: 2048
@@ -391,6 +392,15 @@ fn flush(mut app: App, mut r: ui.app.Runner<u64, Msg>) needs { Native, ui.Window
     for i in 0..app.windows.len() {
         let host = r.window_handle(app.windows[i].id)
         if host != 0 {
+            app.windows[i].blurs = app.blurs
+            let glass = app.windows[i].theme().glass
+            if glass != app.windows[i].glass {
+                app.windows[i].glass = glass
+                Native.window_glass(host, if glass { 1 } else { 0 })
+                let knobs = if glass { ui.GlassKnobs { glass_opacity: 0.0, frost_opacity: 1.0, tint_alpha: 0.0, corner_radius: 0.0, tint_rgb: 0u32, style: .Regular, appearance: .Dark } } else { ui.GlassKnobs.off() }
+                let _ = r.with_window(app.windows[i].id) { mut window => let _ = window.set_glass(knobs) }
+                r.invalidate(app.windows[i].id)
+            }
             let own = app.windows[i].drag is .Some(d) && !d.external
             if own != app.windows[i].holding {
                 app.windows[i].holding = own
@@ -440,6 +450,8 @@ fn run_window(move folder: str, chooser: bool) -> u8 needs { Native, ui.WindowHo
         app.apply(move reply)
         if app.quit { return 0 }
     }
+    app.blurs = Native.desktop_blurs() == 1
+    for w in mut app.windows { w.blurs = app.blurs }
     let r = ui.app.Runner.open<u64, Msg>()
     defer r.close()
     r.wake_now()

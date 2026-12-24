@@ -28,6 +28,12 @@ struct Theme {
     hint: ui.Id = ui.Id.none()
     light: bool
     omarchy: bool = false
+    /// The blurred desktop shows through what the window doesn't fill.
+    glass: bool = false
+    pane_glass: bool = false
+    /// What fills the window behind everything, and what a row at rest does.
+    root: ui.Color
+    ground: ui.Color
     base: ui.Color
     content: ui.Color
     bg: ui.Color
@@ -80,13 +86,25 @@ fn Theme.on(t: Theme, base: ui.Color) -> Theme {
     next.muted = next.at(0.65)
     next.glyph = next.at(0.55)
     next.disabled = next.at(0.3)
-    next.stripe = next.at(0.03)
-    next.line = next.at(0.06)
-    next.outline = next.at(0.12)
-    next.hover = next.at(0.08)
-    next.selected = next.at(0.14)
-    next.pressed = next.at(0.2)
+    let see = t.glass && (base == t.bg || (t.pane_glass && base == t.pane))
+    next.ground = if see { ui.Color.clear() } else { base }
+    next.stripe = next.wash(0.03, see)
+    next.line = next.wash(0.06, see)
+    next.outline = next.wash(0.12, see)
+    next.hover = next.wash(0.08, see)
+    next.selected = next.wash(0.14, see)
+    next.pressed = next.wash(0.2, see)
     next
+}
+
+/// `at(alpha)` as a fill, or over glass the see-through one that comes out
+/// the same on the surface's own color.
+priv fn Theme.wash(t: Theme, alpha: f32, see: bool) -> ui.Color {
+    let solid = t.at(alpha)
+    if !see { return solid }
+    let span = luminance(t.content) - luminance(t.base)
+    if span.abs() < 0.001 { return solid }
+    t.content.with_alpha(((luminance(solid) - luminance(t.base)) / span).clamp(0.0, 1.0))
 }
 
 /// The theme's color for code of this kind, at `alpha`.
@@ -96,6 +114,11 @@ fn Theme.syntax_ink(t: Theme, kind: Syntax, alpha: f32 = 1.0) -> ui.Color {
         .Comment => 6, .Property => 7, .Meta => 8, .Invalid => 9, .Heading => 10
     }
     ui.Color.over_srgb(t.base, rgb(t.syntax[at]), alpha)
+}
+
+/// What fills a pane: nothing over glass.
+fn Theme.pane_fill(t: Theme) -> Option<ui.Color> {
+    if t.glass && t.pane_glass { .None } else { .Some(t.pane) }
 }
 
 fn Theme.pill(t: Theme, height: f32) -> f32 {
@@ -135,9 +158,14 @@ fn tint_of(color: u32) -> (u64, u64, u64) {
     ((turn * 60.0).round().to_u64(), (saturation * 100.0).round().to_u64(), (light * 100.0).round().to_u64())
 }
 
+/// Whether what shows through the window comes blurred.
+@derive(Copy, Eq)
+enum Backdrop { Solid, Blurred }
+
 /// The colors `prefs` ask for. Off the Omarchy preset the tint is the sliders',
 /// or the preset's own until one is moved.
-fn theme(light: bool, prefs: Settings = Settings {}, omarchy: Option<Omarchy> = .None) -> Theme {
+fn theme(light: bool, prefs: Settings, omarchy: Option<Omarchy>, behind: Backdrop) -> Theme {
+    let blurs = behind == .Blurred
     let swatch = preset(prefs.palette, light)
     let content = rgb(swatch.content)
     let accent = rgb(prefs.accent ?? swatch.accent)
@@ -150,10 +178,11 @@ fn theme(light: bool, prefs: Settings = Settings {}, omarchy: Option<Omarchy> = 
     let shell = hsl(hue, saturation, if light { if blood { 0.961 } else { 0.97 } } else { dark })
     let ruby = rgb(0xff6e82u32)
     let pane = if blood { if light { rgb(0xfff7f8u32) } else { ui.Color.over_srgb(shell, white(), 0.024) } }
-        else if light { white() } else { hsl(hue, saturation, dark * 0.45) }
+        else if light { white() } else if blurs && prefs.main_pane_glass { shell } else { hsl(hue, saturation, dark * 0.45) }
     let sheet = if light { white() } else if blood { ui.Color.over_srgb(shell, ruby, 0.05) } else { shell }
     let base = Theme {
-        light, syntax: swatch.syntax, base: pane, content, bg: shell, pane, sheet
+        light, glass: blurs && !light, pane_glass: prefs.main_pane_glass, root: shell, ground: pane
+        syntax: swatch.syntax, base: pane, content, bg: shell, pane, sheet
         card: if light { white() } else { hsl(hue, saturation, dark + 0.03) }
         ink: content, muted: content, glyph: content, disabled: content, stripe: content, line: content
         outline: content, hover: content, selected: content, pressed: content, side_hover: content, side_selected: content
@@ -166,6 +195,8 @@ fn theme(light: bool, prefs: Settings = Settings {}, omarchy: Option<Omarchy> = 
     if prefs.palette == "omarchy" && omarchy is .Some(desktop) && desktop.light == light {
         let surface = rgb(desktop.surface)
         base.omarchy = true
+        base.glass = false
+        base.root = surface
         for i in 0..11u64 { if i < desktop.syntax.len() { base.syntax[i] = desktop.syntax[i] } }
         base.content = rgb(desktop.content)
         base.bg = surface
@@ -183,6 +214,7 @@ fn theme(light: bool, prefs: Settings = Settings {}, omarchy: Option<Omarchy> = 
         base.thumb_radius = corners.min(2.0)
         base.pill_radius = corners.min(4.0)
     }
+    if base.glass { base.root = base.bg.with_alpha((prefs.sidebar_opacity.to_f32() / 100.0).clamp(0.15, 1.0)) }
     let t = base.on(base.pane)
     let side = base.on(base.bg)
     t.side_hover = side.hover

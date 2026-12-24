@@ -39,7 +39,7 @@ fn Browser.inspector_open(b: Browser) -> bool {
 }
 
 fn inspector(mut v: ui.View<Intent>, t: Theme, p: Pane, textures: Vec<Texture>) {
-    let style = v.style(ui.Style { border: .Some(t.line), border_w: 1.0, radius: t.card_radius, clip_children: true, bg: .Some(t.pane) })
+    let style = v.style(ui.Style { border: .Some(t.line), border_w: 1.0, radius: t.card_radius, clip_children: true, bg: t.pane_fill() })
     v.col("inspector", ui.Box { w: .Fixed(INSPECTOR_WIDTH), h: .Fill, style, pad: ui.Insets.xy(13.0, 7.0) }) { mut v =>
         v.row("toolbar", ui.Box { align: .Center, justify: .End, h: .Fixed(24.0) }) { mut v =>
             tool(mut v, t, "close", .Cancel, "Close Inspector", .Run(.ToggleInspector))

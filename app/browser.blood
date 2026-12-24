@@ -61,6 +61,9 @@ struct Browser {
     prefs: Settings = Settings {}
     system_light: bool = false
     omarchy: Option<Omarchy> = .None
+    /// The desktop blurs what shows through a window.
+    blurs: bool = false
+    glass: bool = false
     tab_drag: Option<TabDrag> = .None
     tab_scroll: f32 = 0.0
     side: Sidebar = Sidebar {}
@@ -202,7 +205,7 @@ fn Browser.keys(b: Browser, action: Action) -> str {
 }
 
 fn Browser.theme(b: Browser) -> Theme {
-    theme(b.light(), b.prefs, b.omarchy)
+    theme(b.light(), b.prefs, b.omarchy, if b.blurs { .Blurred } else { .Solid })
 }
 
 const REQUESTS_PER_WINDOW: u64 = 4294967296u64

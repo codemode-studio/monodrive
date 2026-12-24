@@ -5,6 +5,8 @@ pub extern service Native {
     fn files_write(host: u64, uris: [u8]) -> u64 = "monodrive_files_write"
     fn files_read(host: u64, mut bytes: [u8]) -> u64 = "monodrive_files_read"
     fn drag_hold(host: u64, held: u64, uris: [u8]) = "monodrive_drag_hold"
+    fn desktop_blurs() -> u64 = "monodrive_desktop_blurs"
+    fn window_glass(host: u64, on: u64) = "monodrive_window_glass"
     fn attach() -> u8 = "monodrive_attach"
     fn detach() = "monodrive_detach"
     fn send(bytes: [u8]) -> u8 = "monodrive_send"

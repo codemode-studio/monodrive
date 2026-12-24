@@ -118,7 +118,7 @@ priv fn column_rows(mut v: ui.View<Intent>, r: Rows, listing: Listing, offset: f
             let ink = if hot { t.on_selection } else if entry.path == "" { t.disabled } else { t.ink }
             let dir = entry.kind == "dir" && !entry.bundle
             let target = !t.drop_target.is_none() && t.drop_target == v.scope_id().index(i)
-            let fill = if hot { t.selection } else if selected { t.selected } else if i % 2 == 1 { t.stripe } else { t.base }
+            let fill = if hot { t.selection } else if selected { t.selected } else if i % 2 == 1 { t.stripe } else { t.ground }
             let style = v.style(ui.Style {
                 radius: t.row_radius, bg: .Some(fill), hover_bg: .Some(if selected { fill } else { t.hover }), clip_children: true
                 border: .Some(t.accent), border_w: if target { 2.0 } else { 0.0 }
