@@ -109,7 +109,15 @@ if [[ ! -f "$mount/.DS_Store" ]]; then
   echo "Finder didn't save the installer window's layout" >&2
   exit 1
 fi
-hdiutil detach -quiet "$mount"
+# Finder and Spotlight can hold the volume briefly right after the window closes.
+for attempt in {1..10}; do
+  hdiutil detach -quiet "$mount" && break
+  if [[ $attempt -eq 10 ]]; then
+    hdiutil detach -quiet "$mount" -force
+  else
+    sleep 1
+  fi
+done
 trap - EXIT
 hdiutil convert -quiet "$writable" -format UDZO -o "$dmg"
 rm "$writable"
