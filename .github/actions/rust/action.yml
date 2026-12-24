@@ -1,0 +1,33 @@
+name: Rust
+description: Installs stable Rust and restores the build cache main saved.
+
+inputs:
+  cache:
+    description: Which cache to use. Jobs on the same system can share one.
+    required: true
+  save:
+    description: Whether to save the cache when it's missing.
+    default: "false"
+
+runs:
+  using: composite
+  steps:
+    - uses: dtolnay/rust-toolchain@stable
+      with:
+        components: rustfmt, clippy
+    # Cargo rebuilds a crate whose files are newer than its last build, and a
+    # checkout dates every file now. The cache's key has the vendored files'
+    # hash, so their date can stay fixed.
+    - name: Date the vendored files
+      shell: bash
+      run: git ls-files -z vendor | xargs -0 touch -d 2020-01-01T00:00:00Z
+    # rust-cache drops every crate under its workspace, so the first line keeps
+    # vendor/ outside it. It also reads Cargo.lock from the workspace alone, so
+    # the second line, whose target doesn't exist, puts it in the key.
+    - uses: Swatinem/rust-cache@v2
+      with:
+        workspaces: |
+          crates -> ../target
+          . -> target/none
+        shared-key: ${{ inputs.cache }}-${{ hashFiles('vendor/**') }}
+        save-if: ${{ inputs.save }}

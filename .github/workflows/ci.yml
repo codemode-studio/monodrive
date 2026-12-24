@@ -50,12 +50,10 @@ jobs:
     runs-on: namespace-profile-donnes
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/rust
         with:
-          components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache: macos
+          save: ${{ github.ref == 'refs/heads/main' }}
       - name: Design
         run: scripts/check design
       - name: Format
@@ -90,12 +88,10 @@ jobs:
             libfontconfig-dev libfreetype-dev libwayland-dev libxkbcommon-dev \
             libxkbcommon-x11-dev libx11-xcb-dev libxcb1-dev libvulkan-dev \
             openssh-sftp-server ffmpegthumbnailer poppler-utils
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/rust
         with:
-          components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache: linux
+          save: ${{ github.ref == 'refs/heads/main' }}
       - name: Format
         run: scripts/check format
       - name: Clippy
@@ -119,12 +115,10 @@ jobs:
       - name: Long paths
         run: git config --global core.longpaths true
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/rust
         with:
-          components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache: windows
+          save: ${{ github.ref == 'refs/heads/main' }}
       - name: Clippy
         run: scripts/check clippy
       - name: Tests

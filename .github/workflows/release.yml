@@ -128,14 +128,9 @@ jobs:
     runs-on: namespace-profile-donnes
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/rust
         with:
-          components: rustfmt, clippy
-      # The cache ci.yml's macOS job saves.
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: macos
-          save-if: "false"
+          cache: macos
       - name: Design
         run: scripts/check design
       - name: Format
