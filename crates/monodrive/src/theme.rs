@@ -5,7 +5,7 @@
 use crate::palettes::{self, Syntax};
 use crate::preferences::{Preferences, Theme};
 use gpui::{
-    AbsoluteLength, BorderStyle, Bounds, BoxShadow, Context, Corners, Div, Edges, ElementId,
+    AbsoluteLength, App, BorderStyle, Bounds, BoxShadow, Context, Corners, Div, Edges, ElementId,
     FocusHandle, FontWeight, Hsla, MouseButton, PathBuilder, Pixels, Role, SharedString, Stateful,
     Svg, Window, WindowBackgroundAppearance, WindowControlArea, canvas, div, point, prelude::*, px,
     rgb, svg,
@@ -747,14 +747,31 @@ pub fn icon_button(
     path: &'static str,
     enabled: bool,
 ) -> Stateful<Div> {
-    let ink = content(if enabled { 0.55 } else { 0.3 });
+    icon_toggle(id, label, path, enabled, false)
+}
+
+/// An [`icon_button`] for what's on or off, filled as the active tab is while
+/// it's on.
+pub fn icon_toggle(
+    id: &'static str,
+    label: &'static str,
+    path: &'static str,
+    enabled: bool,
+    on: bool,
+) -> Stateful<Div> {
+    let ink = content(match (enabled, on) {
+        (false, _) => 0.3,
+        (true, false) => 0.55,
+        (true, true) => 1.,
+    });
     circle_button(id, label, BUTTON_HEIGHT)
         .group(id)
         .when(enabled, |d| {
             d.cursor_pointer()
-                .hover(|s| s.bg(content(0.08)))
+                .hover(move |s| s.bg(content(if on { 0.14 } else { 0.08 })))
                 .active(|s| s.bg(content(0.14)))
         })
+        .when(on, |d| d.bg(content(0.14)))
         .child(icon(path, 14.).text_color(ink).when(enabled, |i| {
             i.group_hover(id, |s| s.text_color(content(1.)))
         }))
@@ -948,10 +965,11 @@ pub fn progress_fill(fraction: f32) -> Div {
         .bg(accent())
 }
 
-/// A button's name in a small card, centered above it or below it. GPUI puts
+/// A button's name, and its shortcut if given, in a small card centered above it or below it. GPUI puts
 /// a tooltip under the pointer, which covers what's under a button.
 struct Tip {
     label: &'static str,
+    keys: Option<String>,
     over: Bounds<Pixels>,
     below: bool,
 }
@@ -972,24 +990,46 @@ impl Render for Tip {
                 floating(Elevation::Popover)
                     .px_2()
                     .py_1()
+                    .flex()
+                    .gap_2()
                     .whitespace_nowrap()
                     .text_size(px(TEXT_SMALL))
-                    .child(self.label),
+                    .child(self.label)
+                    .children(
+                        self.keys
+                            .clone()
+                            .map(|keys| div().text_color(content(0.65)).child(keys)),
+                    ),
             )
     }
 }
 
 /// `button`'s name, above it while the pointer rests on it.
 pub fn tip(button: Stateful<Div>, label: &'static str) -> Stateful<Div> {
-    tip_on(button, label, false)
+    tip_on(button, label, |_| None, false)
 }
 
 /// `button`'s name, below it, for a button above something it mustn't cover.
 pub fn tip_below(button: Stateful<Div>, label: &'static str) -> Stateful<Div> {
-    tip_on(button, label, true)
+    tip_on(button, label, |_| None, true)
 }
 
-fn tip_on(button: Stateful<Div>, label: &'static str, below: bool) -> Stateful<Div> {
+/// [`tip_below`] with the button's shortcut after its name. `keys` is read as
+/// the tip opens, so it shows the shortcut as bound then.
+pub fn tip_below_with_keys(
+    button: Stateful<Div>,
+    label: &'static str,
+    keys: impl Fn(&App) -> Option<String> + 'static,
+) -> Stateful<Div> {
+    tip_on(button, label, keys, true)
+}
+
+fn tip_on(
+    button: Stateful<Div>,
+    label: &'static str,
+    keys: impl Fn(&App) -> Option<String> + 'static,
+    below: bool,
+) -> Stateful<Div> {
     let over = Rc::new(Cell::new(Bounds::default()));
     let measured = over.clone();
     button
@@ -1000,7 +1040,14 @@ fn tip_on(button: Stateful<Div>, label: &'static str, below: bool) -> Stateful<D
         )
         .tooltip(move |_, cx| {
             let over = over.get();
-            cx.new(|_| Tip { label, over, below }).into()
+            let keys = keys(cx);
+            cx.new(|_| Tip {
+                label,
+                keys,
+                over,
+                below,
+            })
+            .into()
         })
 }
 

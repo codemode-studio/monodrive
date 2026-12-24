@@ -36,6 +36,7 @@ fn motion() {
 
 fn named_buttons() {
     theme::tip(icon_button("trash", "Trash", "trash", true), "Trash");
+    tip_below_with_keys(icon_toggle("grid", "Grid", "view-grid", true, on), "Grid", keys);
     tip_below(
         theme::row_icon_button(("close", ix), "Close", "cancel-01", ink),
         "Close",

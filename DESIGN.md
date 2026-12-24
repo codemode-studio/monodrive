@@ -50,9 +50,9 @@ A sheet with keys of its own has a 32 pt footer under a hairline, with its text 
 
 ### Top bar and path bar
 
-The top bar has one job: where am I, among which tabs. It holds Back, Forward and Enclosing Folder, the current folder's name in semibold, and, at the right, Finder's Share button and the jobs ring. Share opens macOS's share menu under it on the selection, and is dimmed while nothing on this Mac is selected. Nothing else goes there, except the search field while the sidebar is closed. The sidebar's button sits after the traffic lights, over the sidebar while it's open. The name is the first tab, so it doesn't move when tabs arrive.
+The top bar says where am I, among which tabs, and how it's shown. It holds Back, Forward and Enclosing Folder, the tabs, and, at the right, View as List, View as Grid, View as Columns and Split View, then Finder's Share button and the jobs ring. The view buttons are for the pane commands act on: 0.14 fill and primary ink, as the active tab has, on the view drawn, and on Split View while there are two panes. A view that can't draw what's on screen is dimmed, as all three are on a page such as the Overview. They hide while the bar is under 440 pt, where the menus and shortcuts still reach them. Share opens macOS's share menu under it on the selection, and is dimmed while nothing on this Mac is selected. Nothing else goes there, except the search field while the sidebar is closed. The sidebar's button sits after the traffic lights, over the sidebar while it's open.
 
-With two or more tabs, each is a 24 pt pill named for its folder, 180 pt wide: 0.14 fill and semibold ink for the active one, none and 0.65 ink for the rest, with the usual hover. A press selects it, a drag reorders it, and hovering shows a 20 pt ✕ over the name's end, which moves nothing. A + follows the last pill. Too many to fit, they shrink to 96 pt, truncating their names, and then the strip scrolls sideways; the active one scrolls into view. The bar always leaves 24 pt to drag the window by.
+Tabs always show, one folder included, as in a web browser. Each is a 24 pt pill named for its folder, 180 pt wide: 0.14 fill and semibold ink for the active one, none and 0.65 ink for the rest, with the usual hover. A press selects it, a drag reorders it, and hovering shows a 20 pt ✕ over the name's end, which moves nothing. Closing the last tab closes the window. A + follows the last pill. Too many to fit, they shrink to 96 pt, truncating their names, and then the strip scrolls sideways; the active one scrolls into view. The bar always leaves 24 pt to drag the window by.
 
 The path bar is 28 pt, under the files, and part of the pane, so each pane gets its own. ⌥⌘P or Settings hides it, and it's on by default. On the left, in a folder, are the path crumbs. On the right is the status: `1 of 7 selected, 6 bytes · 49.6 GB free`, or `2 items` for search results and Recents. Toasts sit above it.
 
@@ -275,7 +275,7 @@ Nothing moves continuously: it pegs the GPU on high-refresh displays. Everything
 
 The SVGs in `crates/monodrive/assets/icons`, one stroke weight, tinted with `.text_color`. Sizes are 12 pt inside small controls, 14 pt in chrome and fields, and 16 pt in rows.
 
-A button that shows only an icon names itself while the pointer rests on it, as the Trash and Settings buttons do. Wrap every `icon_button`, `row_icon_button`, `circle_button` and hand-built icon control in `tip`, which puts the name above, or `tip_below` in the top bar, where there's no room above, and under anything the name mustn't cover, such as a video. The name is the button's label in title case, and may add its key: `Close (Esc)`. Only a button whose hover already opens a card that names it, such as an available update, goes without. `scripts/check-design` flags an icon button with no tip.
+A button that shows only an icon names itself while the pointer rests on it, as the Trash and Settings buttons do. Wrap every `icon_button`, `row_icon_button`, `circle_button` and hand-built icon control in `tip`, which puts the name above, or `tip_below` in the top bar, where there's no room above, and under anything the name mustn't cover, such as a video. The name is the button's label in title case, and may add its key: `Close (Esc)`. A button for a command takes `tip_below_with_keys`, which shows the command's shortcut as it's bound now after the name, at 0.65. Only a button whose hover already opens a card that names it, such as an available update, goes without. `scripts/check-design` flags an icon button with no tip.
 
 ### macOS conventions
 
@@ -288,7 +288,7 @@ All in `theme.rs`, except motion, which `motion.rs` holds and Motion describes. 
 - `radius_row()`, `radius_card()`, `radius_thumb()`; `TEXT_CAPTION`, `TEXT_SMALL`, `TEXT_BODY`, `TEXT_TITLE`; `TITLE_BAR_HEIGHT`, `PATH_BAR_HEIGHT`, `PANE_INSET`, `CARD_INSET`, `CARD_PADDING`, `CARD_TEXT_PADDING`, `ROW_HEIGHT`, `TALL_ROW_HEIGHT`, `SIDEBAR_ROW_HEIGHT`, `ROW_GAP`, `BUTTON_HEIGHT`, `FIELD_HEIGHT`.
 - `content`, `accent`, `on_accent`, `danger`, `danger_fill`, `on_danger`, `success`, `scrim`, `well`, `knob`, `raised`, `card_fill`: colors. `knob_shadow`, `raised_shadow`: shadows; `knob_depth(knob, dimmed)` puts the knob's on it. `focus_ring(control, focus)` rings a Tab stop.
 - `text_button(id, label, look)`: the usual button. `button(id, look)` is its frame, for a label with an icon or one that changes. `ButtonLook` is `Secondary`, `Primary`, `Destructive`, `Caution`, `Ghost` or `Disabled`.
-- `icon_button(id, label, path, enabled)` in chrome, `row_icon_button(id, label, path, ink)` inside a row, `circle_button(id, label, side)` for a circle with other contents, such as the jobs ring.
+- `icon_button(id, label, path, enabled)` in chrome, `icon_toggle(id, label, path, enabled, on)` for one that's on or off, `row_icon_button(id, label, path, ink)` inside a row, `circle_button(id, label, side)` for a circle with other contents, such as the jobs ring.
 - `pane_bar(height)`: a bar at a pane's top or bottom.
 - `field(border)`: a text field's outline.
 - `switch(on, enabled)`: a switch's look, without its role or handlers. A disabled one is dimmed.
@@ -296,7 +296,7 @@ All in `theme.rs`, except motion, which `motion.rs` holds and Motion describes. 
 - `row_slot(id)`: where a stacked row's role and handlers go, gap included. `row(active)`: the row inside it, in a menu, picker or popover. `row_muted(active)` is its secondary ink. `destructive_row(active)` and `destructive_ink(active)` are the same for a command marked `destructive`.
 - `drop_outline()`: what a drop would land on, over it; the caller gives it the shape's radius. `insertion_line()`: where a drop would land between stacked rows, in the gap under the row above.
 - `floating(elevation)`: a floating surface. Its contents need `relative()`.
-- `tip(button, label)`, `tip_below(button, label)`: a button's name in a small card, above or below it while the pointer rests on it. Every icon button takes one.
+- `tip(button, label)`, `tip_below(button, label)`, `tip_below_with_keys(button, label, keys)`: a button's name in a small card, above or below it while the pointer rests on it, with its shortcut in the last. Every icon button takes one.
 - `progress_track()`, `progress_fill(fraction)`: a 4 pt bar.
 - `key_cap(key)`: a shortcut in a 16 pt cap, in a sheet's footer or a row.
 - `icon(path, side)`, `section_label(label)`.

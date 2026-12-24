@@ -852,22 +852,32 @@ impl Pane {
         self.list(false, cx);
     }
 
-    /// The layout on screen: a content search's lines and a batch's new
-    /// names only fit the list.
-    /// Search results, Recents and the Trash have no folders to chain, so
-    /// column view shows them as a list.
+    /// The layout on screen: the view chosen, or a list where it doesn't fit.
     pub(super) fn layout(&self) -> View {
-        match self.view {
-            _ if !self.matches.is_empty() || self.batch.is_some() => View::List,
-            // An archive's rows stay a list until the folder's listing
-            // replaces them.
-            View::Columns
-                if !self.showing_folder() || self.trash_here || self.showing_archive() =>
-            {
-                View::List
-            }
-            view => view,
+        if self.fits(self.view) {
+            self.view
+        } else {
+            View::List
         }
+    }
+
+    /// Whether what's on screen can be drawn as `view`. A server folder, a
+    /// content search's lines and a batch's new names only fit the list.
+    /// Search results, Recents and the Trash have no folders to chain, and an
+    /// archive's rows stay until the folder's listing replaces them, so none
+    /// of them fit columns.
+    pub(super) fn fits(&self, view: View) -> bool {
+        match view {
+            View::List => true,
+            _ if self.showing_remote() || !self.matches.is_empty() || self.batch.is_some() => false,
+            View::Grid => true,
+            View::Columns => self.showing_folder() && !self.trash_here && !self.showing_archive(),
+        }
+    }
+
+    /// Whether files are on screen, rather than a page or why there are none.
+    pub(super) fn lists_files(&self) -> bool {
+        !self.showing_page() && self.unavailable.is_none()
     }
 
     /// What a listing that's just landed selects. Search selects its best hit

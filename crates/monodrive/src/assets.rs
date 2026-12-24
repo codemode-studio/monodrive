@@ -71,6 +71,7 @@ icons!(
     "sidebar-left",
     "sliders",
     "smartphone",
+    "split-view",
     "terminal",
     "tool-arrow",
     "tool-box",
@@ -89,6 +90,9 @@ icons!(
     "tool-undo",
     "tool-zoom",
     "trash",
+    "view-columns",
+    "view-grid",
+    "view-list",
     "volume",
 );
 

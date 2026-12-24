@@ -1024,6 +1024,11 @@ fn shoot_tabs(cx: &mut Cx, out: &Path, folder: &Path, base: &Preferences) -> gpu
     let window = open(cx, folder)?;
     cx.run_until_parked();
     save(cx, window, out, "tabs-one")?;
+    // Over one of the view buttons, whose tip comes after a moment.
+    mouse(cx, window, vec![move_to(point(px(1048.), px(20.)))])?;
+    cx.advance_clock(std::time::Duration::from_secs(1));
+    save(cx, window, out, "view-tip")?;
+    mouse(cx, window, vec![move_to(point(px(600.), px(400.)))])?;
     for action in [
         &NewTab as &dyn Action,
         &SelectNext,
