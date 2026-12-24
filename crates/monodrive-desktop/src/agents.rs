@@ -155,6 +155,10 @@ mod tests {
             obj.get("manual").and_then(|v| v.as_str()),
             Some(cursor.manual.as_str())
         );
+        assert_eq!(
+            obj.get("icon").and_then(|v| v.as_str()),
+            Some("agent-cursor")
+        );
 
         let no_home = list_in(None, "/bin/monodrive");
         assert!(no_home.iter().all(|a| !a.detected && !a.added));

@@ -1,0 +1,132 @@
+namespace monodrive
+
+priv fn sample_release() -> ReleaseInfo {
+    ReleaseInfo {
+        version: "0.2.1-blood.3"
+        published: "2026-12-24T10:00:00Z"
+        age: "2h ago"
+        changes: [
+            ChangeInfo { title: .Some("Archive search."), text: "Search finds files inside zip and tar archives without opening them." }
+            ChangeInfo { title: .Some("Network drives."), text: "Eject works on network drives again." }
+        ]
+        more: .Some("Plus 4 more bug fixes and improvements.")
+        stats: .Some("12 changes from 2 contributors")
+        page: "https://github.com/donnes/monodrive/releases/tag/v0.2.1-blood.3"
+    }
+}
+
+test "Check for Updates opens popover, Escape dismisses it, and install progresses through countdown and Later" {
+    let b = browser(1, "/work", "/work", Settings {})
+    b.action(.CheckForUpdates)
+    assert b.updates.popover
+    assert b.updates.stage == .Checking
+    assert b.updates.headline() == "Checking for updates…"
+    assert b.outbox.pop()?.task is .Updates { task: .Check { .. } }
+
+    b.reply(0, .Updates { event: .Checked {
+        can_update: true, cant_reason: "", version: "0.2.1-blood.2"
+        releases: [sample_release()], error: .None
+    } })
+    assert b.updates.has_update()
+    assert b.updates.headline() == "Update ready to download"
+
+    b.escape()
+    assert !b.updates.popover
+
+    b.update(.Updates(.Install))
+    assert b.updates.stage == .Installing(0.0)
+    assert b.outbox.pop()?.task is .Updates { task: .Install }
+
+    b.reply(0, .Updates { event: .Progress { fraction: 0.42 } })
+    assert b.updates.headline() == "Downloading 0.2.1-blood.3… 42%"
+
+    b.reply(0, .Updates { event: .Progress { fraction: 1.0 } })
+    assert b.updates.headline() == "Installing 0.2.1-blood.3…"
+
+    b.reply(0, .Updates { event: .Installed })
+    assert b.updates.stage == .Countdown(5)
+    assert b.updates.headline() == "Restarting in 5s to update to 0.2.1-blood.3"
+
+    b.update(.Updates(.Tick))
+    assert b.updates.stage == .Countdown(4)
+
+    b.update(.Updates(.Later))
+    assert b.updates.stage == .Ready
+    assert b.updates.headline() == "Click the restart button to finish updating to 0.2.1-blood.3"
+
+    b.update(.Updates(.Restart))
+    assert b.outbox.pop()?.task is .Updates { task: .Restart }
+}
+
+test "countdown reaches zero and requests restart automatically" {
+    let b = browser(1, "/work", "/work", Settings {})
+    b.updates.releases = [sample_release()]
+    b.updates.stage = .Countdown(1)
+    b.update(.Updates(.Tick))
+    assert b.updates.stage == .Ready
+    assert b.outbox.pop()?.task is .Updates { task: .Restart }
+}
+
+test "update errors and unsigned builds report their reason and sync across windows" {
+    let w1 = browser(1, "/a", "/a", Settings {})
+    let w2 = browser(2, "/b", "/b", Settings {})
+    let a = App { windows: [move w1, move w2], started: true }
+    let cmds = ui.Cmds.new<Msg>()
+    window_update(mut a, .Update { id: 1, intent: .Run(.CheckForUpdates) }, mut cmds)
+    assert a.windows[0].updates.popover
+    assert !a.windows[1].updates.popover
+    assert a.windows[1].updates.stage == .Checking
+
+    a.apply(Reply { id: 0, event: .Updates { event: .Checked {
+        can_update: false, cant_reason: "This is a dev build, so it can't update itself."
+        version: "0.2.1-blood.2", releases: [], error: .None
+    } } })
+    assert !a.windows[0].updates.has_update()
+    assert a.windows[0].updates.headline() == "This is a dev build, so it can't update itself."
+    assert a.windows[1].updates.headline() == "This is a dev build, so it can't update itself."
+
+    a.apply(Reply { id: 0, event: .Updates { event: .Failed { error: "Network unreachable" } } })
+    assert a.windows[0].updates.error == .Some("Network unreachable")
+}
+
+test "dev build update, finder, onboarding and notify roundtrips through the native service" {
+    provide { std.sys.Host, Native } {
+        let d = Desktop.open()
+        defer d.close()
+        assert d.attached
+        assert submit(Request { id: 10, task: .Updates { task: .Check { channel: "stable" } } })
+        match receive(mut d, true) {
+            .Some(Reply { id, event: .Updates { event: .Checked { can_update, releases, error, .. } } }) => {
+                assert id == 10
+                assert !can_update
+                assert releases.is_empty()
+                assert error.is_none()
+            }
+            _ => assert false
+        }
+        assert submit(Request { id: 11, task: .Finder { task: .Status } })
+        match receive(mut d, true) {
+            .Some(Reply { id, event: .Finder { event: .Status { status } } }) => {
+                assert id == 11
+                assert status.available && !status.can_switch
+            }
+            _ => assert false
+        }
+        assert submit(Request { id: 12, task: .Notify { task: .Status } })
+        match receive(mut d, true) {
+            .Some(Reply { id, event: .Notify { event: .Status { available } } }) => {
+                assert id == 12
+                assert available == (std.os.target() is .MacOs)
+            }
+            _ => assert false
+        }
+        assert submit(Request { id: 13, task: .Onboarding { task: .IndexStatus } })
+        match receive(mut d, true) {
+            .Some(Reply { id, event: .Onboarding { event: .IndexStatus { status } } }) => {
+                assert id == 13
+                assert status.is_none()
+            }
+            _ => assert false
+        }
+    }
+}

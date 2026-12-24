@@ -5,6 +5,7 @@ test "settings pages, restore defaults, and Escape precedence work as in GPUI" {
     b.action(.Settings)
     assert b.dialog.sheet == .Settings
     assert b.settings_ui.page == .General
+    assert b.outbox.pop()?.task is .Finder { task: .Status }
     assert b.outbox.pop()?.task is .SettingsOp { op: .Meta { .. } }
 
     // Step across pages and wrap/clamp cleanly.

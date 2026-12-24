@@ -85,6 +85,8 @@ enum Intent {
     LocalSend(LocalSendIntent)
     AirDrop(AirDropIntent)
     ShareAt { x: f32, y: f32 }
+    Updates(UpdatesIntent)
+    Onboarding(OnboardingIntent)
     None
 }
 
@@ -106,6 +108,7 @@ fn Browser.choose(mut b: Browser, k: u64, index: u64, mods: ui.Mods) {
     b.error = ""
     b.inspect()
     b.sync_batch_selection(k)
+    b.sync_quick_look()
 }
 
 fn Browser.step(mut b: Browser, distance: i64, extend: bool) {
@@ -159,7 +162,7 @@ fn filtered(b: Browser, p: Pane) -> Vec<u64> {
 
 fn menu_command(action: Action) -> bool {
     match action {
-        .Open | .OpenWith | .OpenTab | .QuickLook | .Disconnect | .Reveal | .Share | .Terminal | .ToggleInspector | .Enclosing
+        .Open | .OpenWith | .OpenTab | .QuickLook | .OpenInQuickLook | .Disconnect | .Reveal | .Share | .Terminal | .ToggleInspector | .Enclosing
         | .NewFolder | .NewFolderWithSelection | .NewFile | .Rename | .Duplicate | .Copy | .Cut
         | .Paste | .CopyPath | .MoveToTrash | .PutBack | .CopyToOther | .MoveToOther | .CopyToTab | .MoveToTab | .Compress
         | .ShowPackage | .Download | .RemoveDownload | .Extract | .AddFavorite | .List | .Grid | .Columns | .ToggleHidden | .ToggleSplit => true
@@ -249,6 +252,7 @@ fn Browser.accept(mut b: Browser) {
 
 fn Browser.escape(mut b: Browser) {
     let (t, k) = b.focused()
+    if b.updates.popover { b.updates.popover = false; return }
     if !(b.pages.modal is .None) { b.close_modal() }
     else if b.pages.activity.open { b.close_activity() }
     else if b.dialog.sheet == .Settings && b.settings_escape() { return }
@@ -404,7 +408,14 @@ fn Browser.update(mut b: Browser, move intent: Intent) {
             b.reveal_active_tab()
         }
         .DragRow { over, x, y, mods, release } => b.drag_row(x, y, over, mods, release)
-        .DragKeys(mods) => if b.drag.take() is .Some(d) { d.mods = mods; b.drag = .Some(move d) }
+        .DragKeys(mods) => if b.drag.take() is .Some(d) {
+            let before = d.drop()
+            d.mods = mods
+            let after = d.drop()
+            let flipped = before is .Some(.Send { moving: a, .. }) && after is .Some(.Send { moving: c, .. }) && a != c
+            b.drag = .Some(move d)
+            if flipped { b.haptic(.LevelChange) }
+        }
         .Spring => b.spring()
         .CancelDrag => { b.grab = .None; b.tab_drag = .None; b.marquee = .None }
         .Menu { pane, index, x, y } => {
@@ -526,6 +537,14 @@ fn Browser.update(mut b: Browser, move intent: Intent) {
         .LocalSend(ls) => b.localsend_update(move ls)
         .AirDrop(ad) => b.airdrop_update(move ad)
         .ShareAt { x, y } => b.share_at(x, y)
+        .Updates(u_intent) => b.updates_update(move u_intent)
+        .Onboarding(o_intent) => {
+            match o_intent {
+                .IndexHover(over) => b.index_hovered = over
+                .Show(step) => b.show_onboarding = .Some(step)
+                _ => {}
+            }
+        }
         .None => {}
     }
 }

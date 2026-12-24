@@ -66,6 +66,7 @@ pub enum Action {
     Terminal
     Enclosing
     QuickLook
+    OpenInQuickLook
     NewFolder
     NewFile
     NewFolderWithSelection
@@ -97,6 +98,8 @@ pub enum Action {
     FindDuplicates
     SuggestNames
     Settings
+    CheckForUpdates
+    ShowWelcome
     Activity
     Connect
     Disconnect
@@ -156,6 +159,7 @@ pub fn commands_for(os: std.os.Os) -> Vec<Command> {
     let out: Vec<Command> = Vec.with_capacity<Command>(96u64)
 
     out.push(Command { id: "browser::OpenSettings", action: .Settings, title: "Settings…", shortcuts: ["cmd-,"], group: "Monodrive" })
+    out.push(Command { id: "browser::CheckForUpdates", action: .CheckForUpdates, title: "Check for Updates…", group: "Monodrive" })
     out.push(Command { id: "browser::EmptyTrash", action: .EmptyTrash, title: "Empty Trash…", shortcuts: ["cmd-shift-backspace"], group: "Monodrive", context: "Browser", destructive: true })
     out.push(Command { id: "monodrive::Quit", action: .Quit, title: "Quit Monodrive", shortcuts: ["cmd-q"], group: "Monodrive" })
 
@@ -193,6 +197,9 @@ pub fn commands_for(os: std.os.Os) -> Vec<Command> {
     out.push(Command { id: "browser::SuggestNames", action: .SuggestNames, title: "Suggest Names", group: "File", context: "FileList" })
     out.push(Command { id: "browser::Duplicate", action: .Duplicate, title: "Duplicate", shortcuts: ["cmd-d"], group: "File", context: "FileList" })
     out.push(Command { id: "browser::QuickLook", action: .QuickLook, title: quick_look_title, shortcuts: ["cmd-y", "space"], group: "File", context: "FileList" })
+    if is_mac {
+        out.push(Command { id: "browser::OpenInQuickLook", action: .OpenInQuickLook, title: "Open in Quick Look", group: "File", context: "FileList" })
+    }
     out.push(Command { id: "browser::CopyToTab", action: .CopyToTab, title: "Copy to Tab…", group: "File", context: "Browser" })
     out.push(Command { id: "browser::MoveToTab", action: .MoveToTab, title: "Move to Tab…", group: "File", context: "Browser" })
     out.push(Command { id: "browser::CopyToOtherPane", action: .CopyToOther, title: "Copy to Other Pane", shortcuts: ["alt-f5"], group: "File", context: "Browser" })
@@ -273,6 +280,7 @@ pub fn commands_for(os: std.os.Os) -> Vec<Command> {
     out.push(Command { id: "browser::NextTab", action: .NextTab, title: "Show Next Tab", shortcuts: ["ctrl-tab"], group: "Window", context: "Browser" })
     out.push(Command { id: "browser::PreviousTab", action: .PreviousTab, title: "Show Previous Tab", shortcuts: ["ctrl-shift-tab"], group: "Window", context: "Browser" })
     out.push(Command { id: "browser::ShowCopiesAndMoves", action: .Activity, title: "Activity", shortcuts: ["cmd-alt-j"], group: "Window" })
+    out.push(Command { id: "monodrive::ShowWelcome", action: .ShowWelcome, title: "Show Welcome…", group: "Help" })
 
     out
 }

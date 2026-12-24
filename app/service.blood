@@ -431,6 +431,13 @@ enum Change {
 @derive(std.Json)
 enum Task {
     Pages { task: PagesTask }
+    Updates { task: UpdatesTask }
+    Onboarding { task: OnboardingTask }
+    Notify { task: NotifyTask }
+    Usage { task: UsageTask }
+    Finder { task: FinderTask }
+    Feedback { task: FeedbackTask }
+    QuickLook { task: QuickLookTask }
     Register { path: str }
     ForgetRepo { path: str }
     Open { path: str }
@@ -492,6 +499,11 @@ enum Task {
 @derive(std.Json)
 enum Event {
     Pages { event: PagesEvent }
+    Updates { event: UpdatesEvent }
+    Onboarding { event: OnboardingEvent }
+    Notify { event: NotifyEvent }
+    Usage { event: UsageEvent }
+    Finder { event: FinderEvent }
     Appearance { light: bool }
     Drag { drag: Dragged }
     Omarchy { theme: Option<Omarchy> }

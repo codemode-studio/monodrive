@@ -12,6 +12,14 @@ enum Msg {
     Focus(u64)
     HideToast { id: u64, text: str }
     Update { id: u64, intent: Intent }
+    Onboarding(OnboardingIntent)
+    UpdatesFirst
+    UpdatesCheck
+    UpdatesTick
+    UpdatesPeek
+    StorageFirst
+    StorageCheck
+    PollIndex
     Changed { id: u64, width: f32, height: f32, focused: bool }
     Close(u64)
     Save(u64)
@@ -20,6 +28,9 @@ enum Msg {
 
 struct App {
     windows: Vec<Browser>
+    onboarding: OnboardingState = OnboardingState {}
+    updates_started: bool = false
+    storage_started: bool = false
     next: u64 = 2
     front: u64 = 1
     observed: Vec<str> = []
@@ -40,10 +51,34 @@ fn App.add(mut app: App, move here: Location) {
     b.side = app.windows[0].side.clone()
     b.system_light = app.windows[0].system_light
     b.clipboard = app.windows[0].clipboard.clone()
+    b.updates = app.windows[0].updates.clone()
+    b.updates.popover = false
+    b.updates.peek = false
+    b.index_status = app.windows[0].index_status.clone()
     b.load(0, 0)
     app.next += 1
     app.windows.push(move b)
     app.dirty = true
+}
+
+fn App.sync_updates(mut app: App, from: u64) {
+    if from >= app.windows.len() { return }
+    let src = app.windows[from].updates.clone()
+    if src.restarting { app.quit = true }
+    for j in 0..app.windows.len() {
+        if j == from { continue }
+        let pop = app.windows[j].updates.popover
+        let peek = app.windows[j].updates.peek
+        let oc = app.windows[j].updates.over_control
+        let od = app.windows[j].updates.over_card
+        let pp = app.windows[j].updates.peek_pending
+        app.windows[j].updates = src.clone()
+        app.windows[j].updates.popover = pop
+        app.windows[j].updates.peek = peek
+        app.windows[j].updates.over_control = oc
+        app.windows[j].updates.over_card = od
+        app.windows[j].updates.peek_pending = pp
+    }
 }
 
 fn App.share_clipboard(mut app: App, i: u64) {
@@ -58,7 +93,7 @@ fn App.share_clipboard(mut app: App, i: u64) {
 }
 
 fn App.store(mut app: App) {
-    if !app.started || app.windows.is_empty() { return }
+    if !app.started || app.onboarding.holding_windows || app.windows.is_empty() { return }
     let windows: Vec<SavedWindow> = []
     for w in app.windows {
         if w.picker is .None { windows.push(w.saved()) }
@@ -75,6 +110,10 @@ fn App.close(mut app: App, index: u64) {
         return
     }
     if app.windows.len() == 1 {
+        if app.onboarding.open {
+            app.onboarding.holding_windows = true
+            return
+        }
         app.quit = true
         return
     }
@@ -137,21 +176,36 @@ fn App.apply(mut app: App, move reply: Reply) {
                     }
                 }
                 app.started = true
+                let pending = std.mem.take(mut app.early)
+                for e in pending { app.apply(e.clone()) }
                 if !app.waiting {
                     let term = app.windows[0].prefs.terminal.clone()
                     let placement = app.windows[0].prefs.window_placement.clone()
                     let _ = app.windows[0].send(.SettingsOp { op: .Meta { terminal: move term } })
                     let _ = app.windows[0].send(.SettingsOp { op: .ApplyPlacement { placement: move placement } })
-                    if app.windows[0].prefs.share_usage && app.windows[0].prefs.usage_id is .Some(uid) {
-                        let _ = app.windows[0].send(.SettingsOp { op: .UsageOpen { id: uid.clone() } })
-                    }
+                }
+                if !app.waiting && !app.onboarding.holding_windows {
                     for w in mut app.windows {
                         w.reload(true)
                         let _ = w.send(.Sidebar)
                     }
                 }
-                let pending = std.mem.take(mut app.early)
-                for e in pending { app.apply(e.clone()) }
+                if !app.waiting {
+                    let _ = app.windows[0].send(.Usage { task: .Launch })
+                }
+            }
+            .Onboarding { event: .Launch { due, granted, app_path, bare, .. } } => {
+                app.onboarding.granted = granted
+                app.onboarding.app_path = move app_path
+                app.onboarding.bare = bare
+                if due {
+                    app.onboarding.open_at(if granted { .Checklist } else { .Welcome }, true)
+                }
+            }
+            .Notify { event: .Activated { tag, .. } } => app.handle_notification(tag)
+            .Updates { event: ev } => {
+                for w in mut app.windows { w.updates_reply(ev.clone()) }
+                if !app.windows.is_empty() && app.windows[0].updates.restarting { app.quit = true }
             }
             .Picker { dialog } => {
                 let path = dialog.folder.clone().unwrap_or(app.windows[0].home.clone())
@@ -201,6 +255,22 @@ fn App.apply(mut app: App, move reply: Reply) {
         return
     }
     let owner = id / REQUESTS_PER_WINDOW
+    if owner == 0 {
+        let ev = reply.event
+        if app.onboarding.reply(id, ev.clone()) { return }
+        if ev is .Usage { event: .State { enabled, id: uid, .. } } {
+            for w in mut app.windows {
+                w.prefs.share_usage = enabled
+                w.prefs.usage_id = uid.clone()
+            }
+        }
+        return
+    }
+    if reply.event is .Updates { event: ev } {
+        for w in mut app.windows { w.updates_reply(ev.clone()) }
+        if !app.windows.is_empty() && app.windows[0].updates.restarting { app.quit = true }
+        return
+    }
     for i in 0..app.windows.len() {
         if app.windows[i].id == owner {
             app.windows[i].reply(id, reply.event)
@@ -216,27 +286,69 @@ fn App.apply(mut app: App, move reply: Reply) {
 
 fn window_shell(app: App, mut sh: ui.app.Shell<u64, Msg>) {
     sh.on_quit(.Quit)
-    for w in app.windows {
-        let id = w.id
-        let (t, k) = w.focused()
-        let here = if w.picker is .Some(d) { d.title.clone() } else { w.tabs[t].panes[k].history.here.title() }
-        let init_size = if w.prefs.window_size == "last-used" && w.prefs.window_frame is .Some(f) {
-            ui.app.Size.new(f.width.clamp(720.0, 3840.0), f.height.clamp(440.0, 2160.0))
-        } else if w.prefs.window_size == "almost-full" {
-            ui.app.Size.new(1440.0, 900.0)
-        } else {
-            ui.app.Size.new(1100.0, 700.0)
-        }
-        sh.window_with(id, if here == "/" { "Monodrive" } else { "$here — Monodrive" }, ui.app.WindowSpec {
+    if app.onboarding.open {
+        let light = !app.windows.is_empty() && app.windows[0].light()
+        sh.window_with(ONBOARDING_WIN, "Welcome to Monodrive", ui.app.WindowSpec {
             kind: .Standard {
-                initial_size: init_size, min: .Some(ui.app.Size.new(540.0, 340.0))
-                toolbar: .Unified { sidebar_w: 0.0 }, close: .Ask, tabbed: true
+                initial_size: ui.app.Size.new(ONBOARDING_WIDTH, ONBOARDING_HEIGHT)
+                min: .Some(ui.app.Size.new(ONBOARDING_WIDTH, ONBOARDING_HEIGHT))
+                toolbar: .Unified { sidebar_w: 0.0 }, close: .Ask
             }
-            theme: if w.light() { .Light } else { .Dark }
-            capacity: 2048
+            theme: if light { .Light } else { .Dark }
+            capacity: 512
         })
-        sh.on_close(.Close(id))
-        sh.on_change { info => .Changed { id, width: info.w, height: info.h, focused: info.focused } }
+        sh.on_close(.Onboarding(.Close))
+        sh.on_change { info => .Onboarding(.Changed { focused: info.focused }) }
+    }
+    if !app.onboarding.holding_windows {
+        for w in app.windows {
+            let id = w.id
+            let (t, k) = w.focused()
+            let here = if w.picker is .Some(d) { d.title.clone() } else { w.tabs[t].panes[k].history.here.title() }
+            let init_size = if w.prefs.window_size == "last-used" && w.prefs.window_frame is .Some(f) {
+                ui.app.Size.new(f.width.clamp(720.0, 3840.0), f.height.clamp(440.0, 2160.0))
+            } else if w.prefs.window_size == "almost-full" {
+                ui.app.Size.new(1440.0, 900.0)
+            } else {
+                ui.app.Size.new(1100.0, 700.0)
+            }
+            sh.window_with(id, if here == "/" { "Monodrive" } else { "$here — Monodrive" }, ui.app.WindowSpec {
+                kind: .Standard {
+                    initial_size: init_size, min: .Some(ui.app.Size.new(540.0, 340.0))
+                    toolbar: .Unified { sidebar_w: 0.0 }, close: .Ask, tabbed: true
+                }
+                theme: if w.light() { .Light } else { .Dark }
+                capacity: 2048
+            })
+            sh.on_close(.Close(id))
+            sh.on_change { info => .Changed { id, width: info.w, height: info.h, focused: info.focused } }
+        }
+    }
+    if app.started && !app.waiting {
+        if !app.updates_started { sh.every("updates-first", std.time.seconds(15), .UpdatesFirst) }
+        else { sh.every("updates-check", std.time.seconds(240), .UpdatesCheck) }
+        if std.os.target() is .MacOs {
+            if !app.storage_started { sh.every("storage-first", std.time.seconds(10), .StorageFirst) }
+            else { sh.every("storage-watch", std.time.seconds(10800), .StorageCheck) }
+        }
+    }
+    for w in app.windows {
+        if w.updates.stage is .Countdown(_) {
+            sh.every("updates-countdown", std.time.seconds(1), .UpdatesTick)
+            break
+        }
+    }
+    for w in app.windows {
+        if w.updates.peek_pending {
+            sh.every("updates-peek", std.time.millis(300), .UpdatesPeek)
+            break
+        }
+    }
+    for w in app.windows {
+        if w.index_status is .Some(st) && st.building {
+            sh.every("index-poll", std.time.millis(500), .PollIndex)
+            break
+        }
     }
     for w in app.windows {
         let id = w.id
@@ -291,6 +403,15 @@ fn window_shell(app: App, mut sh: ui.app.Shell<u64, Msg>) {
 }
 
 fn render(id: u64, app: App, mut v: ui.View<Msg>) {
+    if id == ONBOARDING_WIN {
+        let prefs = if app.windows.is_empty() { Settings {} } else { app.windows[0].prefs.clone() }
+        let light = !app.windows.is_empty() && app.windows[0].light()
+        let omarchy: Option<Omarchy> = if app.windows.is_empty() { .None } else { app.windows[0].omarchy.clone() }
+        v.scope("onboarding", |move intent: OnboardingIntent| -> Msg { .Onboarding(move intent) }) { mut child =>
+            draw_onboarding(app.onboarding, prefs, light, omarchy, if app.blurs { .Blurred } else { .Solid }, mut child)
+        }
+        return
+    }
     for b in app.windows {
         if b.id == id {
             v.scope("browser", |move intent: Intent| -> Msg { .Update { id, intent: move intent } }) { mut child =>
@@ -304,8 +425,39 @@ fn render(id: u64, app: App, mut v: ui.View<Msg>) {
 fn window_update(mut app: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     let id = match msg {
         .Quit => { app.quit = true; return }
-        .Update { id, .. } | .Viewer { id, .. } | .Changed { id, .. } | .Close(id) | .Focus(id) | .HideToast { id, .. }
-        | .ActivityPeek { id, .. } | .ActivityLinger { id, .. } => id
+        .Onboarding(intent) => { app.onboarding_update(intent.clone()); return }
+        .UpdatesFirst => {
+            app.updates_started = true
+            if !app.windows.is_empty() { app.windows[0].updates_check(false); app.sync_updates(0) }
+            return
+        }
+        .UpdatesCheck => {
+            if !app.windows.is_empty() { app.windows[0].updates_check(false); app.sync_updates(0) }
+            return
+        }
+        .UpdatesTick => {
+            if !app.windows.is_empty() { app.windows[0].updates_update(.Tick); app.sync_updates(0) }
+            return
+        }
+        .UpdatesPeek => {
+            for w in mut app.windows {
+                if w.updates.peek_pending { w.updates_update(.PeekCommit) }
+            }
+            return
+        }
+        .StorageFirst => {
+            app.storage_started = true
+            if !app.windows.is_empty() { let _ = app.windows[0].send(.Notify { task: .CheckStorage }) }
+            return
+        }
+        .StorageCheck => {
+            if !app.windows.is_empty() { let _ = app.windows[0].send(.Notify { task: .CheckStorage }) }
+            return
+        }
+        .PollIndex => {
+            if !app.windows.is_empty() { let _ = app.windows[0].send(.Onboarding { task: .IndexStatus }) }
+            return
+        }
         .PollCloud => {
             for w in mut app.windows {
                 if w.has_cloud_downloads() {
@@ -315,6 +467,8 @@ fn window_update(mut app: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             }
             return
         }
+        .Update { id, .. } | .Viewer { id, .. } | .Changed { id, .. } | .Close(id) | .Focus(id) | .HideToast { id, .. }
+        | .ActivityPeek { id, .. } | .ActivityLinger { id, .. } => id
         .Save(revision) => {
             if app.revision == revision && app.dirty { app.store() }
             return
@@ -444,7 +598,12 @@ fn window_update(mut app: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 let before = app.windows[i].dialog.sheet
                 let was_searching = app.windows[i].searching
                 let typed = intent is .TypeSearch(_)
+                let is_updates = intent is .Updates(_) || intent is .Run(.CheckForUpdates)
                 app.windows[i].update(move intent)
+                if is_updates { app.sync_updates(i) }
+                if app.windows[i].show_onboarding.take() is .Some(step) {
+                    app.onboarding.open_at(step, false)
+                }
                 app.share_clipboard(i)
                 if app.windows[i].measuring != 0 && !app.windows[i].overview_visible() {
                     app.windows[i].stop_measuring()
@@ -471,6 +630,10 @@ fn window_update(mut app: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                     app.windows[i].save_prefs = false
                     let settings = app.windows[i].prefs.clone()
                     let _ = app.windows[i].send(.Settings { settings: settings.clone() })
+                    if settings.update_channel != app.windows[i].updates.channel {
+                        app.windows[i].updates_follow_channel(settings.update_channel)
+                        app.sync_updates(i)
+                    }
                     for j in 0..app.windows.len() {
                         if j != i {
                             app.windows[j].prefs = settings.clone()
@@ -484,9 +647,11 @@ fn window_update(mut app: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 }
                 if app.windows[i].new_window {
                     app.windows[i].new_window = false
-                    let (t, k) = app.windows[i].focused()
-                    let here = app.windows[i].tabs[t].panes[k].history.here.clone()
-                    app.add(move here)
+                    if !app.open_windows_now() {
+                        let (t, k) = app.windows[i].focused()
+                        let here = app.windows[i].tabs[t].panes[k].history.here.clone()
+                        app.add(move here)
+                    }
                 } else if app.windows[i].close_window { app.close(i) }
             }
             _ => {}
@@ -526,7 +691,31 @@ fn App.finish_done(mut app: App, id: u64) -> Option<u64> {
     changed
 }
 
+fn App.wake_window(app: App, r: ui.app.Runner<u64, Msg>) -> u64 {
+    if !app.onboarding.holding_windows && !app.windows.is_empty() {
+        let host = r.window_handle(app.windows[0].id)
+        if host != 0 { return host }
+    }
+    if app.onboarding.open {
+        return r.window_handle(ONBOARDING_WIN)
+    }
+    0u64
+}
+
 fn flush(mut app: App, mut r: ui.app.Runner<u64, Msg>) needs { Native, ui.WindowHost } {
+    if app.onboarding.open {
+        let ob_host = r.window_handle(ONBOARDING_WIN)
+        if ob_host != 0 && app.onboarding.drag_app && app.onboarding.app_path != "" {
+            app.onboarding.drag_app = false
+            let uris = std.bytes.of_str(file_uris([app.onboarding.app_path.clone()]))
+            Native.drag_hold(ob_host, 1, uris.view_of())
+        }
+    }
+    if app.onboarding.open && app.onboarding.step == .Checklist && !app.windows.is_empty() {
+        app.onboarding.prepare(color_rgb_u32(app.windows[0].theme().content))
+    }
+    let ob_requests = std.mem.take(mut app.onboarding.outbox)
+    for req in ob_requests { let _ = submit(req) }
     let folders = app.watched_folders()
     if app.observed != folders && submit(Request { id: 0, task: .Observe { folders: folders.clone() } }) {
         app.observed = move folders
@@ -627,7 +816,7 @@ fn run_window(move folder: str, chooser: bool) -> u8 needs { Native, ui.WindowHo
             std.sys.Stdio.eprintln("monodrive: couldn’t open the window")
             return 1
         }
-        let window = r.window_handle(app.windows[0].id)
+        let window = app.wake_window(r)
         while receive(mut desktop, false, window) is .Some(reply) {
             if reply.event is .Done {
                 if app.finish_done(reply.id) is .Some(changed) { r.invalidate(changed) }
@@ -654,6 +843,10 @@ fn run_window(move folder: str, chooser: bool) -> u8 needs { Native, ui.WindowHo
                 }
             } else if reply.event is .Picture { width, height } {
                 let owner = reply.id / REQUESTS_PER_WINDOW
+                if owner == ONBOARDING_WIN {
+                    let _ = land_asset(mut app.onboarding.icons, r.window_handle(owner), reply.id, width, height, desktop.buffer.view_range(17, 17 + width * height * 4))
+                    r.invalidate(owner)
+                }
                 for i in 0..app.windows.len() {
                     if app.windows[i].id == owner {
                         let host = r.window_handle(owner)

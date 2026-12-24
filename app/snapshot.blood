@@ -12,7 +12,7 @@ priv fn settle(mut b: Browser, mut desktop: Desktop, host: u64) -> bool needs { 
         for req in work {
             match req.task {
                 .List { .. } | .Details { .. } | .Picture { .. } | .MeasureFolder { .. }
-                | .ForgetSizes | .Agents | .SettingsOp { .. } | .PdfPage { .. } | .Edit { .. } | .Dismiss { .. } => {}
+                | .ForgetSizes | .Agents | .SettingsOp { .. } | .Finder { .. } | .PdfPage { .. } | .Edit { .. } | .Dismiss { .. } => {}
                 _ => return false
             }
             if !submit(req) { return false }
@@ -31,6 +31,51 @@ priv fn settle(mut b: Browser, mut desktop: Desktop, host: u64) -> bool needs { 
             } else { b.reply(reply.id, reply.event) }
         }
     }
+}
+
+priv fn render_onboarding_frame(mut o: OnboardingState, mut desktop: Desktop, prefs: Settings, light: bool, out: str, name: str) -> bool needs { ui.WindowHost, Native } {
+    let theme: ui.tokens.Theme = if light { .Light } else { .Dark }
+    let host = ui.Window.open(ONBOARDING_WIDTH, ONBOARDING_HEIGHT, "Welcome to Monodrive", theme, .Headless {})
+    defer host.close()
+    if !host.is_open() { return false }
+    o.icons.clear()
+    o.prepare(color_rgb_u32(monodrive.theme(light, prefs, .None, .Blurred).content))
+    let asked = std.mem.take(mut o.outbox)
+    for req in asked { if !submit(req) { return false } }
+    for _ in asked {
+        let reply = receive(mut desktop, true).get() ?? { return false }
+        if reply.event is .Picture { width, height } {
+            let _ = land_asset(mut o.icons, host.host_handle(), reply.id, width, height, desktop.buffer.view_range(17, 17 + width * height * 4))
+        }
+    }
+    let scene = ui.Scene.open<OnboardingIntent>(512, ONBOARDING_WIDTH, ONBOARDING_HEIGHT)
+    defer scene.close()
+    let kind = scene.step_host_with(o, mut host, |state, mut v| draw_onboarding(state, prefs, light, .None, .Blurred, mut v))
+    let _ = host.present(mut scene, kind, true)
+    host.screenshot(std.path.join(out, "$name.png"))
+}
+
+priv fn snapshot_release() -> ReleaseInfo {
+    ReleaseInfo {
+        version: "0.2.0"
+        published: "2026-10-31T12:00:00Z"
+        age: "55d ago"
+        changes: [
+            ChangeInfo { title: .Some("Archive search."), text: "Search finds files inside zip and tar archives without opening them." }
+            ChangeInfo { title: .Some("Network drives."), text: "Eject works on network drives again." }
+        ]
+        more: .Some("Plus 4 more bug fixes and improvements.")
+        stats: .Some("12 changes from 2 contributors")
+        page: "https://github.com/donnes/monodrive/releases/tag/v0.2.0"
+    }
+}
+
+priv fn snapshot_agents(codex_added: bool) -> Vec<Agent> {
+    [
+        Agent { name: "Claude Code", detected: true, added: false, manual: "", adds: "Runs claude mcp add for you. Remove takes it out again.", then: "Run /mcp in Claude Code to check that monodrive is connected.", icon: "agent-claude" }
+        Agent { name: "Codex", detected: true, added: codex_added, manual: "", adds: "Runs codex mcp add for you. Remove takes it out again.", then: "Start a new Codex session. /mcp lists monodrive and its tools.", icon: "agent-codex" }
+        Agent { name: "Cursor", detected: true, added: false, manual: "", adds: "Adds monodrive to ~/.cursor/mcp.json for you. Remove takes it out again.", then: "Restart Cursor, then check that monodrive is on in its MCP settings.", icon: "agent-cursor" }
+    ]
 }
 
 priv fn render_frame(mut b: Browser, mut desktop: Desktop, out: str, name: str) -> bool needs { ui.WindowHost, Native } {
@@ -219,6 +264,42 @@ pub fn snapshot() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, ui.Windo
     }
     if !shoot_sharing(mut b, mut desktop, out) { return 1 }
     if !snapshot_pages(out) { return 1 }
+    // Updates: idle control and 360 pt popover (dark & light)
+    if !render_frame(mut b, mut desktop, out, "updates-idle") { return 1 }
+    b.updates = UpdatesState {
+        checked: true, can_update: true, version: "0.1.9"
+        releases: [snapshot_release()], popover: true
+    }
+    if !render_frame(mut b, mut desktop, out, "updates") { return 1 }
+    b.update(.Settings(.SetTheme("light")))
+    if !render_frame(mut b, mut desktop, out, "updates-light") { return 1 }
+    b.updates = UpdatesState {}
+    b.update(.Settings(.SetTheme("dark")))
+
+    // Onboarding 640 x 520 window (dark & light)
+    let ob_prefs = Settings { palette: "default", theme: "dark" }
+    let welcome = OnboardingState { open: true, step: .Welcome }
+    if !render_onboarding_frame(mut welcome, mut desktop, ob_prefs, false, out, "onboarding-welcome") { return 1 }
+    if !render_onboarding_frame(mut welcome, mut desktop, ob_prefs, true, out, "onboarding-welcome-light") { return 1 }
+    let checklist = OnboardingState {
+        open: true, step: .Checklist, granted: false, agents_loaded: true
+        agents: snapshot_agents(false)
+        finder: .Some(FinderStatus {
+            available: true, is_default: false, can_switch: true
+            summary: "Other apps open folders and choose files here."
+        })
+    }
+    if !render_onboarding_frame(mut checklist, mut desktop, ob_prefs, false, out, "onboarding-checklist") { return 1 }
+    let granted = OnboardingState {
+        open: true, step: .Checklist, granted: true, agents_loaded: true
+        agents: snapshot_agents(true)
+        finder: .Some(FinderStatus {
+            available: true, is_default: true, can_switch: true
+            summary: "Other apps open folders and choose files here."
+        })
+    }
+    if !render_onboarding_frame(mut granted, mut desktop, ob_prefs, false, out, "onboarding-checklist-granted") { return 1 }
+    if !render_onboarding_frame(mut granted, mut desktop, ob_prefs, true, out, "onboarding-checklist-granted-light") { return 1 }
     0
 }
 

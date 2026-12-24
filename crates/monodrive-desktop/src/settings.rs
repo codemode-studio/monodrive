@@ -3,6 +3,7 @@
 
 use crate::agents::{self, McpTool};
 use crate::details::Picture;
+use crate::sharing::choose_paths;
 use image::{ImageReader, RgbaImage, imageops};
 use monodrive_core::{disk, support_dir, updates::Channel, usage};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -25,20 +26,10 @@ pub(crate) struct TerminalOption {
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub(crate) struct DefaultBrowserStatus {
-    pub(crate) available: bool,
-    pub(crate) group: &'static str,
-    pub(crate) active: bool,
-    pub(crate) enabled: bool,
-    pub(crate) summary: String,
-}
-
-#[derive(Debug, Clone, Serialize)]
 pub(crate) struct SettingsMeta {
     pub(crate) version: &'static str,
     pub(crate) terminals: Vec<TerminalOption>,
     pub(crate) tiling: bool,
-    pub(crate) default_browser: DefaultBrowserStatus,
     pub(crate) mcp_command: String,
     pub(crate) mcp_tools: Vec<McpTool>,
     pub(crate) app_icon_bundled: Option<&'static str>,
@@ -50,13 +41,9 @@ pub(crate) enum SettingsTask {
     Meta {
         terminal: Option<String>,
     },
-    SetDefaultBrowser {
-        on: bool,
-    },
     ApplyPlacement {
         placement: String,
     },
-    OpenSystemNotifications,
     ChooseBackground,
     SidebarArt {
         icon: String,
@@ -81,18 +68,12 @@ pub(crate) enum SettingsTask {
         icon: String,
         size: u32,
     },
-    UsageOpen {
-        id: String,
-    },
-    NewUsageId,
 }
 
 #[derive(Serialize)]
 pub(crate) enum SettingsEvent {
     Meta { meta: SettingsMeta },
-    DefaultBrowser { status: DefaultBrowserStatus },
     BackgroundChosen { path: PathBuf },
-    UsageId { id: String },
 }
 
 impl SettingsTask {
@@ -115,29 +96,24 @@ pub(crate) fn run(task: SettingsTask) -> Result<crate::service::Event, String> {
                 meta: meta(terminal.as_deref()),
             },
         }),
-        SettingsTask::SetDefaultBrowser { on } => Ok(Event::SettingsOp {
-            ev: SettingsEvent::DefaultBrowser {
-                status: set_default_browser(on),
-            },
-        }),
         SettingsTask::ApplyPlacement { placement } => {
             apply_placement(&placement);
             Ok(Event::Done)
         }
-        SettingsTask::OpenSystemNotifications => {
-            open_system_notifications()?;
-            Ok(Event::Done)
-        }
-        SettingsTask::ChooseBackground => match choose_file("Choose Background", false)? {
-            Some(source) => {
-                let dir = file("backgrounds")?;
-                let path = import_image(&source, &dir)?;
-                Ok(Event::SettingsOp {
-                    ev: SettingsEvent::BackgroundChosen { path },
-                })
+        SettingsTask::ChooseBackground => {
+            match choose_paths(true, false, false, "Choose Background")?
+                .and_then(|paths| paths.into_iter().next())
+            {
+                Some(source) => {
+                    let dir = file("backgrounds")?;
+                    let path = import_image(&source, &dir)?;
+                    Ok(Event::SettingsOp {
+                        ev: SettingsEvent::BackgroundChosen { path },
+                    })
+                }
+                None => Ok(Event::Done),
             }
-            None => Ok(Event::Done),
-        },
+        }
         SettingsTask::SidebarArt {
             icon,
             light,
@@ -162,19 +138,14 @@ pub(crate) fn run(task: SettingsTask) -> Result<crate::service::Event, String> {
         SettingsTask::AppIconPreview { icon, size } => {
             Ok(Event::Picture(render_app_icon(&icon, size)))
         }
-        SettingsTask::UsageOpen { id } => {
-            let _ = usage::send(&id, "app_opened");
-            Ok(Event::Done)
-        }
-        SettingsTask::NewUsageId => Ok(Event::SettingsOp {
-            ev: SettingsEvent::UsageId {
-                id: usage::new_id(),
-            },
-        }),
     }
 }
 
 impl Settings {
+    pub(crate) fn from_map(map: serde_json::Map<String, serde_json::Value>) -> Self {
+        Self(map)
+    }
+
     /// The preference called `name`, or its default when it's missing or
     /// written some other way.
     pub(crate) fn get<T: DeserializeOwned + Default>(&self, name: &str) -> T {
@@ -264,7 +235,6 @@ fn meta(selected_terminal: Option<&str>) -> SettingsMeta {
         version: monodrive_core::VERSION,
         terminals: installed_terminals(selected_terminal),
         tiling: tiling(),
-        default_browser: default_browser_status(),
         mcp_command: agents::mcp_command(),
         mcp_tools: agents::mcp_tools(),
         app_icon_bundled: bundled_icon(),
@@ -328,387 +298,6 @@ fn apply_placement(placement: &str) {
 
 #[cfg(not(target_os = "linux"))]
 fn apply_placement(_placement: &str) {}
-
-fn open_system_notifications() -> Result<(), String> {
-    #[cfg(target_os = "macos")]
-    {
-        std::process::Command::new("/usr/bin/open")
-            .arg("x-apple.systempreferences:com.apple.Notifications-Settings.extension")
-            .status()
-            .map_err(|e| e.to_string())?;
-    }
-    Ok(())
-}
-
-// --- Default file browser / Finder integration ---
-
-#[cfg(target_os = "linux")]
-mod browser_default {
-    use super::DefaultBrowserStatus;
-    use crate::chooser;
-    use monodrive_core::apps;
-    use std::path::{Path, PathBuf};
-
-    const DESKTOP_ID: &str = "monodrive.desktop";
-    const FILE_MANAGER: &str = "org.freedesktop.FileManager1";
-    const GROUP: &str = "File Browser";
-    const OFFER: &str = "Folders other apps open, open here.";
-
-    fn desktop_entry() -> Option<apps::App> {
-        apps::with_bundle_id(DESKTOP_ID)
-            .or_else(|| monodrive_core::appimage().and_then(|_| apps::with_wm_class("monodrive")))
-    }
-
-    fn is_ours(app: &apps::App) -> bool {
-        if monodrive_core::DEV {
-            return false;
-        }
-        let Some(id) = app.bundle_id.as_deref() else {
-            return false;
-        };
-        id == DESKTOP_ID
-            || (monodrive_core::appimage().is_some()
-                && desktop_entry().and_then(|ours| ours.bundle_id).as_deref() == Some(id))
-    }
-
-    pub(super) fn status(failed: Option<String>) -> DefaultBrowserStatus {
-        let home = monodrive_core::expand_home("~");
-        let default_app = apps::default_for(&home);
-        let active = default_app.as_ref().is_some_and(is_ours);
-        let other = default_app
-            .as_ref()
-            .filter(|app| !is_ours(app))
-            .map(|app| app.name.clone());
-        let dialogs = if active {
-            chooser::registered()
-        } else {
-            chooser::reachable()
-        };
-        let blocked = if active {
-            None
-        } else if monodrive_core::DEV {
-            Some("Only Monodrive installed from a release can open your folders.")
-        } else if desktop_entry().is_none() {
-            Some("Install Monodrive's desktop entry to open your folders here.")
-        } else {
-            None
-        };
-        let summary = if let Some(why) = failed {
-            why
-        } else if let Some(why) = blocked {
-            why.to_string()
-        } else if let Some(name) = other {
-            if dialogs {
-                format!("Other apps open folders and choose files here instead of {name}.")
-            } else {
-                format!("Folders other apps open, open here instead of {name}.")
-            }
-        } else if dialogs {
-            "Other apps open folders and choose files here.".to_string()
-        } else {
-            OFFER.to_string()
-        };
-        DefaultBrowserStatus {
-            available: true,
-            group: GROUP,
-            active,
-            enabled: blocked.is_none(),
-            summary,
-        }
-    }
-
-    fn before_path() -> Option<PathBuf> {
-        Some(monodrive_core::support_dir()?.join("file-browser-before"))
-    }
-
-    fn activation_file() -> Option<PathBuf> {
-        Some(
-            monodrive_core::data_home()?
-                .join("dbus-1/services/org.freedesktop.FileManager1.service"),
-        )
-    }
-
-    fn service_for(exe: &Path) -> String {
-        let exec = exe.to_string_lossy();
-        let exec = if exec.contains(' ') {
-            format!("\"{exec}\"")
-        } else {
-            exec.into_owned()
-        };
-        format!("[D-BUS Service]\nName={FILE_MANAGER}\nExec={exec}\n")
-    }
-
-    fn ours(file: &Path, exe: &Path) -> bool {
-        std::fs::symlink_metadata(file).is_ok_and(|meta| meta.is_file())
-            && std::fs::read_to_string(file).is_ok_and(|service| service == service_for(exe))
-    }
-
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the activation file Monodrive wrote, never the user's"
-    )]
-    fn forget(file: &Path) -> Result<(), String> {
-        std::fs::remove_file(file).map_err(|e| format!("{}: {e}", file.display()))
-    }
-
-    fn answer_show_in_folder(on: bool) -> Result<(), String> {
-        let file = activation_file().ok_or("HOME isn't set.")?;
-        let exe = monodrive_core::current_exe().map_err(|e| e.to_string())?;
-        let aside = file.with_extension("service.before-monodrive");
-        if on {
-            if let Some(dir) = file.parent() {
-                std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-            }
-            if std::fs::symlink_metadata(&file).is_ok() && !ours(&file, &exe) {
-                if std::fs::symlink_metadata(&aside).is_ok() {
-                    return Err(format!(
-                        "{} is already set aside. Move it before switching this on.",
-                        aside.display()
-                    ));
-                }
-                monodrive_core::disk::rename_new(&file, &aside)
-                    .map_err(|e| format!("{}: {e}", file.display()))?;
-            }
-            std::fs::write(&file, service_for(&exe))
-                .map_err(|e| format!("{}: {e}", file.display()))?;
-        } else if ours(&file, &exe) {
-            forget(&file)?;
-            if std::fs::symlink_metadata(&aside).is_ok() {
-                monodrive_core::disk::rename_new(&aside, &file)
-                    .map_err(|e| format!("{}: {e}", aside.display()))?;
-            }
-        }
-        Ok(())
-    }
-
-    pub(super) fn set(on: bool) -> DefaultBrowserStatus {
-        let now = status(None);
-        let home = monodrive_core::expand_home("~");
-        let mut failed = None;
-        if on && !now.active && now.enabled {
-            if let Some(before) = apps::default_for(&home).filter(|app| !is_ours(app))
-                && let Some(id) = before.bundle_id
-                && id != DESKTOP_ID
-                && let Some(path) = before_path()
-            {
-                let _ = std::fs::write(path, id);
-            }
-            let res = desktop_entry()
-                .ok_or_else(|| "Monodrive's desktop entry isn't installed.".to_string())
-                .and_then(|app| apps::make_default(&app.path, &home))
-                .and_then(|()| answer_show_in_folder(true))
-                .and_then(|()| {
-                    if chooser::reachable() {
-                        let exe = monodrive_core::current_exe().map_err(|e| e.to_string())?;
-                        if chooser::answer_dialogs(true, &exe)? {
-                            chooser::restart_portal();
-                        }
-                    }
-                    Ok(())
-                });
-            failed = res.err();
-        } else if !on && now.active {
-            let remembered = before_path()
-                .and_then(|p| std::fs::read_to_string(p).ok())
-                .map(|s| s.trim().to_owned())
-                .filter(|s| !s.is_empty());
-            let back = remembered
-                .and_then(|id| apps::with_bundle_id(&id))
-                .or_else(|| apps::can_open(&home).into_iter().find(|app| !is_ours(app)));
-            if let Some(app) = back {
-                let res = apps::make_default(&app.path, &home)
-                    .and_then(|()| answer_show_in_folder(false))
-                    .and_then(|()| {
-                        let exe = monodrive_core::current_exe().map_err(|e| e.to_string())?;
-                        if chooser::answer_dialogs(false, &exe)? {
-                            chooser::restart_portal();
-                        }
-                        Ok(())
-                    });
-                failed = res.err();
-            }
-        }
-        status(failed)
-    }
-}
-
-#[cfg(target_os = "macos")]
-mod browser_default {
-    use super::DefaultBrowserStatus;
-
-    const GROUP: &str = "Finder";
-
-    pub(super) fn status(failed: Option<String>) -> DefaultBrowserStatus {
-        let out = std::process::Command::new("/usr/bin/defaults")
-            .args(["read", "-g", "NSFileViewer"])
-            .output()
-            .ok();
-        let current = out
-            .filter(|o| o.status.success())
-            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-            .filter(|s| !s.is_empty());
-        let active = current
-            .as_deref()
-            .is_some_and(|id| !monodrive_core::DEV && id.starts_with("dev.donnes.monodrive"));
-        let blocked = if active {
-            None
-        } else if monodrive_core::DEV {
-            Some("Only Monodrive installed from a release can open other apps' Show in Finder.")
-        } else {
-            None
-        };
-        let summary = if let Some(why) = failed {
-            why
-        } else if let Some(why) = blocked {
-            why.to_string()
-        } else if active {
-            "Other apps' Show in Finder opens here.".to_string()
-        } else {
-            "Other apps' Show in Finder opens here instead of Finder.".to_string()
-        };
-        DefaultBrowserStatus {
-            available: true,
-            group: GROUP,
-            active,
-            enabled: blocked.is_none(),
-            summary,
-        }
-    }
-
-    pub(super) fn set(on: bool) -> DefaultBrowserStatus {
-        let now = status(None);
-        let mut failed = None;
-        if on && !now.active && now.enabled {
-            let res = std::process::Command::new("/usr/bin/defaults")
-                .args([
-                    "write",
-                    "-g",
-                    "NSFileViewer",
-                    "-string",
-                    "dev.donnes.monodrive",
-                ])
-                .status()
-                .map_err(|e| e.to_string())
-                .and_then(|s| {
-                    s.success()
-                        .then_some(())
-                        .ok_or_else(|| "Couldn't update NSFileViewer.".into())
-                });
-            failed = res.err();
-        } else if !on && now.active {
-            let res = std::process::Command::new("/usr/bin/defaults")
-                .args(["delete", "-g", "NSFileViewer"])
-                .status()
-                .map_err(|e| e.to_string())
-                .and_then(|s| {
-                    s.success()
-                        .then_some(())
-                        .ok_or_else(|| "Couldn't reset NSFileViewer.".into())
-                });
-            failed = res.err();
-        }
-        status(failed)
-    }
-}
-
-fn default_browser_status() -> DefaultBrowserStatus {
-    browser_default::status(None)
-}
-
-fn set_default_browser(on: bool) -> DefaultBrowserStatus {
-    browser_default::set(on)
-}
-
-// --- Native file/folder chooser for Settings (background image & LocalSend folder) ---
-
-#[cfg(target_os = "linux")]
-fn choose_file(title: &str, directory: bool) -> Result<Option<PathBuf>, String> {
-    use std::collections::HashMap;
-    use zbus::blocking::{Connection, MessageIterator};
-    use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
-
-    let bus = Connection::session()
-        .map_err(|e| format!("Couldn't reach the desktop file chooser: {e}"))?;
-    let unique = bus
-        .unique_name()
-        .map(|n| n.as_str().trim_start_matches(':').replace('.', "_"))
-        .unwrap_or_else(|| "monodrive".into());
-    let token = format!(
-        "monodrive_{}",
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0)
-    );
-    let expected_path = format!("/org/freedesktop/portal/desktop/request/{unique}/{token}");
-    let rule = zbus::MatchRule::builder()
-        .msg_type(zbus::message::Type::Signal)
-        .interface("org.freedesktop.portal.Request")
-        .map_err(|e| e.to_string())?
-        .member("Response")
-        .map_err(|e| e.to_string())?
-        .path(expected_path.as_str())
-        .map_err(|e| e.to_string())?
-        .build();
-    let mut signals = MessageIterator::for_match_rule(rule, &bus, Some(4))
-        .map_err(|e| format!("Couldn't listen for file chooser reply: {e}"))?;
-
-    let mut options: HashMap<&str, Value<'_>> = HashMap::new();
-    options.insert("handle_token", Value::from(token.as_str()));
-    options.insert("directory", Value::from(directory));
-    options.insert("multiple", Value::from(false));
-    options.insert("accept_label", Value::from("Choose"));
-
-    let reply = bus
-        .call_method(
-            Some("org.freedesktop.portal.Desktop"),
-            "/org/freedesktop/portal/desktop",
-            Some("org.freedesktop.portal.FileChooser"),
-            "OpenFile",
-            &("", title, options),
-        )
-        .map_err(|e| format!("Couldn't open the file chooser: {e}"))?;
-    let _handle: OwnedObjectPath = reply.body().deserialize().map_err(|e| e.to_string())?;
-
-    let Some(msg) = signals.next() else {
-        return Ok(None);
-    };
-    let msg = msg.map_err(|e| e.to_string())?;
-    let (code, results): (u32, HashMap<String, OwnedValue>) =
-        msg.body().deserialize().map_err(|e| e.to_string())?;
-    if code != 0 {
-        return Ok(None);
-    }
-    let Some(uris) = results.get("uris") else {
-        return Ok(None);
-    };
-    let uris: Vec<String> = uris
-        .try_clone()
-        .and_then(TryInto::try_into)
-        .unwrap_or_default();
-    Ok(uris
-        .into_iter()
-        .find_map(|uri| url::Url::parse(&uri).ok()?.to_file_path().ok()))
-}
-
-#[cfg(target_os = "macos")]
-fn choose_file(title: &str, directory: bool) -> Result<Option<PathBuf>, String> {
-    let prompt = title.replace('"', "");
-    let script = if directory {
-        format!(r#"POSIX path of (choose folder with prompt "{prompt}")"#)
-    } else {
-        format!(r#"POSIX path of (choose file with prompt "{prompt}")"#)
-    };
-    let out = std::process::Command::new("/usr/bin/osascript")
-        .args(["-e", &script])
-        .output()
-        .map_err(|e| e.to_string())?;
-    if !out.status.success() {
-        return Ok(None);
-    }
-    let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    Ok((!path.is_empty()).then(|| PathBuf::from(path)))
-}
 
 // --- SVG & Sidebar Art rendering ---
 

@@ -134,6 +134,16 @@ fn Browser.reply(mut b: Browser, id: u64, move event: Event) {
         if read && b.dialog.request != id { return }
     }
     match move event {
+        .Updates { event: ev } => b.updates_reply(move ev)
+        .Onboarding { event: .IndexStatus { status } } => b.index_status = move status
+        .Finder { event: .Status { status } } => {
+            b.settings_ui.finder = .Some(move status)
+            b.settings_ui.finder_req = 0
+        }
+        .Usage { event: .State { enabled, id: usage_id, .. } } => {
+            b.prefs.share_usage = enabled
+            b.prefs.usage_id = move usage_id
+        }
         .Handlers { handlers } => {
             if b.dialog.sheet == .OpenWith && b.dialog.request == id {
                 b.dialog.handlers = .Some(move handlers)
@@ -190,9 +200,18 @@ fn Browser.reply(mut b: Browser, id: u64, move event: Event) {
             if made { b.naming = 0 }
             if made && changed.error == "" && changed.paths.len() == 1 { b.name_next = changed.paths[0].clone() }
             b.error = changed.error
+            let sound_title = changed.title.clone()
+            let sound_undo = changed.undo.is_some()
             b.message = if changed.job { "" } else { changed.title }
             b.undo = changed.undo
             if changed.job_id is .Some(jid) { let _ = b.pages.activity.followed.insert(jid) }
+            if b.error == "" {
+                if sound_title.contains("Emptied Trash") || sound_title.contains("emptied") {
+                    b.sound(.EmptyTrash)
+                } else if sound_undo && sound_title.contains("Trash") {
+                    b.sound(.MoveToTrash)
+                }
+            }
             if changed.job { b.fetch_jobs() }
             if !changed.paths.is_empty() {
                 let folder = std.path.parent(changed.paths[0]) ?? ""

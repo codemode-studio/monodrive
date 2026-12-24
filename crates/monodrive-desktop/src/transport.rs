@@ -66,7 +66,7 @@ impl Queue {
         let (submit, requests) = mpsc::channel::<Request>();
         let shared = shared.clone();
         let thread = thread::Builder::new().name(name.into()).spawn(move || {
-            let mut worker = Worker::sharing(shared);
+            let mut worker = Worker::new(shared);
             for request in requests {
                 let event = catch_unwind(AssertUnwindSafe(|| {
                     worker.run(request.id, request.task, &replies)
@@ -148,8 +148,8 @@ impl Desktop {
                 crate::platform::post_event(host, EV_TICK, 0, 0);
             }
         });
-        let shared = Shared::default();
         crate::drag::listen(Some(sender.clone()));
+        let shared = Shared::default();
         Ok(Self {
             browse: Queue::open("folders", sender.clone(), &shared)?,
             search: Queue::open("search", sender.clone(), &shared)?,
@@ -161,7 +161,7 @@ impl Desktop {
             analysis: Queue::open("analysis", sender.clone(), &shared)?,
             launcher: Queue::open("launch", sender.clone(), &shared)?,
             network: Queue::open("servers", sender, &shared)?,
-            localsend: shared.localsend,
+            localsend: Arc::clone(&shared.localsend),
             replies,
             pending: None,
             running: HashMap::new(),
@@ -221,6 +221,23 @@ impl Desktop {
             | Task::Reveal { .. }
             | Task::Terminal { .. }
             | Task::Share { .. }
+            | Task::Finder { .. }
+            | Task::Feedback { .. }
+            | Task::QuickLook { .. }
+            | Task::Updates {
+                task: crate::updates::Task::Restart | crate::updates::Task::OpenUrl { .. },
+            }
+            | Task::Onboarding {
+                task:
+                    crate::onboarding::Task::OpenPrivacySettings | crate::onboarding::Task::Relaunch,
+            }
+            | Task::Notify {
+                task:
+                    crate::notify::Task::Post { .. }
+                    | crate::notify::Task::Dismiss { .. }
+                    | crate::notify::Task::OpenSettings
+                    | crate::notify::Task::Status,
+            }
             | Task::LocalSend {
                 task: localsend::Task::ChooseFiles { .. } | localsend::Task::ChooseFolder,
             } => &self.launcher,
@@ -248,7 +265,7 @@ impl Desktop {
                     | PagesTask::PreviewBatch { .. }
                     | PagesTask::SuggestBatch { .. },
             } => &self.preview,
-            Task::Search { .. } => &self.search,
+            Task::Search { .. } | Task::Onboarding { .. } => &self.search,
             Task::Overview { .. }
             | Task::Cleanup { .. }
             | Task::Worktrees
@@ -258,6 +275,9 @@ impl Desktop {
             | Task::FindDuplicates { .. }
             | Task::ReviewCopies { .. }
             | Task::Dismiss { .. }
+            | Task::Notify {
+                task: crate::notify::Task::CheckStorage,
+            }
             | Task::Pages {
                 task:
                     PagesTask::Overview { .. }
@@ -283,7 +303,8 @@ impl Desktop {
             | Task::NewRemoteFolder { .. }
             | Task::RenameRemote { .. }
             | Task::OpenRemote { .. }
-            | Task::ForgetServer { .. } => &self.network,
+            | Task::ForgetServer { .. }
+            | Task::Updates { .. } => &self.network,
             _ => &self.operations,
         };
         queue.submit.send(request).is_ok()

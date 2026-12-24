@@ -222,7 +222,9 @@ fn Browser.drag_to(mut b: Browser, x: f32, y: f32, over: ui.Id, at: ui.Rect, mod
     d.x = x
     d.y = y
     d.mods = mods
+    let pinned = false
     if d.target != next {
+        if next is .Some(.Pin(_)) { pinned = true }
         d.target = move next
         d.sprung = .None
         d.pulsing = false
@@ -236,6 +238,7 @@ fn Browser.drag_to(mut b: Browser, x: f32, y: f32, over: ui.Id, at: ui.Rect, mod
         }
     }
     b.drag = .Some(move d)
+    if pinned { b.haptic(.Alignment) }
 }
 
 fn Browser.device_read(mut b: Browser, id: u64, device: Option<u64>) {
@@ -261,7 +264,7 @@ fn Browser.let_go(mut b: Browser) {
         .Some(.ChooseDevice { paths }) => { b.send_with_localsend(move paths); true }
         _ => false
     }
-    if !done { b.go_back(d.origin) }
+    if done { b.haptic(.Generic) } else { b.go_back(d.origin) }
 }
 
 fn Browser.cancel_drag(mut b: Browser) {
@@ -355,6 +358,7 @@ fn Browser.spring(mut b: Browser) {
         .Pin(_) | .AirDrop { .. } | .LocalSend { .. } | .LocalSendPage { .. } => {}
     }
     b.drag = .Some(move d)
+    b.haptic(.LevelChange)
 }
 
 priv fn folder_target(spot: ui.Id, path: str, source: str) -> Target {

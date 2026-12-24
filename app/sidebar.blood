@@ -538,7 +538,7 @@ fn sidebar(mut v: ui.View<Intent>, b: Browser, p: Pane, window: Theme) {
     t.side_selected = window.side_selected
     let full = b.picker is .None
     let width = b.sidebar_width()
-    let pad = ui.Insets { left: 8.0, right: 8.0, top: if std.os.target() is .MacOs { TITLE_BAR } else { 6.0 }, bottom: 6.0 }
+    let pad = ui.Insets { left: 8.0, right: 8.0, top: if std.os.target() is .MacOs { TITLE_BAR } else { 6.0 }, bottom: if full { 0.0 } else { 6.0 } }
     let clip = v.style(ui.Style { clip_children: true })
     let art: Option<ui.ImageId> = if b.active_sidebar_art() is .Some(name) { find_asset(b.settings_ui.assets, sidebar_art_key(name, b.light())) } else { .None }
     v.stack("sidebar", ui.Box { w: .Fixed(width), h: .Fill, style: clip }) { mut v =>
@@ -579,10 +579,16 @@ fn sidebar(mut v: ui.View<Intent>, b: Browser, p: Pane, window: Theme) {
                 }
             }
             if full {
-                v.row("bottom", ui.Box { h: .Fixed(28.0), align: .Center, pad: ui.Insets.xy(3.0, 0.0) }) { mut v =>
+                v.row("bottom", ui.Box { h: .Fixed(40.0), align: .Center, gap: 8.0, pad: ui.Insets.xy(3.0, 0.0) }) { mut v =>
                     tool(mut v, t, "trash", .Trash, "Trash", .Run(.Trash), if p.history.here.page == .Trash { .Selected } else { .Normal }, .Above)
-                    v.space()
-                    tool(mut v, t, "settings", .Settings, "Settings", .Run(.Settings), .Normal, .Above)
+                    index_bar(mut v, b, t)
+                    if b.index_status is .None || (b.index_status is .Some(st) && st.full_disk_access != .Some(false) && !st.building) {
+                        v.space()
+                    }
+                    v.row("foot-end", ui.Box { w: .Hug, h: .Fixed(24.0), align: .Center, gap: 4.0 }) { mut v =>
+                        updates_control(mut v, b, t)
+                        tool(mut v, t, "settings", .Settings, "Settings", .Run(.Settings), .Normal, .Above)
+                    }
                 }
             }
         }

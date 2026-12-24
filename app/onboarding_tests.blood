@@ -1,0 +1,127 @@
+namespace monodrive
+
+priv fn onboarding_window(a: App, mut v: ui.View<Msg>) {
+    render(ONBOARDING_WIN, a, mut v)
+}
+
+priv fn ob_dispatch(mut a: App, move m: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    window_update(mut a, move m, mut cmds)
+    move cmds
+}
+
+priv fn ob_route(mut scene: ui.Scene<Msg>, mut app: App, move event: ui.Input) {
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(app, mut shell, ui.OutlineText {}, onboarding_window)
+    scene.input_with(mut app, event, onboarding_window, ob_dispatch)
+}
+
+test "first launch holds main windows back, Escape only goes back, and Finish saves version and releases gate" {
+    let a = App { windows: [browser(1, "/home", "/home", Settings {})], started: true }
+    a.apply(Reply { id: 0, event: .Onboarding { event: .Launch {
+        due: true, granted: false, held: true, app_path: "/Applications/Monodrive.app", bare: false
+    } } })
+    assert a.onboarding.open
+    assert a.onboarding.holding_windows
+    assert a.onboarding.step == .Welcome
+
+    let sh = ui.app.Shell.new<u64, Msg>()
+    window_shell(a, mut sh)
+    assert sh.len() == 1
+
+    let scene = ui.Scene.open<Msg>(512, ONBOARDING_WIDTH, ONBOARDING_HEIGHT)
+    defer scene.close()
+
+    // Escape on Welcome does not close onboarding.
+    ob_route(mut scene, mut a, .Key { key: .Escape })
+    assert a.onboarding.open && a.onboarding.step == .Welcome
+
+    // Enter advances to Checklist; Escape returns to Welcome.
+    ob_route(mut scene, mut a, .Key { key: .Enter })
+    assert a.onboarding.step == .Checklist
+    ob_route(mut scene, mut a, .Key { key: .Escape })
+    assert a.onboarding.step == .Welcome
+    ob_route(mut scene, mut a, .Key { key: .Enter })
+    assert a.onboarding.step == .Checklist
+
+    // Finishing saves onboarding_version, releases the index gate, and reveals main windows.
+    a.onboarding.outbox.clear()
+    let cmds = ui.Cmds.new<Msg>()
+    window_update(mut a, .Onboarding(.Finish), mut cmds)
+    assert !a.onboarding.open
+    assert !a.onboarding.holding_windows
+    assert a.windows[0].prefs.onboarding_version == ONBOARDING_VERSION
+    assert a.onboarding.outbox.pop()?.task is .Onboarding { task: .ReleaseGate { start_index: true } }
+}
+
+test "closing onboarding with Cmd+W opens main windows without marking onboarding finished" {
+    let a = App { windows: [browser(1, "/home", "/home", Settings {})], started: true }
+    a.apply(Reply { id: 0, event: .Onboarding { event: .Launch {
+        due: true, granted: false, held: true, app_path: "/Applications/Monodrive.app", bare: false
+    } } })
+    let scene = ui.Scene.open<Msg>(512, ONBOARDING_WIDTH, ONBOARDING_HEIGHT)
+    defer scene.close()
+    a.onboarding.outbox.clear()
+    ob_route(mut scene, mut a, .Key { key: .Char { ch: 'w' }, mods: ui.Mods { cmd: true } })
+    assert !a.onboarding.open
+    assert !a.onboarding.holding_windows
+    assert a.windows[0].prefs.onboarding_version == 0
+    assert a.onboarding.outbox.pop()?.task is .Onboarding { task: .ReleaseGate { start_index: true } }
+}
+
+test "checklist toggles usage sharing, default file browser, and coding agents" {
+    let a = App { windows: [browser(1, "/home", "/home", Settings {})], started: true }
+    a.apply(Reply { id: 0, event: .Onboarding { event: .Launch {
+        due: true, granted: true, held: false, app_path: "/usr/bin/monodrive", bare: true
+    } } })
+    assert a.onboarding.step == .Checklist
+    a.onboarding.finder = .Some(FinderStatus {
+        available: true, is_default: false, can_switch: true, summary: "Folders other apps open, open here."
+    })
+    a.onboarding.agents = [Agent {
+        name: "Cursor", detected: true, added: false, manual: "", adds: "Adds monodrive", then: "Restart Cursor", icon: "agent-cursor"
+    }]
+    a.onboarding.outbox.clear()
+
+    let cmds = ui.Cmds.new<Msg>()
+    window_update(mut a, .Onboarding(.ToggleUsage), mut cmds)
+    assert a.windows[0].prefs.share_usage
+    assert a.onboarding.outbox.pop()?.task is .Usage { task: .Set { on: true } }
+
+    window_update(mut a, .Onboarding(.ToggleFinder), mut cmds)
+    assert a.onboarding.switching_finder
+    assert a.onboarding.outbox.pop()?.task is .Finder { task: .Set { on: true } }
+
+    window_update(mut a, .Onboarding(.ToggleAgent("Cursor")), mut cmds)
+    assert a.onboarding.busy_agent == .Some("Cursor")
+    assert a.onboarding.outbox.pop()?.task is .ConfigureAgent { name, add: true } && name == "Cursor"
+}
+
+test "Show Welcome opens onboarding without hiding browsers and notifications navigate to Overview or Worktrees" {
+    let a = App { windows: [browser(1, "/home", "/home", Settings {})], started: true }
+    let cmds = ui.Cmds.new<Msg>()
+    window_update(mut a, .Update { id: 1, intent: .Run(.ShowWelcome) }, mut cmds)
+    assert a.onboarding.open
+    assert !a.onboarding.holding_windows
+
+    let sh = ui.app.Shell.new<u64, Msg>()
+    window_shell(a, mut sh)
+    assert sh.len() == 2
+
+    a.apply(Reply { id: 0, event: .Notify { event: .Activated { tag: "low-disk", action: .None } } })
+    assert a.windows[0].tabs[0].panes[0].history.here.page == .Overview
+
+    a.apply(Reply { id: 0, event: .Notify { event: .Activated { tag: "worktrees", action: .None } } })
+    assert a.windows[0].tabs[0].panes[0].history.here.page == .Worktrees
+}
+
+test "index status bar reflects Full Disk Access notice and building progress" {
+    let a = App { windows: [browser(1, "/home", "/home", Settings {})], started: true }
+    a.apply(Reply { id: 0, event: .Onboarding { event: .IndexStatus { status: .Some(IndexState {
+        building: true, progress: "Indexing 12,000 files…", fraction: .Some(0.45), full_disk_access: .Some(false)
+    }) } } })
+    assert a.windows[0].index_status is .Some(st) && st.full_disk_access == .Some(false)
+
+    let cmds = ui.Cmds.new<Msg>()
+    window_update(mut a, .Update { id: 1, intent: .Onboarding(.Show(.Checklist)) }, mut cmds)
+    assert a.onboarding.open && a.onboarding.step == .Checklist
+}

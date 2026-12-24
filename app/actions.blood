@@ -36,6 +36,7 @@ fn enabled(action: Action, b: Browser, p: Pane) -> bool {
         .RemoveDownload => local && !trash && !archive && !special && one && b.downloaded(p.listing.row(p.selection.cursor.unwrap_or(0)))
         .QuickLook => (dups && p.pages.duplicates.selected is .Some(.Copy { .. }))
             || (one && !archive && !special && (local || !dir))
+        .OpenInQuickLook => std.os.target() is .MacOs && selected && local && !trash && !archive && !special && (!dir || bundle || n > 1)
         .SuggestNames => selected && local && !trash && !archive && !special
         .Reveal | .Enclosing => selected && n == 1 && local && !trash && !archive && !special
         .Share => airdrop_available() && shareable(p)
@@ -296,6 +297,7 @@ fn Browser.action(mut b: Browser, action: Action) {
             if b.tabs[t].panes[k].remote() { b.fetch_remote(.Preview); return }
             b.preview_open(k)
         }
+        .OpenInQuickLook => b.open_in_quick_look()
         .List | .Grid | .Columns => {
             let view = match action { .List => "list", .Grid => "grid", _ => "columns" }
             let columns = b.tabs[t].panes[k].columns()
@@ -332,6 +334,8 @@ fn Browser.action(mut b: Browser, action: Action) {
         }
         .Settings => b.open_settings(.General)
         .Activity => b.toggle_activity()
+        .CheckForUpdates => b.updates_check(true)
+        .ShowWelcome => b.show_onboarding = .Some(.Welcome)
         .Palette => b.dialog.sheet = .Palette
         .Rename => {
             if b.tabs[t].panes[k].selection.indices.len() > 1 { b.start_batch(false) }

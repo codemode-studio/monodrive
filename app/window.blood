@@ -268,6 +268,7 @@ fn draw(b: Browser, mut v: ui.View<Intent>) {
         localsend_transfer_toast(mut v, b, t)
         tip(mut v, b, t.on(t.sheet))
         activity_popover(mut v, b, t.on(t.sheet))
+        updates_overlay(mut v, b, t.on(t.sheet))
         dialog(mut v, b, b.tabs[at].panes[k], t.on(t.sheet))
         localsend_overlays(mut v, b, t.on(t.sheet))
         page_modal(mut v, b, t.on(t.sheet))

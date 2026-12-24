@@ -280,17 +280,22 @@ fn Browser.picture(mut b: Browser, host: u64, id: u64, width: u64, height: u64, 
         b.textures[i].height = height
         return
     }
-    for i in 0..b.settings_ui.assets.len() {
-        if b.settings_ui.assets[i].pending != id { continue }
-        b.settings_ui.assets[i].pending = 0
-        b.settings_ui.assets[i].loaded = true
-        if host == 0 || !b.settings_ui.assets[i].wanted || width == 0 || height == 0 { return }
-        let raw = ui.WindowHost.image(host, 0, rgba, width, height)
-        b.settings_ui.assets[i].image = ui.ImageId { raw: raw.to_u32() }
-        b.settings_ui.assets[i].width = width
-        b.settings_ui.assets[i].height = height
-        return
+    let _ = land_asset(mut b.settings_ui.assets, host, id, width, height, rgba)
+}
+
+/// Uploads the picture `id` asked for, if one of `assets` did.
+fn land_asset(mut assets: Vec<AssetTex>, host: u64, id: u64, width: u64, height: u64, rgba: [u8]) -> bool needs { ui.WindowHost } {
+    for i in 0..assets.len() {
+        if assets[i].pending != id { continue }
+        assets[i].pending = 0
+        assets[i].loaded = true
+        if host == 0 || !assets[i].wanted || width == 0 || height == 0 { return true }
+        assets[i].image = ui.ImageId { raw: ui.WindowHost.image(host, 0, rgba, width, height).to_u32() }
+        assets[i].width = width
+        assets[i].height = height
+        return true
     }
+    false
 }
 
 fn artwork(mut v: ui.View<Intent>, entry: Entry, textures: Vec<Texture>, edge: u64, width: f32, height: f32) {

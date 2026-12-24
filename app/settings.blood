@@ -7,15 +7,6 @@ struct TerminalOption {
 }
 
 @derive(std.Json)
-struct DefaultBrowserStatus {
-    available: bool = false
-    group: str = "File Browser"
-    active: bool = false
-    enabled: bool = false
-    summary: str = "Folders other apps open, open here."
-}
-
-@derive(std.Json)
 struct McpTool {
     name: str
     description: str
@@ -28,7 +19,6 @@ struct SettingsMeta {
     version: str = ""
     terminals: Vec<TerminalOption> = []
     tiling: bool = false
-    default_browser: DefaultBrowserStatus = DefaultBrowserStatus {}
     mcp_command: str = "monodrive mcp"
     mcp_tools: Vec<McpTool> = []
     app_icon_bundled: Option<str> = .None
@@ -51,24 +41,18 @@ struct Agent {
 @derive(std.Json)
 enum SettingsTask {
     Meta { terminal: Option<str> }
-    SetDefaultBrowser { on: bool }
     ApplyPlacement { placement: str }
-    OpenSystemNotifications
     ChooseBackground
     SidebarArt { icon: str, light: bool, width: u64, height: u64 }
     BackgroundImage { path: str, effect: str, width: u64, height: u64, opacity: u64, empty: bool }
     AgentIcon { icon: str, rgb: u32, size: u64 }
     AppIconPreview { icon: str, size: u64 }
-    UsageOpen { id: str }
-    NewUsageId
 }
 
 @derive(std.Json)
 enum SettingsEvent {
     Meta { meta: SettingsMeta }
-    DefaultBrowser { status: DefaultBrowserStatus }
     BackgroundChosen { path: str }
-    UsageId { id: str }
 }
 
 @derive(Copy, Eq)
@@ -128,11 +112,11 @@ struct SettingsUi {
     recording_error: str = ""
     keyboard_search: str = ""
     focus_keyboard_search: bool = false
-    default_browser_req: u64 = 0
+    finder: Option<FinderStatus> = .None
+    finder_req: u64 = 0
     bg_choose_req: u64 = 0
     agents_req: u64 = 0
     meta_req: u64 = 0
-    usage_req: u64 = 0
     assets: Vec<AssetTex> = []
 }
 
@@ -252,6 +236,7 @@ fn Browser.open_settings(mut b: Browser, page: SettingsPage = .General) {
     let term = b.prefs.terminal.clone()
     let id = b.send(.SettingsOp { op: .Meta { terminal: move term } })
     b.settings_ui.meta_req = id
+    let _ = b.send(.Finder { task: .Status })
     if page == .Agents { b.refresh_agents() }
 }
 
@@ -484,27 +469,17 @@ fn Browser.settings_update(mut b: Browser, move intent: SettingsIntent) {
         .ToggleExtract => { b.prefs.extract_archives_on_open = !b.prefs.extract_archives_on_open; b.save_prefs = true }
         .SetTerminal(term) => { b.prefs.terminal = .Some(move term); b.save_prefs = true }
         .ToggleDefaultBrowser => {
-            if !b.settings_ui.meta.default_browser.enabled || b.settings_ui.default_browser_req != 0 { return }
-            let want = !b.settings_ui.meta.default_browser.active
-            let id = b.send(.SettingsOp { op: .SetDefaultBrowser { on: want } })
-            b.settings_ui.default_browser_req = id
+            let .Some(status) = b.settings_ui.finder else { return }
+            if !status.can_switch || b.settings_ui.finder_req != 0 { return }
+            b.settings_ui.finder_req = b.send(.Finder { task: .Set { on: !status.is_default } })
         }
         .SetUpdateChannel(ch) => { b.prefs.update_channel = move ch; b.save_prefs = true }
         .ToggleShareUsage => {
             b.prefs.share_usage = !b.prefs.share_usage
-            if !b.prefs.share_usage {
-                b.prefs.usage_id = .None
-                b.save_prefs = true
-            } else if b.prefs.usage_id.is_none() {
-                let id = b.send(.SettingsOp { op: .NewUsageId })
-                b.settings_ui.usage_req = id
-                b.save_prefs = true
-            } else {
-                b.save_prefs = true
-            }
+            let _ = b.send(.Usage { task: .Set { on: b.prefs.share_usage } })
         }
         .ToggleNotifications => { b.prefs.notifications = !b.prefs.notifications; b.save_prefs = true }
-        .OpenSystemNotifications => { let _ = b.send(.SettingsOp { op: .OpenSystemNotifications }) }
+        .OpenSystemNotifications => { let _ = b.send(.Notify { task: .OpenSettings }) }
         .ToggleNotifyOffers => { b.prefs.notify_localsend_offers = !b.prefs.notify_localsend_offers; b.save_prefs = true }
         .ToggleNotifyEnded => { b.prefs.notify_localsend_ended = !b.prefs.notify_localsend_ended; b.save_prefs = true }
         .ToggleNotifyLowDisk => { b.prefs.notify_low_disk = !b.prefs.notify_low_disk; b.save_prefs = true }
@@ -620,21 +595,10 @@ fn Browser.settings_reply(mut b: Browser, id: u64, move event: SettingsEvent) {
             b.settings_ui.meta = move meta
             b.settings_ui.meta_loaded = true
         }
-        .DefaultBrowser { status } => {
-            if b.settings_ui.default_browser_req == id { b.settings_ui.default_browser_req = 0 }
-            b.settings_ui.meta.default_browser = move status
-        }
         .BackgroundChosen { path } => {
             if b.settings_ui.bg_choose_req == id { b.settings_ui.bg_choose_req = 0 }
             b.prefs.background = .Some(move path)
             b.save_prefs = true
-        }
-        .UsageId { id: uid } => {
-            if b.settings_ui.usage_req == id { b.settings_ui.usage_req = 0 }
-            if b.prefs.share_usage && b.prefs.usage_id.is_none() {
-                b.prefs.usage_id = .Some(move uid)
-                b.save_prefs = true
-            }
         }
     }
 }
@@ -671,9 +635,9 @@ fn Browser.settings_failed(mut b: Browser, id: u64, error: str) -> bool {
         b.error = error.clone()
         return true
     }
-    if id != 0 && id == b.settings_ui.default_browser_req {
-        b.settings_ui.default_browser_req = 0
-        b.settings_ui.meta.default_browser.summary = error.clone()
+    if id != 0 && id == b.settings_ui.finder_req {
+        b.settings_ui.finder_req = 0
+        b.error = error.clone()
         return true
     }
     false

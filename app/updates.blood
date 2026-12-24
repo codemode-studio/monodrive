@@ -1,0 +1,465 @@
+namespace monodrive
+
+const UPDATES_WIDTH: f32 = 360.0
+const UPDATES_COUNTDOWN: u64 = 5
+
+@derive(std.Json)
+enum UpdatesTask {
+    Check { channel: str }
+    Install
+    Restart
+    OpenUrl { url: str }
+}
+
+@derive(std.Json)
+struct ChangeInfo {
+    title: Option<str> = .None
+    text: str
+}
+
+@derive(std.Json)
+struct ReleaseInfo {
+    version: str
+    published: str = ""
+    age: str = ""
+    highlights: Option<str> = .None
+    changes: Vec<ChangeInfo> = []
+    more: Option<str> = .None
+    stats: Option<str> = .None
+    page: str = ""
+}
+
+@derive(std.Json)
+enum UpdatesEvent {
+    Checked {
+        can_update: bool
+        cant_reason: str
+        version: str
+        releases: Vec<ReleaseInfo>
+        error: Option<str> = .None
+    }
+    Progress { fraction: f32 }
+    Installed
+    Failed { error: str }
+    Restarting
+}
+
+@derive(Copy, Eq)
+enum UpdateStage {
+    Idle
+    Checking
+    Installing(f32)
+    Countdown(u64)
+    Ready
+}
+
+/// Shared updater state kept across windows.
+struct UpdatesState {
+    checked: bool = false
+    can_update: bool = false
+    cant_reason: str = ""
+    version: str = ""
+    channel: str = "stable"
+    releases: Vec<ReleaseInfo> = []
+    stage: UpdateStage = .Idle
+    error: Option<str> = .None
+    popover: bool = false
+    peek: bool = false
+    over_control: bool = false
+    over_card: bool = false
+    peek_pending: bool = false
+    restarting: bool = false
+}
+
+enum UpdatesIntent {
+    Check
+    Install
+    Later
+    Restart
+    Tick
+    OpenPage(str)
+    Hover { card: bool, over: bool }
+    PeekCommit
+    Close
+}
+
+fn UpdatesState.has_update(u: UpdatesState) -> bool {
+    !u.releases.is_empty() || match u.stage {
+        .Installing(_) | .Countdown(_) | .Ready => true
+        _ => false
+    }
+}
+
+fn UpdatesState.headline(u: UpdatesState) -> str {
+    let newest: Option<str> = if !u.releases.is_empty() { .Some(u.releases[0].version.clone()) } else { .None }
+    match (u.stage, newest) {
+        (.Countdown(left), .Some(ver)) => "Restarting in ${left}s to update to $ver"
+        (.Ready, .Some(ver)) => "Click the restart button to finish updating to $ver"
+        (.Installing(fraction), .Some(ver)) => {
+            if fraction < 1.0 {
+                let pct = (fraction * 100.0).round().to_u64()
+                "Downloading $ver… $pct%"
+            } else { "Installing $ver…" }
+        }
+        (_, .Some(_)) => "Update ready to download"
+        (.Checking, .None) => "Checking for updates…"
+        (_, .None) => {
+            if u.checked && !u.can_update { u.cant_reason.clone() }
+            else if u.error.is_some() { "Couldn't check for updates." }
+            else if u.version != "" { "Monodrive ${u.version} is up to date." }
+            else { "Monodrive is up to date." }
+        }
+    }
+}
+
+fn Browser.updates_check(mut b: Browser, show_popover: bool = false) {
+    if show_popover {
+        b.dismiss()
+        b.updates.popover = true
+        b.updates.peek = false
+        b.updates.peek_pending = false
+    }
+    if !(b.updates.stage is .Idle) { return }
+    b.updates.stage = .Checking
+    b.updates.error = .None
+    let channel = b.prefs.update_channel.clone()
+    b.updates.channel = channel.clone()
+    let _ = b.send(.Updates { task: .Check { channel: move channel } })
+}
+
+fn Browser.updates_follow_channel(mut b: Browser, channel: str) {
+    if b.updates.channel == channel { return }
+    b.updates.channel = channel.clone()
+    b.updates.releases.clear()
+    b.updates_check(false)
+}
+
+fn Browser.updates_update(mut b: Browser, move intent: UpdatesIntent) {
+    match move intent {
+        .Check => b.updates_check(false)
+        .Install => {
+            if b.updates.releases.is_empty() || !b.updates.can_update || !(b.updates.stage is .Idle) { return }
+            b.updates.popover = false
+            b.updates.stage = .Installing(0.0)
+            b.updates.error = .None
+            let _ = b.send(.Updates { task: .Install })
+        }
+        .Later => {
+            if b.updates.stage is .Countdown(_) {
+                b.updates.stage = .Ready
+            }
+        }
+        .Restart => {
+            if b.updates.stage is .Countdown(_) || b.updates.stage is .Ready {
+                let _ = b.send(.Updates { task: .Restart })
+            }
+        }
+        .Tick => {
+            if b.updates.stage is .Countdown(left) {
+                if left <= 1 {
+                    b.updates.stage = .Ready
+                    let _ = b.send(.Updates { task: .Restart })
+                } else {
+                    b.updates.stage = .Countdown(left - 1)
+                }
+            }
+        }
+        .OpenPage(url) => {
+            if url != "" { let _ = b.send(.Updates { task: .OpenUrl { url: move url } }) }
+        }
+        .Hover { card, over } => {
+            if card { b.updates.over_card = over } else { b.updates.over_control = over }
+            let want = b.updates.over_control || b.updates.over_card
+            if want != b.updates.peek { b.updates.peek_pending = true }
+            else { b.updates.peek_pending = false }
+        }
+        .PeekCommit => {
+            b.updates.peek_pending = false
+            b.updates.peek = b.updates.over_control || b.updates.over_card
+        }
+        .Close => {
+            b.updates.popover = false
+            b.updates.peek = false
+            b.updates.peek_pending = false
+        }
+    }
+}
+
+fn Browser.updates_reply(mut b: Browser, move event: UpdatesEvent) {
+    match move event {
+        .Checked { can_update, cant_reason, version, releases, error } => {
+            b.updates.checked = true
+            b.updates.can_update = can_update
+            b.updates.cant_reason = move cant_reason
+            b.updates.version = move version
+            b.updates.stage = .Idle
+            b.updates.releases = move releases
+            b.updates.error = move error
+        }
+        .Progress { fraction } => {
+            if b.updates.stage is .Installing(_) {
+                b.updates.stage = .Installing(fraction)
+            }
+        }
+        .Installed => {
+            b.updates.stage = .Countdown(UPDATES_COUNTDOWN)
+            b.updates.error = .None
+        }
+        .Failed { error } => {
+            b.updates.stage = .Idle
+            b.updates.error = .Some(move error)
+        }
+        .Restarting => {
+            b.updates.restarting = true
+        }
+    }
+}
+
+/// A 24 pt circle button with `glyph` and a 6 pt accent dot at top-right.
+priv fn marked_update_button(mut v: ui.View<Intent>, t: Theme, glyph: Glyph, title: str, move intent: Intent) {
+    let style = v.style(ui.Style {
+        radius: t.pill(24.0), hover_bg: .Some(t.hover), pressed_bg: .Some(t.selected)
+    })
+    let dot = v.style(ui.Style { radius: 3.0, bg: .Some(t.accent) })
+    v.stack("updates", ui.Box { w: .Fixed(24.0), h: .Fixed(24.0), style }) { mut v =>
+        v.on_click(move intent)
+        v.describe(0u8, title)
+        v.row("face", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            icon(mut v, "glyph", glyph, 14.0, t.ink)
+        }
+        v.row("dot-box", ui.Box { h: .Fill, justify: .End, pad: ui.Insets { top: 2.0, right: 2.0 } }) { mut v =>
+            v.decorative()
+            v.rect("dot", ui.Box { w: .Fixed(6.0), h: .Fixed(6.0), style: dot })
+        }
+    }
+}
+
+/// A 24 pt download progress ring with a 12 pt download glyph centered inside.
+priv fn download_ring(mut v: ui.View<Intent>, t: Theme, fraction: f32) {
+    let pct = (fraction.clamp(0.0, 1.0) * 100.0).round().to_u64()
+    let track = t.pressed
+    let ink = t.accent
+    let frac = fraction.clamp(0.0, 1.0)
+    v.stack("updates", ui.Box { w: .Fixed(24.0), h: .Fixed(24.0) }) { mut v =>
+        v.describe(0u8, "Downloading Update, $pct%")
+        v.canvas_static("ring-$pct", ui.Size { w: 24.0, h: 24.0 }) { mut c =>
+            let center = ui.canvas.Pt.new(12.0, 12.0)
+            let radius = 10.5f32
+            c.arc(center, radius, 0.0, 6.2831855, ui.canvas.StrokeStyle { width: 2.0, ink: track, caps: ui.CAP_ROUND })
+            if frac > 0.0 {
+                let end = -1.5707964 + frac.min(0.999) * 6.2831855
+                c.arc(center, radius, -1.5707964, end, ui.canvas.StrokeStyle { width: 2.0, ink, caps: ui.CAP_ROUND })
+            }
+        }
+        v.row("face", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            icon(mut v, "glyph", .Download, 12.0, t.ink)
+        }
+    }
+}
+
+/// The sidebar foot's update control left of Settings.
+fn updates_control(mut v: ui.View<Intent>, b: Browser, t: Theme) {
+    let u = b.updates
+    v.row("updates-control", ui.Box { w: .Hug, h: .Fixed(24.0), align: .Center }) { mut v =>
+        match u.stage {
+            .Countdown(left) => {
+                let pill = v.style(ui.Style { radius: t.pill(24.0), bg: .Some(t.hover) })
+                let restart_style = v.style(ui.Style {
+                    font: ui.Font.sized(TEXT_SMALL, ui.FACE_REGULAR), color: .Some(t.ink)
+                    pad: ui.Insets { left: 12.0, right: 4.0 }
+                })
+                v.row("countdown", ui.Box { w: .Hug, h: .Fixed(24.0), align: .Center, style: pill }) { mut v =>
+                    v.button_box("restart-now", "Restart in ${left}s", .Hug, .Fixed(24.0), restart_style, .Updates(.Restart))
+                    button(mut v, t, "later", "Later", .Updates(.Later), .Ghost)
+                }
+            }
+            .Ready => marked_update_button(mut v, t, .RotateCw, "Restart to Update", .Updates(.Restart))
+            .Installing(fraction) => download_ring(mut v, t, fraction)
+            _ => {
+                if !u.has_update() {
+                    tool(mut v, t, "updates", .RotateCw, "Check for Updates", .Run(.CheckForUpdates), .Normal, .Above)
+                } else {
+                    marked_update_button(mut v, t, .Download, "Update Available", .Updates(.Install))
+                }
+            }
+        }
+    }
+    if u.has_update() {
+        let over = u.over_control
+        v.on_input { move e =>
+            match e.kind {
+                .Move => if over { .Pass } else { .Send(.Updates(.Hover { card: false, over: true })) }
+                .Leave => if over { .Send(.Updates(.Hover { card: false, over: false })) } else { .Pass }
+                _ => .Pass
+            }
+        }
+    }
+}
+
+/// Splits `text` into lines that fit within `max_width` using `font`.
+fn wrap_lines(mut v: ui.View<Intent>, text: str, font: ui.Font, max_width: f32) -> Vec<str> {
+    let lines: Vec<str> = []
+    let words = std.text.split_whitespace(text)
+    if words.is_empty() { return lines }
+    let current = ""
+    for word in words {
+        if current == "" {
+            current = word.clone()
+        } else {
+            let candidate = "$current $word"
+            if v.measure_text(candidate, font) <= max_width {
+                current = move candidate
+            } else {
+                lines.push(move current)
+                current = word.clone()
+            }
+        }
+    }
+    if current != "" { lines.push(move current) }
+    lines
+}
+
+/// Draws wrapped text in `size` and `face`, optionally centered.
+fn wrapped_text(mut v: ui.View<Intent>, key: str, text: str, ink: ui.Color, max_width: f32, size: f32 = TEXT_SMALL, face: u8 = ui.FACE_REGULAR, align: ui.TextAlign = .Left) {
+    let font = ui.Font.sized(size, face)
+    let lines = wrap_lines(mut v, text, font, max_width)
+    let style = text_style(mut v, ink, size, face, align)
+    let lh = size + 5.0
+    v.col(key, ui.Box { gap: 1.0 }) { mut v =>
+        for i in 0..lines.len() {
+            v.text_box("l-$i", lines[i], .Fill, .Fixed(lh), style)
+        }
+    }
+}
+
+/// Draws a release-note bullet with a semibold lead `title` when present.
+priv fn release_bullet(mut v: ui.View<Intent>, t: Theme, key: str, change: ChangeInfo, max_width: f32) {
+    let body_w = (max_width - 14.0).max(80.0)
+    let regular = ui.Font.sized(TEXT_SMALL, ui.FACE_REGULAR)
+    let bold = ui.Font.sized(TEXT_SMALL, ui.FACE_SEMIBOLD)
+    let lh = TEXT_SMALL + 5.0
+    v.row(key, ui.Box { pad: ui.Insets.xy(8.0, 3.0), gap: 8.0, align: .Start }) { mut v =>
+        label(mut v, "dot", "•", t.ink, TEXT_SMALL)
+        v.col("text", ui.Box { gap: 1.0 }) { mut v =>
+            if change.title is .Some(title) && title != "" {
+                let title_w = v.measure_text(title, bold)
+                let space_w = v.measure_text(" ", regular)
+                let words = std.text.split_whitespace(change.text)
+                let first_rest = ""
+                let rest_idx = 0u64
+                let avail = (body_w - title_w - space_w).max(0.0)
+                while rest_idx < words.len() {
+                    let word = words[rest_idx]
+                    let cand = if first_rest == "" { word.clone() } else { "$first_rest $word" }
+                    if v.measure_text(cand, regular) <= avail {
+                        first_rest = move cand
+                        rest_idx += 1
+                    } else { break }
+                }
+                v.row("first", ui.Box { h: .Fixed(lh), align: .Center, gap: 4.0 }) { mut v =>
+                    label(mut v, "title", title, t.ink, TEXT_SMALL, ui.FACE_SEMIBOLD)
+                    if first_rest != "" { label(mut v, "rest", first_rest, t.ink, TEXT_SMALL) }
+                }
+                if rest_idx < words.len() {
+                    let tail = ""
+                    for j in rest_idx..words.len() {
+                        if tail != "" { tail.push(" ") }
+                        tail.push(words[j])
+                    }
+                    wrapped_text(mut v, "more", tail, t.ink, body_w, TEXT_SMALL)
+                }
+            } else {
+                wrapped_text(mut v, "body", change.text, t.ink, body_w, TEXT_SMALL)
+            }
+        }
+    }
+}
+
+/// The 360 pt updates card above the sidebar's foot.
+priv fn updates_card(mut v: ui.View<Intent>, b: Browser, t: Theme) {
+    let u = b.updates
+    let card = floating(mut v, t)
+    let inner_w = UPDATES_WIDTH - 2.0 * CARD_PADDING - 18.0
+    let max_h = (b.height - TITLE_BAR - 56.0).max(120.0)
+    v.col("updates-card", ui.Box {
+        w: .Fixed(UPDATES_WIDTH), max_h, pad: ui.Insets.all(CARD_PADDING), style: card
+    }) { mut v =>
+        v.describe_dialog()
+        v.scroll("body", ui.Box { max_h: max_h - 2.0 * CARD_PADDING, gap: 2.0 }) { mut v =>
+            v.row("headline", ui.Box { pad: ui.Insets.xy(8.0, 8.0) }) { mut v =>
+                wrapped_text(mut v, "text", u.headline(), t.ink, inner_w, TEXT_BODY, ui.FACE_MEDIUM)
+            }
+            if u.error is .Some(err) && err != "" {
+                v.row("error", ui.Box { pad: ui.Insets { left: 8.0, right: 8.0, bottom: 6.0 } }) { mut v =>
+                    wrapped_text(mut v, "text", err, t.danger, inner_w, TEXT_SMALL)
+                }
+            }
+            let shown = if u.releases.len() < 5 { u.releases.len() } else { 5u64 }
+            for i in 0..shown {
+                let r = u.releases[i]
+                let when = if r.age != "" { "${r.version} · ${r.age}" } else { r.version.clone() }
+                v.row("ver-$i", ui.Box { pad: ui.Insets { left: 8.0, right: 8.0, bottom: 2.0 } }) { mut v =>
+                    label(mut v, "when", when, t.muted, TEXT_CAPTION)
+                }
+                if r.highlights is .Some(hl) && hl != "" {
+                    v.row("hl-$i", ui.Box { pad: ui.Insets.xy(8.0, 2.0) }) { mut v =>
+                        wrapped_text(mut v, "text", hl, t.ink, inner_w, TEXT_SMALL)
+                    }
+                }
+                let count = if r.changes.len() < 7 { r.changes.len() } else { 7u64 }
+                for j in 0..count {
+                    release_bullet(mut v, t, "ch-$i-$j", r.changes[j], inner_w)
+                }
+                if r.more is .Some(more) && more != "" {
+                    v.row("more-$i", ui.Box { pad: ui.Insets { left: 8.0, right: 8.0, top: 4.0 } }) { mut v =>
+                        wrapped_text(mut v, "text", more, t.ink, inner_w, TEXT_SMALL, ui.FACE_SEMIBOLD)
+                    }
+                }
+                let link_label = r.stats ?? "View on GitHub"
+                let link_style = v.style(ui.Style {
+                    radius: t.pill(24.0), hover_bg: .Some(t.hover), pressed_bg: .Some(t.selected)
+                    pad: ui.Insets.xy(8.0, 0.0)
+                })
+                v.row("link-wrap-$i", ui.Box { pad: ui.Insets { bottom: 6.0, top: 2.0 } }) { mut v =>
+                    v.row("link-$i", ui.Box { w: .Hug, h: .Fixed(24.0), align: .Center, gap: 6.0, style: link_style }) { mut v =>
+                        v.on_click(.Updates(.OpenPage(r.page.clone())))
+                        v.describe(0u8, "$link_label, on GitHub")
+                        label(mut v, "label", link_label, t.muted, TEXT_SMALL)
+                        icon(mut v, "ext", .ExternalLink, 12.0, t.muted)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Draws either the modal updates popover (Check for Updates…) or the hover peek card.
+fn updates_overlay(mut v: ui.View<Intent>, b: Browser, t: Theme) {
+    let modal = b.updates.popover
+    let peek = !modal && b.updates.peek && b.dialog.sheet == .Closed && b.prefs.show_sidebar && b.updates.has_update()
+    if !modal && !peek { return }
+    if modal {
+        v.stack("updates-layer", ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true }) }) { mut v =>
+            v.rect("outside", ui.Box.fill())
+            v.on_click(.Updates(.Close))
+            v.decorative()
+            v.col("place", ui.Box { h: .Fill, justify: .End, align: .Start, pad: ui.Insets { left: 8.0, bottom: 44.0 } }) { mut v =>
+                v.key(.Escape, ui.Mods {}, .Updates(.Close))
+                updates_card(mut v, b, t)
+            }
+        }
+        return
+    }
+    v.col("updates-peek", ui.Box { h: .Fill, justify: .End, align: .Start, style: v.style(ui.Style { overlay: true, blocks_input: false }), pad: ui.Insets { left: 8.0, bottom: 44.0 } }) { mut v =>
+        updates_card(mut v, b, t)
+        let over = b.updates.over_card
+        v.on_input { move e =>
+            match e.kind {
+                .Move => if over { .Pass } else { .Send(.Updates(.Hover { card: true, over: true })) }
+                .Leave => if over { .Send(.Updates(.Hover { card: true, over: false })) } else { .Pass }
+                _ => .Pass
+            }
+        }
+    }
+}

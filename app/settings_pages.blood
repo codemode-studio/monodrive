@@ -178,15 +178,14 @@ fn settings_general(mut v: ui.View<Intent>, b: Browser, t: Theme, pt: Theme) {
         }
     }
 
-    let db = b.settings_ui.meta.default_browser
-    if db.available || !b.settings_ui.meta_loaded {
-        let group_name = if b.settings_ui.meta_loaded { db.group.clone() } else if is_mac { "Finder" } else { "File Browser" }
-        let desc = if b.settings_ui.meta_loaded { db.summary.clone() }
-            else if is_mac { "Other apps' Show in Finder opens here instead of Finder." }
-            else { "Folders other apps open, open here." }
-        settings_group(mut v, t, "default-browser", group_name, "") { mut v =>
-            settings_row(mut v, pt, "show-in-finder", "Make default file browser", desc, true) { mut v =>
-                settings_switch(mut v, pt, "sw-finder", "Make default file browser", db.active, if db.enabled && b.settings_ui.default_browser_req == 0 { .Normal } else { .Disabled }, .Settings(.ToggleDefaultBrowser))
+    let finder = b.settings_ui.finder.clone().unwrap_or(FinderStatus {
+        available: true, group: if is_mac { "Finder" } else { "File Browser" }
+        summary: if is_mac { "Other apps' Show in Finder opens here instead of Finder." } else { "Folders other apps open, open here." }
+    })
+    if finder.available {
+        settings_group(mut v, t, "default-browser", finder.group, "") { mut v =>
+            settings_row(mut v, pt, "show-in-finder", "Make default file browser", finder.failed.clone().unwrap_or(finder.summary.clone()), true) { mut v =>
+                settings_switch(mut v, pt, "sw-finder", "Make default file browser", finder.is_default, if finder.can_switch && b.settings_ui.finder_req == 0 { .Normal } else { .Disabled }, .Settings(.ToggleDefaultBrowser))
             }
         }
     }
@@ -218,7 +217,7 @@ fn settings_general(mut v: ui.View<Intent>, b: Browser, t: Theme, pt: Theme) {
     settings_group(mut v, t, "updates", "Updates", "") { mut v =>
         let ver = if b.settings_ui.meta.version != "" { b.settings_ui.meta.version.clone() } else { "dev" }
         settings_row(mut v, pt, "version", "Version", ver, true) { mut v =>
-            button(mut v, pt, "check-updates", "Check for Updates", .None, .Disabled)
+            button(mut v, pt, "check-updates", "Check for Updates", .Run(.CheckForUpdates))
         }
         settings_row(mut v, pt, "update-channel", "Update track", "Which releases the updater offers. Nightly builds come daily.", false) { mut v =>
             segmented(mut v, pt, "seg-channel", ["Stable", "Nightly"], if p.update_channel == "nightly" { 1u64 } else { 0u64 }, true) { ix =>
