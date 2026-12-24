@@ -15,7 +15,6 @@ enum Sheet {
     Fetching
     DefaultApp
     Activity
-    Favorites
     Search
     RenameSearch
     Edit(Action)
@@ -72,9 +71,7 @@ struct Browser {
     searching: bool = false
     initialized: bool = false
     answering: u64 = 0
-    favorites_open: bool = true
-    locations_open: bool = true
-    side_scroll: f32 = 0.0
+    sidebar: SideState = SideState {}
     textures: Vec<Texture> = []
     sidebar_art: SidebarArt = SidebarArt {}
     clipboard: Clipboard = Clipboard {}

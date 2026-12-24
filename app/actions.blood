@@ -2,6 +2,7 @@ namespace monodrive
 
 fn enabled(action: Action, b: Browser, p: Pane) -> bool {
     if b.picker.is_some() && !picker_action(action) { return false }
+    if b.side_enabled(action) is .Some(on) { return on }
     let n = p.selection.indices.len()
     let local = !p.remote()
     let selected = n > 0 && p.selection.valid && p.selection.cursor.is_some()
@@ -147,6 +148,7 @@ fn Browser.sort(mut b: Browser, key: str, group: bool) {
 }
 
 fn Browser.action(mut b: Browser, action: Action) {
+    if b.side_action(action) { return }
     let (t, k) = b.focused()
     if !enabled(action, b, b.tabs[t].panes[k]) { return }
     let here = b.tabs[t].panes[k].history.here.clone()
@@ -325,6 +327,8 @@ fn Browser.action(mut b: Browser, action: Action) {
             b.dialog = Dialog { sheet: .Scanning, request: id }
         }
         .Refresh => b.load(t, k)
+        // Only a row of the sidebar takes these.
+        .RenamePlace | .HidePlace => {}
         .Quit => b.close_window = true
     }
 }

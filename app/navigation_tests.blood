@@ -199,7 +199,7 @@ test "an ordinary dotted folder opens in the browser without package commands" {
 
 test "disconnecting a drive only leaves folders on that mount" {
     let b = browser(1, "/media/Drive/photos", "/home", Settings {})
-    b.reply(0, .Sidebar { sidebar: Sidebar { locations: [Place { name: "Drive", path: "/media/Drive" }] } })
+    b.reply(0, .Sidebar { sidebar: Sidebar { locations: [SidePlace { id: "drive", kind: .Drive, name: "Drive", own: "Drive", path: "/media/Drive" }] } })
     b.split()
     b.visit(Location { path: "/media/Drive2" })
     b.reply(0, .Sidebar { sidebar: Sidebar {} })

@@ -209,12 +209,18 @@ fn Browser.reply(mut b: Browser, id: u64, move event: Event) {
         }
         .Connected { server } => if b.dialog.request == id { b.connected(move server) }
         .OpenedRemote { opened } => if b.dialog.request == id { b.opened_remote(move opened) }
-        .Disconnected { source } => b.disconnect(source)
+        .Disconnected { source } => { b.set_link(source, .None); b.disconnect(source) }
         .RemoteChanged { source, path } => {
             let _ = b.edited(id, "")
             if b.dialog.request == id { b.dialog = Dialog {} }
             b.remote_changed(source, path)
         }
+        .CloudSpace { path, free } => {
+            let kept: Vec<(str, Option<u64>)> = [(path.clone(), free)]
+            for (other, left) in b.sidebar.space { if other != path { kept.push((other.clone(), left)) } }
+            b.sidebar.space = move kept
+        }
+        .Link { source, link, reason } => b.set_link(source, .Some(link), reason)
         .JournalChanged => {
             b.fetch_jobs()
             b.reload()
@@ -242,7 +248,7 @@ priv fn Sidebar.volume(s: Sidebar, path: str) -> Option<u64> {
     let length = 0u64
     for i in 0..s.locations.len() {
         let v = s.locations[i]
-        if v.cloud || v.path.len() <= length { continue }
+        if v.kind != .Drive || v.path.len() <= length { continue }
         if path == v.path || v.path == "/" || path.starts_with("${v.path}/") {
             found = .Some(i)
             length = v.path.len()
@@ -253,7 +259,7 @@ priv fn Sidebar.volume(s: Sidebar, path: str) -> Option<u64> {
 
 fn Sidebar.ejectable(s: Sidebar, path: str) -> Option<str> {
     let i = s.volume(path).get() ?? { return .None }
-    if s.locations[i].ejectable { .Some(s.locations[i].path.clone()) } else { .None }
+    if s.locations[i].ejects { .Some(s.locations[i].path.clone()) } else { .None }
 }
 
 priv fn Browser.places_changed(mut b: Browser, move places: Sidebar) {

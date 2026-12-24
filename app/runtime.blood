@@ -191,7 +191,7 @@ fn window_shell(app: App, mut sh: ui.app.Shell<u64, Msg>) {
         }
         if w.edge_step() != 0.0 { sh.every("edge-$id", std.time.millis(16), .Update { id, intent: .EdgeScroll }) }
         let said = if w.error != "" { w.error.clone() } else { w.message.clone() }
-        if said != "" { sh.every("toast-$id-$said", std.time.seconds(5), .HideToast { id, text: said }) }
+        if said != "" { sh.every("toast-$id-$said", std.time.seconds(4), .HideToast { id, text: said }) }
     }
     for w in app.windows {
         if w.busy() {
@@ -279,7 +279,7 @@ fn window_update(mut app: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             .Close(_) => app.close(i)
             .Focus(_) => {
                 let root = ui.key("browser").child("window")
-                if app.windows[i].focus_edit { if app.windows[i].edit_id() is .Some(field) { cmds.focus(field) } }
+                if app.windows[i].focus_edit { if app.windows[i].naming_id() is .Some(field) { cmds.focus(field) } else if app.windows[i].edit_id() is .Some(field) { cmds.focus(field) } }
                 else if app.windows[i].focus_window { cmds.focus(root) }
                 app.windows[i].focus_edit = false
                 app.windows[i].focus_window = false

@@ -53,9 +53,11 @@ enum Intent {
     ScrollPreview { pane: u64, delta: f32 }
     ShowPreview { pane: u64, mode: DetailMode }
     Consent(u64)
-    ToggleFavorites
-    ToggleLocations
-    EditFavorites
+    Side(SideIntent)
+    SideMenu { row: SideRow, x: f32, y: f32 }
+    SideTab(SideRow)
+    Scroll { pages: f32 }
+    FocusSidebar
     Unpin(str)
     ForgetSearch(str)
     RenameSearch(str)
@@ -101,6 +103,7 @@ enum Intent {
 }
 
 fn Browser.choose(mut b: Browser, k: u64, index: u64, mods: ui.Mods) {
+    b.sidebar.cursor = .None
     let t = b.active
     if k >= b.tabs[t].panes.len() || index >= b.tabs[t].panes[k].listing.len() { return }
     b.tabs[t].active = k
@@ -150,7 +153,7 @@ fn filtered(b: Browser, p: Pane) -> Vec<u64> {
     for i in 0..b.commands.len() {
         let c = b.commands[i]
         if !enabled(c.action, b, p) { continue }
-        if b.dialog.sheet == .Menu && !menu_command(c.action) { continue }
+        if b.dialog.sheet == .Menu && (if b.sidebar.cursor.is_some() { b.side_enabled(c.action).is_none() } else { !menu_command(c.action) }) { continue }
         let mut_hit = true
         let title = std.text.lower(c.display(b))
         for word in words {
@@ -286,6 +289,8 @@ fn Browser.accept(mut b: Browser) {
 fn Browser.escape(mut b: Browser) {
     let (t, k) = b.focused()
     if b.dialog.sheet != .Closed { b.dismiss() }
+    else if b.stop_side_edit() {}
+    else if b.sidebar.cursor.is_some() { b.sidebar.cursor = .None }
     else if b.tabs[t].panes[k].preview { b.tabs[t].panes[k].preview = false; b.inspect() }
     else if b.searching || b.tabs[t].panes[k].query != (Query {}) { b.searching = false; b.search(Query {}) }
     else if b.picker.is_some() { b.cancel_picker() }
@@ -303,6 +308,7 @@ fn Browser.update(mut b: Browser, move intent: Intent) {
         }
     }
     if !(intent is .Hover(_)) && !(intent is .EdgeScroll) { b.hint = .None }
+    if b.sidebar.naming.is_some() && !(intent is .Side(_)) && !b.dragging_or_editing(intent) { b.keep_name() }
     if b.edit.is_some() && !b.dragging_or_editing(intent) { b.commit_edit() }
     match move intent {
         .Run(action) => b.action(action)
@@ -470,9 +476,17 @@ fn Browser.update(mut b: Browser, move intent: Intent) {
             b.tabs[t].panes[pane].scroll = (b.tabs[t].panes[pane].scroll + delta).clamp(0.0, limit)
         }
         .Consent(pane) => b.load(t, pane, true)
-        .ToggleFavorites => b.favorites_open = !b.favorites_open
-        .ToggleLocations => b.locations_open = !b.locations_open
-        .EditFavorites => b.dialog = Dialog { sheet: .Favorites }
+        .Side(side) => b.side_update(move side)
+        .SideTab(row) => b.open_row(row, true)
+        .SideMenu { row, x, y } => {
+            b.sidebar.cursor = .Some(row)
+            b.dialog = Dialog { sheet: .Menu, x, y }
+        }
+        .FocusSidebar => b.enter_sidebar()
+        .Scroll { pages } => {
+            let view = b.layout(k)
+            b.tabs[t].panes[k].scroll = (b.tabs[t].panes[k].scroll.min(view.max_scroll) + pages * view.height).clamp(0.0, view.max_scroll)
+        }
         .Unpin(path) => { let _ = b.send(.Pin { path: move path, add: false }) }
         .Eject(mount) => { let _ = b.send(.Eject { mount: move mount }) }
         .Mount(address) => b.connect(move address)

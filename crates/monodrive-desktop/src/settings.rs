@@ -2,7 +2,7 @@
 //! knows by name; the rest stay in the file as they are.
 
 use monodrive_core::{disk, support_dir};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
     fs, io,
     path::{Path, PathBuf},
@@ -11,6 +11,28 @@ use std::{
 #[derive(Default, Deserialize, Serialize)]
 #[serde(transparent)]
 pub(crate) struct Settings(serde_json::Map<String, serde_json::Value>);
+
+impl Settings {
+    /// The preference called `name`, or its default when it's missing or
+    /// written some other way.
+    pub(crate) fn get<T: DeserializeOwned + Default>(&self, name: &str) -> T {
+        self.0
+            .get(name)
+            .and_then(|value| T::deserialize(value).ok())
+            .unwrap_or_default()
+    }
+}
+
+/// Changes one preference in the file, and leaves the rest as they are.
+pub(crate) fn update<T: DeserializeOwned + Serialize + Default>(
+    name: &str,
+    change: impl FnOnce(&mut T),
+) -> Result<(), String> {
+    let mut value: T = load()?.get(name);
+    change(&mut value);
+    let value = serde_json::to_value(value).map_err(|err| err.to_string())?;
+    save(Settings([(name.to_owned(), value)].into_iter().collect()))
+}
 
 fn file(name: &str) -> Result<PathBuf, String> {
     Ok(support_dir()

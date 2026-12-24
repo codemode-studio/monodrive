@@ -14,7 +14,7 @@ fn bindings(mut v: ui.View<Intent>, b: Browser, p: Pane, k: u64) {
         if b.editing_name { return }
     }
     for command in b.commands {
-        if command.context == "Sidebar" || !enabled(command.action, b, p) { continue }
+        if (command.context == "Sidebar" && b.sidebar.cursor.is_none()) || !enabled(command.action, b, p) { continue }
         if b.searching && command.action != .Search && command.action != .SearchContents && command.action != .SearchMenu && command.action != .Palette { continue }
         for key in command.shortcuts {
             if shortcut(key) is .Some(pair) {
@@ -28,21 +28,26 @@ fn bindings(mut v: ui.View<Intent>, b: Browser, p: Pane, k: u64) {
         v.key(.Down, mods, .Step { distance: 1, extend: false })
         return
     }
+    if b.sidebar.cursor is .Some(row) && b.sidebar.naming.is_none() {
+        v.key(.Up, mods, .Side(.Step(-1)))
+        v.key(.Down, mods, .Side(.Step(1)))
+        v.key(.Up, ui.Mods { opt: true }, .Side(.Move(-1)))
+        v.key(.Down, ui.Mods { opt: true }, .Side(.Move(1)))
+        v.key(.Enter, mods, .Side(.Open(row)))
+        v.key(.Right, mods, .Side(.Leave))
+        v.key(.Tab, mods, .Side(.Leave))
+        return
+    }
     let layout = b.layout(k)
     if p.preview {
         preview_keys(mut v, p, k, layout)
         return
     }
     let across = layout.across.to_i64()
-    let page = (layout.height / layout.row).to_i64() * across
     for extend in [false, true] {
         let m = ui.Mods { shift: extend }
         v.key(.Down, m, .Step { distance: across, extend })
         v.key(.Up, m, .Step { distance: -across, extend })
-        v.key(.PageDown, m, .Step { distance: page, extend })
-        v.key(.PageUp, m, .Step { distance: -page, extend })
-        v.key(.Home, m, .Edge { end: false, extend })
-        v.key(.End, m, .Edge { end: true, extend })
         if p.grid() {
             v.key(.Right, m, .Step { distance: 1, extend })
             v.key(.Left, m, .Step { distance: -1, extend })
@@ -55,7 +60,14 @@ fn bindings(mut v: ui.View<Intent>, b: Browser, p: Pane, k: u64) {
         v.key(.Right, mods, .StepTree(true))
         v.key(.Left, mods, .StepTree(false))
     }
-    if b.tabs[b.active].panes.len() == 2 { v.key(.Tab, mods, .Run(.SwitchPane)) }
+    // As on macOS, these scroll and leave the selection.
+    v.key(.PageDown, mods, .Scroll { pages: 1.0 })
+    v.key(.PageUp, mods, .Scroll { pages: -1.0 })
+    v.key(.Home, mods, .Scroll { pages: -1.0e9 })
+    v.key(.End, mods, .Scroll { pages: 1.0e9 })
+    v.key(.Up, ui.Mods { opt: true }, .Edge { end: false, extend: false })
+    v.key(.Down, ui.Mods { opt: true }, .Edge { end: true, extend: false })
+    v.key(.Tab, mods, if b.tabs[b.active].panes.len() == 2 && b.tabs[b.active].active == 0 { .Run(.SwitchPane) } else { .FocusSidebar })
     v.key(.F { n: 5 }, mods, .Run(.Refresh))
 }
 
@@ -210,6 +222,7 @@ fn draw(b: Browser, mut v: ui.View<Intent>) {
         v.on_input { move event =>
             match event.kind {
                 .Text { text } => .Send(.TypeSearch(text.clone()))
+                .Mods => .Send(.Side(.Held(event.mods == ui.Mods { cmd: true })))
                 _ => .Pass
             }
         }

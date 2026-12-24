@@ -1,0 +1,631 @@
+namespace monodrive
+
+@derive(std.Json, Eq, Copy)
+enum PlaceKind { Drive, Cloud, Server, AirDrop, LocalSend }
+
+/// A row of Locations. `id` is what the settings file calls it.
+@derive(std.Json)
+struct SidePlace {
+    id: str
+    kind: PlaceKind
+    name: str
+    own: str
+    path: str = ""
+    hidden: bool = false
+    network: bool = false
+    read_only: bool = false
+    ejects: bool = false
+    used: Option<f32> = .None
+    reports: bool = false
+}
+
+@derive(std.Json)
+enum SideEdit {
+    Arrange { order: Vec<str> }
+    Hide { id: str, name: str, hide: bool }
+    Rename { id: str, name: str, own: str }
+    MoveFavorite { from: u64, to: u64 }
+}
+
+@derive(std.Json, Eq, Copy)
+enum ServerLink { Connecting, Connected, Failed }
+
+/// A row of the sidebar, as its keys and commands name it.
+@derive(Copy, Eq)
+enum SideRow { Overview, Recents, Worktrees, Favorite(u64), Place(u64) }
+
+/// A row being dragged to a new place in its section.
+@derive(Copy)
+struct RowDrag { row: SideRow, x: f32, y: f32, over: Option<u64> = .None }
+
+/// What a window's sidebar is doing.
+struct SideState {
+    editing_favorites: bool = false
+    editing_places: bool = false
+    /// The row its keys are on, while it has them.
+    cursor: Option<SideRow> = .None
+    /// Ctrl or ⌘ alone is held, which shows the favorites' shortcuts.
+    held: bool = false
+    drag: Option<RowDrag> = .None
+    naming: Option<Naming> = .None
+    links: Vec<(str, ServerLink, str)> = []
+    /// What each cloud folder's provider says is left, or that it couldn't.
+    space: Vec<(str, Option<u64>)> = []
+}
+
+struct Naming { id: str, own: str, field: ui.TextField }
+
+enum SideIntent {
+    EditFavorites
+    EditPlaces
+    Open(SideRow)
+    Toggle(str)
+    RemoveFavorite(u64)
+    Hide(u64)
+    Grip { row: SideRow, x: f32, y: f32 }
+    Drag { x: f32, y: f32, release: bool }
+    Step(i64)
+    Move(i64)
+    Leave
+    Held(bool)
+    Name(ui.FieldChange)
+    KeepName
+    DropName
+    Disconnect(str)
+}
+
+fn Browser.shown_places(b: Browser) -> Vec<u64> {
+    let rows: Vec<u64> = []
+    for i in 0..b.side.locations.len() {
+        if !b.side.locations[i].hidden || b.sidebar.editing_places { rows.push(i) }
+    }
+    rows
+}
+
+/// The rows the keys reach, top to bottom.
+fn Browser.side_rows(b: Browser) -> Vec<SideRow> {
+    let rows: Vec<SideRow> = [.Overview, .Recents]
+    if b.shows_worktrees() { rows.push(.Worktrees) }
+    if !b.prefs.collapsed.favorites { for i in 0..b.side.favorites.len() { rows.push(.Favorite(i)) } }
+    if !b.prefs.collapsed.locations { for i in b.shown_places() { rows.push(.Place(i)) } }
+    rows
+}
+
+priv fn Browser.shows_worktrees(b: Browser) -> bool {
+    let (t, k) = b.focused()
+    b.prefs.show_worktrees || b.tabs[t].panes[k].history.here.page == .Worktrees
+}
+
+fn Browser.link(b: Browser, source: str) -> Option<(ServerLink, str)> {
+    for (id, link, why) in b.sidebar.links { if id == source { return .Some((link, why.clone())) } }
+    .None
+}
+
+fn Browser.set_link(mut b: Browser, source: str, link: Option<ServerLink>, why: str = "") {
+    let kept: Vec<(str, ServerLink, str)> = []
+    for (id, was, reason) in b.sidebar.links { if id != source { kept.push((id.clone(), was, reason.clone())) } }
+    if link is .Some(now) { kept.push((source.clone(), now, why.clone())) }
+    b.sidebar.links = move kept
+}
+
+/// Whether `row` is what the pane commands act on shows.
+priv fn Browser.row_open(b: Browser, row: SideRow) -> bool {
+    let (t, k) = b.focused()
+    let p = b.tabs[t].panes[k]
+    let here = p.history.here
+    if p.query.text != "" { return false }
+    match row {
+        .Overview => here.page == .Overview
+        .Recents => here.page == .Recents
+        .Worktrees => here.page == .Worktrees
+        .Favorite(i) => here.page == .Folder && b.side.favorites[i].available && b.side.favorites[i].path == here.path
+        .Place(i) => match b.side.locations[i].kind {
+            .Drive | .Cloud => here.page == .Folder && b.side.locations[i].path == here.path
+            .Server => here.page == .Remote && b.side.locations[i].own == here.source
+            _ => false
+        }
+    }
+}
+
+fn Browser.open_row(mut b: Browser, row: SideRow, tab: bool = false) {
+    let there = match row {
+        .Overview => { if !tab { b.action(.Overview); return }; Location { page: .Overview, path: "" } }
+        .Recents => { if !tab { b.action(.Recents); return }; Location { page: .Recents, path: "" } }
+        .Worktrees => { if !tab { b.action(.Worktrees); return }; Location { page: .Worktrees, path: "" } }
+        .Favorite(i) => {
+            if i >= b.side.favorites.len() { return }
+            let place = b.side.favorites[i]
+            if !place.available { b.error = place.reason.clone(); return }
+            Location { path: place.path.clone() }
+        }
+        .Place(i) => {
+            if i >= b.side.locations.len() { return }
+            let place = b.side.locations[i]
+            match place.kind {
+                .Drive | .Cloud => Location { path: place.path.clone() }
+                .Server => Location { page: .Remote, source: place.own.clone(), path: "" }
+                _ => { return }
+            }
+        }
+    }
+    if tab { b.tab(move there) } else { b.visit(move there) }
+}
+
+fn Browser.edit_side(mut b: Browser, move edit: SideEdit) {
+    let _ = b.send(.EditSidebar { edit: move edit })
+}
+
+priv fn moved<T: std.Clone>(rows: Vec<T>, from: u64, to: u64) -> Vec<T> {
+    let out: Vec<T> = []
+    for i in 0..rows.len() {
+        if i == from { continue }
+        if out.len() == to { out.push(rows[from].clone()) }
+        out.push(rows[i].clone())
+    }
+    if out.len() < rows.len() { out.push(rows[from].clone()) }
+    move out
+}
+
+/// Moves `row` to position `to` of its section, on screen at once.
+fn Browser.move_side(mut b: Browser, row: SideRow, to: u64) {
+    match row {
+        .Favorite(from) => {
+            if from == to || to >= b.side.favorites.len() { return }
+            b.side.favorites = moved(b.side.favorites, from, to)
+            b.sidebar.cursor = if b.sidebar.cursor.is_some() { .Some(.Favorite(to)) } else { .None }
+            b.edit_side(.MoveFavorite { from, to })
+        }
+        .Place(from) => {
+            if from == to || to >= b.side.locations.len() { return }
+            b.side.locations = moved(b.side.locations, from, to)
+            b.sidebar.cursor = if b.sidebar.cursor.is_some() { .Some(.Place(to)) } else { .None }
+            let order: Vec<str> = []
+            for place in b.side.locations { order.push(place.id.clone()) }
+            b.edit_side(.Arrange { order: move order })
+        }
+        _ => {}
+    }
+}
+
+fn Browser.hide_place(mut b: Browser, i: u64) {
+    let place = b.side.locations[i].clone()
+    if place.kind != .Drive && place.kind != .Cloud { return }
+    b.side.locations[i].hidden = !place.hidden
+    if !place.hidden && !b.sidebar.editing_places { b.message = "Hid ${place.name} from the sidebar. Edit Locations shows it again." }
+    b.edit_side(.Hide { id: place.id, name: place.name, hide: !place.hidden })
+}
+
+fn Browser.name_place(mut b: Browser, i: u64) {
+    let place = b.side.locations[i]
+    let field = ui.TextField {}
+    field.set(place.name)
+    field.select_all()
+    b.sidebar.naming = .Some(Naming { id: place.id.clone(), own: place.own.clone(), field: move field })
+    b.focus_edit = true
+}
+
+fn Browser.keep_name(mut b: Browser) {
+    let .Some(naming) = b.sidebar.naming.take() else { return }
+    let name = naming.field.value.trim().clone()
+    for i in 0..b.side.locations.len() {
+        if b.side.locations[i].id == naming.id { b.side.locations[i].name = if name == "" { naming.own.clone() } else { name.clone() } }
+    }
+    b.edit_side(.Rename { id: naming.id, name: move name, own: naming.own })
+    b.focus_window = true
+}
+
+fn Browser.naming_id(b: Browser) -> Option<ui.Id> {
+    let .Some(naming) = b.sidebar.naming else { return .None }
+    let places = ui.key("browser").child("window").child("workspace").child("sidebar").child("body").child("places")
+    for i in 0..b.side.locations.len() {
+        if b.side.locations[i].id == naming.id { return .Some(places.child("vol-$i").child("line").child("field")) }
+    }
+    .None
+}
+
+/// Ends both sections' Edit sessions, saying whether one was on.
+fn Browser.stop_side_edit(mut b: Browser) -> bool {
+    let on = b.sidebar.editing_favorites || b.sidebar.editing_places
+    b.sidebar.editing_favorites = false
+    b.sidebar.editing_places = false
+    on
+}
+
+/// Gives the sidebar the keys, on the place that's open.
+fn Browser.enter_sidebar(mut b: Browser) {
+    if !b.prefs.show_sidebar || b.picker.is_some() { return }
+    let rows = b.side_rows()
+    let at: SideRow = .Overview
+    for row in rows { if b.row_open(row) { at = row; break } }
+    b.sidebar.cursor = .Some(at)
+}
+
+fn Browser.side_update(mut b: Browser, move intent: SideIntent) {
+    match move intent {
+        .EditFavorites => b.sidebar.editing_favorites = !b.sidebar.editing_favorites
+        .EditPlaces => b.sidebar.editing_places = !b.sidebar.editing_places
+        .Open(row) => { b.sidebar.cursor = .None; b.open_row(row) }
+        .Toggle(section) => {
+            if section == "Favorites" {
+                b.prefs.collapsed.favorites = !b.prefs.collapsed.favorites
+                if b.prefs.collapsed.favorites { b.sidebar.editing_favorites = false }
+            } else {
+                b.prefs.collapsed.locations = !b.prefs.collapsed.locations
+                if b.prefs.collapsed.locations { b.sidebar.editing_places = false }
+            }
+            b.save_prefs = true
+        }
+        .RemoveFavorite(i) => {
+            if i >= b.side.favorites.len() { return }
+            let place = b.side.favorites.remove(i) ?? { return }
+            let _ = b.send(.Pin { path: place.path, add: false })
+        }
+        .Hide(i) => if i < b.side.locations.len() { b.hide_place(i) }
+        .Grip { row, x, y } => b.sidebar.drag = .Some(RowDrag { row, x, y })
+        .Drag { x, y, release } => {
+            let .Some(d) = b.sidebar.drag else { return }
+            d.x = x
+            d.over = b.side_slot(d.row, y)
+            d.y = y
+            if release {
+                b.sidebar.drag = .None
+                if d.over is .Some(to) { b.move_side(d.row, to) }
+            } else { b.sidebar.drag = .Some(d) }
+        }
+        .Step(distance) => {
+            let rows = b.side_rows()
+            let at = 0u64
+            for i in 0..rows.len() { if b.sidebar.cursor is .Some(on) && on == rows[i] { at = i } }
+            let next = (at.to_i64() + distance).to_f32().clamp(0.0, (rows.len() - 1).to_f32()).to_u64()
+            b.sidebar.cursor = .Some(rows[next])
+        }
+        .Move(distance) => {
+            let row = b.sidebar.cursor.get() ?? { return }
+            let (at, count) = match row {
+                .Favorite(i) => { if !b.sidebar.editing_favorites { return }; (i, b.side.favorites.len()) }
+                .Place(i) => { if !b.sidebar.editing_places { return }; (i, b.side.locations.len()) }
+                _ => { return }
+            }
+            let to = at.to_i64() + distance
+            if to >= 0 && to < count.to_i64() { b.move_side(row, to.to_u64()) }
+        }
+        .Leave => {
+            b.sidebar.cursor = .None
+            let (t, k) = b.focused()
+            if b.tabs[t].panes[k].selection.cursor.is_none() { b.step(1, false) }
+        }
+        .Held(on) => b.sidebar.held = on
+        .Name(change) => if b.sidebar.naming.take() is .Some(naming) {
+            let _ = naming.field.apply_change(change)
+            b.sidebar.naming = .Some(move naming)
+        }
+        .KeepName => b.keep_name()
+        .DropName => { b.sidebar.naming = .None; b.focus_window = true }
+        .Disconnect(source) => { let _ = b.send(.Disconnect { source: move source }) }
+    }
+}
+
+priv fn SidePlace.height(place: SidePlace, failed: bool) -> f32 {
+    if place.kind == .Drive || place.reports || failed { 40.0 } else { 32.0 }
+}
+
+priv fn Browser.place_height(b: Browser, i: u64) -> f32 {
+    let place = b.side.locations[i]
+    place.height(place.kind == .Server && b.link(place.own) is .Some((.Failed, _)))
+}
+
+/// The position in its section a row dragged to `y` of the window lands at.
+priv fn Browser.side_slot(b: Browser, row: SideRow, y: f32) -> Option<u64> {
+    let .Some(d) = b.sidebar.drag else { return .None }
+    let at = match row { .Favorite(i) | .Place(i) => i, _ => { return .None } }
+    let favorite = row is .Favorite(_)
+    let count = if favorite { b.side.favorites.len() } else { b.side.locations.len() }
+    // From where it was picked up, over the rows it passes.
+    let left = y - d.y
+    let origin = d.over ?? at
+    if left == 0.0 { return .Some(origin) }
+    let to = origin
+    let room = left.abs()
+    while room > 0.0 {
+        let next = if left > 0.0 { if to + 1 >= count { break }; to + 1 } else { if to == 0 { break }; to - 1 }
+        let size = 2.0 + (if favorite { 32.0 } else { b.place_height(next) })
+        if room < size * 0.5 { break }
+        room -= size
+        to = next
+    }
+    .Some(to)
+}
+
+priv fn Theme.place_ink(t: Theme, prefs: Settings, kind: Syntax, selected: bool, dimmed: bool) -> ui.Color {
+    if dimmed { return t.disabled }
+    if t.omarchy && prefs.colored_sidebar_icons { return t.syntax_ink(kind, if selected { 1.0 } else { 0.8 }) }
+    if selected { t.ink } else { t.glyph }
+}
+
+priv fn glyph_kind(glyph: Glyph) -> Syntax {
+    match glyph {
+        .ArrowDownCircle => .String, .HardDrive => .Type, .Server => .Keyword
+        .Cloud | .Airdrop => .Property, .Clock => .Meta, .GitBranch => .Number, .AppWindow => .Heading
+        _ => .Callable
+    }
+}
+
+/// What a row of the sidebar is drawn with.
+@derive(Copy)
+struct SideLook { selected: bool, dimmed: bool = false, height: f32 = 32.0, active: bool = true }
+
+/// A row's highlight, and the outline of a drop or of the keys.
+priv fn side_box(mut v: ui.View<Intent>, b: Browser, t: Theme, key: str, row: SideRow, look: SideLook) -> ui.Box {
+    let target = !t.drop_target.is_none() && t.drop_target == v.scope_id().child(key)
+    let keys = b.sidebar.cursor == .Some(row)
+    let style = v.style(ui.Style {
+        border: .Some(t.accent), border_w: if target || keys { 2.0 } else { 0.0 }, radius: t.row_radius
+        bg: if look.selected { .Some(t.side_selected) } else { .None }
+        hover_bg: if look.active { .Some(if look.selected { t.side_selected } else { t.side_hover }) } else { .None }, clip_children: true
+    })
+    ui.Box { h: .Fixed(look.height), pad: ui.Insets.xy(8.0, 0.0), justify: .Center, style }
+}
+
+priv fn side_opens(mut v: ui.View<Intent>, row: SideRow, look: SideLook, title: str) {
+    if look.active { v.on_click(.Side(.Open(row))) }
+    v.describe(if look.selected { ui.SELECTED | ui.SELECTABLE } else { ui.SELECTABLE }, title)
+}
+
+priv fn side_input(mut v: ui.View<Intent>, row: SideRow) {
+    v.on_input { move e =>
+        match e.kind {
+            .Down { button: .Right, .. } => .Send(.SideMenu { row, x: e.rect.x + e.x, y: e.rect.y + e.y })
+            .Down { button: .Middle, .. } => .Send(.SideTab(row))
+            _ => .Pass
+        }
+    }
+}
+
+priv fn page_row(mut v: ui.View<Intent>, b: Browser, t: Theme, key: str, title: str, glyph: Glyph, row: SideRow) {
+    let selected = b.row_open(row)
+    let look = SideLook { selected }
+    let frame = side_box(mut v, b, t, key, row, look)
+    v.col(key, frame) { mut v =>
+        side_opens(mut v, row, look, title)
+        v.row("line", ui.Box { h: .Fixed(24.0), align: .Center, gap: 8.0 }) { mut v =>
+            icon(mut v, "glyph", glyph, 16.0, t.place_ink(b.prefs, glyph_kind(glyph), selected, false))
+            side_name(mut v, title, if selected { t.ink } else { t.muted })
+        }
+    }
+    side_input(mut v, row)
+}
+
+priv fn side_name(mut v: ui.View<Intent>, title: str, ink: ui.Color) {
+    let style = text_style(mut v, ink, TEXT_TITLE, ui.FACE_REGULAR)
+    v.text_box("name", title, .Fill, .Fixed(19.0), style)
+}
+
+priv fn handle(mut v: ui.View<Intent>, t: Theme, row: SideRow) {
+    v.row("handle", ui.Box { w: .Fixed(14.0), h: .Fixed(24.0), align: .Center }) { mut v =>
+        v.describe(0, "Drag to reorder")
+        icon(mut v, "grip", .GripVertical, 14.0, t.glyph)
+    }
+    v.on_input { move e =>
+        match e.kind {
+            .Down { button: .Left, .. } => .Send(.Side(.Grip { row, x: e.rect.x + e.x, y: e.rect.y + e.y }))
+            .Move | .Up { button: .Left } => if e.captured_over.is_some() {
+                .Send(.Side(.Drag { x: e.rect.x + e.x, y: e.rect.y + e.y, release: e.kind is .Up { .. } }))
+            } else { .Pass }
+            _ => .Pass
+        }
+    }
+}
+
+priv fn favorite_row(mut v: ui.View<Intent>, b: Browser, t: Theme, i: u64) {
+    let place = b.side.favorites[i]
+    let title = place.title(b.home)
+    let glyph: Glyph = if title == "Downloads" { .ArrowDownCircle } else if place.path == "/Applications" { .AppWindow } else { .Folder }
+    let row = SideRow.Favorite(i)
+    let selected = b.row_open(row)
+    let editing = b.sidebar.editing_favorites
+    let ink = if !place.available { t.disabled } else if selected { t.ink } else { t.muted }
+    let look = SideLook { selected, active: !editing }
+    let frame = side_box(mut v, b, t, "fav-$i", row, look)
+    v.col("fav-$i", frame) { mut v =>
+        side_opens(mut v, row, look, title)
+        v.row("line", ui.Box { h: .Fixed(30.0), align: .Center, gap: 8.0 }) { mut v =>
+            if editing { handle(mut v, t, row) }
+            icon(mut v, "glyph", glyph, 16.0, t.place_ink(b.prefs, glyph_kind(glyph), selected, !place.available))
+            v.col("words", ui.Box { justify: .Center }) { mut v =>
+                side_name(mut v, title, ink)
+                if !place.available { fitted(mut v, "why", place.reason, t.disabled, .Fill, TEXT_CAPTION) }
+            }
+            if b.sidebar.held && !editing && b.dialog.sheet == .Closed && i < 10 { key_cap(mut v, t, "key", b.keys(.Favorite(i))) }
+            if editing { row_tool(mut v, t, "remove", .Cancel, "Remove from Sidebar", .Side(.RemoveFavorite(i))) }
+        }
+    }
+    side_input(mut v, row)
+}
+
+priv fn place_row(mut v: ui.View<Intent>, b: Browser, t: Theme, i: u64) {
+    let place = b.side.locations[i]
+    let row = SideRow.Place(i)
+    let selected = b.row_open(row)
+    let editing = b.sidebar.editing_places
+    let link: Option<(ServerLink, str)> = if place.kind == .Server { b.link(place.own) } else { .None }
+    let failed = if link is .Some((.Failed, why)) { why.clone() } else { "" }
+    let glyph: Glyph = match place.kind {
+        .Cloud => .Cloud, .Server => .Server, .AirDrop => .Airdrop, .LocalSend => .Smartphone
+        .Drive => if place.network { .Server } else { .HardDrive }
+    }
+    let ink = if place.hidden { t.disabled } else if selected { t.ink } else { t.muted }
+    let height = place.height(failed != "")
+    let naming = b.sidebar.naming is .Some(n) && n.id == place.id
+    let look = SideLook { selected, dimmed: place.hidden, height, active: !editing && !naming }
+    let frame = side_box(mut v, b, t, "vol-$i", row, look)
+    v.col("vol-$i", frame) { mut v =>
+        side_opens(mut v, row, look, place.name)
+        v.row("line", ui.Box { h: .Fixed(24.0), align: .Center, gap: 8.0 }) { mut v =>
+            if editing { handle(mut v, t, row) }
+            icon(mut v, "glyph", glyph, 16.0, t.place_ink(b.prefs, glyph_kind(glyph), selected, place.hidden))
+            if naming && b.sidebar.naming is .Some(n) {
+                let style = v.style(ui.Style {
+                    font: ui.Font.sized(TEXT_TITLE, ui.FACE_REGULAR), color: .Some(t.ink), caret_ink: .Some(t.accent), radius: t.pill(22.0)
+                    bg: .Some(t.pane), border_w: 1.0, border: .Some(t.accent), pressed_border: .Some(t.accent), pad: ui.Insets.xy(6.0, 2.0)
+                })
+                v.text_field("field", "Name", n.field, ui.FieldSpec { h: .Fixed(22.0), style }) { move change => .Side(.Name(move change)) }
+                v.key(.Enter, ui.Mods {}, .Side(.KeepName))
+                v.key(.Escape, ui.Mods {}, .Side(.DropName))
+            } else { side_name(mut v, place.name, ink) }
+            if place.read_only { label(mut v, "read-only", "Read-only", if place.hidden { t.disabled } else { t.muted }, TEXT_CAPTION) }
+            if link is .Some((.Connecting, _)) {
+                v.rect("connecting", ui.Box { w: .Fixed(12.0), h: .Fixed(12.0), style: v.style(ui.Style { radius: 6.0, border_w: 1.0, border: .Some(t.glyph) }) })
+            }
+            if !editing && place.ejects { row_tool(mut v, t, "eject", .Eject, "Eject", .Eject(place.path.clone())) }
+            if !editing && link is .Some((.Connected, _)) { row_tool(mut v, t, "eject", .Eject, "Disconnect", .Side(.Disconnect(place.own.clone()))) }
+            if editing && (place.kind == .Drive || place.kind == .Cloud) {
+                row_tool(mut v, t, "eye", if place.hidden { .EyeOff } else { .Eye }, if place.hidden { "Show in Sidebar" } else { "Hide from Sidebar" }, .Side(.Hide(i)))
+            }
+        }
+        let left = if editing { 46.0f32 } else { 24.0f32 }
+        if place.used is .Some(used) {
+            v.row("space", ui.Box { h: .Fixed(12.0), align: .Center, pad: ui.Insets { left } }) { mut v =>
+                progress(mut v, t, "bar", used, b.sidebar_width() - 32.0 - left, if place.hidden { t.disabled } else { t.glyph })
+            }
+        } else if place.reports {
+            let said = for (path, free) in b.sidebar.space {
+                if path == place.path { break (if free is .Some(bytes) { "${size_text(bytes)} free" } else { "Couldn’t read free space" }) }
+            } else { "" }
+            v.row("space", ui.Box { h: .Fixed(12.0), align: .Center, pad: ui.Insets { left } }) { mut v => fitted(mut v, "free", said, if place.hidden { t.disabled } else { t.muted }, .Fill, TEXT_CAPTION) }
+        } else if failed != "" {
+            v.row("space", ui.Box { h: .Fixed(12.0), align: .Center, pad: ui.Insets { left } }) { mut v => fitted(mut v, "why", failed, t.danger, .Fill, TEXT_CAPTION) }
+        }
+    }
+    side_input(mut v, row)
+}
+
+priv fn section(mut v: ui.View<Intent>, t: Theme, title: str, folded: bool, editing: bool, move edit: Intent) {
+    let ink = if t.omarchy { t.syntax_ink(.Callable, 0.8) } else { t.muted }
+    let words = if t.omarchy { std.text.upper(title) } else { title.clone() }
+    v.row(title, ui.Box { h: .Fixed(28.0), pad: ui.Insets { left: 8.0, right: 0.0 }, align: .Center, gap: 4.0 }) { mut v =>
+        v.row("fold", ui.Box { w: .Fill, h: .Fill, align: .Center, gap: 4.0 }) { mut v =>
+            v.on_click(.Side(.Toggle(title.clone())))
+            v.describe(if folded { 0u8 } else { ui.EXPANDED }, title)
+            label(mut v, "title", words, ink, if t.omarchy { TEXT_CAPTION } else { TEXT_SMALL }, ui.FACE_MEDIUM)
+            icon(mut v, "caret", if folded { .ChevronRight } else { .ChevronDown }, 12.0, t.glyph)
+        }
+        if !folded {
+            let style = v.style(ui.Style {
+                radius: t.pill(24.0), bg: .Some(ui.Color.clear()), hover_bg: .Some(t.side_hover), hover_color: if editing { .None } else { .Some(t.ink) }
+                color: .Some(if editing { t.accent } else { t.muted }), font: ui.Font.sized(TEXT_SMALL, ui.FACE_REGULAR), pad: ui.Insets.xy(8.0, 0.0)
+            })
+            v.button_box("edit", if editing { "Done" } else { "Edit" }, .Hug, .Fixed(24.0), style, move edit)
+        }
+    }
+}
+
+fn Place.title(place: Place, home: str) -> str {
+    if place.path == home { "Home" } else { place.name.clone() }
+}
+
+fn sidebar(mut v: ui.View<Intent>, b: Browser, p: Pane, window: Theme) {
+    let t = window.on(window.bg)
+    t.side_hover = window.side_hover
+    t.side_selected = window.side_selected
+    let full = b.picker is .None
+    let width = b.sidebar_width()
+    let pad = ui.Insets { left: 8.0, right: 8.0, top: if std.os.target() is .MacOs { TITLE_BAR } else { 6.0 }, bottom: 6.0 }
+    let clip = v.style(ui.Style { clip_children: true })
+    v.stack("sidebar", ui.Box { w: .Fixed(width), h: .Fill, style: clip }) { mut v =>
+        if b.prefs.palette == "blood" && !b.sidebar_art.image.is_none() {
+            v.col("blood-wash", ui.Box { w: .Fixed(width), h: .Fill }) { mut v =>
+                v.row("art", ui.Box { w: .Fixed(width), h: .Fixed(SIDEBAR_ART_H.to_f32()), justify: .End, style: clip }) { mut v =>
+                    v.image("glow", ui.Size { w: SIDEBAR_ART_W.to_f32(), h: SIDEBAR_ART_H.to_f32() }, b.sidebar_art.image)
+                }
+            }
+        }
+        v.col("body", ui.Box { w: .Fixed(width), h: .Fill, pad, gap: 4.0 }) { mut v =>
+            if full { search_field(mut v, b, t, p) }
+            v.scroll("places", ui.Box { h: .Fill, gap: 2.0 }) { mut v =>
+                if full {
+                    page_row(mut v, b, t, "overview", "Overview", .HardDrive, .Overview)
+                    page_row(mut v, b, t, "recents", "Recents", .Clock, .Recents)
+                    if b.shows_worktrees() { page_row(mut v, b, t, "worktrees", "Worktrees", .GitBranch, .Worktrees) }
+                }
+                v.spacer("above-favorites", .Fill, .Fixed(4.0))
+                let pin: Option<u64> = if b.drag is .Some(d) && d.target is .Some(.Pin(at)) { .Some(at) } else { .None }
+                let folded = b.prefs.collapsed
+                section(mut v, t, "Favorites", folded.favorites, b.sidebar.editing_favorites, .Side(.EditFavorites))
+                if pin == .Some(0) { insertion(mut v, t) }
+                if !folded.favorites {
+                    for i in 0..b.side.favorites.len() {
+                        favorite_row(mut v, b, t, i)
+                        if pin == .Some(i + 1) || b.lands_after(.Favorite(i)) { insertion(mut v, t) }
+                    }
+                }
+                v.spacer("above-locations", .Fill, .Fixed(4.0))
+                section(mut v, t, "Locations", folded.locations, b.sidebar.editing_places, .Side(.EditPlaces))
+                if !folded.locations {
+                    for i in b.shown_places() {
+                        if !full && b.side.locations[i].kind != .Drive && b.side.locations[i].kind != .Cloud { continue }
+                        place_row(mut v, b, t, i)
+                        if b.lands_after(.Place(i)) { insertion(mut v, t) }
+                    }
+                }
+            }
+            if full {
+                v.row("bottom", ui.Box { h: .Fixed(28.0), align: .Center, pad: ui.Insets.xy(3.0, 0.0) }) { mut v =>
+                    tool(mut v, t, "trash", .Trash, "Trash", .Run(.Trash), if p.history.here.page == .Trash { .Selected } else { .Normal }, .Above)
+                    v.space()
+                    tool(mut v, t, "settings", .Settings, "Settings", .Run(.Settings), .Normal, .Above)
+                }
+            }
+        }
+    }
+}
+
+/// Where a row dragged within its section would land: under `row`.
+priv fn Browser.lands_after(b: Browser, row: SideRow) -> bool {
+    let .Some(d) = b.sidebar.drag else { return false }
+    match (d.row, row, d.over) {
+        (.Favorite(from), .Favorite(i), .Some(to)) | (.Place(from), .Place(i), .Some(to)) => to != from && i == (if to > from { to } else if to == 0 { return false } else { to - 1 })
+        _ => false
+    }
+}
+
+priv fn insertion(mut v: ui.View<Intent>, t: Theme) {
+    v.rect("insert", ui.Box { h: .Fixed(2.0), style: v.style(ui.Style { bg: .Some(t.accent), radius: 1.0 }) })
+}
+
+/// Whether a command runs on the row the sidebar's keys, or its menu, are on;
+/// nothing when they're on none or it's about the files.
+fn Browser.side_enabled(b: Browser, action: Action) -> Option<bool> {
+    let row = b.sidebar.cursor.get() ?? { return if action == .RenamePlace || action == .HidePlace { .Some(false) } else { .None } }
+    let place: Option<SidePlace> = if row is .Place(i) && i < b.side.locations.len() { .Some(b.side.locations[i].clone()) } else { .None }
+    match action {
+        .Open | .OpenTab => .Some(true)
+        .RemoveFavorite => .Some(row is .Favorite(_) || (place is .Some(p) && p.kind == .Server))
+        .RenamePlace => .Some(place is .Some(p) && p.kind != .AirDrop && p.kind != .LocalSend)
+        .HidePlace => .Some(place is .Some(p) && !p.hidden && (p.kind == .Drive || p.kind == .Cloud))
+        .Eject => .Some(place is .Some(p) && (p.ejects || (p.kind == .Server && b.link(p.own) is .Some((.Connected, _)))))
+        _ => .None
+    }
+}
+
+/// Runs `action` on that row, saying whether it was for it.
+fn Browser.side_action(mut b: Browser, action: Action) -> bool {
+    let row = b.sidebar.cursor.get() ?? { return false }
+    if b.side_enabled(action) != .Some(true) { return false }
+    b.dialog = Dialog {}
+    match action {
+        .Open | .OpenTab => { b.sidebar.cursor = .None; b.open_row(row, action == .OpenTab) }
+        .RemoveFavorite => match row {
+            .Favorite(i) => b.side_update(.RemoveFavorite(i))
+            .Place(i) => { let _ = b.send(.ForgetServer { target: b.side.locations[i].own.clone() }) }
+            _ => {}
+        }
+        .RenamePlace => if row is .Place(i) { b.name_place(i) }
+        .HidePlace => if row is .Place(i) { b.hide_place(i) }
+        .Eject => if row is .Place(i) {
+            let place = b.side.locations[i].clone()
+            let _ = if place.kind == .Server { b.send(.Disconnect { source: place.own }) } else { b.send(.Eject { mount: place.path }) }
+        }
+        _ => {}
+    }
+    true
+}

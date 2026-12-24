@@ -177,31 +177,6 @@ fn activity(mut v: ui.View<Intent>, b: Browser, t: Theme) {
     }
 }
 
-fn favorites(mut v: ui.View<Intent>, b: Browser, t: Theme) {
-    label(mut v, "title", "Favorites", t.ink, 15.0, ui.FACE_SEMIBOLD)
-    v.scroll("places", ui.Box { h: .Fixed((b.height - 150.0).clamp(100.0, 320.0)), gap: 3.0 }) { mut v =>
-        for i in 0..b.side.favorites.len() {
-            let place = b.side.favorites[i]
-            v.row_ix(i, ui.Box { h: .Fixed(30.0), align: .Center, gap: 8.0 }) { mut v =>
-                icon(mut v, "folder", .Folder, 16.0, t.glyph)
-                fitted(mut v, "name", place.title(b.home), t.ink)
-                fitted(mut v, "path", std.path.parent(place.path) ?? "", t.muted, .Fill, 12.0, .Right)
-                tool(mut v, t, "remove", .Cancel, "Remove from Sidebar", .Unpin(place.path.clone()))
-            }
-        }
-        for i in 0..b.side.searches.len() {
-            let s = b.side.searches[i]
-            v.row("search-$i", ui.Box { h: .Fixed(30.0), align: .Center, gap: 8.0 }) { mut v =>
-                icon(mut v, "search", .Search, 16.0, t.glyph)
-                fitted(mut v, "name", s.name, t.ink)
-                button(mut v, t, "rename", "Rename", .RenameSearch(s.name.clone()))
-                tool(mut v, t, "forget", .Cancel, "Remove Saved Search", .ForgetSearch(s.name.clone()))
-            }
-        }
-    }
-    button(mut v, t, "done", "Done", .Dismiss)
-}
-
 fn dialog_list_height(height: f32) -> f32 {
     (height - 220.0).clamp(60.0, 396.0)
 }
@@ -236,7 +211,6 @@ fn dialog_body(mut v: ui.View<Intent>, b: Browser, p: Pane, t: Theme) {
             button(mut v, t, "cancel", "Cancel", .Dismiss)
         }
         .Activity => activity(mut v, b, t)
-        .Favorites => favorites(mut v, b, t)
         .Settings => settings_view(mut v, b, t)
         .Agents => agents_view(mut v, b, t)
         .Archive => archive_view(mut v, t, b)

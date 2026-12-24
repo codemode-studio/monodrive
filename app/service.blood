@@ -133,11 +133,10 @@ struct Listing {
 
 @derive(std.Json)
 struct Place {
-    ejectable: bool = false
-    cloud: bool = false
     name: str
     path: str
     available: bool = true
+    reason: str = ""
 }
 
 @derive(std.Json)
@@ -150,7 +149,7 @@ struct NamedSearch {
 struct Sidebar {
     folders: Map<str, str> = Map.new<str, str>()
     favorites: Vec<Place> = []
-    locations: Vec<Place> = []
+    locations: Vec<SidePlace> = []
     searches: Vec<NamedSearch> = []
     recent: Vec<Query> = []
     remotes: Vec<str> = []
@@ -257,6 +256,7 @@ enum Task {
     Suggest { path: str }
     Eject { mount: str }
     Pin { path: str, add: bool }
+    EditSidebar { edit: SideEdit }
     PinAt { paths: Vec<str>, at: u64 }
     SaveSearch { name: str, query: Query }
     SearchHistory { edit: SearchEdit }
@@ -317,6 +317,8 @@ enum Event {
     FolderChanged { path: str }
     Indexing { progress: str }
     PlacesChanged
+    CloudSpace { path: str, free: Option<u64> }
+    Link { source: str, link: ServerLink, reason: str }
     JournalChanged
     Done
     Failed { error: str }

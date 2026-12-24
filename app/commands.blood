@@ -66,6 +66,8 @@ pub enum Action {
     Duplicate
     AddFavorite
     RemoveFavorite
+    RenamePlace
+    HidePlace
     Eject
     Copy
     Cut
@@ -150,6 +152,8 @@ pub fn commands_for(os: std.os.Os) -> Vec<Command> {
     out.push(Command { action: .Organize, title: "Organize Folder…", group: "File", context: "FileList" })
     out.push(Command { action: .FindDuplicates, title: "Find Duplicates", shortcuts: ["cmd-alt-u"], group: "File", context: "Browser" })
     out.push(Command { action: .ToggleInspector, title: "Get Info", shortcuts: ["cmd-i"], group: "File", context: "Browser" })
+    out.push(Command { action: .RenamePlace, title: "Rename Location", group: "File", context: "Sidebar" })
+    out.push(Command { action: .HidePlace, title: "Hide from Sidebar", group: "File", context: "Sidebar" })
     out.push(Command { action: .RemoveFavorite, title: "Remove from Sidebar", shortcuts: ["cmd-backspace"], group: "File", context: "Sidebar" })
     out.push(Command { action: .ClearRecents, title: "Clear Recents", group: "File", context: "Browser" })
     out.push(Command { action: .NewFolderWithSelection, title: "New Folder with Selection", shortcuts: ["ctrl-cmd-n"], group: "File", context: "FileList" })

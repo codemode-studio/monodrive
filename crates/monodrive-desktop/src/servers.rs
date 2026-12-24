@@ -35,8 +35,30 @@ pub(crate) enum Opened {
     External,
 }
 
+#[derive(Serialize)]
+pub(crate) enum Link {
+    Connecting,
+    Connected,
+    Failed,
+}
+
+/// Why a server couldn't connect, in the few words its row has room for.
+pub(crate) fn short_reason(error: &remote::RemoteError) -> &'static str {
+    use remote::RemoteError;
+    match error {
+        RemoteError::HostKeyChanged(_) => "Host key changed",
+        RemoteError::HostKeyUnknown(_) => "Host key not known",
+        RemoteError::InteractiveAuth(_) => "Needs a key in ssh-agent",
+        RemoteError::AuthFailed(..) => "Authentication failed",
+        RemoteError::Unreachable(..) | RemoteError::Timeout(_) => "Didn't answer",
+        RemoteError::NoSftp(_) => "No SFTP",
+        RemoteError::UnknownSource(_) => "Not saved",
+        _ => "Couldn't connect",
+    }
+}
+
 pub(crate) struct Session {
-    connections: remote::Connections,
+    pub(crate) connections: remote::Connections,
     previews: Vec<remote::Preview>,
     cache: Option<remote::Previews>,
 }
@@ -103,15 +125,14 @@ impl Session {
         path: &str,
         hidden: bool,
         sort: entries::Sort,
-    ) -> Result<(String, browse::Listing), String> {
-        let server = self.connections.connect(source).map_err(String::from)?;
+    ) -> Result<(String, browse::Listing), remote::RemoteError> {
+        let server = self.connections.connect(source)?;
         let at = if path.is_empty() {
             server.start()
         } else {
             server.realpath(path)
-        }
-        .map_err(String::from)?;
-        let page = server.list(&at, 0, 20_000).map_err(String::from)?;
+        }?;
+        let page = server.list(&at, 0, 20_000)?;
 
         Ok((at.path().to_owned(), browse::remote(page, hidden, sort)))
     }

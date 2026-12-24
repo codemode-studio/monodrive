@@ -3,7 +3,7 @@ namespace monodrive
 fn Browser.downloaded(b: Browser, entry: Entry) -> bool {
     if entry.cloud { return false }
     for place in b.side.locations {
-        if place.cloud && entry.path.starts_with("${place.path}/") { return true }
+        if place.kind == .Cloud && entry.path.starts_with("${place.path}/") { return true }
     }
     false
 }

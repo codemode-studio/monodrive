@@ -14,6 +14,7 @@ mod platform;
 mod servers;
 mod service;
 mod settings;
+mod sidebar;
 mod storage;
 mod transport;
 use monodrive_core::{mcp, ops};

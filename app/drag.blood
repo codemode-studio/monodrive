@@ -399,7 +399,10 @@ fn Browser.drop_target(b: Browser, over: ui.Id, at: ui.Rect, y: f32) -> Option<T
     }
     for i in 0..b.side.locations.len() {
         if over == places.child("vol-$i") {
-            return if b.side.locations[i].available { .Some(folder_target(over, b.side.locations[i].path, "")) } else { .None }
+            let place = b.side.locations[i]
+            // A drive that can't be written to takes nothing.
+            if place.read_only || (place.kind != .Drive && place.kind != .Cloud) { return .None }
+            return .Some(.Folder { spot: over, path: place.path.clone(), source: "", name: place.name.clone() })
         }
     }
     if b.tab_at(over) is .Some(i) {

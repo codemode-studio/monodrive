@@ -1,3 +1,4 @@
+use crate::sidebar::{self, Location};
 use chrono::{DateTime, Local};
 use monodrive_core::{
     archives, cloud, disk,
@@ -332,11 +333,11 @@ pub(crate) fn search(index: &Index, query: &Search, limit: usize) -> Result<List
 
 #[derive(Serialize)]
 pub(crate) struct Place {
-    ejectable: bool,
-    cloud: bool,
     name: String,
     path: PathBuf,
     available: bool,
+    /// Why it isn't.
+    reason: String,
 }
 
 #[derive(Serialize)]
@@ -350,7 +351,7 @@ pub(crate) struct Sidebar {
     #[cfg(target_os = "linux")]
     folders: std::collections::HashMap<String, String>,
     favorites: Vec<Place>,
-    locations: Vec<Place>,
+    pub(crate) locations: Vec<Location>,
     searches: Vec<NamedSearch>,
     recent: Vec<Query>,
     remotes: Vec<String>,
@@ -366,36 +367,15 @@ pub(crate) fn sidebar() -> Result<Sidebar, String> {
         .map(|place| {
             let path = place.at().unwrap_or(&place.favorite.path);
             Place {
-                ejectable: false,
-                cloud: false,
                 name: paths::name(path),
                 path: path.to_owned(),
                 available: place.at().is_some(),
+                reason: match &place.availability {
+                    places::Availability::Available(_) => String::new(),
+                    places::Availability::Unavailable(why) => why.clone(),
+                },
             }
         })
-        .collect();
-    let locations = cloud::folders(&monodrive_core::expand_home("~"))
-        .into_iter()
-        .filter(|place| place.path.to_str().is_some())
-        .map(|place| Place {
-            ejectable: false,
-            cloud: true,
-            name: place.name,
-            path: place.path,
-            available: true,
-        })
-        .chain(
-            volumes
-                .into_iter()
-                .filter(|v| v.mount.to_str().is_some())
-                .map(|v| Place {
-                    ejectable: v.ejects(),
-                    cloud: false,
-                    name: v.name,
-                    path: v.mount,
-                    available: true,
-                }),
-        )
         .collect();
     let searches = store
         .searches()?
@@ -413,7 +393,7 @@ pub(crate) fn sidebar() -> Result<Sidebar, String> {
             .filter_map(|(key, path)| Some((key, path.into_os_string().into_string().ok()?)))
             .collect(),
         favorites,
-        locations,
+        locations: sidebar::locations()?,
         searches,
         recent: store
             .recent_searches()?

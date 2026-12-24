@@ -59,6 +59,7 @@ struct Theme {
     thumb_radius: f32 = 4.0
     window_radius: f32 = 14.0
     pill_radius: f32 = 99.0
+    syntax: [u32; 11] = [0u32; 11]
 }
 
 fn rgb(value: u32) -> ui.Color {
@@ -86,6 +87,15 @@ fn Theme.on(t: Theme, base: ui.Color) -> Theme {
     next.selected = next.at(0.14)
     next.pressed = next.at(0.2)
     next
+}
+
+/// The theme's color for code of this kind, at `alpha`.
+fn Theme.syntax_ink(t: Theme, kind: Syntax, alpha: f32 = 1.0) -> ui.Color {
+    let at = match kind {
+        .Keyword => 0u64, .Callable => 1, .String => 2, .Type => 3, .Tag => 4, .Number => 5
+        .Comment => 6, .Property => 7, .Meta => 8, .Invalid => 9, .Heading => 10
+    }
+    ui.Color.over_srgb(t.base, rgb(t.syntax[at]), alpha)
 }
 
 fn Theme.pill(t: Theme, height: f32) -> f32 {
@@ -143,7 +153,7 @@ fn theme(light: bool, prefs: Settings = Settings {}, omarchy: Option<Omarchy> = 
         else if light { white() } else { hsl(hue, saturation, dark * 0.45) }
     let sheet = if light { white() } else if blood { ui.Color.over_srgb(shell, ruby, 0.05) } else { shell }
     let base = Theme {
-        light, base: pane, content, bg: shell, pane, sheet
+        light, syntax: swatch.syntax, base: pane, content, bg: shell, pane, sheet
         card: if light { white() } else { hsl(hue, saturation, dark + 0.03) }
         ink: content, muted: content, glyph: content, disabled: content, stripe: content, line: content
         outline: content, hover: content, selected: content, pressed: content, side_hover: content, side_selected: content
@@ -156,6 +166,7 @@ fn theme(light: bool, prefs: Settings = Settings {}, omarchy: Option<Omarchy> = 
     if prefs.palette == "omarchy" && omarchy is .Some(desktop) && desktop.light == light {
         let surface = rgb(desktop.surface)
         base.omarchy = true
+        for i in 0..11u64 { if i < desktop.syntax.len() { base.syntax[i] = desktop.syntax[i] } }
         base.content = rgb(desktop.content)
         base.bg = surface
         base.pane = surface

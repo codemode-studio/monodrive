@@ -428,3 +428,48 @@ test "the keys pass over what a collapsed group hides" {
     b.step(-1, false)
     assert b.tabs[0].panes[0].paths() == ["/work/a"]
 }
+
+priv fn with_places() -> Browser {
+    let b = letters()
+    b.side.favorites = [Place { name: "One", path: "/one" }, Place { name: "Two", path: "/two" }, Place { name: "Gone", path: "/gone", available: false, reason: "Archive isn't connected." }]
+    b.side.locations = [
+        SidePlace { id: "disk", kind: .Drive, name: "Disk", own: "Disk", path: "/", used: .Some(0.5) }
+        SidePlace { id: "cloud", kind: .Cloud, name: "Dropbox", own: "Dropbox", path: "/dropbox", hidden: true }
+        SidePlace { id: "box", kind: .Server, name: "box", own: "box" }
+    ]
+    move b
+}
+
+test "the sidebar's keys walk its rows past what is hidden or folded, and Right goes to the files" {
+    let b = with_places()
+    b.update(.FocusSidebar)
+    for _ in 0..5u64 { b.update(.Side(.Step(1))) }
+    assert b.sidebar.cursor == .Some(.Place(0))
+    b.update(.Side(.Step(1)))
+    assert b.sidebar.cursor == .Some(.Place(2))
+    b.update(.Side(.Toggle("Favorites")))
+    assert b.side_rows().len() == 4 && b.save_prefs
+    b.update(.Side(.Leave))
+    assert b.sidebar.cursor.is_none() && b.tabs[0].panes[0].paths() == ["/work/a"]
+    b.update(.Side(.Open(.Favorite(2))))
+    assert b.error == "Archive isn't connected." && b.tabs[0].panes[0].history.here.path == "/work"
+}
+
+test "editing moves, hides and renames a location, and Escape ends it" {
+    let b = with_places()
+    b.update(.Side(.EditPlaces))
+    assert b.shown_places().len() == 3
+    b.update(.Side(.Hide(1)))
+    assert b.outbox.pop()?.task is .EditSidebar { edit: .Hide { id, hide, .. } } && id == "cloud" && !hide
+    b.sidebar.cursor = .Some(.Place(2))
+    b.update(.Side(.Move(-1)))
+    assert b.sidebar.cursor == .Some(.Place(1))
+    assert b.outbox.pop()?.task is .EditSidebar { edit: .Arrange { order } } && order == ["disk", "box", "cloud"]
+    b.name_place(1)
+    if b.sidebar.naming.take() is .Some(naming) { naming.field.set("Studio"); b.sidebar.naming = .Some(move naming) }
+    b.update(.Side(.KeepName))
+    assert b.side.locations[1].name == "Studio"
+    assert b.outbox.pop()?.task is .EditSidebar { edit: .Rename { id, name, own } } && id == "box" && name == "Studio" && own == "box"
+    b.escape()
+    assert !b.sidebar.editing_places
+}

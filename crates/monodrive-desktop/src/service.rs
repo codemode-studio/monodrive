@@ -8,6 +8,7 @@ use crate::{
     plans::{self, Plan, Review},
     platform, servers,
     settings::{self, Settings},
+    sidebar,
     storage::{self, Storage, Tree},
 };
 use monodrive_core::{
@@ -242,6 +243,9 @@ pub(crate) enum Task {
         path: PathBuf,
         add: bool,
     },
+    EditSidebar {
+        edit: sidebar::Edit,
+    },
     PinAt {
         paths: Vec<PathBuf>,
         at: usize,
@@ -438,6 +442,17 @@ pub(crate) enum Event {
         progress: String,
     },
     PlacesChanged,
+    /// What a cloud folder's provider says is left.
+    CloudSpace {
+        path: PathBuf,
+        free: Option<u64>,
+    },
+    /// A saved server connects, or couldn't for `reason`.
+    Link {
+        source: String,
+        link: servers::Link,
+        reason: &'static str,
+    },
     JournalChanged,
     Done,
     Failed {
@@ -519,7 +534,8 @@ impl Worker {
             },
             Task::Start { folder, chooser } => {
                 monodrive_core::seed_dev_support();
-                let home = monodrive_core::expand_home("~");
+                // Without the slash `~` can leave, so it compares equal to its own paths.
+                let home: PathBuf = monodrive_core::expand_home("~").components().collect();
                 let session = if folder.is_empty() && !chooser {
                     settings::session()
                 } else {
@@ -794,9 +810,18 @@ impl Worker {
                 }
                 Event::Done
             }
-            Task::Sidebar => Event::Sidebar {
-                sidebar: browse::sidebar()?,
-            },
+            Task::Sidebar => {
+                let sidebar = browse::sidebar()?;
+                if sidebar.locations.iter().any(|place| place.reports) {
+                    let space = tx.clone();
+                    std::thread::spawn(move || {
+                        for (path, free) in sidebar::cloud_space() {
+                            space.post(0, Event::CloudSpace { path, free });
+                        }
+                    });
+                }
+                Event::Sidebar { sidebar }
+            }
             Task::List { browse } => match browse.list()? {
                 Some(listing) => Event::Listed { listing },
                 None => Event::Access,
@@ -846,6 +871,10 @@ impl Worker {
                     .eject(&mount, &monodrive_core::Origin::Window);
                 tx.post(0, Event::PlacesChanged);
                 Event::Notice { message: result? }
+            }
+            Task::EditSidebar { edit } => {
+                sidebar::edit(edit)?;
+                Event::PlacesChanged
             }
             Task::PinAt { paths, at } => {
                 store()?.pin_before(&paths, at, &volumes::list())?;
@@ -971,7 +1000,28 @@ impl Worker {
                 hidden,
                 sort,
             } => {
-                let (path, listing) = self.servers()?.list(&source, &path, hidden, sort)?;
+                let say = |link, reason| {
+                    let source = source.clone();
+                    tx.post(
+                        0,
+                        Event::Link {
+                            source,
+                            link,
+                            reason,
+                        },
+                    );
+                };
+                if !self.servers()?.connections.is_connected(&source) {
+                    say(servers::Link::Connecting, "");
+                }
+                let (path, listing) =
+                    self.servers()?
+                        .list(&source, &path, hidden, sort)
+                        .map_err(|error| {
+                            say(servers::Link::Failed, servers::short_reason(&error));
+                            String::from(error)
+                        })?;
+                say(servers::Link::Connected, "");
                 Event::Remote { path, listing }
             }
             Task::Disconnect { source } => {

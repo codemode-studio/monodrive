@@ -74,7 +74,14 @@ fn overview_page(mut v: ui.View<Intent>, t: Theme, p: Pane, k: u64, disk: Storag
             v.scroll("categories", ui.Box { w: .Fixed(198.0), h: .Fill, gap: 2.0, pad: ui.Insets.xy(6.0, 10.0) }) { mut v =>
                 for i in 0..disk.sections.len() {
                     let title = disk.sections[i].title
-                    side_row(mut v, t, "section-$i", title, place_glyph(title), i == index, .Section { pane: k, index: i })
+                    let chosen = i == index
+                    let style = v.style(ui.Style { radius: t.row_radius, bg: if chosen { .Some(t.selected) } else { .None }, hover_bg: .Some(if chosen { t.selected } else { t.hover }) })
+                    v.row_at("section", i, ui.Box { h: .Fixed(32.0), align: .Center, gap: 8.0, pad: ui.Insets.xy(8.0, 0.0), style }) { mut v =>
+                        v.on_click(.Section { pane: k, index: i })
+                        v.describe(if chosen { ui.SELECTED | ui.SELECTABLE } else { ui.SELECTABLE }, title)
+                        icon(mut v, "glyph", place_glyph(title), 16.0, t.glyph)
+                        fitted(mut v, "name", title, if chosen { t.ink } else { t.muted })
+                    }
                 }
             }
             divider(mut v, t, "section-rule")
