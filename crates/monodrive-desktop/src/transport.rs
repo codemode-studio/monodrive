@@ -66,7 +66,7 @@ impl Queue {
         let (submit, requests) = mpsc::channel::<Request>();
         let shared = shared.clone();
         let thread = thread::Builder::new().name(name.into()).spawn(move || {
-            let mut worker = Worker::new(shared);
+            let mut worker = Worker::new(&shared);
             for request in requests {
                 let event = catch_unwind(AssertUnwindSafe(|| {
                     worker.run(request.id, request.task, &replies)

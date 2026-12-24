@@ -13,7 +13,7 @@ Package {
         }
         macos: Link {
             libs: ["objc", "c++", "iconv", "z"]
-            frameworks: ["Foundation", "AppKit", "UniformTypeIdentifiers", "QuickLookThumbnailing", "CoreFoundation", "PDFKit", "CoreGraphics", "ImageIO", "AVFoundation", "CoreMedia", "CoreVideo", "Security", "SystemConfiguration", "IOKit", "FileProvider", "NetFS"]
+            frameworks: ["Foundation", "AppKit", "UniformTypeIdentifiers", "QuickLookThumbnailing", "CoreFoundation", "PDFKit", "CoreGraphics", "ImageIO", "AVFoundation", "CoreMedia", "CoreVideo", "Security", "SystemConfiguration", "IOKit", "FileProvider", "NetFS", "AudioToolbox", "UserNotifications", "QuickLookUI"]
         }
     } }
 }

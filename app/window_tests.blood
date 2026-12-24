@@ -236,7 +236,7 @@ test "dragging a selection into a folder keeps every file and Escape cancels the
     route(mut scene, mut a, .Down { x: 345.0, y: 114.0 })
     route(mut scene, mut a, .Move { x: 345.0, y: 86.0 })
     route(mut scene, mut a, .Up { x: 345.0, y: 86.0 })
-    assert a.windows[0].outbox.pop()?.task is .Change { change: .Transfer { into, paths, cut } }
+    assert last_task(mut a.windows[0]) is .Some(.Change { change: .Transfer { into, paths, cut } })
         && into == "/work/Notes" && !cut && paths.len() == 2 && paths.contains("/work/a") && paths.contains("/work/b")
 }
 

@@ -1,5 +1,14 @@
 namespace monodrive
 
+/// The last thing asked of the services, past what a Mac's trackpad and
+/// speakers say about it.
+fn last_task(mut b: Browser) -> Option<Task> {
+    loop {
+        let sent = b.outbox.pop() ?? { return .None }
+        if !(sent.task is .Feedback { .. }) { return .Some(sent.task.clone()) }
+    }
+}
+
 priv fn onto(path: str, name: str, source: str = "") -> Option<Target> {
     .Some(.Folder { spot: ui.key(path), path: path.clone(), source: source.clone(), name: name.clone() })
 }
@@ -77,10 +86,10 @@ test "files let go before another app names them still land" {
     let here = ui.Rect { x: 0.0, y: 0.0, w: 10.0, h: 10.0 }
     b.dragged(Dragged { host: 1, kind: .Move, x: 400.0, y: 300.0, mods: 0 }, body, here)
     b.dragged(Dragged { host: 1, kind: .Drop, x: 400.0, y: 300.0, mods: 0 }, body, here)
-    assert b.outbox.is_empty() || !(b.outbox[b.outbox.len() - 1].task is .Change { .. })
+    for sent in b.outbox { assert !(sent.task is .Change { .. }) }
     b.dragged(Dragged { host: 1, kind: .Leave, x: 0.0, y: 0.0, mods: 0 }, body, here)
     b.dragged(Dragged { host: 1, kind: .Enter, x: 0.0, y: 0.0, mods: 0, paths: ["/other/f"] }, body, here)
-    assert b.outbox.pop()?.task is .Change { change: .Transfer { paths, into, cut } } && paths == ["/other/f"] && into == "/work" && !cut
+    assert last_task(mut b) is .Some(.Change { change: .Transfer { paths, into, cut } }) && paths == ["/other/f"] && into == "/work" && !cut
     assert b.drag.is_none()
 }
 
@@ -123,7 +132,7 @@ test "LocalSend and AirDrop drops follow GPUI rules and label wording" {
     assert b.drop_target(tile, empty_rect, 0.0) == .Some(.LocalSend { spot: tile, device: pixel.clone() })
     b.drag = .Some(carrying(["/work/a.txt"], .Some(.LocalSend { spot: tile, device: pixel })))
     b.let_go()
-    assert b.outbox.pop()?.task is .LocalSend { task: .Send { outgoing: .Files { paths }, .. } } && paths == ["/work/a.txt"]
+    assert last_task(mut b) is .Some(.LocalSend { task: .Send { outgoing: .Files { paths }, .. } }) && paths == ["/work/a.txt"]
 
     // With LocalSend off, the sidebar row takes no drop.
     b.prefs.localsend = false

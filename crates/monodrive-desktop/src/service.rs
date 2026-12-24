@@ -752,9 +752,9 @@ pub(crate) struct Worker {
 }
 
 impl Worker {
-    pub(crate) fn new(shared: Shared) -> Self {
+    pub(crate) fn new(shared: &Shared) -> Self {
         let mut worker = Self::default();
-        worker.shared = shared;
+        worker.shared.clone_from(shared);
         worker
     }
     fn client(&mut self) -> Result<&mut ops::Client, String> {

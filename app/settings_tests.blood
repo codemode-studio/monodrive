@@ -92,8 +92,8 @@ test "shortcut recording, conflict detection, clearing, resetting, and effective
 
     // Effective shortcuts drive Browser.keys and search query matching.
     let b = browser(1, "/work", "/home/u", Settings { shortcuts: overrides.clone() })
-    assert b.keys(.NewTab) == "Ctrl+Alt+B"
-    assert b.keys(.NewFile) == "Ctrl+T"
+    assert b.keys(.NewTab) == shortcut_label("cmd-alt-b")
+    assert b.keys(.NewFile) == shortcut_label("cmd-t")
     assert matches_shortcut_query(tab_cmd, tab_cmd.effective_shortcuts_for(overrides, .Linux), "alt b", .Linux)
     overrides.insert("browser::NewTab", .None)
     assert matches_shortcut_query(tab_cmd, tab_cmd.effective_shortcuts_for(overrides, .Linux), "none", .Linux)

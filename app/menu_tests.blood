@@ -41,9 +41,11 @@ test "context menu groups, submenus, checks, and Trash items match GPUI" {
     let .Some(m2) = b.overlays.menu else { assert false; return }
     assert m2.submenu is .Some(sub) && sub.parent == ow
     let sub_rows = m2.sub_rows(b)
-    assert sub_rows.len() == 3 && sub_rows[0].title == "Zed (default)" && sub_rows[2].title == "Always Open With…"
+    // A Mac also offers Other…, past the apps it knows.
+    let always = sub_rows.len() - 1
+    assert sub_rows[0].title == "Zed (default)" && sub_rows[1].title == "Code" && sub_rows[always].title == "Always Open With…"
     // Enter "Always Open With…" -> choose Code -> sends MakeDefault
-    b.handle_menu(.ClickSub(2))
+    b.handle_menu(.ClickSub(always))
     let .Some(m3) = b.overlays.menu else { assert false; return }
     assert m3.submenu is .Some(s3) && s3.always
     let always_rows = m3.sub_rows(b)

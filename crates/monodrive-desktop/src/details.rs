@@ -566,11 +566,12 @@ pub(crate) fn image(path: &Path, edge: u32) -> Option<Picture> {
 pub(crate) fn pdf_page_count(path: &Path) -> Option<u32> {
     #[cfg(target_os = "macos")]
     {
+        use objc2::AnyThread;
         use objc2_foundation::{NSString, NSURL};
         use objc2_pdf_kit::PDFDocument;
         let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
-        let doc = PDFDocument::initWithURL(PDFDocument::alloc(), &url)?;
-        let count = doc.pageCount();
+        // SAFETY: a document only this call holds, read on one thread.
+        let count = unsafe { PDFDocument::initWithURL(PDFDocument::alloc(), &url)?.pageCount() };
         (count > 0).then_some(count as u32)
     }
     #[cfg(not(target_os = "macos"))]

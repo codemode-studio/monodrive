@@ -74,8 +74,8 @@ define_class!(
             index: NSInteger,
         ) -> Option<Retained<ProtocolObject<dyn QLPreviewItem>>> {
             let urls = self.ivars().urls.borrow();
-            let url = urls.get(usize::try_from(index).ok()?)?.clone();
-            Some(ProtocolObject::from_retained(url))
+            let url = usize::try_from(index).ok().and_then(|at| urls.get(at));
+            url.map(|url| ProtocolObject::from_retained(url.clone()))
         }
     }
 
@@ -88,23 +88,23 @@ define_class!(
             _panel: Option<&QLPreviewPanel>,
             event: Option<&NSEvent>,
         ) -> bool {
-            let Some(event) = event else {
-                return false;
-            };
-            if event.r#type() != NSEventType::KeyDown {
-                return false;
-            }
-            let Some(responder) = self.ivars().window.load().and_then(|w| w.firstResponder())
-            else {
-                return false;
-            };
-            responder.keyDown(event);
-            true
+            self.forward(event)
         }
     }
 );
 
 impl Controller {
+    fn forward(&self, event: Option<&NSEvent>) -> bool {
+        let Some(event) = event.filter(|event| event.r#type() == NSEventType::KeyDown) else {
+            return false;
+        };
+        let Some(responder) = self.ivars().window.load().and_then(|w| w.firstResponder()) else {
+            return false;
+        };
+        responder.keyDown(event);
+        true
+    }
+
     fn new(window: &NSWindow, mtm: MainThreadMarker) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(Ivars {
             urls: RefCell::default(),
@@ -146,8 +146,8 @@ fn ensure_controller(mtm: MainThreadMarker) -> Option<Retained<Controller>> {
             && let Some(old_win) = old.window.load()
         {
             let ours = Retained::as_ptr(&old.controller).cast::<NSResponder>();
-            if old_win
-                .nextResponder()
+            // SAFETY: both responders live on this, the main, thread.
+            if unsafe { old_win.nextResponder() }
                 .is_some_and(|next| std::ptr::eq(Retained::as_ptr(&next), ours))
             {
                 // SAFETY: detaching the old controller from its window's responder chain.

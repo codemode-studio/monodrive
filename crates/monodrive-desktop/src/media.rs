@@ -777,8 +777,10 @@ mod platform {
 mod platform {
     use super::{MediaState, VideoFrame};
     use crate::service::{Event, Sender};
+    use dispatch2::{DispatchQueue, MainThreadBound, run_on_main};
     use objc2::rc::Retained;
     use objc2::runtime::AnyObject;
+    use objc2::{AnyThread, MainThreadMarker};
     use objc2_av_foundation::{AVPlayer, AVPlayerItem, AVPlayerItemVideoOutput};
     use objc2_core_media::{CMTime, kCMTimeInvalid};
     use objc2_core_video::{
@@ -787,7 +789,7 @@ mod platform {
         CVPixelBufferUnlockBaseAddress, kCVPixelBufferPixelFormatTypeKey,
         kCVPixelFormatType_32BGRA,
     };
-    use objc2_foundation::{NSDictionary, NSNumber, NSString, NSURL};
+    use objc2_foundation::{NSDictionary, NSNumber, NSProcessInfo, NSString, NSURL};
     use std::path::Path;
     use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
     use std::sync::{Arc, Condvar, Mutex};
@@ -800,8 +802,10 @@ mod platform {
         true
     }
 
+    /// AVFoundation runs a player on the main thread, so that's where this one
+    /// lives; only its frames are copied off it.
     pub(super) struct Player {
-        player: Retained<AVPlayer>,
+        player: Option<Arc<MainThreadBound<Retained<AVPlayer>>>>,
         video: Option<VideoPump>,
         muted: bool,
         silenced: bool,
@@ -834,32 +838,33 @@ mod platform {
             _max_box: (u32, u32),
             tx: &Sender,
         ) -> Result<Option<Self>, String> {
-            let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
-            // SAFETY: valid local file URL; AVPlayerItem/AVPlayer are thread-safe to create.
-            let item = unsafe { AVPlayerItem::playerItemWithURL(&url) };
-            let output = if video {
-                // SAFETY: standard CoreVideo pixel buffer attribute key/value.
-                let attrs = unsafe {
-                    let key: &NSString =
-                        &*(kCVPixelBufferPixelFormatTypeKey as *const _ as *const NSString);
-                    let val = NSNumber::numberWithUnsignedInt(kCVPixelFormatType_32BGRA);
-                    NSDictionary::<NSString, AnyObject>::from_slices(&[key], &[val.as_ref()])
-                };
-                // SAFETY: valid pixel buffer attributes dictionary.
-                let out = unsafe {
-                    AVPlayerItemVideoOutput::initWithPixelBufferAttributes(
-                        AVPlayerItemVideoOutput::alloc(),
-                        Some(&attrs),
-                    )
-                };
-                // SAFETY: attaching output to the newly created item.
-                unsafe { item.addOutput(&out) };
-                Some(out)
-            } else {
-                None
-            };
-            // SAFETY: creating AVPlayer from valid AVPlayerItem.
-            let player = unsafe { AVPlayer::playerWithPlayerItem(Some(&item)) };
+            let path = path.to_string_lossy().into_owned();
+            let (player, output) = run_on_main(move |mtm| {
+                let url = NSURL::fileURLWithPath(&NSString::from_str(&path));
+                // SAFETY: a local file's URL, on the main thread.
+                let item = unsafe { AVPlayerItem::playerItemWithURL(&url, mtm) };
+                let output = video.then(|| {
+                    // SAFETY: CoreVideo's own key, a CFString, and a number it takes.
+                    let attrs = unsafe {
+                        let key: &NSString =
+                            &*(kCVPixelBufferPixelFormatTypeKey as *const _ as *const NSString);
+                        let val = NSNumber::numberWithUnsignedInt(kCVPixelFormatType_32BGRA);
+                        NSDictionary::<NSString, AnyObject>::from_slices(&[key], &[val.as_ref()])
+                    };
+                    // SAFETY: attributes as above, and an item nothing plays yet.
+                    unsafe {
+                        let out = AVPlayerItemVideoOutput::initWithPixelBufferAttributes(
+                            AVPlayerItemVideoOutput::alloc(),
+                            Some(&attrs),
+                        );
+                        item.addOutput(&out);
+                        Output(out)
+                    }
+                });
+                // SAFETY: the item was made here, for this player alone.
+                let player = unsafe { AVPlayer::playerWithPlayerItem(Some(&item), mtm) };
+                (Arc::new(MainThreadBound::new(player, mtm)), output)
+            });
             let pump = output.map(|out| {
                 let state = Arc::new(PumpState {
                     wake: Mutex::new(PumpFlags {
@@ -873,16 +878,15 @@ mod platform {
                     height: AtomicU32::new(0),
                 });
                 let pump_state = state.clone();
-                let pump_player = player.clone();
                 let pump_tx = tx.clone();
                 let thread = std::thread::Builder::new()
                     .name("avplayer-frames".into())
-                    .spawn(move || pump_loop(pump_player, out, pump_state, window, pump_tx))
+                    .spawn(move || pump_loop(out, pump_state, window, pump_tx))
                     .ok();
                 VideoPump { state, thread }
             });
             Ok(Some(Self {
-                player,
+                player: Some(player),
                 video: pump,
                 muted: false,
                 silenced: false,
@@ -891,20 +895,27 @@ mod platform {
 
         pub(super) fn resize(&mut self, _max_w: u32, _max_h: u32) {}
 
+        fn on_main<R: Send + Default>(&self, ask: impl FnOnce(&AVPlayer) -> R + Send) -> R {
+            self.player
+                .as_ref()
+                .map(|player| player.get_on_main(|player| ask(player)))
+                .unwrap_or_default()
+        }
+
         pub(super) fn playing(&self) -> bool {
-            // SAFETY: reading rate property on AVPlayer.
-            unsafe { self.player.rate() > 0.0 }
+            // SAFETY: on the main thread, as for each call below.
+            self.on_main(|player| unsafe { player.rate() } > 0.0)
         }
 
         pub(super) fn duration(&self) -> Option<f64> {
-            // SAFETY: reading item duration.
-            let seconds = unsafe { self.player.currentItem()?.duration().seconds() };
+            let seconds = self.on_main(|player| unsafe {
+                player.currentItem().map(|item| item.duration().seconds())
+            })?;
             (seconds.is_finite() && seconds > 0.0).then_some(seconds)
         }
 
         pub(super) fn position(&self) -> f64 {
-            // SAFETY: reading current time.
-            let seconds = unsafe { self.player.currentTime().seconds() };
+            let seconds = self.on_main(|player| unsafe { player.currentTime().seconds() });
             if seconds.is_finite() { seconds } else { 0.0 }
         }
 
@@ -920,47 +931,47 @@ mod platform {
             if at < from || at >= to - 0.05 {
                 self.seek(from);
             }
-            // SAFETY: setting playback end time and starting playback.
-            unsafe {
-                if let Some(item) = self.player.currentItem() {
+            self.on_main(|player| unsafe {
+                if let Some(item) = player.currentItem() {
                     item.setForwardPlaybackEndTime(
                         range.map_or(kCMTimeInvalid, |(_, end)| CMTime::with_seconds(end, 600)),
                     );
                 }
-                self.player.play();
-            }
+                player.play();
+            });
             self.notify_pump(true, true);
         }
 
         pub(super) fn pause(&mut self) {
-            // SAFETY: pausing playback.
-            unsafe { self.player.pause() };
+            self.on_main(|player| unsafe { player.pause() });
             self.notify_pump(false, false);
         }
 
         pub(super) fn seek(&mut self, seconds_in: f64) {
-            // SAFETY: exact seek on AVPlayer.
-            unsafe {
+            self.on_main(|player| unsafe {
                 let exact = CMTime::with_seconds(0.0, 600);
-                self.player.seekToTime_toleranceBefore_toleranceAfter(
+                player.seekToTime_toleranceBefore_toleranceAfter(
                     CMTime::with_seconds(seconds_in, 600),
                     exact,
                     exact,
                 );
-            }
+            });
             self.notify_pump(self.playing(), true);
         }
 
         pub(super) fn set_muted(&mut self, muted: bool) {
             self.muted = muted;
-            // SAFETY: setting muted property.
-            unsafe { self.player.setMuted(self.muted || self.silenced) };
+            self.hush();
         }
 
         pub(super) fn set_silenced(&mut self, silenced: bool) {
             self.silenced = silenced;
-            // SAFETY: setting muted property.
-            unsafe { self.player.setMuted(self.muted || self.silenced) };
+            self.hush();
+        }
+
+        fn hush(&self) {
+            let quiet = self.muted || self.silenced;
+            self.on_main(|player| unsafe { player.setMuted(quiet) });
         }
 
         fn notify_pump(&self, playing: bool, one_shot: bool) {
@@ -999,8 +1010,15 @@ mod platform {
 
     impl Drop for Player {
         fn drop(&mut self) {
-            // SAFETY: stop sound immediately.
-            unsafe { self.player.pause() };
+            // Without waiting: quitting has the main thread wait for this one.
+            if let Some(player) = self.player.take() {
+                DispatchQueue::main().exec_async(move || {
+                    if let Some(mtm) = MainThreadMarker::new() {
+                        // SAFETY: on the main thread.
+                        unsafe { player.get(mtm).pause() };
+                    }
+                });
+            }
             if let Some(video) = &mut self.video {
                 {
                     let mut flags = video.state.wake.lock().unwrap_or_else(|e| e.into_inner());
@@ -1014,13 +1032,18 @@ mod platform {
         }
     }
 
-    fn pump_loop(
-        player: Retained<AVPlayer>,
-        output: Retained<AVPlayerItemVideoOutput>,
-        state: Arc<PumpState>,
-        window: u64,
-        tx: Sender,
-    ) {
+    /// An output hands out frames on any one thread, as Apple's own samples do
+    /// from a display link's.
+    struct Output(Retained<AVPlayerItemVideoOutput>);
+    // SAFETY: only the pump's thread uses it once it's made.
+    unsafe impl Send for Output {}
+
+    /// How many looks without a new frame end the wait for one, as at the end.
+    const STILL: u32 = 60;
+
+    fn pump_loop(output: Output, state: Arc<PumpState>, window: u64, tx: Sender) {
+        let Output(output) = output;
+        let mut still = 0;
         loop {
             let playing = {
                 let mut flags = state.wake.lock().unwrap_or_else(|e| e.into_inner());
@@ -1033,13 +1056,16 @@ mod platform {
                 flags.one_shot = false;
                 flags.playing
             };
-            // SAFETY: querying AVPlayer time and copying new pixel buffer from video output.
+            still += 1;
+            // SAFETY: this thread alone reads the output, and holds each buffer's
+            // lock while it copies from it.
             unsafe {
-                let now = player.currentTime();
+                let now = output.itemTimeForHostTime(NSProcessInfo::processInfo().systemUptime());
                 if output.hasNewPixelBufferForItemTime(now)
                     && let Some(buf) = output
                         .copyPixelBufferForItemTime_itemTimeForDisplay(now, std::ptr::null_mut())
                 {
+                    still = 0;
                     CVPixelBufferLockBaseAddress(&buf, CVPixelBufferLockFlags::ReadOnly);
                     let w = CVPixelBufferGetWidth(&buf);
                     let h = CVPixelBufferGetHeight(&buf);
@@ -1049,7 +1075,7 @@ mod platform {
                         let mut rgba = Vec::with_capacity(w * h * 4);
                         for row in 0..h {
                             let src = std::slice::from_raw_parts(base.add(row * stride), w * 4);
-                            for px in src.chunks_exact(4) {
+                            for px in src.as_chunks::<4>().0 {
                                 rgba.extend_from_slice(&[px[2], px[1], px[0], 255]);
                             }
                         }
@@ -1068,10 +1094,11 @@ mod platform {
                     }
                     CVPixelBufferUnlockBaseAddress(&buf, CVPixelBufferLockFlags::ReadOnly);
                 }
-                if playing && player.rate() <= 0.0 {
-                    let mut flags = state.wake.lock().unwrap_or_else(|e| e.into_inner());
-                    flags.playing = false;
-                }
+            }
+            if playing && still > STILL {
+                still = 0;
+                let mut flags = state.wake.lock().unwrap_or_else(|e| e.into_inner());
+                flags.playing = false;
             }
             if playing {
                 let flags = state.wake.lock().unwrap_or_else(|e| e.into_inner());
