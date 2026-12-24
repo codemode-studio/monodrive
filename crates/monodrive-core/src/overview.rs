@@ -22,6 +22,7 @@ use crate::cloud::CloudFolder;
 use crate::disk;
 use crate::entries::Entry;
 use crate::ops::{self, Outcome, Request};
+use crate::paths;
 use crate::places;
 use crate::places::Source;
 use crate::servers;
@@ -60,8 +61,8 @@ const CACHE_TAG: &[u8] = b"Signature: 8a477f597d28d172789f06886806bc55";
 #[derive(Clone, Debug)]
 pub struct Env {
     pub home: PathBuf,
-    /// Where the startup disk's own folders, such as Applications, are: `/`,
-    /// except where a test makes up a Mac.
+    /// Where the startup disk's own folders, such as Applications, are:
+    /// [`paths::startup_disk`], except where a test makes one up.
     pub root: PathBuf,
     pub trash: PathBuf,
     pub store: places::Store,
@@ -72,7 +73,7 @@ impl Env {
     pub fn new(home: PathBuf, trash: PathBuf, store: places::Store) -> Self {
         Self {
             home,
-            root: PathBuf::from("/"),
+            root: paths::startup_disk(),
             trash,
             store,
         }

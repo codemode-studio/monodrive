@@ -98,7 +98,7 @@ impl Session {
             client: None,
             remote: Connections::new(places.clone(), remote::ssh::connector()),
             places,
-            root: "/".into(),
+            root: crate::paths::startup_disk(),
             home: std::env::var_os("HOME").map(Into::into).unwrap_or_default(),
             previews: Vec::new(),
             git: None,

@@ -369,7 +369,7 @@ pub fn run(launch: Launch) {
                 home: home(),
                 drives: Arc::new(system::System),
                 applications: application_roots(&home()),
-                root: "/".into(),
+                root: monodrive_core::paths::startup_disk(),
             });
         }
         cx.set_global(Shared {
