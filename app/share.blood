@@ -1,0 +1,48 @@
+namespace monodrive
+
+/// Whether `p`'s selection is on this computer's disk for Share… or LocalSend.
+fn shareable(p: Pane) -> bool {
+    let n = p.selection.indices.len()
+    n > 0 && p.selection.valid && p.selection.cursor.is_some() && !p.remote() && !p.trash()
+        && p.history.here.page != .Overview && p.history.here.page != .Worktrees
+        && p.history.here.page != .AirDrop && p.history.here.page != .LocalSend
+}
+
+/// Share button in the title bar: macOS only, absent on Linux.
+fn share_button(mut v: ui.View<Intent>, b: Browser, p: Pane, t: Theme) {
+    if !airdrop_available() || b.picker.is_some() { return }
+    let active = shareable(p)
+    let id = v.scope_id().child("share")
+    let over = active && v.is_hovered(id)
+    let color = if !active { t.disabled } else if over { t.ink } else { t.glyph }
+    let style = v.style(ui.Style {
+        radius: t.pill(24.0)
+        hover_bg: if active { .Some(t.hover) } else { .None }
+        pressed_bg: if active { .Some(t.selected) } else { .None }
+    })
+    v.stack("share", ui.Box { w: .Fixed(24.0), h: .Fixed(24.0), style }) { mut v =>
+        v.describe(if active { 0u8 } else { ui.DISABLED }, "Share")
+        v.row("face", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            icon(mut v, "glyph", .Share, 14.0, color)
+        }
+    }
+    if active {
+        v.on_input { move e =>
+            match e.kind {
+                .Down { button: .Left, .. } => .Send(.ShareAt { x: e.rect.x + e.rect.w * 0.5, y: TITLE_BAR })
+                _ => .Pass
+            }
+        }
+    }
+    hinted(mut v, t, "Share", "", .Below)
+}
+
+fn Browser.share_at(mut b: Browser, x: f32, y: f32) {
+    if !airdrop_available() { return }
+    let (t, k) = b.focused()
+    let p = b.tabs[t].panes[k]
+    if !shareable(p) { return }
+    let paths = p.paths()
+    if paths.is_empty() { return }
+    let _ = b.send(.Share { task: .ShareMenu { paths: move paths, x, y, localsend: b.prefs.localsend } })
+}

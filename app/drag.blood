@@ -7,12 +7,21 @@ enum Target {
     Folder { spot: ui.Id, path: str, source: str, name: str }
     /// Into Favorites, before the one at this position.
     Pin(u64)
+    /// Sent with AirDrop, which asks who to.
+    AirDrop { spot: ui.Id }
+    /// Sent directly to a LocalSend device.
+    LocalSend { spot: ui.Id, device: LocalSendDevice }
+    /// Held by the LocalSend page, for the device clicked next.
+    LocalSendPage { spot: ui.Id }
     /// A tab that takes no drop itself, which still opens when rested on.
     Tab { spot: ui.Id, index: u64 }
 }
 
 fn Target.spot(target: Target) -> ui.Id {
-    match target { .Folder { spot, .. } | .Tab { spot, .. } => spot, .Pin(_) => ui.Id.none() }
+    match target {
+        .Folder { spot, .. } | .Tab { spot, .. } | .AirDrop { spot } | .LocalSend { spot, .. } | .LocalSendPage { spot } => spot
+        .Pin(_) => ui.Id.none()
+    }
 }
 
 /// What a drop would do.
@@ -22,6 +31,9 @@ enum Drop {
     Pin { paths: Vec<str>, at: u64 }
     Upload { paths: Vec<str>, source: str, into: str }
     Download { paths: Vec<str>, into: str }
+    AirDrop { paths: Vec<str> }
+    LocalSend { paths: Vec<str>, device: LocalSendDevice }
+    ChooseDevice { paths: Vec<str> }
     /// Nothing, and why.
     Nothing(str)
 }
@@ -85,7 +97,10 @@ fn Drag.drop(d: Drag) -> Option<Drop> {
     let .Some(target) = d.target else { return .None }
     match target {
         .Tab { .. } => .None
-        .Pin(at) => .Some(if d.source != "" { .Nothing("Only folders on this computer go in Favorites.") } else { .Pin { paths: d.paths.clone(), at } })
+        .Pin(at) => .Some(if d.source != "" { .Nothing("Only folders on ${this_computer()} go in Favorites.") } else { .Pin { paths: d.paths.clone(), at } })
+        .AirDrop { .. } => .Some(if d.source != "" { .Nothing("AirDrop sends files on this Mac.") } else { .AirDrop { paths: d.paths.clone() } })
+        .LocalSend { device, .. } => .Some(if d.source != "" { .Nothing("LocalSend sends files on ${this_computer()}.") } else { .LocalSend { paths: d.paths.clone(), device: device.clone() } })
+        .LocalSendPage { .. } => .Some(if d.source != "" { .Nothing("LocalSend sends files on ${this_computer()}.") } else { .ChooseDevice { paths: d.paths.clone() } })
         .Folder { path, source, name, .. } => {
             if d.source != "" {
                 if source == "" { return .Some(.Download { paths: d.paths.clone(), into: path.clone() }) }
@@ -115,6 +130,9 @@ fn Drag.says(d: Drag) -> str {
         .Some(.Send { paths, moving, .. }) => "${if moving { "Move" } else { "Copy" }} ${name_of(paths, "items")} to $name"
         .Some(.Pin { paths, .. }) => "Pin ${name_of(paths, "folders")} to Favorites"
         .Some(.Upload { paths, .. }) | .Some(.Download { paths, .. }) => "Copy ${name_of(paths, "items")} to $name"
+        .Some(.AirDrop { paths }) => "AirDrop ${name_of(paths, "items")}"
+        .Some(.LocalSend { paths, device }) => "Send ${name_of(paths, "items")} to ${device.alias}"
+        .Some(.ChooseDevice { paths }) => "Send ${name_of(paths, "items")} with LocalSend"
         .Some(.Nothing(why)) => why.clone()
         .None => ""
     }
@@ -238,6 +256,9 @@ fn Browser.let_go(mut b: Browser) {
         .Some(.Upload { paths, source, into }) => { let _ = b.send_transfer(Clipboard { paths: move paths }, move source, move into); true }
         .Some(.Download { paths, into }) => { let _ = b.send_transfer(Clipboard { source: d.source.clone(), paths: move paths }, "", move into); true }
         .Some(.Pin { paths, at }) => { let _ = b.send(.PinAt { paths: move paths, at }); true }
+        .Some(.AirDrop { paths }) => { b.airdrop_send(move paths); true }
+        .Some(.LocalSend { paths, device }) => { b.localsend_send_files(move device, move paths); true }
+        .Some(.ChooseDevice { paths }) => { b.send_with_localsend(move paths); true }
         _ => false
     }
     if !done { b.go_back(d.origin) }
@@ -330,7 +351,7 @@ fn Browser.spring(mut b: Browser) {
                 b.visit(if source == "" { Location { path: move path } } else { Location { page: .Remote, path: move path, source: move source } })
             }
         }
-        .Pin(_) => {}
+        .Pin(_) | .AirDrop { .. } | .LocalSend { .. } | .LocalSendPage { .. } => {}
     }
     b.drag = .Some(move d)
 }
@@ -400,6 +421,8 @@ fn Browser.drop_target(b: Browser, over: ui.Id, at: ui.Rect, y: f32) -> Option<T
     for i in 0..b.side.locations.len() {
         if over == places.child("vol-$i") {
             let place = b.side.locations[i]
+            if place.kind == .AirDrop { return if airdrop_available() { .Some(.AirDrop { spot: over }) } else { .None } }
+            if place.kind == .LocalSend { return if b.prefs.localsend { .Some(.LocalSendPage { spot: over }) } else { .None } }
             // A drive that can't be written to takes nothing.
             if place.read_only || (place.kind != .Drive && place.kind != .Cloud) { return .None }
             return .Some(.Folder { spot: over, path: place.path.clone(), source: "", name: place.name.clone() })
@@ -408,14 +431,32 @@ fn Browser.drop_target(b: Browser, over: ui.Id, at: ui.Rect, y: f32) -> Option<T
     if b.tab_at(over) is .Some(i) {
         let p = b.tabs[i].panes[b.tabs[i].active]
         if p.remote() { return .Some(folder_target(over, p.history.here.path, p.history.here.source)) }
+        if p.history.here.page == .LocalSend && p.query.text == "" && b.prefs.localsend { return .Some(.LocalSendPage { spot: over }) }
+        if p.history.here.page == .AirDrop && p.query.text == "" && airdrop_available() { return .Some(.AirDrop { spot: over }) }
         return .Some(if p.folder() { folder_target(over, p.history.here.path, "") } else { .Tab { spot: over, index: i } })
     }
     for k in 0..b.tabs[b.active].panes.len() {
+        let p = b.tabs[b.active].panes[k]
+        let root = pane_id(k)
+        if p.history.here.page == .AirDrop && p.query.text == "" {
+            let zone = root.child("airdrop-wrap").child("airdrop-drop")
+            if over == zone { return .Some(.AirDrop { spot: zone }) }
+            continue
+        }
+        if p.history.here.page == .LocalSend && p.query.text == "" && b.prefs.localsend {
+            let layout = b.layout(k)
+            let across = ((layout.width - 32.0 + 8.0) / 128.0).floor().max(1.0).to_u64()
+            let devices = root.child("localsend-devices")
+            for ix in 0..b.localsend.devices.len() {
+                let r = ix / across
+                let tile = devices.child("row-$r").child("dev-$ix")
+                if over == tile { return .Some(.LocalSend { spot: tile, device: b.localsend.devices[ix].clone() }) }
+            }
+            continue
+        }
         let row = b.row_target(k, over)
         if row.is_some() { return move row }
-        let p = b.tabs[b.active].panes[k]
         if !p.folder() && !p.remote() || p.preview { continue }
-        let root = pane_id(k)
         let here = p.history.here
         let source = if p.remote() { here.source.clone() } else { "" }
         let columns = root.child("columns")

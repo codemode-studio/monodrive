@@ -1,0 +1,119 @@
+namespace monodrive
+
+@derive(std.Json, Eq, Copy)
+enum Discoverable { NoOne, ContactsOnly, Everyone }
+
+@derive(std.Json)
+enum ShareTask {
+    ReadAirDrop
+    OpenAirDropSettings
+    SendAirDrop { paths: Vec<str> }
+    ChooseAirDrop
+    ShareMenu { paths: Vec<str>, x: f32, y: f32, localsend: bool }
+}
+
+@derive(std.Json)
+enum ShareEvent {
+    AirDrop { me: str, discoverable: Option<Discoverable> = .None }
+    PickLocalSend { paths: Vec<str> }
+}
+
+struct AirDropState {
+    me: str = ""
+    discoverable: Option<Discoverable> = .None
+    live: bool = true
+}
+
+@derive(Copy, Eq)
+enum AirDropIntent {
+    ChooseFiles
+    OpenSettings
+}
+
+fn airdrop_available() -> bool {
+    std.os.target() is .MacOs
+}
+
+priv fn discoverable_label(mode: Option<Discoverable>) -> str {
+    match mode {
+        .Some(.NoOne) => "No One"
+        .Some(.ContactsOnly) => "Contacts Only"
+        .Some(.Everyone) => "Everyone"
+        .None => "Unknown"
+    }
+}
+
+fn Browser.airdrop_read(mut b: Browser) {
+    if b.airdrop.live && airdrop_available() {
+        let _ = b.send(.Share { task: .ReadAirDrop })
+    }
+}
+
+fn Browser.airdrop_send(mut b: Browser, move paths: Vec<str>) {
+    if paths.is_empty() { return }
+    let _ = b.send(.Share { task: .SendAirDrop { paths: move paths } })
+}
+
+fn Browser.airdrop_update(mut b: Browser, move intent: AirDropIntent) {
+    match move intent {
+        .ChooseFiles => { let _ = b.send(.Share { task: .ChooseAirDrop }) }
+        .OpenSettings => { let _ = b.send(.Share { task: .OpenAirDropSettings }) }
+    }
+}
+
+fn Browser.share_reply(mut b: Browser, move event: ShareEvent) {
+    match move event {
+        .AirDrop { me, discoverable } => {
+            if b.airdrop.live {
+                b.airdrop.me = move me
+                b.airdrop.discoverable = discoverable
+            }
+        }
+        .PickLocalSend { paths } => {
+            b.send_with_localsend(move paths)
+        }
+    }
+}
+
+priv fn airdrop_avatar(mut v: ui.View<Intent>, t: Theme, name: str) {
+    let style = v.style(ui.Style { radius: 24.0, bg: .Some(t.accent) })
+    v.row("avatar", ui.Box { w: .Fixed(48.0), h: .Fixed(48.0), align: .Center, justify: .Center, style }) { mut v =>
+        label(mut v, "initials", initials_of(name), t.on_accent, TEXT_TITLE, ui.FACE_MEDIUM)
+    }
+}
+
+fn airdrop_page(mut v: ui.View<Intent>, b: Browser, t: Theme) {
+    v.row("airdrop-header", ui.Box { pad: ui.Insets.xy(16.0, 16.0), gap: 12.0, align: .Center }) { mut v =>
+        airdrop_avatar(mut v, t, b.airdrop.me)
+        v.col("who", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+            fitted(mut v, "line", "Use AirDrop as", t.muted, .Fill, TEXT_SMALL)
+            let name_style = text_style(mut v, t.ink, TEXT_TITLE, ui.FACE_MEDIUM)
+            v.text_box("name", b.airdrop.me, .Fill, .Fixed(19.0), name_style)
+        }
+    }
+    line(mut v, t, "header-rule")
+    let drop_id = v.scope_id().child("airdrop-drop")
+    let outlined = !t.drop_target.is_none() && t.drop_target == drop_id
+    let zone = v.style(ui.Style {
+        radius: t.card_radius, border_w: 1.0
+        border: .Some(if outlined { t.accent } else { t.selected })
+        bg: if outlined { .Some(ui.Color.over_srgb(t.base, t.accent, 0.08)) } else { .None }
+    })
+    v.col("airdrop-wrap", ui.Box { h: .Fill, pad: ui.Insets.all(16.0) }) { mut v =>
+        v.col("airdrop-drop", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 8.0, pad: ui.Insets.xy(24.0, 0.0), style: zone }) { mut v =>
+            label(mut v, "title", "Drop files here to send them with AirDrop", t.ink, TEXT_TITLE, ui.FACE_MEDIUM)
+            label(mut v, "sub", "AirDrop then asks who to send them to.", t.muted, TEXT_SMALL)
+            v.spacer("gap", .Fixed(1.0), .Fixed(4.0))
+            button(mut v, t, "airdrop-choose", "Choose Files…", .AirDrop(.ChooseFiles))
+        }
+    }
+    line(mut v, t, "footer-rule")
+    v.col("airdrop-footer", ui.Box { pad: ui.Insets.xy(16.0, 12.0), gap: 8.0 }) { mut v =>
+        label(mut v, "about", "AirDrop lets you share instantly with people nearby.", t.muted, TEXT_SMALL)
+        v.row("discover", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+            label(mut v, "prompt", "Allow me to be discovered by", t.muted, TEXT_SMALL)
+            label(mut v, "mode", discoverable_label(b.airdrop.discoverable), t.ink, TEXT_SMALL)
+            button(mut v, t, "airdrop-settings", "Change…", .AirDrop(.OpenSettings), .Ghost)
+        }
+    }
+}

@@ -8,6 +8,7 @@ pub mod chooser;
 mod details;
 mod drag;
 mod edits;
+mod localsend;
 mod markdown;
 mod media;
 #[cfg(target_os = "linux")]
@@ -17,6 +18,7 @@ mod platform;
 mod servers;
 mod service;
 mod settings;
+mod sharing;
 mod sidebar;
 mod storage;
 mod syntax;

@@ -1,4 +1,5 @@
-use crate::service::{Event, Request, Sender, Task, Worker};
+use crate::localsend;
+use crate::service::{Event, Request, Sender, Shared, Task, Worker};
 use monodrive_core::{servers::Cancel, storage::Progress};
 use serde::Serialize;
 use std::{
@@ -61,14 +62,11 @@ struct Queue {
 }
 
 impl Queue {
-    fn open(
-        name: &str,
-        replies: Sender,
-        sizes: Arc<monodrive_core::sizes::Sizes>,
-    ) -> io::Result<Self> {
+    fn open(name: &str, replies: Sender, shared: &Shared) -> io::Result<Self> {
         let (submit, requests) = mpsc::channel::<Request>();
+        let shared = shared.clone();
         let thread = thread::Builder::new().name(name.into()).spawn(move || {
-            let mut worker = Worker::with_sizes(sizes);
+            let mut worker = Worker::sharing(shared);
             for request in requests {
                 let event = catch_unwind(AssertUnwindSafe(|| {
                     worker.run(request.id, request.task, &replies)
@@ -128,6 +126,7 @@ struct Desktop {
     network: Queue,
     launcher: Queue,
     analysis: Queue,
+    localsend: Arc<localsend::Service>,
     replies: mpsc::Receiver<Vec<u8>>,
     pending: Option<Vec<u8>>,
     running: HashMap<u64, Cancellation>,
@@ -149,19 +148,20 @@ impl Desktop {
                 crate::platform::post_event(host, EV_TICK, 0, 0);
             }
         });
+        let shared = Shared::default();
         crate::drag::listen(Some(sender.clone()));
-        let sizes_cache = Arc::new(monodrive_core::sizes::Sizes::default());
         Ok(Self {
-            browse: Queue::open("folders", sender.clone(), sizes_cache.clone())?,
-            search: Queue::open("search", sender.clone(), sizes_cache.clone())?,
-            pictures: Queue::open("pictures", sender.clone(), sizes_cache.clone())?,
-            preview: Queue::open("preview", sender.clone(), sizes_cache.clone())?,
-            media: Queue::open("media", sender.clone(), sizes_cache.clone())?,
-            sizes: Queue::open("sizes", sender.clone(), sizes_cache.clone())?,
-            operations: Queue::open("operations", sender.clone(), sizes_cache.clone())?,
-            analysis: Queue::open("analysis", sender.clone(), sizes_cache.clone())?,
-            launcher: Queue::open("launch", sender.clone(), sizes_cache.clone())?,
-            network: Queue::open("servers", sender, sizes_cache)?,
+            browse: Queue::open("folders", sender.clone(), &shared)?,
+            search: Queue::open("search", sender.clone(), &shared)?,
+            pictures: Queue::open("pictures", sender.clone(), &shared)?,
+            preview: Queue::open("preview", sender.clone(), &shared)?,
+            media: Queue::open("media", sender.clone(), &shared)?,
+            sizes: Queue::open("sizes", sender.clone(), &shared)?,
+            operations: Queue::open("operations", sender.clone(), &shared)?,
+            analysis: Queue::open("analysis", sender.clone(), &shared)?,
+            launcher: Queue::open("launch", sender.clone(), &shared)?,
+            network: Queue::open("servers", sender, &shared)?,
+            localsend: shared.localsend,
             replies,
             pending: None,
             running: HashMap::new(),
@@ -210,7 +210,11 @@ impl Desktop {
             | Task::Open { .. }
             | Task::OpenUrl { .. }
             | Task::Reveal { .. }
-            | Task::Terminal { .. } => &self.launcher,
+            | Task::Terminal { .. }
+            | Task::Share { .. }
+            | Task::LocalSend {
+                task: localsend::Task::ChooseFiles { .. } | localsend::Task::ChooseFolder,
+            } => &self.launcher,
             Task::Picture { .. }
             | Task::PdfPage { .. }
             | Task::Edit {
@@ -270,6 +274,7 @@ impl Desktop {
     }
 
     fn close(self) {
+        self.localsend.shutdown();
         for request in self.running.values() {
             request.cancel();
         }

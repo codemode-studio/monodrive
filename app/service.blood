@@ -8,7 +8,7 @@ struct Order {
 }
 
 @derive(std.Json, Eq, Copy)
-enum Page { Folder, Trash, Recents, Overview, Worktrees, Remote }
+enum Page { Folder, Trash, Recents, Overview, Worktrees, Remote, AirDrop, LocalSend }
 
 @derive(std.Json)
 struct Browse {
@@ -460,6 +460,8 @@ enum Task {
     OpenRemote { source: str, path: str, purpose: Purpose }
     NewRemoteFolder { source: str, folder: str, name: str }
     RenameRemote { source: str, path: str, name: str }
+    LocalSend { task: LocalSendTask }
+    Share { task: ShareTask }
 }
 
 @derive(std.Json)
@@ -509,6 +511,8 @@ enum Event {
     CloudSpace { path: str, free: Option<u64> }
     Link { source: str, link: ServerLink, reason: str }
     JournalChanged
+    LocalSend { event: LocalSendEvent }
+    Share { event: ShareEvent }
     Done
     Failed { error: str }
 }

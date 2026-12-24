@@ -15,6 +15,8 @@ pub enum Action {
     Recents
     Overview
     Worktrees
+    AirDrop
+    LocalSend
     Trash
     Goto
     EditPath
@@ -53,6 +55,8 @@ pub enum Action {
     OpenWith
     OpenTab
     Reveal
+    Share
+    SendWithLocalSend
     Download
     RemoveDownload
     ShowPackage
@@ -148,6 +152,10 @@ pub fn commands_for(os: std.os.Os) -> Vec<Command> {
     }
     out.push(Command { action: .Eject, title: "Eject", shortcuts: ["cmd-e"], group: "File", context: "Browser" })
     out.push(Command { action: .Terminal, title: "Open in Terminal", group: "File", context: "Browser" })
+    if is_mac {
+        out.push(Command { action: .Share, title: "Share…", group: "File", context: "Browser" })
+    }
+    out.push(Command { action: .SendWithLocalSend, title: "Send with LocalSend…", group: "File", context: "Browser" })
     out.push(Command { action: .AddFavorite, title: "Add to Sidebar", shortcuts: ["ctrl-cmd-t"], group: "File", context: "Browser" })
     out.push(Command { action: .Organize, title: "Organize Folder…", group: "File", context: "FileList" })
     out.push(Command { action: .FindDuplicates, title: "Find Duplicates", shortcuts: ["cmd-alt-u"], group: "File", context: "Browser" })
@@ -200,6 +208,10 @@ pub fn commands_for(os: std.os.Os) -> Vec<Command> {
     }
     let startup = if is_mac { "Macintosh HD" } else if is_win { "Startup Disk" } else { "File System" }
     out.push(Command { action: .Computer, title: move startup, shortcuts: ["cmd-shift-c"], group: "Go", context: "Browser" })
+    if is_mac {
+        out.push(Command { action: .AirDrop, title: "AirDrop", shortcuts: ["cmd-shift-r"], group: "Go", context: "Browser" })
+    }
+    out.push(Command { action: .LocalSend, title: "LocalSend", shortcuts: ["cmd-shift-l"], group: "Go", context: "Browser" })
     out.push(Command { action: .Trash, title: "Trash", group: "Go", context: "Browser" })
     out.push(Command { action: .Goto, title: "Go to Folder…", shortcuts: ["cmd-shift-g"], group: "Go", context: "Browser" })
     out.push(Command { action: .EditPath, title: "Edit Path", shortcuts: ["cmd-l"], group: "Go", context: "Browser" })

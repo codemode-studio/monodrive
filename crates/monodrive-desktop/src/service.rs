@@ -6,11 +6,12 @@ use crate::{
     details::{self, DetailMode, Details, FolderSizeDto},
     drag,
     edits::{self, EditEvent, EditTask},
+    localsend,
     media::{self, MediaState, MediaTask},
     plans::{self, Plan, Review},
     platform, servers,
     settings::{self, Settings},
-    sidebar,
+    sharing, sidebar,
     storage::{self, Storage, Tree},
 };
 use monodrive_core::{
@@ -333,6 +334,12 @@ pub(crate) enum Task {
     Disconnect {
         source: String,
     },
+    LocalSend {
+        task: localsend::Task,
+    },
+    Share {
+        task: sharing::Task,
+    },
 }
 
 #[derive(Serialize)]
@@ -487,10 +494,23 @@ pub(crate) enum Event {
         reason: &'static str,
     },
     JournalChanged,
+    LocalSend {
+        event: localsend::Event,
+    },
+    Share {
+        event: sharing::Event,
+    },
     Done,
     Failed {
         error: String,
     },
+}
+
+/// What every queue's worker works on together.
+#[derive(Clone, Default)]
+pub(crate) struct Shared {
+    pub(crate) sizes: Arc<monodrive_core::sizes::Sizes>,
+    pub(crate) localsend: Arc<localsend::Service>,
 }
 
 #[derive(Default)]
@@ -505,6 +525,7 @@ pub(crate) struct Worker {
     scans: std::collections::HashMap<u64, plans::DuplicateScan>,
     client: Option<ops::Client>,
     servers: Option<servers::Session>,
+    localsend: Arc<localsend::Service>,
     journal: Option<disk::Watch>,
     favorites: Option<disk::Watch>,
     folders: std::collections::HashMap<PathBuf, disk::Watch>,
@@ -514,9 +535,10 @@ pub(crate) struct Worker {
 }
 
 impl Worker {
-    pub(crate) fn with_sizes(sizes: Arc<monodrive_core::sizes::Sizes>) -> Self {
+    pub(crate) fn sharing(Shared { sizes, localsend }: Shared) -> Self {
         let mut worker = Self::default();
         worker.sizes = sizes;
+        worker.localsend = localsend;
         worker
     }
     fn client(&mut self) -> Result<&mut ops::Client, String> {
@@ -629,6 +651,7 @@ impl Worker {
                     Err(error) => (Settings::default(), Some(error)),
                 };
                 self.watch(tx);
+                self.localsend.follow_settings(&settings, tx);
                 Event::Started {
                     folder,
                     home,
@@ -1065,6 +1088,11 @@ impl Worker {
             }
             Task::Settings { settings } => {
                 settings::save(settings)?;
+                if let Ok(saved) = settings::load()
+                    && self.localsend.follow_settings(&saved, tx)
+                {
+                    tx.post(0, Event::PlacesChanged);
+                }
                 Event::Done
             }
             Task::Remember { session } => {
@@ -1164,6 +1192,8 @@ impl Worker {
                 tx.post(0, Event::Disconnected { source });
                 Event::Done
             }
+            Task::LocalSend { task } => self.localsend.run(task, tx)?,
+            Task::Share { task } => sharing::run(task, tx)?,
         };
         Ok(result)
     }

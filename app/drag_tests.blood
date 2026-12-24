@@ -83,3 +83,49 @@ test "files let go before another app names them still land" {
     assert b.outbox.pop()?.task is .Change { change: .Transfer { paths, into, cut } } && paths == ["/other/f"] && into == "/work" && !cut
     assert b.drag.is_none()
 }
+
+test "LocalSend and AirDrop drops follow GPUI rules and label wording" {
+    let pixel = LocalSendDevice {
+        alias: "Pixel 8", fingerprint: "FP-PIXEL", kind: .Phone, model: .Some("Pixel"), host: "127.0.0.1", port: 53317u16, https: true
+    }
+    let spot = ui.key("target")
+    assert carrying(["/a/one.txt", "/a/two.txt"], .Some(.LocalSend { spot, device: pixel.clone() })).says() == "Send 2 items to Pixel 8"
+    assert carrying(["/a/report.pdf"], .Some(.LocalSend { spot, device: pixel.clone() })).says() == "Send report.pdf to Pixel 8"
+    assert carrying(["/a/one.txt", "/a/two.txt"], .Some(.AirDrop { spot })).says() == "AirDrop 2 items"
+    assert carrying(["/a/report.pdf"], .Some(.AirDrop { spot })).says() == "AirDrop report.pdf"
+    assert carrying(["/a/one.txt", "/a/two.txt"], .Some(.LocalSendPage { spot })).says() == "Send 2 items with LocalSend"
+    assert carrying(["/a/report.pdf"], .Some(.LocalSendPage { spot })).says() == "Send report.pdf with LocalSend"
+
+    let srv_ad = carrying(["/srv/f"], .Some(.AirDrop { spot }), ui.Mods {}, true, "box")
+    assert srv_ad.drop() == .Some(.Nothing("AirDrop sends files on this Mac."))
+    let srv_ls = carrying(["/srv/f"], .Some(.LocalSend { spot, device: pixel.clone() }), ui.Mods {}, true, "box")
+    assert srv_ls.drop() == .Some(.Nothing("LocalSend sends files on ${this_computer()}."))
+    let srv_page = carrying(["/srv/f"], .Some(.LocalSendPage { spot }), ui.Mods {}, true, "box")
+    assert srv_page.drop() == .Some(.Nothing("LocalSend sends files on ${this_computer()}."))
+
+    // Dropping on the sidebar LocalSend row opens the page holding the dropped files.
+    let b = browser(1, "/work", "/home/u", Settings { localsend: true })
+    b.side.locations.push(SidePlace { id: "\"local_send\"", kind: .LocalSend, name: "LocalSend", own: "LocalSend" })
+    let places = ui.key("browser").child("window").child("workspace").child("sidebar").child("body").child("places")
+    let row = places.child("vol-0")
+    let empty_rect = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    assert b.drop_target(row, empty_rect, 0.0) == .Some(.LocalSendPage { spot: row })
+    b.drag = .Some(carrying(["/work/a.txt", "/work/b.txt"], .Some(.LocalSendPage { spot: row })))
+    b.let_go()
+    assert b.tabs[0].panes[0].history.here.page == .LocalSend
+    assert b.localsend.sending == .Some(.Files { paths: ["/work/a.txt", "/work/b.txt"] })
+
+    // Dropping on a device tile sends directly to that device.
+    let _ = b.outbox.pop()?
+    b.localsend.devices = [pixel.clone()]
+    let tile = ui.key("browser").child("window").child("workspace").child("main").child("panes").index(0)
+        .child("localsend-devices").child("row-0").child("dev-0")
+    assert b.drop_target(tile, empty_rect, 0.0) == .Some(.LocalSend { spot: tile, device: pixel.clone() })
+    b.drag = .Some(carrying(["/work/a.txt"], .Some(.LocalSend { spot: tile, device: pixel })))
+    b.let_go()
+    assert b.outbox.pop()?.task is .LocalSend { task: .Send { outgoing: .Files { paths }, .. } } && paths == ["/work/a.txt"]
+
+    // With LocalSend off, the sidebar row takes no drop.
+    b.prefs.localsend = false
+    assert b.drop_target(row, empty_rect, 0.0).is_none()
+}

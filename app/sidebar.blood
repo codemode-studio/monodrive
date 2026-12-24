@@ -122,7 +122,8 @@ priv fn Browser.row_open(b: Browser, row: SideRow) -> bool {
         .Place(i) => match b.side.locations[i].kind {
             .Drive | .Cloud => here.page == .Folder && b.side.locations[i].path == here.path
             .Server => here.page == .Remote && b.side.locations[i].own == here.source
-            _ => false
+            .AirDrop => here.page == .AirDrop
+            .LocalSend => here.page == .LocalSend
         }
     }
 }
@@ -144,7 +145,8 @@ fn Browser.open_row(mut b: Browser, row: SideRow, tab: bool = false) {
             match place.kind {
                 .Drive | .Cloud => Location { path: place.path.clone() }
                 .Server => Location { page: .Remote, source: place.own.clone(), path: "" }
-                _ => { return }
+                .AirDrop => Location { page: .AirDrop, path: b.home.clone() }
+                .LocalSend => Location { page: .LocalSend, path: b.home.clone() }
             }
         }
     }
@@ -462,7 +464,11 @@ priv fn place_row(mut v: ui.View<Intent>, b: Browser, t: Theme, i: u64) {
         side_opens(mut v, row, look, place.name)
         v.row("line", ui.Box { h: .Fixed(24.0), align: .Center, gap: 8.0 }) { mut v =>
             if editing { handle(mut v, t, row) }
-            icon(mut v, "glyph", glyph, 16.0, t.place_ink(b.prefs, glyph_kind(glyph), selected, place.hidden))
+            if place.kind == .LocalSend {
+                localsend_logo(mut v, "glyph", 16.0, t.place_ink(b.prefs, .Property, selected, place.hidden))
+            } else {
+                icon(mut v, "glyph", glyph, 16.0, t.place_ink(b.prefs, glyph_kind(glyph), selected, place.hidden))
+            }
             if naming && b.sidebar.naming is .Some(n) {
                 let style = v.style(ui.Style {
                     font: ui.Font.sized(TEXT_TITLE, ui.FACE_REGULAR), color: .Some(t.ink), caret_ink: .Some(t.accent), radius: t.pill(22.0)

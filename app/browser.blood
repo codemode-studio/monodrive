@@ -75,6 +75,8 @@ struct Browser {
     initialized: bool = false
     answering: u64 = 0
     sidebar: SideState = SideState {}
+    localsend: LocalSendState = LocalSendState {}
+    airdrop: AirDropState = AirDropState {}
     textures: Vec<Texture> = []
     sidebar_art: SidebarArt = SidebarArt {}
     clipboard: Clipboard = Clipboard {}
@@ -155,6 +157,7 @@ fn Browser.restore(mut b: Browser, saved: SavedWindow) {
         b.tabs = move tabs
         b.active = if saved.active < b.tabs.len() { saved.active } else { 0 }
         b.reveal_active_tab()
+        b.sync_localsend_looking()
     }
 }
 
@@ -170,7 +173,9 @@ const VIEWS_FIT: f32 = 440.0
 fn Browser.strip(b: Browser) -> Strip {
     let bar = b.width - b.sidebar_width()
     // Four buttons on the left, New Tab, room to drag the window by, then the right's.
-    let buttons = 4.0 * 28.0 + 28.0 + 24.0 + 16.0 + (if bar >= VIEWS_FIT { 4.0 * 28.0 } else { 0.0f32 }) + (if b.jobs.is_empty() { 0.0f32 } else { 28.0f32 })
+    let buttons = 4.0 * 28.0 + 28.0 + 24.0 + 16.0 + (if bar >= VIEWS_FIT { 4.0 * 28.0 } else { 0.0f32 })
+        + (if airdrop_available() && b.picker.is_none() { 28.0f32 } else { 0.0f32 })
+        + (if b.jobs.is_empty() { 0.0f32 } else { 28.0f32 })
     let inset = if !b.prefs.show_sidebar && std.os.target() is .MacOs { 82.0f32 } else { 0.0f32 }
     let room = (bar - buttons - inset).max(TAB_NARROWEST)
     let count = b.tabs.len().to_f32()
@@ -230,6 +235,17 @@ fn Browser.send(mut b: Browser, move task: Task) -> u64 {
 }
 
 fn Browser.load(mut b: Browser, t: u64, k: u64, consent: bool = false) {
+    let page = b.tabs[t].panes[k].history.here.page
+    let no_query = b.tabs[t].panes[k].query.text == ""
+    if no_query && (page == .AirDrop || page == .LocalSend) {
+        b.tabs[t].panes[k].error = ""
+        b.tabs[t].panes[k].access = false
+        b.tabs[t].panes[k].request = 0
+        if page == .AirDrop { b.airdrop_read() }
+        b.sync_localsend_looking()
+        return
+    }
+    b.sync_localsend_looking()
     let id = b.id * REQUESTS_PER_WINDOW + b.next
     let task = b.tabs[t].panes[k].load(b.prefs, id, consent)
     if b.picker is .Some(d) && task is .List { browse } {
@@ -323,6 +339,7 @@ fn Browser.close_tab(mut b: Browser, index: u64) {
     if closing_active { b.reveal_active_tab() }
     else { b.tab_scroll = b.tab_scroll.min(b.strip().over) }
     b.searching = false
+    b.sync_localsend_looking()
     b.save_window = true
 }
 
@@ -332,6 +349,7 @@ fn Browser.split(mut b: Browser) {
         b.cancel_search(t, 1 - k)
         let _ = b.tabs[t].panes.remove(1 - k) ?? { return }
         b.tabs[t].active = 0
+        b.sync_localsend_looking()
     } else {
         let history = b.tabs[t].panes[0].history.clone()
         b.tabs[t].panes.push(Pane { history: move history })

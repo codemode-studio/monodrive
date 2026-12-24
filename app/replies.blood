@@ -252,6 +252,8 @@ fn Browser.reply(mut b: Browser, id: u64, move event: Event) {
         .Jobs { jobs } => b.receive_jobs(move jobs)
         .Media { state } => b.media_reply(state)
         .Edit { event: ev } => { let _ = b.edit_handle_event(id, move ev) }
+        .LocalSend { event: ls_event } => b.localsend_reply(move ls_event)
+        .Share { event: sh_event } => b.share_reply(move sh_event)
         .Failed { error } => {
             if b.edited(id, error) { return }
             if b.dialog.request == id {
