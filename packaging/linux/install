@@ -4,21 +4,37 @@
 # ~/.local/share. Nothing needs root. The release tarball carries it, and
 # scripts/install-linux runs it on a build.
 #
-#   ./install               installs, or replaces what's installed
-#   ./install --uninstall   removes what it installed
+#   ./install                         installs, or replaces what's installed
+#   ./install --uninstall [--blood]   removes what it installed
 #
+# A Blood build installs as monodrive-blood, beside Monodrive.
 # PREFIX and XDG_DATA_HOME move it.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 prefix=${PREFIX:-$HOME/.local}
 data=${XDG_DATA_HOME:-$HOME/.local/share}
-bin=$prefix/bin/monodrive
-entry=$data/applications/monodrive.desktop
+name=monodrive
+title=Monodrive
+case "$*" in
+  "")
+    if grep -qx "Name=Monodrive Blood" "$here/monodrive.desktop"; then
+      name=monodrive-blood
+    fi
+    ;;
+  --uninstall) ;;
+  "--uninstall --blood") name=monodrive-blood ;;
+  *) echo "usage: install [--uninstall [--blood]]" >&2; exit 2 ;;
+esac
+if [[ $name == monodrive-blood ]]; then
+  title="Monodrive Blood"
+fi
+bin=$prefix/bin/$name
+entry=$data/applications/$name.desktop
 # Both scales: a scale-1 desktop never looks in the @2 folder, so an icon
 # that only lives there is a blank glyph in the launcher.
 icons=(
-  "$data/icons/hicolor/512x512/apps/monodrive.png"
-  "$data/icons/hicolor/512x512@2/apps/monodrive.png"
+  "$data/icons/hicolor/512x512/apps/$name.png"
+  "$data/icons/hicolor/512x512@2/apps/$name.png"
 )
 # How Exec names the binary. xdg-utils takes its first word as the binary,
 # quotes and all, so the path is quoted only when a space needs it.
@@ -39,27 +55,33 @@ refresh() {
   fi
 }
 
-case "${1:-}" in
-  "") ;;
-  --uninstall)
-    # Monodrive writes this while it's the default file browser; it would
-    # start a binary that's gone.
-    service=$data/dbus-1/services/org.freedesktop.FileManager1.service
-    if [[ -f "$service" && ! -L "$service" ]] &&
-      printf '[D-BUS Service]\nName=org.freedesktop.FileManager1\nExec=%s\n' "$exec" | cmp -s - "$service"; then
-      rm -f "$service"
-      if [[ -e "$service.before-monodrive" || -L "$service.before-monodrive" ]]; then
-        mv -n "$service.before-monodrive" "$service"
-      fi
+if [[ "${1:-}" == --uninstall ]]; then
+  # Monodrive writes this while it's the default file browser; it would
+  # start a binary that's gone.
+  service=$data/dbus-1/services/org.freedesktop.FileManager1.service
+  if [[ -f "$service" && ! -L "$service" ]] &&
+    printf '[D-BUS Service]\nName=org.freedesktop.FileManager1\nExec=%s\n' "$exec" | cmp -s - "$service"; then
+    rm -f "$service"
+    if [[ -e "$service.before-monodrive" || -L "$service.before-monodrive" ]]; then
+      mv -n "$service.before-monodrive" "$service"
     fi
-    # And these while it answers other apps' Open and Save dialogs.
-    chooser=org.freedesktop.impl.portal.desktop.monodrive
-    backend=$data/xdg-desktop-portal/portals/monodrive.portal
-    chooser_service=$data/dbus-1/services/$chooser.service
-    if [[ -f "$chooser_service" && ! -L "$chooser_service" ]] &&
-      printf '[D-BUS Service]\nName=%s\nExec=%s --file-chooser\n' "$chooser" "$exec" | cmp -s - "$chooser_service"; then
+  fi
+  # And these while it answers other apps' Open and Save dialogs.
+  chooser=org.freedesktop.impl.portal.desktop.monodrive
+  backend=$data/xdg-desktop-portal/portals/monodrive.portal
+  chooser_service=$data/dbus-1/services/$chooser.service
+  # Monodrive and Blood share these, so they go only with the one that
+  # answers. A package's Monodrive answers without the service file.
+  answers=false
+  if [[ -f "$chooser_service" && ! -L "$chooser_service" ]]; then
+    if printf '[D-BUS Service]\nName=%s\nExec=%s --file-chooser\n' "$chooser" "$exec" | cmp -s - "$chooser_service"; then
       rm -f "$chooser_service"
+      answers=true
     fi
+  elif [[ $name == monodrive ]]; then
+    answers=true
+  fi
+  if [[ $answers == true ]]; then
     if [[ -f "$backend" && ! -L "$backend" ]] &&
       printf '[portal]\nDBusName=%s\nInterfaces=org.freedesktop.impl.portal.FileChooser;\n' "$chooser" | cmp -s - "$backend"; then
       rm -f "$backend"
@@ -73,13 +95,12 @@ case "${1:-}" in
       fi
     done
     rm -f "$data/monodrive/file-chooser"
-    rm -f "$bin" "$entry" "${icons[@]}"
-    refresh
-    echo "Removed Monodrive. Its settings and index stay in $data/monodrive and $data/fsearch."
-    exit 0
-    ;;
-  *) echo "usage: install [--uninstall]" >&2; exit 2 ;;
-esac
+  fi
+  rm -f "$bin" "$entry" "${icons[@]}"
+  refresh
+  echo "Removed $title. Its settings and index stay in $data/monodrive and $data/fsearch."
+  exit 0
+fi
 
 # A quoted Exec would need these escaped inside the quotes.
 case "$bin" in
@@ -92,6 +113,8 @@ mkdir -p "$(dirname "$entry")"
 while IFS= read -r line; do
   if [[ "$line" == Exec=monodrive* ]]; then
     line="Exec=$exec${line#Exec=monodrive}"
+  elif [[ "$line" == Icon=monodrive ]]; then
+    line="Icon=$name"
   fi
   printf '%s\n' "$line"
 done < "$here/monodrive.desktop" > "$entry"
@@ -100,7 +123,7 @@ for icon in "${icons[@]}"; do
 done
 refresh
 if ! version=$("$bin" --version); then
-  echo "install: Monodrive is installed at $bin but can't start: install the library named above with your package manager." >&2
+  echo "install: $title is installed at $bin but can't start: install the library named above with your package manager." >&2
   exit 1
 fi
-echo "Installed $version at $bin."
+echo "Installed ${version/#Monodrive/$title} at $bin."

@@ -18,10 +18,6 @@ const CHANGES: usize = 7;
 pub(crate) enum Task {
     Check {
         #[serde(default)]
-        #[expect(
-            dead_code,
-            reason = "Blood Alpha accepts the channel field for Settings parity while isolating updates to v*-blood.*."
-        )]
         channel: Channel,
     },
     Install,
@@ -92,7 +88,7 @@ impl State {
         tx: &crate::service::Sender,
     ) -> Result<crate::service::Event, String> {
         match task {
-            Task::Check { channel: _ } => {
+            Task::Check { channel } => {
                 let app = {
                     let known = self.lock().app.clone();
                     match known {
@@ -105,7 +101,7 @@ impl State {
                     }
                 };
                 let (releases, error) = match app {
-                    Some(_) => match updates::pending_blood() {
+                    Some(_) => match updates::pending(channel) {
                         Ok(found) => {
                             let now = Utc::now();
                             let infos: Vec<ReleaseInfo> = found

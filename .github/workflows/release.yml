@@ -73,7 +73,7 @@ jobs:
             exit 1
           fi
           cargo_version=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -1)
-          latest=$(git tag --list 'v*' --sort=-v:refname | grep -v -x -e 'v.*-nightly\..*' | head -1 || true)
+          latest=$(git tag --list 'v*' --sort=-v:refname | grep -x -E 'v[0-9]+\.[0-9]+\.[0-9]+' | head -1 || true)
           # Cargo.toml only names the first release. Nightlies count from the
           # next patch, so one always sorts after the stable before it.
           next=$cargo_version
