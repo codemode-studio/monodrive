@@ -13,6 +13,8 @@ monodrive-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp", "bmp"] }
+resvg = { version = "0.49", default-features = false }
 
 [dev-dependencies]
 png = "0.18"

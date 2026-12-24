@@ -16,7 +16,7 @@ fn bindings(mut v: ui.View<Intent>, b: Browser, p: Pane, k: u64) {
     for command in b.commands {
         if command.context == "Sidebar" || !enabled(command.action, b, p) { continue }
         if b.searching && command.action != .Search && command.action != .SearchContents && command.action != .SearchMenu && command.action != .Palette { continue }
-        for key in command.shortcuts {
+        for key in command.effective_shortcuts(b.prefs.shortcuts) {
             if shortcut(key) is .Some(pair) {
                 let (input, mods) = pair
                 v.key(input, mods, .Run(command.action))
@@ -93,14 +93,23 @@ fn pane_view(mut v: ui.View<Intent>, b: Browser, p: Pane, k: u64, t: Theme) {
     let layout = b.layout(k)
     let split = b.tabs[b.active].panes.len() > 1
     let focused = b.tabs[b.active].active == k
-    let base = v.scope_id().index(k)
+    let base = v.scope_id().index(k).child("pane-body")
     let target = t.drop_target == base.child("body") || t.drop_target == base.child("empty")
     let edge = if split { t.at(0.06) } else { t.line }
     let style = v.style(ui.Style {
         border: .Some(if target || (split && focused) { t.accent } else { edge })
         border_w: if target { 2.0 } else { 1.0 }, radius: if b.boxy() { 0.0 } else { t.card_radius }, clip_children: true, bg: .Some(t.pane)
     })
-    v.col_ix(k, ui.Box { w: .Fixed(b.pane_width(k)), h: .Fill, pad: ui.Insets.all(1.0), style }) { mut v =>
+    let pane_w = b.pane_width(k)
+    let pane_h = (b.height - TITLE_BAR - b.gap() - 2.0).max(64.0)
+    let bg_img: Option<ui.ImageId> = if b.pane_background_key(k) is .Some(info) {
+        find_asset(b.settings_ui.assets, info.0)
+    } else { .None }
+    v.stack_ix(k, ui.Box { w: .Fixed(pane_w), h: .Fill, pad: ui.Insets.all(1.0), style }) { mut v =>
+        if bg_img is .Some(img) {
+            v.image("background", ui.Size { w: (pane_w - 2.0).max(1.0), h: pane_h }, img)
+        }
+        v.col("pane-body", ui.Box.fill()) { mut v =>
         if p.preview && p.selection.cursor.is_some() {
             preview_page(mut v, t, p, k, layout, b.textures)
             return
@@ -121,6 +130,7 @@ fn pane_view(mut v: ui.View<Intent>, b: Browser, p: Pane, k: u64, t: Theme) {
         else if p.listing.is_empty() { empty(mut v, t, p, k) }
         else { files(mut v, b, t, p, k, layout) }
         if b.prefs.show_path_bar { footer(mut v, t, p, layout, k) }
+        }
     }
 }
 

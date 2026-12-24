@@ -1,15 +1,49 @@
 //! Adapter over `monodrive_core::agents` for Blood's Settings page.
 
-use monodrive_core::agents::{self, Action, Harness, Setup};
+use crate::details::Picture;
+use monodrive_core::{
+    agents::{self, Action, Harness, Setup},
+    mcp::{Profile, TOOLS},
+};
 use serde::Serialize;
 use std::path::Path;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct Agent {
     pub(crate) name: String,
+    pub(crate) icon: String,
     pub(crate) detected: bool,
     pub(crate) added: bool,
+    pub(crate) adds: String,
+    pub(crate) then: String,
+    pub(crate) step: String,
+    pub(crate) code: String,
     pub(crate) manual: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct McpTool {
+    pub(crate) name: &'static str,
+    pub(crate) description: &'static str,
+    pub(crate) core: bool,
+    pub(crate) localsend: bool,
+}
+
+pub(crate) fn mcp_command() -> String {
+    format!("{} mcp", agents::shell_quote(&agents::exe()))
+}
+
+pub(crate) fn mcp_tools() -> Vec<McpTool> {
+    TOOLS
+        .iter()
+        .filter(|tool| tool.is_here())
+        .map(|tool| McpTool {
+            name: tool.name,
+            description: tool.description,
+            core: tool.profile == Profile::Core,
+            localsend: tool.is_localsend(),
+        })
+        .collect()
 }
 
 pub(crate) fn list() -> Vec<Agent> {
@@ -23,11 +57,29 @@ pub(crate) fn apply(name: &str, add: bool) -> Result<Vec<Agent>, String> {
 fn list_in(home: Option<&Path>, exe: &str) -> Vec<Agent> {
     Harness::ALL
         .into_iter()
-        .map(|harness| Agent {
-            name: harness.name().to_string(),
-            detected: home.is_some_and(|dir| harness.present_in(dir)),
-            added: home.is_some_and(|dir| harness.added_in(dir)),
-            manual: manual(harness.setup(exe)),
+        .map(|harness| {
+            let setup = harness.setup(exe);
+            let (step, code, manual) = match setup {
+                Setup::Command(command) => {
+                    ("Run in a terminal".to_string(), command.clone(), command)
+                }
+                Setup::Config { file, json } => (
+                    format!("Add to {file}"),
+                    json.clone(),
+                    format!("{file}\n{json}"),
+                ),
+            };
+            Agent {
+                name: harness.name().to_string(),
+                icon: harness.icon().to_string(),
+                detected: home.is_some_and(|dir| harness.present_in(dir)),
+                added: home.is_some_and(|dir| harness.added_in(dir)),
+                adds: harness.adds(),
+                then: harness.then().to_string(),
+                step,
+                code,
+                manual,
+            }
         })
         .collect()
 }
@@ -40,11 +92,26 @@ fn apply_in(name: &str, add: bool, home: Option<&Path>, exe: &str) -> Result<Vec
     Ok(list_in(Some(home), exe))
 }
 
-fn manual(setup: Setup) -> String {
-    match setup {
-        Setup::Command(command) => command,
-        Setup::Config { file, json } => format!("{file}\n{json}"),
-    }
+fn icon_svg(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "agent-claude" => include_str!("../../monodrive/assets/icons/agent-claude.svg"),
+        "agent-codex" => include_str!("../../monodrive/assets/icons/agent-codex.svg"),
+        "agent-cursor" => include_str!("../../monodrive/assets/icons/agent-cursor.svg"),
+        "agent-opencode" => include_str!("../../monodrive/assets/icons/agent-opencode.svg"),
+        "agent-amp" => include_str!("../../monodrive/assets/icons/agent-amp.svg"),
+        "agent-pi" => include_str!("../../monodrive/assets/icons/agent-pi.svg"),
+        "agent-gemini" => include_str!("../../monodrive/assets/icons/agent-gemini.svg"),
+        "agent-grok" => include_str!("../../monodrive/assets/icons/agent-grok.svg"),
+        "agent-antigravity" => include_str!("../../monodrive/assets/icons/agent-antigravity.svg"),
+        _ => return None,
+    })
+}
+
+pub(crate) fn render_icon(name: &str, rgb: u32, size: u32) -> Option<Picture> {
+    let size = size.clamp(1, 256);
+    let color = format!("#{:06x}", rgb & 0x00ff_ffff);
+    let svg = icon_svg(name)?.replace("currentColor", &color);
+    crate::settings::render_svg(svg.as_bytes(), size, size)
 }
 
 #[cfg(test)]
@@ -63,18 +130,25 @@ mod tests {
         let cursor = items.iter().find(|a| a.name == "Cursor").unwrap();
         assert!(cursor.detected);
         assert!(!cursor.added);
+        assert_eq!(cursor.icon, "agent-cursor");
+        assert!(cursor.adds.contains("~/.cursor/mcp.json"));
+        assert!(cursor.step.contains("~/.cursor/mcp.json"));
         assert!(cursor.manual.starts_with("~/.cursor/mcp.json\n"));
         assert!(cursor.manual.contains("/bin/monodrive"));
 
         let claude = items.iter().find(|a| a.name == "Claude Code").unwrap();
         assert!(!claude.detected);
         assert!(!claude.added);
+        assert_eq!(claude.step, "Run in a terminal");
         assert!(claude.manual.starts_with("claude mcp add --scope user "));
 
         let value = serde_json::to_value(cursor).unwrap();
         let obj = value.as_object().unwrap();
-        assert_eq!(obj.len(), 4);
         assert_eq!(obj.get("name").and_then(|v| v.as_str()), Some("Cursor"));
+        assert_eq!(
+            obj.get("icon").and_then(|v| v.as_str()),
+            Some("agent-cursor")
+        );
         assert_eq!(obj.get("detected").and_then(|v| v.as_bool()), Some(true));
         assert_eq!(obj.get("added").and_then(|v| v.as_bool()), Some(false));
         assert_eq!(
@@ -120,5 +194,17 @@ mod tests {
 
         let err = apply_in("Cursor", true, None, "/bin/monodrive").unwrap_err();
         assert_eq!(err, "HOME isn't set.");
+    }
+
+    #[test]
+    fn renders_all_agent_icons_as_straight_rgba() {
+        for harness in Harness::ALL {
+            let pic = render_icon(harness.icon(), 0xffffff, 28)
+                .unwrap_or_else(|| panic!("{}", harness.icon()));
+            assert_eq!((pic.width, pic.height), (28, 28));
+            assert_eq!(pic.rgba.len(), 28 * 28 * 4);
+            assert!(pic.rgba.as_chunks::<4>().0.iter().any(|px| px[3] > 0));
+        }
+        assert!(render_icon("unknown", 0xffffff, 28).is_none());
     }
 }

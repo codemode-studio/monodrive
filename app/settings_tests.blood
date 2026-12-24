@@ -1,0 +1,166 @@
+namespace monodrive
+
+test "settings pages, restore defaults, and Escape precedence work as in GPUI" {
+    let b = browser(1, "/work", "/home/u", Settings { palette: "default", theme: "dark" })
+    b.action(.Settings)
+    assert b.dialog.sheet == .Settings
+    assert b.settings_ui.page == .General
+    assert b.outbox.pop()?.task is .SettingsOp { op: .Meta { .. } }
+
+    // Step across pages and wrap/clamp cleanly.
+    b.update(.Settings(.StepPage(1)))
+    assert b.settings_ui.page == .Window
+    b.update(.Settings(.StepPage(1)))
+    assert b.settings_ui.page == .Appearance
+    b.update(.Settings(.StepPage(1)))
+    assert b.settings_ui.page == .Keyboard
+
+    // Escape closes menu -> stops recording -> clears keyboard search -> closes sheet.
+    b.update(.Settings(.KeyboardSearch("tab")))
+    b.update(.Settings(.StartRecording { id: "browser::NewTab", context: "Browser" }))
+    b.update(.Settings(.OpenMenu { id: "palette", anchor: ui.Rect { x: 100.0, y: 100.0, w: 150.0, h: 24.0 }, width: 150.0, selected: 0 }))
+    b.escape()
+    assert b.settings_ui.menu.is_none()
+    assert b.settings_ui.recording == "browser::NewTab"
+    b.escape()
+    assert b.settings_ui.recording == ""
+    assert b.settings_ui.keyboard_search == "tab"
+    b.escape()
+    assert b.settings_ui.keyboard_search == ""
+    assert b.dialog.sheet == .Settings
+    b.escape()
+    assert b.dialog.sheet == .Closed
+}
+
+test "color presets update hue, saturation, clamped dark lightness, and accent override" {
+    let p = Settings { palette: "default", theme: "dark" }
+    p.apply_palette("blood", .None)
+    assert p.palette == "blood"
+    assert p.hue is .Some(h) && h > 300
+    assert p.saturation is .Some(s) && s > 20
+    assert p.dark_lightness is .Some(l) && l <= 30
+
+    let desktop = Omarchy {
+        light: false, surface: 0x1a1b26u32, content: 0xc0caf5u32, accent: 0x7aa2f7u32, selection: 0x33467cu32
+        corners: .Some(6u32), font: .Some("JetBrains Mono"), syntax: [
+            0xbb9af7u32, 0x7aa2f7u32, 0x9ece6au32, 0x2ac3deu32, 0xf7768eu32,
+            0xff9e64u32, 0x565f89u32, 0x73dacau32, 0x89ddffu32, 0xf7768eu32, 0x7aa2f7u32
+        ]
+    }
+    p.apply_palette(OMARCHY, .Some(desktop.clone()))
+    let t = theme(false, p, .Some(desktop.clone()))
+    assert t.omarchy
+    assert t.colored_sidebar_icons
+    assert t.place_ink(.HardDrive, .Normal) != t.glyph
+    assert t.place_ink(.HardDrive, .Disabled) == t.disabled
+
+    p.colored_sidebar_icons = false
+    let t_plain = theme(false, p, .Some(desktop))
+    assert t_plain.place_ink(.HardDrive, .Normal) == t_plain.glyph
+}
+
+test "shortcut recording, conflict detection, clearing, resetting, and effective bindings match GPUI" {
+    let list = commands_for(.Linux)
+    let overrides: Map<str, Option<str>> = Map.new<str, Option<str>>()
+
+    // Bare letters and Super on Linux are rejected.
+    let bare = record_shortcut(.Char { ch: 'k' }, ui.Mods {}, "browser::NewTab", "Browser", list, overrides, .Linux)
+    assert bare is .Error(msg) && msg.contains("Use Ctrl or Alt")
+    let sup = record_shortcut(.Char { ch: 'k' }, ui.Mods { ctrl: true }, "browser::NewTab", "Browser", list, overrides, .Linux)
+    assert sup is .Error(msg) && msg.contains("Super belongs to the desktop")
+
+    // Conflicting with an existing overlapping shortcut is rejected.
+    let clash = record_shortcut(.Char { ch: 'n' }, ui.Mods { cmd: true }, "browser::NewTab", "Browser", list, overrides, .Linux)
+    assert clash is .Error(msg) && msg.contains("New Window")
+
+    // Recording a free shortcut succeeds in canonical mac-style format.
+    let ok = record_shortcut(.Char { ch: 'b' }, ui.Mods { cmd: true, opt: true }, "browser::NewTab", "Browser", list, overrides, .Linux)
+    assert ok == .Set("alt-cmd-b")
+    overrides.insert("browser::NewTab", .Some("alt-cmd-b"))
+
+    // Clearing unbinds the command; freed shortcut can be taken by another command.
+    let cleared = record_shortcut(.Backspace, ui.Mods {}, "browser::NewTab", "Browser", list, overrides, .Linux)
+    assert cleared == .Clear
+    let reused = record_shortcut(.Char { ch: 't' }, ui.Mods { cmd: true }, "browser::NewFile", "Browser", list, overrides, .Linux)
+    assert reused == .Set("cmd-t")
+    overrides.insert("browser::NewFile", .Some("cmd-t"))
+
+    // Resetting NewTab back to cmd-t detects that NewFile now holds it.
+    let new_tab: Option<Command> = for c in list { if c.id == "browser::NewTab" { break .Some(c.clone()) } } else { .None }
+    let tab_cmd = new_tab.get()?
+    assert reset_shortcut_conflict(tab_cmd, list, overrides, .Linux) is .Some(err) && err.contains("New File")
+
+    // Effective shortcuts drive Browser.keys and search query matching.
+    let b = browser(1, "/work", "/home/u", Settings { shortcuts: overrides.clone() })
+    assert b.keys(.NewTab) == "Ctrl+Alt+B"
+    assert b.keys(.NewFile) == "Ctrl+T"
+    assert matches_shortcut_query(tab_cmd, tab_cmd.effective_shortcuts_for(overrides, .Linux), "alt b", .Linux)
+    overrides.insert("browser::NewTab", .None)
+    assert matches_shortcut_query(tab_cmd, tab_cmd.effective_shortcuts_for(overrides, .Linux), "none", .Linux)
+}
+
+test "zoom commands, default view reset, sort sync, and hidden drives take live effect" {
+    let b = browser(1, "/work", "/home/u", Settings {
+        view: "list"
+        hidden_drives: [NamedDrive { name: "Backup", drive: "uuid:ABC" }]
+    })
+    b.tabs[0].panes[0].accept(Listing { folder: "/work" })
+    b.action(.Grid)
+    assert b.prefs.folder_views.contains("/work")
+    assert b.tabs[0].panes[0].history.view == "grid"
+
+    // Resetting folder views returns open folders to default view.
+    b.update(.Settings(.ResetFolderViews))
+    assert b.prefs.folder_views.is_empty()
+    assert b.tabs[0].panes[0].history.view == "list"
+
+    // Zoom In / Out / Reset step UI scale across UI_SCALE_PERCENTS.
+    assert b.prefs.ui_scale == 100
+    b.action(.ZoomIn)
+    assert b.prefs.ui_scale == 110
+    b.action(.ZoomOut)
+    assert b.prefs.ui_scale == 100
+    b.action(.ZoomOut)
+    assert b.prefs.ui_scale == 90
+    b.action(.ResetZoom)
+    assert b.prefs.ui_scale == 100
+
+    // Sort & group changes in Settings adopt into open panes and reload.
+    b.outbox.clear()
+    b.update(.Settings(.SetSortBy("size")))
+    assert b.tabs[0].panes[0].history.sort.by == "size"
+    assert b.outbox.pop()?.task is .List { .. }
+
+    // Showing a hidden drive removes it from hidden_drives.
+    b.update(.Settings(.ShowDrive("uuid:ABC")))
+    assert b.prefs.hidden_drives.is_empty()
+}
+
+test "LocalSend, Notifications, and Agents settings update preferences and Restore Defaults resets only active page" {
+    let b = browser(1, "/work", "/home/u", Settings {})
+    b.open_settings(.General)
+    b.update(.Settings(.ToggleLocalSend))
+    b.update(.Settings(.ToggleLocalSendPin))
+    assert b.prefs.localsend
+    assert b.prefs.localsend_pin is .Some(pin) && pin.len() == 6
+
+    b.update(.Settings(.Page(.Notifications)))
+    b.update(.Settings(.ToggleNotifications))
+    b.update(.Settings(.SetNotifyWorktreesOver(50)))
+    assert !b.prefs.notifications
+    assert b.prefs.notify_worktrees_over == 50
+    b.update(.Settings(.RestoreDefaults))
+    assert b.prefs.notifications
+    assert b.prefs.notify_worktrees_over == 20
+    // General's LocalSend stayed untouched.
+    assert b.prefs.localsend
+
+    b.update(.Settings(.Page(.Agents)))
+    b.update(.Settings(.ToggleAgentsChangeFiles))
+    b.update(.Settings(.ToggleAgentsAllTools))
+    assert !b.prefs.agents_change_files
+    assert b.prefs.agents_all_tools
+    b.update(.Settings(.RestoreDefaults))
+    assert b.prefs.agents_change_files
+    assert !b.prefs.agents_all_tools
+}

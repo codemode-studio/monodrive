@@ -1,0 +1,545 @@
+namespace monodrive
+
+// --- General page ---
+
+priv fn sort_by_index(by: str) -> u64 {
+    match by { "modified" => 1u64, "size" => 2u64, "kind" => 3u64, _ => 0u64 }
+}
+
+priv fn sort_by_value(ix: u64) -> str {
+    match ix { 1u64 => "modified", 2u64 => "size", 3u64 => "kind", _ => "name" }
+}
+
+priv fn group_index(group: Option<str>) -> u64 {
+    match group {
+        .Some("name") => 1u64
+        .Some("modified") => 2u64
+        .Some("size") => 3u64
+        .Some("kind") => 4u64
+        _ => 0u64
+    }
+}
+
+priv fn group_value(ix: u64) -> Option<str> {
+    match ix {
+        1u64 => .Some("name")
+        2u64 => .Some("modified")
+        3u64 => .Some("size")
+        4u64 => .Some("kind")
+        _ => .None
+    }
+}
+
+priv fn abbreviate_home(path: str, home: str) -> str {
+    if home != "" && path == home { return "~" }
+    if home != "" && path.starts_with("$home/") { return "~${path[home.len()..]}" }
+    path.clone()
+}
+
+priv fn localsend_pin_controls(mut v: ui.View<Intent>, pt: Theme, has_pin: bool) {
+    v.row("pin-ctrls", ui.Box { w: .Hug, align: .Center, gap: 12.0 }) { mut v =>
+        if has_pin {
+            button(mut v, pt, "new-pin", "New PIN", .Settings(.NewLocalSendPin))
+        }
+        settings_switch(mut v, pt, "sw-pin", "Require a PIN", has_pin, .Normal, .ToggleLocalSendPin)
+    }
+}
+
+priv fn worktree_notify_controls(mut v: ui.View<Intent>, b: Browser, pt: Theme, on: bool, wt_sel: u64) {
+    v.row("wt-ctrls", ui.Box { w: .Hug, align: .Center, gap: 12.0 }) { mut v =>
+        settings_popup(mut v, b, pt, "notify-worktrees-over", "Clean worktrees over", 80.0, "${b.prefs.notify_worktrees_over} GB", .None, wt_sel, !(on && b.prefs.notify_worktrees))
+        settings_switch(mut v, pt, "sw-notify-wt", "Clean worktrees", b.prefs.notify_worktrees, if on { .Normal } else { .Disabled }, .ToggleNotifyWorktrees)
+    }
+}
+
+priv fn app_icon_grid(mut v: ui.View<Intent>, b: Browser, t: Theme, pt: Theme, chosen: Option<str>) {
+    v.row("app-icons", ui.Box { pad: ui.Insets { top: 12.0, bottom: 10.0 }, justify: .SpaceBetween }) { mut v =>
+        for pair in APP_ICONS {
+            let selected = chosen is .Some(c) && c == pair.0
+            v.col("icon-${pair.0}", ui.Box { w: .Fixed(76.0), align: .Center, gap: 4.0 }) { mut v =>
+                v.on_click(.Settings(.SetAppIcon(pair.0.clone())))
+                v.describe(if selected { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, pair.1)
+                if find_asset(b.settings_ui.assets, app_icon_key(pair.0)) is .Some(img) {
+                    v.image("pic", ui.Size { w: 76.0, h: 76.0 }, img)
+                } else {
+                    v.spacer("ph", .Fixed(76.0), .Fixed(76.0))
+                }
+                label(mut v, "name", pair.1, if selected { t.accent } else { pt.muted }, TEXT_SMALL, if selected { ui.FACE_MEDIUM } else { ui.FACE_REGULAR })
+            }
+        }
+    }
+}
+
+priv fn sidebar_art_grid(mut v: ui.View<Intent>, b: Browser, t: Theme, pt: Theme, shown_art: Option<str>, light: bool) {
+    let tile_w = 76.0f32
+    let tile_h = 56.0f32
+    let art_scale = tile_w / 240.0
+    v.row("sidebar-art", ui.Box { pad: ui.Insets { top: 12.0, bottom: 10.0 }, justify: .SpaceBetween }) { mut v =>
+        for pair in APP_ICONS {
+            let selected = shown_art is .Some(s) && s == pair.0
+            let tile_style = v.style(ui.Style {
+                radius: t.row_radius, bg: .Some(t.bg), border_w: 1.0
+                border: .Some(if selected { t.accent } else { t.outline }), clip_children: true
+            })
+            let bar_style = v.style(ui.Style { radius: t.pill(7.0), bg: .Some(t.at(0.12)) })
+            let line_style = v.style(ui.Style { radius: t.pill(3.0), bg: .Some(t.disabled) })
+            v.col("tile-${pair.0}", ui.Box { w: .Fixed(tile_w), align: .Center, gap: 6.0 }) { mut v =>
+                v.on_click(.Settings(.SetSidebarArt(pair.0.clone())))
+                v.describe(if selected { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, pair.1)
+                v.stack("preview", ui.Box { w: .Fixed(tile_w), h: .Fixed(tile_h), style: tile_style }) { mut v =>
+                    if pair.0 != "classic" {
+                        if find_asset(b.settings_ui.assets, sidebar_art_key(pair.0, light)) is .Some(img) {
+                            let aw = SIDEBAR_ART_W.to_f32() * art_scale
+                            let ah = SIDEBAR_ART_H.to_f32() * art_scale
+                            v.row("art", ui.Box { w: .Fixed(tile_w), h: .Fixed(ah), justify: .End }) { mut v =>
+                                v.image("svg", ui.Size { w: aw, h: ah }, img)
+                            }
+                        }
+                    }
+                    v.col("skeleton", ui.Box { w: .Fixed(tile_w), h: .Fixed(tile_h), pad: ui.Insets { top: 12.0, left: 5.0, right: 5.0 }, gap: 5.0 }) { mut v =>
+                        v.rect("search", ui.Box { h: .Fixed(7.0), style: bar_style })
+                        v.rect("r1", ui.Box { w: .Fixed(34.0), h: .Fixed(3.0), pad: ui.Insets { left: 3.0 }, style: line_style })
+                        v.rect("r2", ui.Box { w: .Fixed(26.0), h: .Fixed(3.0), pad: ui.Insets { left: 3.0 }, style: line_style })
+                        v.rect("r3", ui.Box { w: .Fixed(30.0), h: .Fixed(3.0), pad: ui.Insets { left: 3.0 }, style: line_style })
+                    }
+                }
+                label(mut v, "name", pair.1, if selected { t.accent } else { pt.muted }, TEXT_SMALL, if selected { ui.FACE_MEDIUM } else { ui.FACE_REGULAR })
+            }
+        }
+    }
+}
+
+priv fn background_preview_block(mut v: ui.View<Intent>, b: Browser, t: Theme, pt: Theme, bg_path: str, inner_w: f32) {
+    let preview_w = (inner_w - 26.0).max(200.0)
+    let preview_style = v.style(ui.Style {
+        radius: t.card_radius, bg: .Some(t.pane), border_w: 1.0, border: .Some(t.outline), clip_children: true
+    })
+    v.col("bg-preview-wrap", ui.Box { pad: ui.Insets.xy(0.0, 12.0), gap: 8.0 }) { mut v =>
+        v.stack("bg-preview", ui.Box { h: .Fixed(132.0), style: preview_style }) { mut v =>
+            let key = background_key(bg_path, b.prefs.background_effect, clamp_u64(b.prefs.background_empty, 0, 100), true, 540u64, 132u64)
+            if find_asset(b.settings_ui.assets, key) is .Some(img) {
+                v.image("pic", ui.Size { w: preview_w, h: 132.0 }, img)
+            }
+            v.col("caption-pos", ui.Box { h: .Fill, justify: .End, pad: ui.Insets { left: 12.0, bottom: 8.0 } }) { mut v =>
+                label(mut v, "caption", "Empty folder preview at ${b.prefs.background_empty}%", t.muted, TEXT_CAPTION)
+            }
+        }
+        v.row("bg-actions", ui.Box { justify: .End, gap: 8.0 }) { mut v =>
+            button(mut v, pt, "change-background", "Change…", .Settings(.ChooseBackground))
+            button(mut v, pt, "remove-background", "Remove", .Settings(.RemoveBackground))
+        }
+    }
+}
+
+fn settings_general(mut v: ui.View<Intent>, b: Browser, t: Theme, pt: Theme) {
+    let p = b.prefs
+    let is_mac = std.os.target() is .MacOs
+    settings_group(mut v, t, "files", "Files", "") { mut v =>
+        settings_row(mut v, pt, "show-hidden", "Show hidden files", "Files whose names start with a period.", true) { mut v =>
+            settings_switch(mut v, pt, "sw-hidden", "Show hidden files", p.show_hidden, .Normal, .ToggleHidden)
+        }
+        settings_row(mut v, pt, "sort-by", "Sort by", "Clicking a column title sorts by it too.", false) { mut v =>
+            segmented(mut v, pt, "seg-sort", ["Name", "Date", "Size", "Kind"], sort_by_index(p.sort.by), true) { ix =>
+                .Settings(.SetSortBy(sort_by_value(ix)))
+            }
+        }
+        settings_row(mut v, pt, "sort-order", "Order", "", false) { mut v =>
+            segmented(mut v, pt, "seg-order", ["Ascending", "Descending"], if p.sort.descending { 1u64 } else { 0u64 }, true) { ix =>
+                .Settings(.SetSortDesc(ix == 1u64))
+            }
+        }
+        settings_row(mut v, pt, "folders-first", "Keep folders on top", "Folders come before files in any order.", false) { mut v =>
+            settings_switch(mut v, pt, "sw-folders", "Keep folders on top", p.sort.folders_first, .Normal, .ToggleFoldersFirst)
+        }
+        settings_row(mut v, pt, "group-by", "Group by", "", false) { mut v =>
+            segmented(mut v, pt, "seg-group", ["None", "Name", "Date", "Size", "Kind"], group_index(p.group), true) { ix =>
+                .Settings(.SetGroup(group_value(ix)))
+            }
+        }
+        settings_row(mut v, pt, "extract-archives", "Extract archives on open", "Opening a ZIP, 7z or tar extracts it beside itself.", false) { mut v =>
+            settings_switch(mut v, pt, "sw-extract", "Extract archives on open", p.extract_archives_on_open, .Normal, .ToggleExtract)
+        }
+        settings_row(mut v, pt, "terminal", "Terminal", "What Open in Terminal uses.", false) { mut v =>
+            let chosen = p.active_terminal()
+            let terms = b.settings_ui.meta.terminals
+            if terms.len() <= 3 && !terms.is_empty() {
+                let names: Vec<str> = []
+                let active = 0u64
+                for i in 0..terms.len() {
+                    names.push(terms[i].name.clone())
+                    if terms[i].id == chosen { active = i }
+                }
+                let tlist = terms.clone()
+                segmented(mut v, pt, "seg-term", names.view_of(), active, true) { ix =>
+                    .Settings(.SetTerminal(tlist[ix].id.clone()))
+                }
+            } else {
+                let current = if is_mac { "Terminal" } else { "Default Terminal" }
+                let sel = 0u64
+                for i in 0..terms.len() {
+                    if terms[i].id == chosen { current = terms[i].name.clone(); sel = i; break }
+                }
+                settings_popup(mut v, b, pt, "terminal", "Terminal", 150.0, current, .None, sel)
+            }
+        }
+    }
+
+    let db = b.settings_ui.meta.default_browser
+    if db.available || !b.settings_ui.meta_loaded {
+        let group_name = if b.settings_ui.meta_loaded { db.group.clone() } else if is_mac { "Finder" } else { "File Browser" }
+        let desc = if b.settings_ui.meta_loaded { db.summary.clone() }
+            else if is_mac { "Other apps' Show in Finder opens here instead of Finder." }
+            else { "Folders other apps open, open here." }
+        settings_group(mut v, t, "default-browser", group_name, "") { mut v =>
+            settings_row(mut v, pt, "show-in-finder", "Make default file browser", desc, true) { mut v =>
+                settings_switch(mut v, pt, "sw-finder", "Make default file browser", db.active, if db.enabled && b.settings_ui.default_browser_req == 0 { .Normal } else { .Disabled }, .ToggleDefaultBrowser)
+            }
+        }
+    }
+
+    settings_group(mut v, t, "localsend", "LocalSend", "") { mut v =>
+        settings_row(mut v, pt, "use-localsend", "Use LocalSend", "Send files to phones and computers nearby running LocalSend.", true) { mut v =>
+            settings_switch(mut v, pt, "sw-localsend", "Use LocalSend", p.localsend, .Normal, .ToggleLocalSend)
+        }
+        if p.localsend {
+            let receive_desc = if is_mac {
+                "Devices nearby can offer you files, and you accept each one. They see this Mac by its name in Sharing settings."
+            } else {
+                "Devices nearby can offer you files, and you accept each one. They see this computer by its host name."
+            }
+            settings_row(mut v, pt, "localsend-receive", "Receive files", receive_desc, false) { mut v =>
+                settings_switch(mut v, pt, "sw-ls-recv", "Receive files", p.localsend_receive, .Normal, .ToggleLocalSendReceive)
+            }
+            let folder = abbreviate_home(p.localsend_folder.clone().unwrap_or(std.path.join(b.home, "Downloads")), b.home)
+            settings_row(mut v, pt, "localsend-folder", "Save to", folder, false) { mut v =>
+                button(mut v, pt, "choose-ls", "Choose…", .Settings(.ChooseLocalSendFolder))
+            }
+            let pin_desc = if p.localsend_pin is .Some(pin) { "Senders type $pin." } else { "Anyone nearby can offer you files." }
+            settings_row(mut v, pt, "localsend-pin", "Require a PIN", pin_desc, false) { mut v =>
+                localsend_pin_controls(mut v, pt, p.localsend_pin.is_some())
+            }
+        }
+    }
+
+    settings_group(mut v, t, "updates", "Updates", "") { mut v =>
+        let ver = if b.settings_ui.meta.version != "" { b.settings_ui.meta.version.clone() } else { "dev" }
+        settings_row(mut v, pt, "version", "Version", ver, true) { mut v =>
+            button(mut v, pt, "check-updates", "Check for Updates", .None, .Disabled)
+        }
+        settings_row(mut v, pt, "update-channel", "Update track", "Which releases the updater offers. Nightly builds come daily.", false) { mut v =>
+            segmented(mut v, pt, "seg-channel", ["Stable", "Nightly"], if p.update_channel == "nightly" { 1u64 } else { 0u64 }, true) { ix =>
+                .Settings(.SetUpdateChannel(if ix == 1u64 { "nightly" } else { "stable" }))
+            }
+        }
+    }
+
+    let privacy_desc = if is_mac {
+        "Sends PostHog the app and macOS versions with a random ID each launch. Never your files."
+    } else {
+        "Sends PostHog the app and Linux versions with a random ID each launch. Never your files."
+    }
+    settings_group(mut v, t, "privacy", "Privacy", "") { mut v =>
+        settings_row(mut v, pt, "share-usage", "Share anonymous usage", privacy_desc, true) { mut v =>
+            settings_switch(mut v, pt, "sw-usage", "Share anonymous usage", p.share_usage, .Normal, .ToggleShareUsage)
+        }
+    }
+}
+
+// --- Window page ---
+
+priv fn window_size_index(size: str) -> u64 {
+    match size { "almost-full" => 1u64, "last-used" => 2u64, _ => 0u64 }
+}
+
+priv fn window_size_value(ix: u64) -> str {
+    match ix { 1u64 => "almost-full", 2u64 => "last-used", _ => "reasonable" }
+}
+
+priv fn view_index(view: str) -> u64 {
+    match view { "grid" => 1u64, "columns" => 2u64, _ => 0u64 }
+}
+
+priv fn view_value(ix: u64) -> str {
+    match ix { 1u64 => "grid", 2u64 => "columns", _ => "list" }
+}
+
+priv fn size_index(size: str) -> u64 {
+    match size { "small" => 0u64, "large" => 2u64, _ => 1u64 }
+}
+
+priv fn size_value(ix: u64) -> str {
+    match ix { 0u64 => "small", 2u64 => "large", _ => "medium" }
+}
+
+fn settings_window(mut v: ui.View<Intent>, b: Browser, t: Theme, pt: Theme) {
+    let p = b.prefs
+    let is_mac = std.os.target() is .MacOs
+    let size_desc = if is_mac {
+        "Reasonable is 70% of the screen and Almost Full 90%, centered."
+    } else {
+        "New windows open at 70% of the screen with Reasonable, or 90% with Almost Full."
+    }
+    settings_group(mut v, t, "window", "Window", "") { mut v =>
+        settings_row(mut v, pt, "window-size", "Default size", size_desc, true) { mut v =>
+            segmented(mut v, pt, "seg-size", ["Reasonable", "Almost Full", "Last Used"], window_size_index(p.window_size), true) { ix =>
+                .Settings(.SetWindowSize(window_size_value(ix)))
+            }
+        }
+        if !is_mac && b.settings_ui.meta.tiling {
+            settings_row(mut v, pt, "window-placement", "New windows", "Floating ones open centered, at Default size.", false) { mut v =>
+                segmented(mut v, pt, "seg-place", ["Tiled", "Floating"], if p.window_placement == "floating" { 1u64 } else { 0u64 }, true) { ix =>
+                    .Settings(.SetWindowPlacement(if ix == 1u64 { "floating" } else { "tiled" }))
+                }
+            }
+        }
+    }
+
+    let path_keys = b.keys(.TogglePathBar)
+    let path_desc = if path_keys != "" {
+        "The path, selection and free space under the files. $path_keys switches it too."
+    } else {
+        "The path, selection and free space under the files."
+    }
+    settings_group(mut v, t, "view", "View", "") { mut v =>
+        settings_row_with_inline(mut v, pt, "default-view", "Default view", "For folders without a view of their own.", true, { mut v =>
+            if !p.folder_views.is_empty() {
+                row_tool(mut v, pt, "reset-folder-views", .ToolUndo, "Reset all folders to default", .Settings(.ResetFolderViews))
+            }
+        }) { mut v =>
+            segmented(mut v, pt, "seg-view", ["List", "Grid", "Columns"], view_index(p.view), true) { ix =>
+                .Settings(.SetView(view_value(ix)))
+            }
+        }
+        settings_row(mut v, pt, "show-path-bar", "Show path bar", path_desc, false) { mut v =>
+            settings_switch(mut v, pt, "sw-path", "Show path bar", p.show_path_bar, .Normal, .TogglePathBar)
+        }
+        settings_row(mut v, pt, "open-while-dragging", "Open folders while dragging", "Resting on a folder for a moment opens it. Space opens it at once.", false) { mut v =>
+            settings_switch(mut v, pt, "sw-drag", "Open folders while dragging", p.open_folders_while_dragging, .Normal, .ToggleOpenWhileDragging)
+        }
+    }
+
+    let wt_keys = b.keys(.Worktrees)
+    let wt_desc = if wt_keys != "" {
+        "Every Git worktree on the disk, in one place. $wt_keys opens it either way."
+    } else {
+        "Every Git worktree on the disk, in one place."
+    }
+    settings_group(mut v, t, "sidebar", "Sidebar", "") { mut v =>
+        settings_row(mut v, pt, "show-worktrees", "Show Worktrees", wt_desc, true) { mut v =>
+            settings_switch(mut v, pt, "sw-wt", "Show Worktrees", p.show_worktrees, .Normal, .ToggleWorktrees)
+        }
+        for i in 0..p.hidden_drives.len() {
+            let h = p.hidden_drives[i]
+            let drive = h.drive.clone()
+            settings_row(mut v, pt, "hidden-drive-$i", h.name, "Hidden from Locations", false) { mut v =>
+                button(mut v, pt, "show-drive-$i", "Show", .Settings(.ShowDrive(drive.clone())))
+            }
+        }
+    }
+
+    settings_group(mut v, t, "grid", "Grid", "") { mut v =>
+        settings_row(mut v, pt, "grid-icon", "Icon size", "", true) { mut v =>
+            slider(mut v, pt, "sl-grid", "Icon size", clamp_u64(p.grid_icon, 48, 160), 48, 160, " pt", true) { v =>
+                .Settings(.SetGridIcon(v))
+            }
+        }
+        settings_row(mut v, pt, "grid-label", "Label size", "", false) { mut v =>
+            segmented(mut v, pt, "seg-grid-lbl", ["Small", "Medium", "Large"], size_index(p.grid_label), true) { ix =>
+                .Settings(.SetGridLabel(size_value(ix)))
+            }
+        }
+        settings_row(mut v, pt, "thumbnails", "Show thumbnails", "Images and videos show a picture instead of an icon.", false) { mut v =>
+            settings_switch(mut v, pt, "sw-thumb", "Show thumbnails", p.thumbnails, .Normal, .ToggleThumbnails)
+        }
+        settings_row(mut v, pt, "sentence-case", "Suggest names in sentence case", "Invoice 4471.pdf instead of invoice-4471.pdf.", false) { mut v =>
+            settings_switch(mut v, pt, "sw-sentence", "Suggest names in sentence case", p.sentence_case_names, .Normal, .ToggleSentenceCase)
+        }
+    }
+
+    settings_group(mut v, t, "list", "List", "") { mut v =>
+        settings_row(mut v, pt, "row-size", "Row size", "Icons and text grow with the rows.", true) { mut v =>
+            segmented(mut v, pt, "seg-row", ["Small", "Medium", "Large"], size_index(p.row_size), true) { ix =>
+                .Settings(.SetRowSize(size_value(ix)))
+            }
+        }
+    }
+}
+
+// --- Appearance page ---
+
+priv fn theme_index(theme: str) -> u64 {
+    match theme { "dark" => 1u64, "light" => 2u64, _ => 0u64 }
+}
+
+priv fn theme_value(ix: u64) -> str {
+    match ix { 1u64 => "dark", 2u64 => "light", _ => "system" }
+}
+
+priv fn effect_meta(effect: str) -> (u64, str, str) {
+    for i in 0..BG_EFFECTS.len() {
+        if BG_EFFECTS[i].0 == effect { return (i, BG_EFFECTS[i].1, BG_EFFECTS[i].2) }
+    }
+    (0u64, BG_EFFECTS[0].1, BG_EFFECTS[0].2)
+}
+
+fn settings_appearance(mut v: ui.View<Intent>, b: Browser, t: Theme, pt: Theme, inner_w: f32) {
+    let p = b.prefs
+    let light = b.light()
+    let is_mac = std.os.target() is .MacOs
+    let cur_swatch = swatch_for(p.palette, light, b.omarchy)
+    let preset_sel = 0u64
+    let offset = if b.omarchy.is_some() { 1u64 } else { 0u64 }
+    if p.palette != OMARCHY {
+        for i in 0..PRESETS.len() {
+            if PRESETS[i].0 == p.palette { preset_sel = i + offset; break }
+        }
+    }
+
+    settings_group(mut v, t, "theme-group", "Theme", "") { mut v =>
+        settings_row(mut v, pt, "appearance", "Appearance", if is_mac { "System follows macOS." } else { "System follows the desktop." }, true) { mut v =>
+            segmented(mut v, pt, "seg-theme", ["System", "Dark", "Light"], theme_index(p.theme), true) { ix =>
+                .Settings(.SetTheme(theme_value(ix)))
+            }
+        }
+        settings_row(mut v, pt, "palette", "Color preset", "Sets the ink, the accent and the window tint below.", false) { mut v =>
+            settings_popup(mut v, b, pt, "palette", "Color preset", 150.0, preset_label(p.palette), .Some((cur_swatch.surface, cur_swatch.accent)), preset_sel)
+        }
+        settings_row(mut v, pt, "accent-row", "Accent color", "Selection, switches and sliders.", false) { mut v =>
+            accent_picker(mut v, b, pt)
+        }
+        if p.palette == OMARCHY && b.omarchy.is_some() {
+            settings_row(mut v, pt, "colored-sidebar", "Colored sidebar icons", "Tints sidebar icons with the Omarchy theme's colors.", false) { mut v =>
+                settings_switch(mut v, pt, "sw-colored", "Colored sidebar icons", p.colored_sidebar_icons, .Normal, .ToggleColoredSidebarIcons)
+            }
+        }
+    }
+
+    if is_mac {
+        let chosen = if p.app_icon.is_some() { p.app_icon.clone() } else { b.settings_ui.meta.app_icon_bundled.clone() }
+        settings_group(mut v, t, "app-icon-group", "App Icon", "") { mut v =>
+            app_icon_grid(mut v, b, t, pt, chosen)
+        }
+    }
+
+    // App Sidebar picker: 6 mini-sidebar tiles with live SVG sidebar art.
+    let shown_art = p.shown_sidebar_art(b.settings_ui.meta.app_icon_bundled)
+    settings_group(mut v, t, "sidebar-art-group", "App Sidebar", "") { mut v =>
+        sidebar_art_grid(mut v, b, t, pt, shown_art, light)
+    }
+
+    let (hue, sat, dark_l) = p.effective_tint(b.omarchy)
+    settings_group(mut v, t, "color-group", "Color", "") { mut v =>
+        settings_row(mut v, pt, "hue", "Hue", "Tints the window.", true) { mut v =>
+            slider(mut v, pt, "sl-hue", "Hue", hue, 0, 360, "°", true) { val => .Settings(.SetHue(val)) }
+        }
+        settings_row(mut v, pt, "saturation", "Saturation", "How strongly the hue shows. Zero keeps it neutral.", false) { mut v =>
+            slider(mut v, pt, "sl-sat", "Saturation", sat, 0, 100, "%", true) { val => .Settings(.SetSaturation(val)) }
+        }
+        settings_row(mut v, pt, "dark-lightness", "Dark-mode lightness", if light { "Applies in dark mode only." } else { "Lower is darker; zero is black." }, false) { mut v =>
+            slider(mut v, pt, "sl-dark", "Dark-mode lightness", dark_l, 0, 30, "%", !light) { val => .Settings(.SetDarkLightness(val)) }
+        }
+    }
+
+    if is_mac {
+        settings_group(mut v, t, "translucency", "Translucency", if light { "Translucency is available in dark mode." } else { "How much of the desktop shows through Monodrive." }) { mut v =>
+            settings_row(mut v, pt, "sidebar-opacity", "Window opacity", "The sidebar and title bar.", true) { mut v =>
+                slider(mut v, pt, "sl-opacity", "Window opacity", clamp_u64(p.sidebar_opacity, 15, 100), 15, 100, "%", !light) { val => .Settings(.SetSidebarOpacity(val)) }
+            }
+            settings_row(mut v, pt, "main-pane-glass", "Main pane glass", "Lets the file list show the desktop too.", false) { mut v =>
+                settings_switch(mut v, pt, "sw-glass", "Main pane glass", p.main_pane_glass, if light { .Disabled } else { .Normal }, .ToggleMainPaneGlass)
+            }
+        }
+    }
+
+    let bg_desc = if is_mac { "An image behind the file list. It stays on this Mac." } else { "An image behind the file list. It stays on this computer." }
+    settings_group(mut v, t, "background-group", "Background", bg_desc) { mut v =>
+        if p.background is .Some(bg_path) && bg_path != "" {
+            background_preview_block(mut v, b, t, pt, bg_path, inner_w)
+            let (eff_ix, _, eff_desc) = effect_meta(p.background_effect)
+            settings_row(mut v, pt, "background-effect", "Background effect", eff_desc, false) { mut v =>
+                segmented(mut v, pt, "seg-eff", ["None", "Dither", "ASCII", "Halftone", "Scanlines"], eff_ix, true) { ix =>
+                    .Settings(.SetBackgroundEffect(BG_EFFECTS[ix].0))
+                }
+            }
+            settings_row(mut v, pt, "background-scope", "Show in", "Empty folders only, or every folder.", false) { mut v =>
+                segmented(mut v, pt, "seg-scope", ["Empty only", "All folders"], if p.background_scope == "empty" { 0u64 } else { 1u64 }, true) { ix =>
+                    .Settings(.SetBackgroundScope(if ix == 0u64 { "empty" } else { "all" }))
+                }
+            }
+            settings_row(mut v, pt, "background-empty", "Empty folder visibility", "Background strength in a folder with nothing in it.", false) { mut v =>
+                slider(mut v, pt, "sl-bg-empty", "Empty folder visibility", clamp_u64(p.background_empty, 5, 65), 5, 65, "%", true) { val =>
+                    .Settings(.SetBackgroundEmpty(val))
+                }
+            }
+            settings_row(mut v, pt, "background-folder", "Folder visibility", "Background strength behind a folder's items.", false) { mut v =>
+                slider(mut v, pt, "sl-bg-folder", "Folder visibility", clamp_u64(p.background_folder, 5, 65), 5, 65, "%", p.background_scope != "empty") { val =>
+                    .Settings(.SetBackgroundFolder(val))
+                }
+            }
+        } else {
+            settings_row(mut v, pt, "choose-bg", "Image", "", true) { mut v =>
+                button(mut v, pt, "choose-background", "Choose…", .Settings(.ChooseBackground))
+            }
+        }
+    }
+
+    let scale_sel = 5u64
+    for i in 0..UI_SCALE_PERCENTS.len() {
+        if UI_SCALE_PERCENTS[i] == p.ui_scale { scale_sel = i; break }
+    }
+    settings_group(mut v, t, "layout-group", "Layout", "") { mut v =>
+        settings_row(mut v, pt, "workspace-style", "Workspace style", "A rounded card or a full-height boxy workspace.", true) { mut v =>
+            segmented(mut v, pt, "seg-ws", ["Rounded", "Boxy"], if p.workspace_style == "boxy" { 1u64 } else { 0u64 }, true) { ix =>
+                .Settings(.SetWorkspaceStyle(if ix == 1u64 { "boxy" } else { "rounded" }))
+            }
+        }
+        settings_row(mut v, pt, "ui-scale", "Interface scale", "Zooms the whole window.", false) { mut v =>
+            settings_popup(mut v, b, pt, "ui-scale", "Interface scale", 90.0, "${p.ui_scale}%", .None, scale_sel)
+        }
+    }
+}
+
+// --- Notifications page ---
+
+fn settings_notifications(mut v: ui.View<Intent>, b: Browser, t: Theme, pt: Theme) {
+    let p = b.prefs
+    let is_mac = std.os.target() is .MacOs
+    let on = p.notifications
+    settings_group(mut v, t, "notify-main", "Notifications", "") { mut v =>
+        settings_row(mut v, pt, "allow-notifications", "Allow notifications", "", true) { mut v =>
+            settings_switch(mut v, pt, "sw-notify", "Allow notifications", on, .Normal, .ToggleNotifications)
+        }
+        if is_mac {
+            settings_row(mut v, pt, "banners-sounds", "Banners and sounds", "", false) { mut v =>
+                button(mut v, pt, "sys-notify", "Open System Settings", .Settings(.OpenSystemNotifications))
+            }
+        }
+    }
+
+    let offers_desc = if is_mac {
+        "Accept or decline from the notification. Plays AirDrop's chime."
+    } else {
+        "Accept or decline from the notification."
+    }
+    settings_group(mut v, t, "notify-ls", "LocalSend", "") { mut v =>
+        settings_row(mut v, pt, "notify-offers", "Offers from devices", offers_desc, true) { mut v =>
+            settings_switch(mut v, pt, "sw-offers", "Offers from devices", p.notify_localsend_offers, if on { .Normal } else { .Disabled }, .ToggleNotifyOffers)
+        }
+        settings_row(mut v, pt, "notify-ended", "Sends and receives that end", "Whether everything arrived, or why not.", false) { mut v =>
+            settings_switch(mut v, pt, "sw-ended", "Sends and receives that end", p.notify_localsend_ended, if on { .Normal } else { .Disabled }, .ToggleNotifyEnded)
+        }
+    }
+
+    let wt_sel = 2u64
+    for i in 0..WORKTREE_LIMITS.len() {
+        if WORKTREE_LIMITS[i] == p.notify_worktrees_over { wt_sel = i; break }
+    }
+    settings_group(mut v, t, "notify-storage", "Storage", "Each says so once, then waits a week before saying it again.") { mut v =>
+        settings_row(mut v, pt, "notify-low-disk", "Startup disk running low", "Under 20% free, with what could free space.", true) { mut v =>
+            settings_switch(mut v, pt, "sw-low-disk", "Startup disk running low", p.notify_low_disk, if on { .Normal } else { .Disabled }, .ToggleNotifyLowDisk)
+        }
+        settings_row(mut v, pt, "notify-worktrees", "Clean worktrees take more than", "Worktrees holding nothing their repositories don't.", false) { mut v =>
+            worktree_notify_controls(mut v, b, pt, on, wt_sel)
+        }
+    }
+}

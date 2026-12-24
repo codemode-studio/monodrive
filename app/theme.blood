@@ -28,12 +28,15 @@ struct Theme {
     hint: ui.Id = ui.Id.none()
     light: bool
     omarchy: bool = false
+    colored_sidebar_icons: bool = true
+    syntax: [u32; 11] = [0u32; 11]
     base: ui.Color
     content: ui.Color
     bg: ui.Color
     pane: ui.Color
     sheet: ui.Color
     card: ui.Color
+    well: ui.Color = ui.Color.clear()
     ink: ui.Color
     muted: ui.Color
     glyph: ui.Color
@@ -85,7 +88,31 @@ fn Theme.on(t: Theme, base: ui.Color) -> Theme {
     next.hover = next.at(0.08)
     next.selected = next.at(0.14)
     next.pressed = next.at(0.2)
+    next.well = ui.Color.over_srgb(t.base, ui.Color.srgb(0, 0, 0, 1.0), if t.light { 0.04 } else { 0.2 })
     next
+}
+
+/// Sidebar icon ink: Omarchy's syntax palette when enabled, else standard glyph/ink.
+fn Theme.place_ink(t: Theme, glyph: Glyph, state: ToolState) -> ui.Color {
+    if state == .Disabled { return t.disabled }
+    if t.omarchy && t.colored_sidebar_icons {
+        let ix: u64 = match glyph {
+            .ArrowDownCircle => 2u64
+            .HardDrive => 3u64
+            .Server => 0u64
+            .Cloud => 7u64
+            .Clock => 8u64
+            .GitBranch => 5u64
+            .AppWindow => 10u64
+            _ => 1u64
+        }
+        return ui.Color.over_srgb(t.bg, rgb(t.syntax[ix]), if state == .Selected { 1.0 } else { 0.8 })
+    }
+    if state == .Selected { t.ink } else { t.glyph }
+}
+
+fn Theme.sidebar_heading_ink(t: Theme) -> ui.Color {
+    if t.omarchy { ui.Color.over_srgb(t.bg, rgb(t.syntax[1]), 0.8) } else { t.muted }
 }
 
 fn Theme.pill(t: Theme, height: f32) -> f32 {
@@ -143,7 +170,8 @@ fn theme(light: bool, prefs: Settings = Settings {}, omarchy: Option<Omarchy> = 
         else if light { white() } else { hsl(hue, saturation, dark * 0.45) }
     let sheet = if light { white() } else if blood { ui.Color.over_srgb(shell, ruby, 0.05) } else { shell }
     let base = Theme {
-        light, base: pane, content, bg: shell, pane, sheet
+        light, colored_sidebar_icons: prefs.colored_sidebar_icons, syntax: swatch.syntax
+        base: pane, content, bg: shell, pane, sheet
         card: if light { white() } else { hsl(hue, saturation, dark + 0.03) }
         ink: content, muted: content, glyph: content, disabled: content, stripe: content, line: content
         outline: content, hover: content, selected: content, pressed: content, side_hover: content, side_selected: content
@@ -156,6 +184,9 @@ fn theme(light: bool, prefs: Settings = Settings {}, omarchy: Option<Omarchy> = 
     if prefs.palette == "omarchy" && omarchy is .Some(desktop) && desktop.light == light {
         let surface = rgb(desktop.surface)
         base.omarchy = true
+        if desktop.syntax.len() >= 11 {
+            for i in 0..11u64 { base.syntax[i] = desktop.syntax[i] }
+        }
         base.content = rgb(desktop.content)
         base.bg = surface
         base.pane = surface
@@ -175,11 +206,15 @@ fn theme(light: bool, prefs: Settings = Settings {}, omarchy: Option<Omarchy> = 
     let t = base.on(base.pane)
     let side = base.on(base.bg)
     t.side_hover = side.hover
-    t.side_selected = side.selected
+    t.side_selected = if t.omarchy { side.at(0.06) } else { side.selected }
     if blood {
         // The crimson art runs behind the sidebar, so its fills stay see-through.
         t.side_hover = if light { accent.with_alpha(0.09) } else { ruby.with_alpha(0.11) }
         t.side_selected = accent.with_alpha(if light { 0.18 } else { 0.28 })
+        t.search_bg = .Some(if light { pane.with_alpha(0.72) } else { shell.with_alpha(0.55) })
+    } else if prefs.sidebar_art is .Some(art) && art != "classic" {
+        t.side_hover = t.content.with_alpha(0.08)
+        t.side_selected = t.content.with_alpha(0.14)
         t.search_bg = .Some(if light { pane.with_alpha(0.72) } else { shell.with_alpha(0.55) })
     }
     t

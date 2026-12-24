@@ -3,170 +3,158 @@ namespace monodrive
 const SIDEBAR_ART_W: u64 = 400
 const SIDEBAR_ART_H: u64 = 150
 
-@derive(Copy)
-struct SidebarArt {
+/// Cached Rust-rendered texture for sidebar art, backgrounds, agent icons, and app icons.
+struct AssetTex {
+    key: str
+    task: SettingsTask
+    wanted: bool = true
+    pending: u64 = 0
+    loaded: bool = false
     image: ui.ImageId = ui.ImageId.none()
-    light: bool = false
-    ready: bool = false
+    width: u64 = 0
+    height: u64 = 0
 }
 
-priv fn clamp01(v: f32) -> f32 {
-    if v < 0.0 { 0.0 } else if v > 1.0 { 1.0 } else { v }
-}
-
-priv fn lerp(a: f32, b: f32, t: f32) -> f32 {
-    a + (b - a) * t
-}
-
-priv fn to_byte(v: f32) -> u8 {
-    let n = (clamp01(v) * 255.0 + 0.5).to_i64()
-    if n < 0 { 0u8 } else if n > 255 { 255u8 } else { n.to_u8() }
-}
-
-/// Renders the exact 400x150 crimson sidebar art (`assets/sidebars/blood-{dark,light}.svg`)
-/// into straight-alpha sRGB RGBA8 so Blood matches GPUI pixel-for-pixel with zero idle cost.
-priv fn blood_sidebar_art(light: bool) -> Vec<u8> {
-    let out: Vec<u8> = Vec.with_capacity(SIDEBAR_ART_W * SIDEBAR_ART_H * 4)
-    for yi in 0..SIDEBAR_ART_H {
-        let y = yi.to_f32() + 0.5
-        let ey = clamp01((150.0 - y) / 8.0)
-        for xi in 0..SIDEBAR_ART_W {
-            let x = xi.to_f32() + 0.5
-            let ex = clamp01((400.0 - x) / 8.0)
-
-            // 1. Base linear gradient (0,0) -> (400,90).
-            let tb = clamp01((x * 400.0 + y * 90.0) / 168100.0)
-            let r = 0.0f32
-            let g = 0.0f32
-            let b = 0.0f32
-            if light {
-                if tb < 0.55 {
-                    let s = tb / 0.55
-                    r = lerp(246.0, 247.0, s) / 255.0
-                    g = lerp(241.0, 235.0, s) / 255.0
-                    b = lerp(241.0, 235.0, s) / 255.0
-                } else {
-                    let s = (tb - 0.55) / 0.45
-                    r = lerp(247.0, 249.0, s) / 255.0
-                    g = lerp(235.0, 224.0, s) / 255.0
-                    b = lerp(235.0, 227.0, s) / 255.0
-                }
-            } else {
-                if tb < 0.55 {
-                    let s = tb / 0.55
-                    r = lerp(20.0, 34.0, s) / 255.0
-                    g = lerp(9.0, 10.0, s) / 255.0
-                    b = lerp(11.0, 14.0, s) / 255.0
-                } else {
-                    let s = (tb - 0.55) / 0.45
-                    r = lerp(34.0, 53.0, s) / 255.0
-                    g = lerp(10.0, 9.0, s) / 255.0
-                    b = lerp(14.0, 16.0, s) / 255.0
-                }
-            }
-
-            // 2. Crimson radial glow centered at (355, -12), r = 300.
-            let rx = x - 355.0
-            let ry = y + 12.0
-            let u = clamp01((rx * rx + ry * ry).sqrt() / 300.0)
-            let cr = 0.0f32
-            let cg = 0.0f32
-            let cb = 0.0f32
-            let ca = 0.0f32
-            if light {
-                if u < 0.35 {
-                    let s = u / 0.35
-                    cr = lerp(231.0, 217.0, s) / 255.0
-                    cg = lerp(0.0, 75.0, s) / 255.0
-                    cb = lerp(32.0, 94.0, s) / 255.0
-                    ca = lerp(0.34, 0.18, s)
-                } else if u < 0.70 {
-                    let s = (u - 0.35) / 0.35
-                    cr = lerp(217.0, 235.0, s) / 255.0
-                    cg = lerp(75.0, 163.0, s) / 255.0
-                    cb = lerp(94.0, 174.0, s) / 255.0
-                    ca = lerp(0.18, 0.08, s)
-                } else {
-                    let s = (u - 0.70) / 0.30
-                    cr = 235.0 / 255.0
-                    cg = 163.0 / 255.0
-                    cb = 174.0 / 255.0
-                    ca = lerp(0.08, 0.0, s)
-                }
-            } else {
-                if u < 0.35 {
-                    let s = u / 0.35
-                    cr = lerp(231.0, 176.0, s) / 255.0
-                    cg = 0.0
-                    cb = lerp(32.0, 24.0, s) / 255.0
-                    ca = lerp(0.55, 0.28, s)
-                } else if u < 0.70 {
-                    let s = (u - 0.35) / 0.35
-                    cr = lerp(176.0, 90.0, s) / 255.0
-                    cg = 0.0
-                    cb = lerp(24.0, 13.0, s) / 255.0
-                    ca = lerp(0.28, 0.10, s)
-                } else {
-                    let s = (u - 0.70) / 0.30
-                    cr = 90.0 / 255.0
-                    cg = 0.0
-                    cb = 13.0 / 255.0
-                    ca = lerp(0.10, 0.0, s)
-                }
-            }
-            r = r * (1.0 - ca) + cr * ca
-            g = g * (1.0 - ca) + cg * ca
-            b = b * (1.0 - ca) + cb * ca
-
-            // 3. Soft blurred ellipse highlight at (350, -6), rx = 68, ry = 30, sigma = 14.
-            let hx = (x - 350.0) / 68.0
-            let hy = (y + 6.0) / 30.0
-            let hd = (hx * hx + hy * hy).sqrt()
-            let ax = if hx < 0.0 { -hx } else { hx }
-            let ay = if hy < 0.0 { -hy } else { hy }
-            let hdist = (hd - 1.0) * (30.0 + 38.0 * (ax / (ax + ay + 0.0001)))
-            let hsoft = 1.0 / (1.0 + (hdist * 0.1216).exp())
-            let ha = (if light { 0.32 } else { 0.28 }) * hsoft
-            let hr = 1.0
-            let hg = if light { 140.0 / 255.0 } else { 58.0 / 255.0 }
-            let hb = if light { 155.0 / 255.0 } else { 82.0 / 255.0 }
-            r = r * (1.0 - ha) + hr * ha
-            g = g * (1.0 - ha) + hg * ha
-            b = b * (1.0 - ha) + hb * ha
-
-            // 4. Feathered rounded-rect mask (-200,-200 .. 366,106, rx = 78, sigma = 20).
-            let qx = x - 288.0
-            let qy = y - 28.0
-            let ox = if qx > 0.0 { qx } else { 0.0 }
-            let oy = if qy > 0.0 { qy } else { 0.0 }
-            let inside_d = if qx > qy { qx } else { qy }
-            let sd = (ox * ox + oy * oy).sqrt() + (if inside_d < 0.0 { inside_d } else { 0.0 }) - 78.0
-            let mask = (1.0 / (1.0 + (sd * 0.0851).exp())) * ex * ey
-
-            out.push(to_byte(r))
-            out.push(to_byte(g))
-            out.push(to_byte(b))
-            out.push(to_byte(mask))
+fn want_asset(mut assets: Vec<AssetTex>, key: str, move task: SettingsTask) {
+    for i in 0..assets.len() {
+        if assets[i].key == key {
+            assets[i].wanted = true
+            return
         }
     }
-    move out
+    assets.push(AssetTex { key: key.clone(), task: move task })
 }
 
-fn Browser.prepare_sidebar_art(mut b: Browser, host: u64) needs { ui.WindowHost } {
+fn find_asset(assets: Vec<AssetTex>, key: str) -> Option<ui.ImageId> {
+    for a in assets {
+        if a.key == key && !a.image.is_none() { return .Some(a.image) }
+    }
+    .None
+}
+
+fn sidebar_art_key(icon: str, light: bool) -> str {
+    "sidebar:$icon:${if light { "l" } else { "d" }}"
+}
+
+fn background_key(path: str, effect: str, opacity: u64, empty: bool, w: u64, h: u64) -> str {
+    "bg:$path:$effect:$opacity:${if empty { "1" } else { "0" }}:${w}x${h}"
+}
+
+fn agent_icon_key(icon: str, rgb: u32) -> str {
+    "agent:$icon:$rgb"
+}
+
+fn app_icon_key(icon: str) -> str {
+    "appicon:$icon"
+}
+
+fn quantize_dim(v: f32) -> u64 {
+    let n = v.round().clamp(32.0, 1600.0).to_u64()
+    ((n + 31u64) / 32u64) * 32u64
+}
+
+fn color_rgb_u32(c: ui.Color) -> u32 {
+    let r = (c.r.clamp(0.0, 1.0) * 255.0 + 0.5).to_u32()
+    let g = (c.g.clamp(0.0, 1.0) * 255.0 + 0.5).to_u32()
+    let b = (c.b.clamp(0.0, 1.0) * 255.0 + 0.5).to_u32()
+    (r << 16u32) | (g << 8u32) | b
+}
+
+fn Browser.active_sidebar_art(b: Browser) -> Option<str> {
+    let art = b.prefs.shown_sidebar_art(b.settings_ui.meta.app_icon_bundled) ?? { return .None }
+    if art == "classic" { .None } else { .Some(move art) }
+}
+
+fn Browser.pane_background_key(b: Browser, k: u64) -> Option<(str, u64, u64, u64, bool)> {
+    let path = b.prefs.background.clone() ?? { return .None }
+    if path == "" { return .None }
+    let p = b.tabs[b.active].panes[k]
+    let empty = p.listing.is_empty()
+    let opacity = b.prefs.background_opacity(empty)
+    if opacity == 0 { return .None }
+    let w = quantize_dim(b.pane_width(k) - 2.0)
+    let h = quantize_dim((b.height - TITLE_BAR - b.gap() - 2.0).max(64.0))
+    .Some((background_key(path, b.prefs.background_effect, opacity, empty, w, h), opacity, w, h, empty))
+}
+
+fn Browser.prepare_assets(mut b: Browser, host: u64) needs { ui.WindowHost } {
     if host == 0 { return }
-    let active = b.prefs.palette == "blood" && b.prefs.show_sidebar
-    if !active {
-        if !b.sidebar_art.image.is_none() {
-            let _ = ui.WindowHost.release_image(host, b.sidebar_art.image.raw.to_u64())
-        }
-        b.sidebar_art = SidebarArt {}
-        return
-    }
+    for asset in mut b.settings_ui.assets { asset.wanted = false }
     let light = b.light()
-    if b.sidebar_art.ready && b.sidebar_art.light == light && !b.sidebar_art.image.is_none() { return }
-    let rgba = blood_sidebar_art(light)
-    let raw = ui.WindowHost.image(host, b.sidebar_art.image.raw.to_u64(), rgba.view_range(0, rgba.len()), SIDEBAR_ART_W, SIDEBAR_ART_H)
-    b.sidebar_art = SidebarArt { image: ui.ImageId { raw: raw.to_u32() }, light, ready: true }
+
+    // 1. Active sidebar art.
+    if b.prefs.show_sidebar && b.active_sidebar_art() is .Some(art) {
+        let key = sidebar_art_key(art, light)
+        want_asset(mut b.settings_ui.assets, key, .SidebarArt { icon: art.clone(), light, width: SIDEBAR_ART_W, height: SIDEBAR_ART_H })
+    }
+
+    // 2. Pane backgrounds (for visible panes in active tab).
+    if b.prefs.background is .Some(bg_path) && bg_path != "" {
+        for j in 0..b.tabs[b.active].panes.len() {
+            if b.pane_background_key(j) is .Some(info) {
+                let (key, opacity, w, h, empty) = info
+                want_asset(mut b.settings_ui.assets, key, .BackgroundImage {
+                    path: bg_path.clone(), effect: b.prefs.background_effect.clone(), width: w, height: h, opacity, empty
+                })
+            }
+        }
+    }
+
+    // 3. Settings sheet assets (sidebar art picker, background preview, agent icons, macOS app icons).
+    if b.dialog.sheet == .Settings {
+        if b.settings_ui.page == .Appearance {
+            for name in ["blood", "nightly", "daylight", "aurora", "liftoff"] {
+                let key = sidebar_art_key(name, light)
+                want_asset(mut b.settings_ui.assets, key, .SidebarArt { icon: name.clone(), light, width: SIDEBAR_ART_W, height: SIDEBAR_ART_H })
+            }
+            if std.os.target() is .MacOs {
+                for name in ["classic", "blood", "nightly", "daylight", "aurora", "liftoff"] {
+                    want_asset(mut b.settings_ui.assets, app_icon_key(name), .AppIconPreview { icon: name.clone(), size: 152u64 })
+                }
+            }
+            if b.prefs.background is .Some(bg_path) && bg_path != "" {
+                let opacity = clamp_u64(b.prefs.background_empty, 0, 100)
+                if opacity > 0 {
+                    let pw = 540u64
+                    let ph = 132u64
+                    let key = background_key(bg_path, b.prefs.background_effect, opacity, true, pw, ph)
+                    want_asset(mut b.settings_ui.assets, key, .BackgroundImage {
+                        path: bg_path.clone(), effect: b.prefs.background_effect.clone(), width: pw, height: ph, opacity, empty: true
+                    })
+                }
+            }
+        } else if b.settings_ui.page == .Agents {
+            let t = b.theme().on(b.theme().sheet)
+            let ink_sel = color_rgb_u32(t.ink)
+            let ink_dim = color_rgb_u32(t.glyph)
+            for agent in b.settings_ui.agents {
+                if !agent.detected || agent.icon == "" { continue }
+                let rgb = if agent.name == b.settings_ui.selected_agent { ink_sel } else { ink_dim }
+                want_asset(mut b.settings_ui.assets, agent_icon_key(agent.icon, rgb), .AgentIcon { icon: agent.icon.clone(), rgb, size: 28u64 })
+            }
+        }
+    }
+
+    // Release unwanted finished textures; dispatch pending ones.
+    let i = 0u64
+    let pending = 0u64
+    while i < b.settings_ui.assets.len() {
+        if b.settings_ui.assets[i].pending != 0 {
+            pending += 1
+        } else if !b.settings_ui.assets[i].wanted {
+            let old = b.settings_ui.assets.swap_remove(i) ?? { break }
+            if !old.image.is_none() { let _ = ui.WindowHost.release_image(host, old.image.raw.to_u64()) }
+            continue
+        }
+        i += 1
+    }
+    for j in 0..b.settings_ui.assets.len() {
+        if pending >= 6 { break }
+        if b.settings_ui.assets[j].loaded || b.settings_ui.assets[j].pending != 0 { continue }
+        let id = b.send(.SettingsOp { op: b.settings_ui.assets[j].task.clone() })
+        b.settings_ui.assets[j].pending = id
+        pending += 1
+    }
 }
 
 struct Texture {
@@ -202,7 +190,7 @@ fn Entry.thumbnail(entry: Entry) -> bool {
 }
 
 fn Browser.prepare_images(mut b: Browser, host: u64) needs { ui.WindowHost } {
-    b.prepare_sidebar_art(host)
+    b.prepare_assets(host)
     let (t, k) = b.focused()
     for texture in mut b.textures { texture.wanted = false }
     for j in 0..b.tabs[t].panes.len() {
@@ -257,6 +245,17 @@ fn Browser.picture(mut b: Browser, host: u64, id: u64, width: u64, height: u64, 
         b.textures[i].image = ui.ImageId { raw: raw.to_u32() }
         b.textures[i].width = width
         b.textures[i].height = height
+        return
+    }
+    for i in 0..b.settings_ui.assets.len() {
+        if b.settings_ui.assets[i].pending != id { continue }
+        b.settings_ui.assets[i].pending = 0
+        b.settings_ui.assets[i].loaded = true
+        if host == 0 || !b.settings_ui.assets[i].wanted || width == 0 || height == 0 { return }
+        let raw = ui.WindowHost.image(host, 0, rgba, width, height)
+        b.settings_ui.assets[i].image = ui.ImageId { raw: raw.to_u32() }
+        b.settings_ui.assets[i].width = width
+        b.settings_ui.assets[i].height = height
         return
     }
 }

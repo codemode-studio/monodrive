@@ -1,0 +1,100 @@
+namespace monodrive
+
+/// The pinned search bar above the Keyboard page's scrolling list.
+fn settings_keyboard_search(mut v: ui.View<Intent>, b: Browser, t: Theme) {
+    let query = b.settings_ui.keyboard_search
+    let typed = query != ""
+    let field_box = v.style(ui.Style {
+        radius: t.pill(28.0), border_w: 1.0, border: .Some(t.outline), bg: .Some(ui.Color.clear()), clip_children: true
+    })
+    let spec = field_spec(mut v, t, query, true)
+    v.col("keyboard-search-bar", ui.Box { pad: ui.Insets.xy(24.0, 12.0) }) { mut v =>
+        v.row("keyboard-search", ui.Box { h: .Fixed(28.0), align: .Center, gap: 8.0, pad: ui.Insets { left: 8.0, right: 6.0 }, style: field_box }) { mut v =>
+            icon(mut v, "mag", .Search, 14.0, if typed { t.ink } else { t.glyph })
+            v.field("field", "Search shortcuts", query, spec) { move val => .Settings(.KeyboardSearch(move val)) }
+            if typed {
+                tool(mut v, t, "clear-keyboard-search", .Cancel, "Clear Search", .Settings(.ClearKeyboardSearch), .Normal, .Below, "", 20.0)
+            } else {
+                label(mut v, "hint", shortcut_label("cmd-f"), t.muted, TEXT_CAPTION)
+            }
+        }
+    }
+    line(mut v, t, "kb-rule")
+}
+
+priv fn keyboard_row_controls(mut v: ui.View<Intent>, t: Theme, pt: Theme, c: Command, changed: bool, recording: bool, empty_keys: bool, shown: str) {
+    let id = c.id.clone()
+    let ctx = c.context.clone()
+    v.row("ctrls", ui.Box { w: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+        if changed {
+            row_tool(mut v, pt, "reset-$id", .RotateCcw, "Use the default", .Settings(.ResetShortcut { id: id.clone(), context: ctx.clone() }))
+        }
+        let btn_bg = if recording { ui.Color.over_srgb(pt.base, t.accent, 0.2) } else { pt.hover }
+        let btn_style = v.style(ui.Style {
+            font: ui.Font.sized(TEXT_SMALL, ui.FACE_REGULAR)
+            radius: t.pill(24.0), pad: ui.Insets.xy(12.0, 0.0)
+            bg: .Some(btn_bg), hover_bg: .Some(if recording { btn_bg } else { pt.selected })
+            border_w: 1.0, border: .Some(if recording { t.accent } else { ui.Color.clear() })
+            color: .Some(if empty_keys && !recording { pt.muted } else { pt.ink })
+        })
+        v.row("pill-$id", ui.Box { w: .Hug, min_w: 96.0, h: .Fixed(24.0), align: .Center, justify: .Center, style: btn_style }) { mut v =>
+            v.on_click(.Settings(.StartRecording { id: id.clone(), context: ctx.clone() }))
+            v.describe(0u8, "${c.title}: $shown")
+            label(mut v, "text", shown, if empty_keys && !recording { pt.muted } else { pt.ink }, TEXT_SMALL)
+        }
+    }
+}
+
+/// Every command and its shortcut, grouped as in the menu bar.
+fn settings_keyboard(mut v: ui.View<Intent>, b: Browser, t: Theme, pt: Theme) {
+    let query = b.settings_ui.keyboard_search.trim().clone()
+    let os = std.os.target()
+    let matched: Vec<u64> = []
+    for i in 0..b.commands.len() {
+        let c = b.commands[i]
+        let keys = c.effective_shortcuts_for(b.prefs.shortcuts, os)
+        if matches_shortcut_query(c, keys, query, os) {
+            matched.push(i)
+        }
+    }
+
+    if b.settings_ui.recording_error != "" {
+        let err_s = text_style(mut v, t.danger, TEXT_SMALL)
+        v.text_box("recording-error", b.settings_ui.recording_error, .Fill, .Hug, err_s)
+    }
+
+    if matched.is_empty() && query != "" {
+        v.col("keyboard-search-empty", ui.Box { pad: ui.Insets.xy(0.0, 32.0), align: .Center }) { mut v =>
+            label(mut v, "msg", "No shortcuts match \"$query\".", t.muted, TEXT_BODY)
+        }
+        return
+    }
+
+    for group_name in COMMAND_GROUPS {
+        let group_indices: Vec<u64> = []
+        for idx in matched {
+            if b.commands[idx].group == group_name { group_indices.push(idx) }
+        }
+        if group_indices.is_empty() { continue }
+        settings_group(mut v, t, "kb-$group_name", group_name, "") { mut v =>
+            for pos in 0..group_indices.len() {
+                let c = b.commands[group_indices[pos]]
+                let recording = b.settings_ui.recording == c.id
+                let changed = b.prefs.shortcuts.contains(c.id)
+                let keys = c.effective_shortcuts_for(b.prefs.shortcuts, os)
+                let shown = if recording {
+                    "Type a shortcut…"
+                } else if keys.is_empty() {
+                    "None"
+                } else {
+                    let parts: Vec<str> = []
+                    for k in keys { parts.push(shortcut_label_for(k, os)) }
+                    std.text.join(parts, "  ")
+                }
+                settings_row(mut v, pt, "cmd-${c.id}", c.title, "", pos == 0) { mut v =>
+                    keyboard_row_controls(mut v, t, pt, c, changed, recording, keys.is_empty(), shown)
+                }
+            }
+        }
+    }
+}

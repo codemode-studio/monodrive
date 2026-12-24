@@ -214,7 +214,10 @@ fn Browser.action(mut b: Browser, action: Action) {
         .ClearRecents => { let _ = b.send(.ClearRecents) }
         .ToggleSidebar => { b.prefs.show_sidebar = !b.prefs.show_sidebar; b.reveal_active_tab(); b.save_prefs = true }
         .TogglePathBar => { b.prefs.show_path_bar = !b.prefs.show_path_bar; b.save_prefs = true }
-        .ToggleHidden => b.toggle(.Hidden)
+        .ToggleHidden => b.settings_update(.ToggleHidden)
+        .ZoomIn => { b.prefs.step_ui_scale(1); b.save_prefs = true }
+        .ZoomOut => { b.prefs.step_ui_scale(-1); b.save_prefs = true }
+        .ResetZoom => { b.prefs.step_ui_scale(0); b.save_prefs = true }
         .ToggleInspector => {
             b.prefs.show_inspector = !b.prefs.show_inspector
             b.save_prefs = true
@@ -256,23 +259,23 @@ fn Browser.action(mut b: Browser, action: Action) {
             b.tabs[t].panes[k].pick(n - 1, ui.Mods { shift: true })
             b.inspect()
         }
-        .Settings => b.dialog.sheet = .Settings
+        .Settings => b.open_settings(.General)
         .Activity => { b.dialog.sheet = .Activity; b.job_alert = ""; b.fetch_jobs() }
         .Palette => b.dialog.sheet = .Palette
         .NewFile | .NewFolder | .NewFolderWithSelection | .Rename | .Connect | .SaveSearch => b.ask(action)
         .SuggestNames => {
             if b.tabs[t].panes[k].selection.indices.len() > 1 {
                 let paths = b.tabs[t].panes[k].rename_paths()
-                b.plan(.SuggestNames { paths: move paths })
+                b.plan(.SuggestNames { paths: move paths, sentence_case: b.prefs.sentence_case_names })
                 return
             }
             b.ask(.Rename)
             if b.edit is .Some(edit) {
-                let id = b.send(.Suggest { path: edit.path.clone() })
+                let id = b.send(.Suggest { path: edit.path.clone(), sentence_case: b.prefs.sentence_case_names })
                 b.suggesting = id
             }
         }
-        .Terminal => { let _ = b.send(.Terminal { path: here.path.clone() }) }
+        .Terminal => { let _ = b.send(.Terminal { path: here.path.clone(), terminal: .Some(b.prefs.active_terminal()) }) }
         .Reveal => { let _ = b.send(.Reveal { path: b.tabs[t].panes[k].paths()[0].clone() }) }
         .AddFavorite | .RemoveFavorite => {
             let mut_path = if action == .AddFavorite && b.tabs[t].panes[k].selection.cursor is .Some(i) && b.tabs[t].panes[k].listing.row(i).kind == "dir" {

@@ -62,12 +62,7 @@ enum Intent {
     ForgetServer(str)
     Eject(str)
     Mount(str)
-    Theme(str)
-    Palette(str)
-    GridSize(u64)
-    DefaultView(str)
-    ResetViews
-    Toggle(Preference)
+    Settings(SettingsIntent)
     SheetText(str)
     SecondText(str)
     RenameOption(RenameOption)
@@ -93,9 +88,6 @@ enum Intent {
     ArchiveFolder(str)
     Mark(u64)
     ExtractArchive
-    Agents
-    ConfigureAgent { name: str, add: bool }
-    CopySetup(u64)
     None
 }
 
@@ -284,6 +276,7 @@ fn Browser.accept(mut b: Browser) {
 
 fn Browser.escape(mut b: Browser) {
     let (t, k) = b.focused()
+    if b.dialog.sheet == .Settings && b.settings_escape() { return }
     if b.dialog.sheet != .Closed { b.dismiss() }
     else if b.tabs[t].panes[k].preview { b.tabs[t].panes[k].preview = false; b.inspect() }
     else if b.searching || b.tabs[t].panes[k].query != (Query {}) { b.searching = false; b.search(Query {}) }
@@ -482,12 +475,7 @@ fn Browser.update(mut b: Browser, move intent: Intent) {
             b.dismiss()
         }
         .ForgetSearch(name) => { let _ = b.send(.ForgetSearch { name: move name }) }
-        .Theme(name) => { b.prefs.theme = move name; b.save_prefs = true }
-        .Palette(name) => { b.prefs.palette = move name; b.save_prefs = true }
-        .Toggle(pref) => b.toggle(pref)
-        .DefaultView(view) => { b.prefs.view = move view; b.save_prefs = true }
-        .ResetViews => { b.prefs.folder_views.clear(); b.save_prefs = true }
-        .GridSize(size) => { b.prefs.grid_icon = size; b.save_prefs = true; b.reveal_cursor() }
+        .Settings(s) => b.settings_update(move s)
         .SheetText(text) => {
             if b.dialog.sheet == .Edit(.Rename) && !b.tabs[t].panes[k].remote() { b.dialog.request = 0; b.error = "" }
             b.dialog.text = move text
@@ -501,7 +489,7 @@ fn Browser.update(mut b: Browser, move intent: Intent) {
         .RenameOption(option) => { b.error = ""; b.dialog.option(option) }
         .SuggestNames => {
             let paths = b.dialog.paths.clone()
-            b.plan(.SuggestNames { paths: move paths })
+            b.plan(.SuggestNames { paths: move paths, sentence_case: b.prefs.sentence_case_names })
         }
         .MarkCopy(row) => b.dialog.copies.toggle(row)
         .ScrollDialog(delta) => {
@@ -576,20 +564,6 @@ fn Browser.update(mut b: Browser, move intent: Intent) {
         }
         .Mark(index) => b.dialog.toggle_mark(index)
         .ExtractArchive => b.extract_archive()
-        .Agents => {
-            let request = b.send(.Agents)
-            b.dialog = Dialog { sheet: .Agents, request }
-        }
-        .ConfigureAgent { name, add } => {
-            if b.dialog.sheet != .Agents || b.dialog.request != 0 { return }
-            let request = b.send(.ConfigureAgent { name: move name, add })
-            b.dialog.request = request
-        }
-        .CopySetup(i) => {
-            if b.dialog.sheet == .Agents && i < b.dialog.agents.len() {
-                b.clipboard_write = .Some(b.dialog.agents[i].manual.clone())
-            }
-        }
         .None => {}
     }
 }

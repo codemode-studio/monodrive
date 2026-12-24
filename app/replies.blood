@@ -129,12 +129,8 @@ fn Browser.reply(mut b: Browser, id: u64, move event: Event) {
             }
         }
         .Notice { message } => b.message = move message
-        .Agents { agents } => {
-            if b.dialog.sheet == .Agents && b.dialog.request == id {
-                b.dialog.agents = move agents
-                b.dialog.request = 0
-            }
-        }
+        .Agents { agents } => b.settings_agents_reply(id, move agents)
+        .SettingsOp { ev } => b.settings_reply(id, move ev)
         .Archive { archive } => {
             if b.dialog.sheet == .Archive && b.dialog.request == id {
                 b.dialog.archive = .Some(move archive)
@@ -143,7 +139,12 @@ fn Browser.reply(mut b: Browser, id: u64, move event: Event) {
         }
         .Overwrite { path } => b.dialog = Dialog { sheet: .Overwrite, text: move path }
         .Appearance { light } => b.system_light = light
-        .Omarchy { theme } => b.omarchy = move theme
+        .Omarchy { theme } => {
+            b.omarchy = move theme
+            if b.prefs.palette == OMARCHY && b.omarchy.is_some() {
+                b.prefs.apply_palette(OMARCHY, b.omarchy)
+            }
+        }
         .Sidebar { sidebar } => b.places_changed(move sidebar)
         .FolderChanged { path } => {
             for t in 0..b.tabs.len() {
@@ -229,6 +230,7 @@ fn Browser.reply(mut b: Browser, id: u64, move event: Event) {
         .Jobs { jobs } => b.receive_jobs(move jobs)
         .Failed { error } => {
             if b.edited(id, error) { return }
+            if b.settings_failed(id, error) { return }
             if b.dialog.request == id {
                 if b.dialog.sheet == .Preparing && b.dialog.paths.len() > 1 {
                     b.dialog.sheet = .Edit(.Rename)

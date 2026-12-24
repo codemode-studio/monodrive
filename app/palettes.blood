@@ -13,6 +13,8 @@ struct Swatch {
 }
 
 /// The presets by id and name, in the order Settings lists them.
+const OMARCHY: str = "omarchy"
+
 const PRESETS: [(str, str); 12] = [
     ("default", "Default"),
     ("blood", "Blood"),
@@ -27,6 +29,163 @@ const PRESETS: [(str, str); 12] = [
     ("arcade", "Arcade"),
     ("ink", "Ink")
 ]
+
+const UI_SCALE_PERCENTS: [u64; 16] = [50, 60, 70, 80, 90, 100, 110, 120, 130, 140, 150, 160, 170, 180, 190, 200]
+const WORKTREE_LIMITS: [u64; 5] = [5, 10, 20, 50, 100]
+
+fn clamp_u64(v: u64, lo: u64, hi: u64) -> u64 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+fn step_index(at: u64, delta: i64, len: u64) -> u64 {
+    if len == 0 { return 0 }
+    let n = at.to_i64() + delta
+    if n < 0 { 0u64 } else if n >= len.to_i64() { len - 1 } else { n.to_u64() }
+}
+
+fn swatch_for(id: str, light: bool, omarchy: Option<Omarchy>) -> Swatch {
+    if id == OMARCHY && omarchy is .Some(d) {
+        let syn = preset("default", d.light).syntax
+        if d.syntax.len() >= 11 {
+            for i in 0..11u64 { syn[i] = d.syntax[i] }
+        }
+        return Swatch { surface: d.surface, content: d.content, accent: d.accent, syntax: syn }
+    }
+    preset(id, light)
+}
+
+fn tint_rgb(id: str, omarchy: Option<Omarchy>) -> u32 {
+    if id == OMARCHY && omarchy is .Some(d) { return d.surface }
+    preset(id, false).surface
+}
+
+fn preset_label(id: str) -> str {
+    if id == OMARCHY { return "Omarchy" }
+    for pair in PRESETS {
+        if pair.0 == id { return pair.1.clone() }
+    }
+    "Default"
+}
+
+fn Settings.effective_tint(p: Settings, omarchy: Option<Omarchy>) -> (u64, u64, u64) {
+    let (own_h, own_s, own_l) = if p.palette == "default" { (240u64, 0u64, 9u64) } else { tint_of(tint_rgb(p.palette, omarchy)) }
+    let l = p.dark_lightness ?? own_l
+    (p.hue ?? own_h, p.saturation ?? own_s, if l > 30 { 30u64 } else { l })
+}
+
+fn Settings.apply_palette(mut p: Settings, id: str, omarchy: Option<Omarchy>) {
+    let (h, s, l) = if id == "default" { (240u64, 0u64, 9u64) } else { tint_of(tint_rgb(id, omarchy)) }
+    p.hue = .Some(h)
+    p.saturation = .Some(s)
+    p.dark_lightness = .Some(if l > 30 { 30u64 } else { l })
+    p.palette = id.clone()
+}
+
+fn Settings.shown_sidebar_art(p: Settings, bundled: Option<str>) -> Option<str> {
+    if p.sidebar_art is .Some(art) { return .Some(art.clone()) }
+    if p.palette == "blood" { return .Some("blood") }
+    if std.os.target() is .MacOs && p.app_icon is .Some(icon) { return .Some(icon.clone()) }
+    bundled.clone()
+}
+
+fn Settings.background_opacity(p: Settings, empty: bool) -> u64 {
+    if p.background_scope == "empty" && !empty { return 0 }
+    let pct = if empty { p.background_empty } else { p.background_folder }
+    if pct > 100 { 100 } else { pct }
+}
+
+fn Settings.step_ui_scale(mut p: Settings, step: i64) {
+    if step == 0 { p.ui_scale = 100; return }
+    if step > 0 {
+        for pct in UI_SCALE_PERCENTS {
+            if pct > p.ui_scale { p.ui_scale = pct; return }
+        }
+    } else {
+        let i = UI_SCALE_PERCENTS.len()
+        while i > 0 {
+            i -= 1
+            if UI_SCALE_PERCENTS[i] < p.ui_scale { p.ui_scale = UI_SCALE_PERCENTS[i]; return }
+        }
+    }
+}
+
+fn Settings.default_terminal() -> str {
+    if std.os.target() is .MacOs { "terminal" } else { "system" }
+}
+
+fn Settings.active_terminal(p: Settings) -> str {
+    p.terminal.clone().unwrap_or(Settings.default_terminal())
+}
+
+fn Settings.restore_general(mut p: Settings) {
+    p.show_hidden = false
+    p.sort = Order {}
+    p.group = .None
+    p.extract_archives_on_open = false
+    p.terminal = .Some(Settings.default_terminal())
+    p.update_channel = "stable"
+    p.localsend = false
+    p.localsend_receive = false
+    p.localsend_folder = .None
+    p.localsend_pin = .None
+    p.share_usage = false
+    p.usage_id = .None
+}
+
+fn Settings.restore_window(mut p: Settings) {
+    p.window_size = "reasonable"
+    p.window_placement = "tiled"
+    p.window_frame = .None
+    p.row_size = "medium"
+    p.show_path_bar = true
+    p.show_worktrees = false
+    p.hidden_drives = []
+    p.view = "list"
+    p.grid_icon = 72
+    p.grid_label = "medium"
+    p.thumbnails = true
+    p.sentence_case_names = false
+    p.open_folders_while_dragging = true
+}
+
+fn Settings.restore_appearance(mut p: Settings, omarchy: Option<Omarchy>) {
+    p.theme = "dark"
+    p.palette = "default"
+    p.colored_sidebar_icons = true
+    p.accent = .None
+    p.hue = .Some(240)
+    p.saturation = .Some(0)
+    p.dark_lightness = .Some(9)
+    p.sidebar_opacity = 85
+    p.main_pane_glass = true
+    p.background = .None
+    p.background_effect = "none"
+    p.background_scope = "all"
+    p.background_empty = 24
+    p.background_folder = 24
+    p.workspace_style = "rounded"
+    p.app_icon = .None
+    p.sidebar_art = .None
+    p.ui_scale = 100
+    if omarchy.is_some() {
+        p.theme = "system"
+        p.apply_palette(OMARCHY, omarchy)
+    }
+}
+
+fn Settings.restore_notifications(mut p: Settings) {
+    p.notifications = true
+    p.notify_localsend_offers = true
+    p.notify_localsend_ended = true
+    p.notify_low_disk = true
+    p.notify_worktrees = true
+    p.notify_worktrees_over = 20
+}
+
+fn Settings.restore_agents(mut p: Settings) {
+    p.agents_change_files = true
+    p.agents_all_tools = false
+}
 
 fn preset(id: str, light: bool) -> Swatch {
     match id {

@@ -337,6 +337,8 @@ pub(crate) struct Place {
     name: String,
     path: PathBuf,
     available: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    drive: String,
 }
 
 #[derive(Serialize)]
@@ -371,29 +373,38 @@ pub(crate) fn sidebar() -> Result<Sidebar, String> {
                 name: paths::name(path),
                 path: path.to_owned(),
                 available: place.at().is_some(),
+                drive: String::new(),
             }
         })
         .collect();
     let locations = cloud::folders(&monodrive_core::expand_home("~"))
         .into_iter()
         .filter(|place| place.path.to_str().is_some())
-        .map(|place| Place {
-            ejectable: false,
-            cloud: true,
-            name: place.name,
-            path: place.path,
-            available: true,
+        .map(|place| {
+            let drive = crate::settings::drive_key_of_path(&place.path);
+            Place {
+                ejectable: false,
+                cloud: true,
+                name: place.name,
+                path: place.path,
+                available: true,
+                drive,
+            }
         })
         .chain(
             volumes
                 .into_iter()
                 .filter(|v| v.mount.to_str().is_some())
-                .map(|v| Place {
-                    ejectable: v.ejects(),
-                    cloud: false,
-                    name: v.name,
-                    path: v.mount,
-                    available: true,
+                .map(|v| {
+                    let drive = crate::settings::drive_key_of_volume(&v);
+                    Place {
+                        ejectable: v.ejects(),
+                        cloud: false,
+                        name: v.name,
+                        path: v.mount,
+                        available: true,
+                        drive,
+                    }
                 }),
         )
         .collect();

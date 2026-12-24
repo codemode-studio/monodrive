@@ -28,6 +28,8 @@ pub(crate) enum Plan {
     },
     SuggestNames {
         paths: Vec<PathBuf>,
+        #[serde(default)]
+        sentence_case: bool,
     },
     RemoveWorktree {
         repo: PathBuf,
@@ -194,12 +196,18 @@ pub(crate) fn prepare(plan: Plan) -> Result<(Review, Request), String> {
             rule,
             skip_problems,
         } => prepare_batch_rename(paths, rule, skip_problems),
-        Plan::SuggestNames { paths } => {
+        Plan::SuggestNames {
+            paths,
+            sentence_case,
+        } => {
+            let style = if sentence_case {
+                monodrive_core::naming::Style::Sentence
+            } else {
+                monodrive_core::naming::Style::Hyphens
+            };
             let names = paths
                 .iter()
-                .map(|path| {
-                    monodrive_core::naming::suggest(path, Default::default()).unwrap_or_default()
-                })
+                .map(|path| monodrive_core::naming::suggest(path, style).unwrap_or_default())
                 .collect::<Vec<_>>();
             if names.iter().all(String::is_empty) {
                 return Err("No names could be suggested for these files.".into());

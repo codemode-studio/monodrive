@@ -56,7 +56,7 @@ fn Browser.edit_id(b: Browser) -> Option<ui.Id> {
     if edit.pane >= b.tabs[t].panes.len() { return .None }
     let p = b.tabs[t].panes[edit.pane]
     let i = p.listing.find_path(edit.path).get() ?? { return .None }
-    let root = ui.key("browser").child("window").child("workspace").child("main").child("panes").index(edit.pane)
+    let root = ui.key("browser").child("window").child("workspace").child("main").child("panes").index(edit.pane).child("pane-body")
     if p.columns() { return .Some(root.child("columns").child("chain").child("keys").child("pad").child("entries").index(i).child("name").child("rename").child("field")) }
     let files = root.child("body").child("pad").child("files")
     if !p.grid() { return .Some(files.index(i).child("name").child("rename").child("field")) }

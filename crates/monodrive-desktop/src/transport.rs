@@ -189,6 +189,8 @@ impl Desktop {
             | Task::Open { .. }
             | Task::Reveal { .. }
             | Task::Terminal { .. } => &self.launcher,
+            Task::SettingsOp { op } if op.is_picture() => &self.pictures,
+            Task::SettingsOp { .. } => &self.launcher,
             Task::Picture { .. } => &self.pictures,
             Task::ReadArchive { .. } | Task::Details { .. } | Task::Suggest { .. } => &self.preview,
             Task::Search { .. } => &self.search,

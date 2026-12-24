@@ -155,6 +155,8 @@ pub(crate) enum Task {
     },
     Terminal {
         path: PathBuf,
+        #[serde(default)]
+        terminal: Option<String>,
     },
     FindDuplicates {
         folder: PathBuf,
@@ -233,6 +235,8 @@ pub(crate) enum Task {
     },
     Suggest {
         path: PathBuf,
+        #[serde(default)]
+        sentence_case: bool,
     },
     Eject {
         mount: PathBuf,
@@ -254,6 +258,9 @@ pub(crate) enum Task {
     ClearRecents,
     Settings {
         settings: Settings,
+    },
+    SettingsOp {
+        op: settings::SettingsTask,
     },
     Remember {
         session: String,
@@ -331,6 +338,9 @@ pub(crate) enum Event {
     },
     Agents {
         agents: Vec<crate::agents::Agent>,
+    },
+    SettingsOp {
+        ev: settings::SettingsEvent,
     },
     Resolved {
         path: PathBuf,
@@ -726,8 +736,8 @@ impl Worker {
                 store()?.opened(&path)?;
                 Event::Done
             }
-            Task::Terminal { path } => {
-                platform::terminal(&path)?;
+            Task::Terminal { path, terminal } => {
+                platform::terminal(&path, terminal.as_deref())?;
                 Event::Done
             }
             Task::Reveal { path } => {
@@ -829,8 +839,18 @@ impl Worker {
             Task::Details { path, mode } => Event::Details {
                 details: details::read(&path, mode)?,
             },
-            Task::Suggest { path } => Event::Suggested {
-                name: naming::suggest(&path, Default::default())?,
+            Task::Suggest {
+                path,
+                sentence_case,
+            } => Event::Suggested {
+                name: naming::suggest(
+                    &path,
+                    if sentence_case {
+                        naming::Style::Sentence
+                    } else {
+                        naming::Style::Hyphens
+                    },
+                )?,
             },
             Task::Eject { mount } => {
                 let result = self
@@ -891,6 +911,7 @@ impl Worker {
                 settings::save(settings)?;
                 Event::Done
             }
+            Task::SettingsOp { op } => settings::run(op)?,
             Task::Remember { session } => {
                 settings::remember(&session)?;
                 Event::Done

@@ -69,11 +69,11 @@ mod tests {
         let missing = dir.path().join("does-not-exist");
         assert!(open(&missing).is_err());
         assert!(reveal(&missing).is_err());
-        assert!(terminal(&missing).is_err());
+        assert!(terminal(&missing, None).is_err());
 
         let file = dir.path().join("notes.txt");
         std::fs::write(&file, "hi").unwrap();
-        let err = terminal(&file).unwrap_err();
+        let err = terminal(&file, None).unwrap_err();
         assert!(err.contains("not a folder"), "{err}");
 
         assert!(open(Path::new("")).is_err());

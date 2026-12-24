@@ -19,6 +19,8 @@ struct App {
     next: u64 = 2
     front: u64 = 1
     observed: Vec<str> = []
+    applied_font: str = ""
+    applied_scale: u64 = 100
     revision: u64 = 0
     dirty: bool = false
     started: bool = false
@@ -124,6 +126,13 @@ fn App.apply(mut app: App, move reply: Reply) {
                 }
                 app.started = true
                 if !app.waiting {
+                    let term = app.windows[0].prefs.terminal.clone()
+                    let placement = app.windows[0].prefs.window_placement.clone()
+                    let _ = app.windows[0].send(.SettingsOp { op: .Meta { terminal: move term } })
+                    let _ = app.windows[0].send(.SettingsOp { op: .ApplyPlacement { placement: move placement } })
+                    if app.windows[0].prefs.share_usage && app.windows[0].prefs.usage_id is .Some(uid) {
+                        let _ = app.windows[0].send(.SettingsOp { op: .UsageOpen { id: uid.clone() } })
+                    }
                     for w in mut app.windows {
                         w.reload()
                         let _ = w.send(.Sidebar)
@@ -171,9 +180,16 @@ fn window_shell(app: App, mut sh: ui.app.Shell<u64, Msg>) {
         let id = w.id
         let (t, k) = w.focused()
         let here = if w.picker is .Some(d) { d.title.clone() } else { w.tabs[t].panes[k].history.here.title() }
+        let init_size = if w.prefs.window_size == "last-used" && w.prefs.window_frame is .Some(f) {
+            ui.app.Size.new(f.width.clamp(720.0, 3840.0), f.height.clamp(440.0, 2160.0))
+        } else if w.prefs.window_size == "almost-full" {
+            ui.app.Size.new(1440.0, 900.0)
+        } else {
+            ui.app.Size.new(1100.0, 700.0)
+        }
         sh.window_with(id, if here == "/" { "Monodrive" } else { "$here — Monodrive" }, ui.app.WindowSpec {
             kind: .Standard {
-                initial_size: ui.app.Size.new(1100.0, 700.0), min: .Some(ui.app.Size.new(540.0, 340.0))
+                initial_size: init_size, min: .Some(ui.app.Size.new(540.0, 340.0))
                 toolbar: .Unified { sidebar_w: w.sidebar_width() }, close: .Ask, tabbed: true
             }
             theme: if w.light() { .Light } else { .Dark }
@@ -184,7 +200,7 @@ fn window_shell(app: App, mut sh: ui.app.Shell<u64, Msg>) {
     }
     for w in app.windows {
         let id = w.id
-        if w.focus_edit || w.focus_window { sh.every("focus-$id", std.time.millis(1), .Focus(id)) }
+        if w.focus_edit || w.focus_window || w.settings_ui.focus_keyboard_search { sh.every("focus-$id", std.time.millis(1), .Focus(id)) }
         if w.edge_step() != 0.0 { sh.every("edge-$id", std.time.millis(16), .Update { id, intent: .EdgeScroll }) }
         let said = if w.error != "" { w.error.clone() } else { w.message.clone() }
         if said != "" { sh.every("toast-$id-$said", std.time.seconds(5), .HideToast { id, text: said }) }
@@ -275,7 +291,10 @@ fn window_update(mut app: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             .Close(_) => app.close(i)
             .Focus(_) => {
                 let root = ui.key("browser").child("window")
-                if app.windows[i].focus_edit { if app.windows[i].edit_id() is .Some(field) { cmds.focus(field) } }
+                if app.windows[i].settings_ui.focus_keyboard_search {
+                    cmds.focus(root.child("backdrop").child("position").child("dialog").child("content").child("keyboard-search-bar").child("keyboard-search").child("field"))
+                    app.windows[i].settings_ui.focus_keyboard_search = false
+                } else if app.windows[i].focus_edit { if app.windows[i].edit_id() is .Some(field) { cmds.focus(field) } }
                 else if app.windows[i].focus_window { cmds.focus(root) }
                 app.windows[i].focus_edit = false
                 app.windows[i].focus_window = false
@@ -290,10 +309,16 @@ fn window_update(mut app: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                     app.windows[i].initialized = true
                     cmds.focus(ui.key("browser").child("window"))
                 }
-                let resized = app.windows[i].width != width
+                let resized = app.windows[i].width != width || app.windows[i].height != height
                 app.windows[i].width = width
                 app.windows[i].height = height
-                if resized { app.windows[i].reveal_active_tab() }
+                if resized {
+                    app.windows[i].reveal_active_tab()
+                    if app.windows[i].prefs.window_size == "last-used" && width >= 540.0 && height >= 340.0 {
+                        app.windows[i].prefs.window_frame = .Some(WindowFrame { x: 0.0, y: 0.0, width, height })
+                        app.windows[i].save_prefs = true
+                    }
+                }
             }
             .Update { intent, .. } => {
                 if intent is .Run(.Quit) { app.quit = true; return }
@@ -383,6 +408,25 @@ fn flush(mut app: App, mut r: ui.app.Runner<u64, Msg>) needs { Native, ui.Window
     let folders = app.watched_folders()
     if app.observed != folders && submit(Request { id: 0, task: .Observe { folders: folders.clone() } }) {
         app.observed = move folders
+    }
+    if !app.windows.is_empty() {
+        let w0 = app.windows[0]
+        let want_font = if w0.prefs.palette == OMARCHY && w0.omarchy is .Some(d) { d.font.clone().unwrap_or("") } else { "" }
+        if want_font != app.applied_font {
+            let bytes = std.bytes.of_str(want_font)
+            Native.set_font(bytes.view_of())
+            r.font(ui.FACE_USER, want_font.clone())
+            app.applied_font = move want_font
+        }
+        let want_scale = clamp_u64(w0.prefs.ui_scale, 50, 200)
+        if want_scale != app.applied_scale {
+            app.applied_scale = want_scale
+            for i in 0..app.windows.len() {
+                let wid = app.windows[i].id
+                r.with_window(wid) { mut sh => let _ = sh.set_ui_scale(want_scale * 10u64) }
+                r.invalidate(wid)
+            }
+        }
     }
     for i in 0..app.windows.len() {
         let host = r.window_handle(app.windows[i].id)
