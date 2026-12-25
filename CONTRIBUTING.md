@@ -6,7 +6,7 @@ Opening a PR does not oblige anyone to review or merge it. We may close or defer
 
 Focused bug fixes, reliability fixes and performance improvements are the most likely to be accepted. Unsolicited features, rewrites and unrelated cleanup are not.
 
-Report bugs and propose features in [issues](https://github.com/donnes/monodrive/issues). Search the existing issues before you start work.
+Report bugs and propose features in [issues](https://github.com/codemode-studio/monodrive/issues). Search the existing issues before you start work.
 
 ## Get it running
 

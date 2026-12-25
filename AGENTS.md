@@ -1,6 +1,6 @@
 # Monodrive
 
-Monodrive is a fast file manager for macOS and Linux ([RFC #145](https://github.com/donnes/monodrive/issues/145)), with Windows ([RFC #149](https://github.com/donnes/monodrive/issues/149)) planned, in the spirit of Spacedrive and a replacement for Finder. It is a native Rust app built with GPUI, styled like Monocode, and searches the whole disk through [fsearch](https://github.com/noahdunnagan/fsearch). It also runs as an MCP server, so coding agents get the same index instead of Spotlight or `find`.
+Monodrive is a fast file manager for macOS and Linux ([RFC #145](https://github.com/codemode-studio/monodrive/issues/145)), with Windows ([RFC #149](https://github.com/codemode-studio/monodrive/issues/149)) planned, in the spirit of Spacedrive and a replacement for Finder. It is a native Rust app built with GPUI, styled like Monocode, and searches the whole disk through [fsearch](https://github.com/noahdunnagan/fsearch). It also runs as an MCP server, so coding agents get the same index instead of Spotlight or `find`.
 
 ## What we never compromise on
 
@@ -38,7 +38,7 @@ The most common defect is a change that works on the path you tested and is miss
 - **MCP contract.** A tool's name, profile, schemas and error codes are a promise to agents (`docs/mcp.md`). Add, never rename or remove; `cargo test -p monodrive-core contract` says when a change breaks one, and refreshes `contract/v1.json` when it only adds. Commit the refreshed file.
 - **Entry points.** Something reachable by mouse usually needs a keybinding, and later a menu item and the command palette.
 - **Reverse states.** If you add a way in, add the way out and a way to see it. Search needs a way to clear it; going into a folder needs Back.
-- **macOS and Linux.** Monodrive ships on both; Windows is planned. System calls live in boundary modules with a `macos.rs` and a `linux.rs` sibling (`disk`, `workspace`, `finder` and the rest [RFC #145](https://github.com/donnes/monodrive/issues/145) lists), never in views or MCP tools. A feature one platform lacks is absent there, not stubbed: its command is hidden and its MCP tool isn't offered. Write shortcuts as macOS does (`cmd-z`) and show them through `commands::label`, which writes Ctrl+Z on Linux; say "this Mac" through `monodrive_core::this_computer!()`. Match each platform's conventions: Finder's sizes and sort order, Trash instead of delete, XDG folders on Linux.
+- **macOS and Linux.** Monodrive ships on both; Windows is planned. System calls live in boundary modules with a `macos.rs` and a `linux.rs` sibling (`disk`, `workspace`, `finder` and the rest [RFC #145](https://github.com/codemode-studio/monodrive/issues/145) lists), never in views or MCP tools. A feature one platform lacks is absent there, not stubbed: its command is hidden and its MCP tool isn't offered. Write shortcuts as macOS does (`cmd-z`) and show them through `commands::label`, which writes Ctrl+Z on Linux; say "this Mac" through `monodrive_core::this_computer!()`. Match each platform's conventions: Finder's sizes and sort order, Trash instead of delete, XDG folders on Linux.
 - **Permissions.** Without Full Disk Access, fsearch skips consent-gated folders instead of prompting. Features must degrade the same way, never block on a privacy prompt.
 
 ## Where code lives
