@@ -128,16 +128,16 @@ pub fn pending(channel: Channel) -> Result<Vec<Release>, String> {
 
 fn fetch() -> Command {
     let mut curl = Command::new(CURL);
-    curl.args(["--fail", "--silent", "--show-error"]);
+    curl.args(["--fail", "--silent", "--show-error", "--location"]);
     curl.args(["--proto", "=https", "--max-time", "30"]);
     curl
 }
 
 /// The releases whose pages `text` links to, without their notes and sizes.
+/// The links name the repository's current owner, which a transfer changes.
 fn announced(text: &str) -> Vec<Listed> {
-    let page = format!("{RELEASES}/tag/");
     let mut found: Vec<Listed> = Vec::new();
-    for link in text.split(page.as_str()).skip(1) {
+    for link in text.split("/monodrive/releases/tag/").skip(1) {
         let tag = link
             .split(|c: char| c.is_whitespace() || matches!(c, '"' | '&' | '<'))
             .next()
@@ -154,7 +154,7 @@ fn announced(text: &str) -> Vec<Listed> {
             draft: false,
             prerelease: !version.pre.is_empty(),
             body: None,
-            html_url: format!("{page}{tag}"),
+            html_url: format!("{RELEASES}/tag/{tag}"),
             published_at: None,
             assets: vec![Asset {
                 browser_download_url: format!("{RELEASES}/download/{tag}/{name}"),
@@ -438,6 +438,20 @@ mod tests {
                 platform::asset(&Version::new(0, 2, 0))
             )
         );
+    }
+
+    #[test]
+    fn a_transferred_repository_still_offers_its_releases() {
+        let current = Version::parse("0.1.0").unwrap();
+        let feed = r#"
+            <link rel="alternate" href="https://github.com/new-owner/monodrive/releases/tag/v0.2.0"/>
+            <content>&lt;a href=&quot;https://github.com/other/tool/releases/tag/v9.0.0&quot;&gt;</content>"#;
+        let headers = "HTTP/2 301\r\nlocation: https://github.com/new-owner/monodrive/releases/latest\r\n\r\nHTTP/2 302\r\nlocation: https://github.com/new-owner/monodrive/releases/tag/v0.2.0\r\n\r\nHTTP/2 200\r\n";
+        for (page, channel) in [(feed, Channel::Nightly), (headers, Channel::Stable)] {
+            let found = newer(announced(page), channel, &current);
+            let tags: Vec<_> = found.iter().map(|r| r.version.to_string()).collect();
+            assert_eq!(tags, ["0.2.0"]);
+        }
     }
 
     #[test]
