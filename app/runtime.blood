@@ -686,8 +686,9 @@ fn window_update(mut app: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                     app.windows[i].reveal_active_tab()
                     app.windows[i].sync_inspector(false)
                     let zoom = app.windows[i].zoom.to_f32() / 100.0
-                    if app.windows[i].prefs.window_size == "last-used" && width >= 540.0 && height >= 340.0 {
-                        app.windows[i].prefs.window_frame = .Some(WindowFrame { x: 0.0, y: 0.0, width: width * zoom, height: height * zoom })
+                    let frame = WindowFrame { x: 0.0, y: 0.0, width: width * zoom, height: height * zoom }
+                    if app.windows[i].prefs.window_size == "last-used" && frame.width >= 540.0 && frame.height >= 340.0 {
+                        app.windows[i].prefs.window_frame = .Some(frame)
                         app.windows[i].frame_moved = true
                     }
                 }
@@ -811,6 +812,10 @@ fn App.finish_done(mut app: App, id: u64) -> Option<u64> {
         let _ = w.reads.remove(id)
         if id != 0 && w.measuring == id {
             w.measuring = 0
+            changed = .Some(w.id)
+        }
+        if id != 0 && w.pages.repo_req == id {
+            w.reply(id, .Done)
             changed = .Some(w.id)
         }
     }

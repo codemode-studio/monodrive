@@ -431,6 +431,7 @@ fn Browser.update(mut b: Browser, move intent: Intent) {
         .Register(pane) => {
             b.tabs[t].active = pane
             b.dialog = Dialog { sheet: .Register }
+            b.error = ""
         }
         .ForgetRepo(path) => b.pages.repo_req = b.send(.ForgetRepo { path: move path })
         .Job(change) => {

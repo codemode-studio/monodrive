@@ -206,6 +206,7 @@ fn worktrees_page(mut v: ui.View<Intent>, t: Theme, p: Pane, k: u64, active: boo
                     }
                     label(mut v, "count", wt_counted(repo.worktrees.len(), "worktree"), tc.muted, TEXT_SMALL)
                 }
+                v.on_input { move _ => .Pass }
                 for w in 0..repo.worktrees.len() {
                     let wt = repo.worktrees[w]
                     let selected = p.pages.wt_selected == wt.path

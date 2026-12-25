@@ -666,10 +666,46 @@ test "a window being resized saves its size once it rests" {
     a.windows[0].zoom = 200
     let scene = ui.Scene.open<Msg>(4096, 1100.0, 700.0)
     defer scene.close()
-    ui.dispatch_with(mut scene, mut a, .Changed { id: 1, width: 900.0, height: 640.0, focused: true }, first_window, dispatch)
+    ui.dispatch_with(mut scene, mut a, .Changed { id: 1, width: 500.0, height: 320.0, focused: true }, first_window, dispatch)
     assert !a.windows[0].save_prefs && a.windows[0].frame_moved
     ui.dispatch_with(mut scene, mut a, .FrameSettled(1), first_window, dispatch)
-    assert a.windows[0].save_prefs && a.windows[0].prefs.window_frame is .Some(f) && f.width == 1800.0
+    assert a.windows[0].save_prefs && a.windows[0].prefs.window_frame is .Some(f) && f.width == 1000.0
+}
+
+test "a listed repository can be removed from under the pointer" {
+    let b = browser(1, "/work", "/", Settings {})
+    b.visit(Location { page: .Worktrees, path: "/work" })
+    b.reply(b.outbox.pop()?.id, .Pages { event: .Worktrees { data: sample_worktrees() } })
+    b.outbox.clear()
+    let a = App { windows: [move b] }
+    let scene = ui.Scene.open<Msg>(4096, 1100.0, 700.0)
+    defer scene.close()
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(a, mut shell, ui.OutlineText {}, first_window)
+    let head = pane_id(0).child("wt-list").child("repo-0").child("head")
+    for part in [head, head.child("forget")] {
+        let (x, y) = match scene.rect_of(part) {
+            .Some(r) => (r.x + 10.0, r.y + r.h / 2.0)
+            .None => (0.0f32, 0.0f32)
+        }
+        route(mut scene, mut a, .Move { x, y })
+        let _ = scene.step_with(a, mut shell, ui.OutlineText {}, first_window)
+        if part == head { continue }
+        route(mut scene, mut a, .Down { x, y })
+        route(mut scene, mut a, .Up { x, y })
+    }
+    assert a.windows[0].outbox.pop()?.task is .ForgetRepo { .. }
+}
+
+test "a repository added or removed scans the Worktrees page again" {
+    let b = browser(1, "/work", "/", Settings {})
+    b.visit(Location { page: .Worktrees, path: "/work" })
+    b.outbox.clear()
+    b.update(.ForgetRepo("/work/repo/.git"))
+    let id = b.outbox.pop()?.id
+    let a = App { windows: [move b] }
+    assert a.finish_done(id) == .Some(1)
+    assert a.windows[0].outbox.pop()?.task is .Pages { task: .WorktreesScan { .. } }
 }
 
 test "a preference that comes back with a reply is saved without another touch" {
