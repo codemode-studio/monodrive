@@ -4,6 +4,7 @@
 use monodrive_core::Origin;
 use monodrive_core::cloud::{self, CloudFolder};
 use monodrive_core::disk;
+use monodrive_core::index::Index;
 use monodrive_core::ops;
 use monodrive_core::overview::{
     self, Env, Evidence, Group, Kind, Location, LocationKind, Measured, Overview, Part,
@@ -1368,7 +1369,11 @@ fn overview_data_from(
     }
 }
 
-pub(crate) fn worktrees_page(suggested: &[PathBuf]) -> Result<WorktreesData, String> {
+/// Reads every repository the index, `suggested` or the user's own list leads to.
+pub(crate) fn worktrees_page(
+    index: Option<&Index>,
+    suggested: &[PathBuf],
+) -> Result<WorktreesData, String> {
     let store = user_store()?;
     let registered: HashSet<PathBuf> = store
         .repositories()
@@ -1378,12 +1383,14 @@ pub(crate) fn worktrees_page(suggested: &[PathBuf]) -> Result<WorktreesData, Str
         .collect();
     let home = home_dir();
     let found = match Git::find() {
-        Ok(git) => worktrees::scan(&git, &store, |_query, _limit| {
-            let own: Vec<_> = suggested
+        Ok(git) => worktrees::scan(&git, &store, |query, limit| {
+            let mut found =
+                index.map_or_else(|| Ok(Vec::new()), |index| index.find(query, limit))?;
+            let own = suggested
                 .iter()
-                .filter_map(|path| monodrive_core::entries::entry_at(&path.join(".git")).ok())
-                .collect();
-            Ok(own)
+                .map(|path| monodrive_core::entries::entry_at(&path.join(".git")));
+            found.extend(own.flatten());
+            Ok(found)
         }),
         Err(why) => worktrees::Found {
             problems: vec![why],

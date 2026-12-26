@@ -836,7 +836,7 @@ impl Worker {
                 message: storage::remove_overview_download(&path)?,
             },
             PagesTask::WorktreesScan { suggested } => pages(PagesEvent::Worktrees {
-                data: storage::worktrees_page(&suggested)?,
+                data: storage::worktrees_page(self.shared.gate.running(), &suggested)?,
             }),
             PagesTask::WorktreeStatus { path } => {
                 let shown = path.display().to_string();

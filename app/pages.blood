@@ -102,6 +102,8 @@ enum PagesIntent {
     BatchText { pane: u64, field: BatchField, text: str }
     BatchToggle { pane: u64, option: RenameOption }
     BatchCommit
+    BatchTyping(BatchField)
+    BatchNextField
     BatchCancel
     BatchApply { pane: u64, skip: bool }
     BatchEditStart { pane: u64, path: str, name: str }
@@ -449,6 +451,7 @@ fn Browser.update_pages(mut b: Browser, move intent: PagesIntent) {
             if pane < b.tabs[t].panes.len() && b.tabs[t].panes[pane].pages.batch.take() is .Some(batch) {
                 if batch.sending == 0 {
                     batch.mode = mode
+                    batch.typing = .Find
                     batch.editing_path = ""
                     batch.error = ""
                     if mode != .Suggest { b.pages.focus_batch = true }
@@ -485,6 +488,21 @@ fn Browser.update_pages(mut b: Browser, move intent: PagesIntent) {
                 }
                 b.tabs[t].panes[pane].pages.batch = .Some(move batch)
                 b.preview_batch(pane)
+            }
+        }
+        .BatchTyping(field) => {
+            let (_, k) = b.focused()
+            if b.tabs[t].panes[k].pages.batch.take() is .Some(batch) {
+                batch.typing = field
+                b.tabs[t].panes[k].pages.batch = .Some(move batch)
+            }
+        }
+        .BatchNextField => {
+            let (_, k) = b.focused()
+            if b.tabs[t].panes[k].pages.batch.take() is .Some(batch) {
+                batch.typing = match batch.typing { .Find => .With, .With => .Find, .Name => .Start, .Start => .Name }
+                b.tabs[t].panes[k].pages.batch = .Some(move batch)
+                b.pages.focus_batch = true
             }
         }
         .BatchCommit => {

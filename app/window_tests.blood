@@ -608,7 +608,7 @@ test "search suggestions open under the search bar wherever it is" {
     }
 }
 
-test "what is typed after opening Batch Rename goes in its first field" {
+test "what is typed in Batch Rename goes in its first field, then Tab's next" {
     let b = two_files()
     b.action(.SelectAll)
     let a = App { windows: [move b] }
@@ -617,7 +617,10 @@ test "what is typed after opening Batch Rename goes in its first field" {
     route(mut scene, mut a, .Key { key: .Enter })
     ui.dispatch_with(mut scene, mut a, .Focus(1), first_window, dispatch)
     route(mut scene, mut a, .Commit { text: "no" })
-    assert a.windows[0].tabs[0].panes[0].pages.batch is .Some(batch) && batch.find == "no"
+    route(mut scene, mut a, .Key { key: .Tab })
+    ui.dispatch_with(mut scene, mut a, .Focus(1), first_window, dispatch)
+    route(mut scene, mut a, .Commit { text: "yes" })
+    assert a.windows[0].tabs[0].panes[0].pages.batch is .Some(batch) && batch.find == "no" && batch.with == "yes"
 }
 
 test "a shortcut's button takes the next keys typed, and Escape lets go of it" {

@@ -64,6 +64,7 @@ struct BatchState {
     session: u64 = 0
     paths: Vec<str> = []
     mode: BatchMode = .Replace
+    typing: BatchField = .Find
     find: str = ""
     with: str = ""
     name: str = ""
@@ -324,7 +325,10 @@ fn Browser.batch_focus_id(b: Browser) -> Option<ui.Id> {
         return .Some(root.child("body").child("pad").child("files").index(i).child("name").child("sug-edit").child("field"))
     }
     if batch.sending != 0 || batch.mode == .Suggest { return .None }
-    let field = if batch.mode == .Number { "batch-name" } else { "batch-find" }
+    let field = match batch.typing {
+        .Find | .Name => if batch.mode == .Number { "batch-name" } else { "batch-find" }
+        .With | .Start => if batch.mode == .Number { "batch-start" } else { "batch-with" }
+    }
     .Some(root.child("batch-bar").child("rule-line").child("fields").child(field))
 }
 
@@ -362,6 +366,13 @@ priv fn batch_field(mut v: ui.View<Intent>, t: Theme, key: str, placeholder: str
     })
     let spec = ui.FieldSpec { w, h: .Fixed(28.0), style }
     v.field(key, placeholder, value, spec) { move val => .Pages(.BatchText { pane, field, text: move val }) }
+    v.on_input { move e =>
+        match e.kind {
+            .Focus => .Send(.Pages(.BatchTyping(field)))
+            .Key { key: .Tab, .. } => .Send(.Pages(.BatchNextField))
+            _ => .Pass
+        }
+    }
     v.key(.Enter, ui.Mods {}, .Pages(.BatchCommit))
     v.key(.Escape, ui.Mods {}, .Pages(.BatchCancel))
 }
