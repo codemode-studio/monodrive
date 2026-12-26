@@ -66,6 +66,7 @@ use gpui::{
 use monodrive_core::index::{Index, Progress, Status};
 use monodrive_core::ops::{self, Done, Job, JobKind};
 use monodrive_core::places::Favorite;
+use monodrive_core::volumes::holding;
 use pane::Offer;
 use pane::searches::{
     AcceptCompletion, DismissCompletions, LeaveChips, NextChip, NextCompletion, OpenChip,
@@ -664,9 +665,8 @@ impl Browser {
             .filter(|other| other.takes_files(cx))
             .map(|other| other.folder().to_path_buf());
         let pane = pane.read(cx);
-        let volume = pane
-            .reachable_folder()
-            .and_then(|folder| monodrive_core::volumes::holding(&self.sidebar.all_volumes, folder));
+        let folder = pane.reachable_folder();
+        let on = |volumes| folder.and_then(|folder| holding(volumes, folder));
         Chrome {
             width,
             focused,
@@ -675,10 +675,10 @@ impl Browser {
                 .menu
                 .as_ref()
                 .is_some_and(|menu| menu.origin == pane.list_focus),
-            space: volume
+            space: on(&self.sidebar.every_mount)
                 .filter(|volume| volume.total > 0)
                 .map(|volume| format!("{} free", format_bytes(volume.free))),
-            ejectable: volume
+            ejectable: on(&self.sidebar.all_volumes)
                 .filter(|volume| volume.ejects())
                 .map(|volume| volume.mount.clone()),
             extract_to,

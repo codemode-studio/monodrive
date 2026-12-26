@@ -370,11 +370,13 @@ fn stat_describes_each_path_and_fails_only_when_none_is_there() {
     );
     assert!(notes[2].starts_with("size: 5 bytes ("), "{notes:?}");
     assert_eq!(notes[3], format!("where: {}", shown(dir.path())));
-    assert!(notes[5].starts_with("created: 20") && notes[5].ends_with('Z'));
-    assert!(
-        notes[7].starts_with("permissions: 644, owner "),
-        "{notes:?}"
-    );
+    let noted = |start: &str, end: &str| {
+        notes
+            .iter()
+            .any(|line| line.starts_with(start) && line.ends_with(end))
+    };
+    assert!(noted("created: 20", "Z"), "{notes:?}");
+    assert!(noted("permissions: 644, owner ", ""), "{notes:?}");
     assert_eq!(blocks[1][0], format!("{}@", shown(&link)));
     assert_eq!(blocks[1].last(), Some(&"link to: docs"));
     assert_eq!(
@@ -1057,11 +1059,9 @@ fn place_tools_pin_list_and_unpin_favorites_and_eject_refuses_without_ejecting()
         .find(|favorite| favorite["path"] == shown(&gone))
         .unwrap();
     assert!(moved["unavailable"].is_string(), "{moved}");
-    assert_eq!(
-        places["volumes"][0]["path"],
-        shown(&crate::paths::startup_disk())
-    );
-    assert_eq!(places["volumes"][0]["startup"], true);
+    let volumes = crate::volumes::list();
+    assert_eq!(places["volumes"][0]["path"], shown(&volumes[0].mount));
+    assert_eq!(places["volumes"][0]["startup"], volumes[0].startup);
 
     let result = call(&mut server, "unpin", json!({"path": gone}));
     assert_eq!(
@@ -1111,9 +1111,15 @@ fn place_tools_pin_list_and_unpin_favorites_and_eject_refuses_without_ejecting()
         text(&result).starts_with("Forgot smb://nas.invalid/media"),
         "{result}"
     );
+    // A container's root is an overlay, which is no disk to list.
+    let startup = if volumes[0].startup {
+        " is the startup disk."
+    } else {
+        " isn't a mounted volume."
+    };
     for (path, refusal) in [
         (dir.path().to_path_buf(), " isn't a mounted volume."),
-        (crate::paths::startup_disk(), " is the startup disk."),
+        (crate::paths::startup_disk(), startup),
     ] {
         let result = call(&mut server, "eject", json!({"path": path}));
         assert!(

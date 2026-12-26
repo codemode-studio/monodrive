@@ -899,9 +899,13 @@ mod tests {
         let bin = dir.path().join("$Recycle.Bin").join(sid);
         make_bin(&bin).unwrap();
         let (mut made, mut expected) = (std::ptr::null_mut(), std::ptr::null_mut());
-        let wanted = wide(format!(
-            "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{sid})"
-        ));
+        // Windows keeps one entry for an account named twice, as the system's
+        // is when a CI runner's jobs run as it.
+        let user = match sid {
+            "S-1-5-18" => String::new(),
+            sid => format!("(A;OICI;FA;;;{sid})"),
+        };
+        let wanted = wide(format!("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA){user}"));
         // SAFETY: the strings are NUL-terminated; both calls allocate the
         // descriptors they return, freed below.
         unsafe {

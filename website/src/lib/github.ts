@@ -3,7 +3,7 @@
 // unauthenticated API allows 60 requests an hour; CI passes its token instead.
 // A failed request falls back to plain links to GitHub.
 
-const REPO = "donnes/monodrive";
+const REPO = "codemode-studio/monodrive";
 export const REPO_URL = `https://github.com/${REPO}`;
 export const RELEASES_URL = `${REPO_URL}/releases`;
 

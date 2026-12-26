@@ -38,6 +38,11 @@ pub fn device(path: &Path) -> Option<u64> {
 pub trait Drives: Send + Sync {
     /// What's mounted. Can wait on a slow share, so call it off the UI thread.
     fn list(&self) -> Vec<Volume>;
+    /// `list`, and what's mounted where the sidebar doesn't look. Call it off
+    /// the UI thread.
+    fn all(&self) -> Vec<Volume> {
+        self.list()
+    }
     fn eject(&self, mount: &Path, ops: &mut ops::Client) -> Result<String, String>;
     /// Waits for macOS and any prompt, so call it off the UI thread.
     fn mount(&self, address: &str, cancel: &Arc<Cancel>) -> Result<PathBuf, String>;
@@ -80,6 +85,10 @@ pub struct System;
 impl Drives for System {
     fn list(&self) -> Vec<Volume> {
         volumes::list()
+    }
+
+    fn all(&self) -> Vec<Volume> {
+        volumes::all()
     }
 
     fn eject(&self, mount: &Path, ops: &mut ops::Client) -> Result<String, String> {
@@ -144,8 +153,8 @@ pub struct Places {
     pub remote: Arc<Connections>,
     /// Where files from servers come down to open, removed as the app quits.
     pub previews: PathBuf,
-    /// Where the startup disk's own folders, such as Applications, are: `/`,
-    /// except on a made-up Mac.
+    /// Where the startup disk's own folders, such as Applications, are:
+    /// `paths::startup_disk`, except on a made-up disk.
     pub root: PathBuf,
 }
 

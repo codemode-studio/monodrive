@@ -19,7 +19,7 @@ jobs:
   changes:
     name: Changed files
     if: github.event_name == 'pull_request'
-    runs-on: ubuntu-24.04
+    runs-on: nscloud-ubuntu-24.04-amd64-2x4
     permissions:
       pull-requests: read
     outputs:
@@ -45,7 +45,7 @@ jobs:
     needs: changes
     # Pushes to main skip `changes` and always run.
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
-    runs-on: namespace-profile-donnes
+    runs-on: namespace-profile-mac
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -70,22 +70,24 @@ jobs:
       matrix:
         include:
           - arch: x86_64
-            runner: ubuntu-24.04
+            runner: nscloud-ubuntu-24.04-amd64-8x16
           - arch: arm64
-            runner: ubuntu-24.04-arm
+            runner: nscloud-ubuntu-24.04-arm64-8x16
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
       # GPUI's Wayland and X11 backends, OpenSSH's sftp-server, which the SFTP
-      # tests run over pipes, and the video thumbnailer and Poppler that
-      # thumbnails and PDF names read.
+      # tests run over pipes, the video thumbnailer and Poppler that
+      # thumbnails and PDF names read, and Vim as an app that opens text.
+      # Unless libasound2t64 is named, apt meets the thumbnailer's need for
+      # libasound2 on Namespace's arm64 image with an OSS package it can't install.
       - name: System libraries
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             libfontconfig-dev libfreetype-dev libwayland-dev libxkbcommon-dev \
             libxkbcommon-x11-dev libx11-xcb-dev libxcb1-dev libvulkan-dev \
-            openssh-sftp-server ffmpegthumbnailer poppler-utils
+            openssh-sftp-server ffmpegthumbnailer libasound2t64 poppler-utils vim
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -94,6 +96,10 @@ jobs:
         run: scripts/check format
       - name: Clippy
         run: scripts/check clippy
+      # The runner's disk is an overlay, where a file and the folder it's in
+      # report different devices, so a move looks like one between drives.
+      - name: Keep temporary files off the overlay
+        run: sudo mount -t tmpfs -o mode=1777 tmpfs /tmp
       - name: Tests
         run: scripts/check test
 
@@ -101,7 +107,7 @@ jobs:
     name: Windows
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
-    runs-on: windows-2025
+    runs-on: namespace-profile-win
     defaults:
       run:
         shell: bash
@@ -122,72 +128,9 @@ jobs:
       - name: Tests
         run: scripts/check test
 
-  # The PR against its base, the builds taking turns on one hosted Mac, as a
-  # comment the bot edits in place. A shared VM is noisy, so this reports and
-  # never fails; the quiet Mac's bench.yml gates main. A fork's token can't
-  # comment, so its table goes to the run's summary only.
-  bench:
-    name: Benchmarks
-    needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.code == 'true' }}
-    runs-on: namespace-profile-donnes
-    timeout-minutes: 60
-    permissions:
-      contents: read
-      pull-requests: write
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      # No rust-cache: main never runs this job, so a PR's first run finds no
-      # cache, and a later one would restore target/bench's stale baseline.
-      - name: Run
-        env:
-          BASE: ${{ github.event.pull_request.base.sha }}
-          BENCH_ROUNDS: "12"
-        # The base by its own id: a PR stacked on another one is merged
-        # onto its base merged into main, which puts the base deeper than
-        # the merge commit's parents.
-        run: |
-          git fetch --no-tags --depth=1 origin "$BASE"
-          scripts/bench --against "$BASE" core search
-      - name: Report
-        id: report
-        env:
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: |
-          results="$(ls -d target/bench/2*/ | tail -1)results.json"
-          {
-            echo "<!-- monodrive-bench -->"
-            target/release/monodrive-bench markdown "$results"
-            echo
-            echo "Raw samples and the full report are in [this run's artifact]($RUN_URL)."
-          } >"$RUNNER_TEMP/comment.md"
-          cat "$RUNNER_TEMP/comment.md" >>"$GITHUB_STEP_SUMMARY"
-      - name: Comment
-        if: github.event.pull_request.head.repo.full_name == github.repository
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PR: ${{ github.event.pull_request.number }}
-        run: |
-          id=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" --paginate \
-            --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- monodrive-bench -->"))) | .id' | head -1)
-          if [ -n "$id" ]; then
-            gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" -F body=@"$RUNNER_TEMP/comment.md" >/dev/null
-          else
-            gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/comment.md"
-          fi
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: bench-${{ github.event.pull_request.head.sha }}
-          path: |
-            target/bench/*/results.json
-            target/bench/*/report.html
-          if-no-files-found: ignore
-
   deny:
     name: Dependencies and licenses
-    runs-on: ubuntu-latest
+    runs-on: nscloud-ubuntu-24.04-amd64-2x4
     steps:
       - uses: actions/checkout@v4
       - uses: EmbarkStudios/cargo-deny-action@v2

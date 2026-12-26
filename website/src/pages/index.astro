@@ -92,7 +92,7 @@ const linuxArch = release?.downloads.debArm64 || release?.downloads.linuxArm64 ?
   const lede = document.querySelector<HTMLElement>("[data-hero-lede]");
   const sourceLink = document.querySelector<HTMLAnchorElement>("[data-hero-source]");
   const downloadLinks = [...document.querySelectorAll<HTMLAnchorElement>("[data-dl-gpui]")];
-  const baseRepo = sourceLink?.dataset.repoUrl ?? "https://github.com/donnes/monodrive";
+  const baseRepo = sourceLink?.dataset.repoUrl ?? "https://github.com/codemode-studio/monodrive";
 
   const HERO_COPY: Record<Arch, { headline: string; lede: string; sourceHref: string }> = {
     gpui: {

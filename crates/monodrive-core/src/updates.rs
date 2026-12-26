@@ -26,7 +26,10 @@ pub(crate) const CURL: &str = if cfg!(windows) {
     "/usr/bin/curl"
 };
 
-const RELEASES: &str = "https://api.github.com/repos/donnes/monodrive/releases?per_page=100";
+const RELEASES: &str = "https://github.com/codemode-studio/monodrive/releases";
+/// Has the notes and sizes, but answers only 60 anonymous requests an hour
+/// for everything on the user's address.
+const API: &str = "https://api.github.com/repos/codemode-studio/monodrive/releases?per_page=100";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
@@ -105,22 +108,62 @@ struct Asset {
 /// The releases on `channel` newer than this build, newest first. Blocks on
 /// the network, so call it off the UI thread.
 pub fn pending(channel: Channel) -> Result<Vec<Release>, String> {
-    let listed = run(Command::new(CURL).args([
-        "--fail",
-        "--silent",
-        "--show-error",
-        "--location",
-        "--proto",
-        "=https",
-        "--max-time",
-        "30",
-        "--header",
-        "Accept: application/vnd.github+json",
-        RELEASES,
-    ]))?;
-    let listed: Vec<Listed> = serde_json::from_slice(&listed).map_err(|e| e.to_string())?;
     let current = Version::parse(crate::VERSION).map_err(|e| e.to_string())?;
-    Ok(newer(listed, channel, &current))
+    let page = match channel {
+        // Redirects to the newest stable release, so the headers name it.
+        Channel::Stable => run(fetch().args(["--head", &format!("{RELEASES}/latest")]))?,
+        Channel::Nightly => run(fetch().arg(format!("{RELEASES}.atom")))?,
+    };
+    let page = String::from_utf8_lossy(&page);
+    let announced = newer(announced(&page), channel, &current);
+    if announced.is_empty() {
+        return Ok(announced);
+    }
+    let detailed = run(fetch().args(["--header", "Accept: application/vnd.github+json", API]))
+        .ok()
+        .and_then(|listed| serde_json::from_slice(&listed).ok())
+        .map(|listed| newer(listed, channel, &current));
+    Ok(detailed.unwrap_or(announced))
+}
+
+fn fetch() -> Command {
+    let mut curl = Command::new(CURL);
+    curl.args(["--fail", "--silent", "--show-error", "--location"]);
+    curl.args(["--proto", "=https", "--max-time", "30"]);
+    curl
+}
+
+/// The releases whose pages `text` links to, without their notes and sizes.
+/// The links name the repository's current owner, which a transfer changes.
+fn announced(text: &str) -> Vec<Listed> {
+    let mut found: Vec<Listed> = Vec::new();
+    for link in text.split("/monodrive/releases/tag/").skip(1) {
+        let tag = link
+            .split(|c: char| c.is_whitespace() || matches!(c, '"' | '&' | '<'))
+            .next()
+            .unwrap_or_default();
+        let Some(version) = tag.strip_prefix('v').and_then(|v| Version::parse(v).ok()) else {
+            continue;
+        };
+        if found.iter().any(|release| release.tag_name == tag) {
+            continue;
+        }
+        let name = platform::asset(&version);
+        found.push(Listed {
+            tag_name: tag.into(),
+            draft: false,
+            prerelease: !version.pre.is_empty(),
+            body: None,
+            html_url: format!("{RELEASES}/tag/{tag}"),
+            published_at: None,
+            assets: vec![Asset {
+                browser_download_url: format!("{RELEASES}/download/{tag}/{name}"),
+                name,
+                size: 0,
+            }],
+        });
+    }
+    found
 }
 
 fn newer(listed: Vec<Listed>, channel: Channel, current: &Version) -> Vec<Release> {
@@ -371,6 +414,44 @@ mod tests {
             .map(|r| r.version.to_string())
             .collect();
         assert_eq!(nightly, ["0.2.1-nightly.20261224.1"]);
+    }
+
+    #[test]
+    fn the_feed_and_the_latest_redirect_offer_what_each_channel_should() {
+        let feed = r#"
+            <link rel="alternate" href="https://github.com/codemode-studio/monodrive/releases/tag/v0.2.1-blood.2"/>
+            <link rel="alternate" href="https://github.com/codemode-studio/monodrive/releases/tag/v0.2.1-nightly.20261224.330"/>
+            <content>&lt;a href=&quot;https://github.com/codemode-studio/monodrive/releases/tag/v0.2.1-nightly.20261224.330&quot;&gt;</content>
+            <link rel="alternate" href="https://github.com/codemode-studio/monodrive/releases/tag/v0.2.0"/>"#;
+        let current = Version::parse("0.1.0").unwrap();
+        let nightly = newer(announced(feed), Channel::Nightly, &current);
+        let tags: Vec<_> = nightly.iter().map(|r| r.version.to_string()).collect();
+        assert_eq!(tags, ["0.2.1-nightly.20261224.330", "0.2.0"]);
+
+        let headers = "HTTP/2 302\r\nlocation: https://github.com/codemode-studio/monodrive/releases/tag/v0.2.0\r\nserver: github.com\r\n";
+        let stable = newer(announced(headers), Channel::Stable, &current);
+        assert_eq!(stable.len(), 1);
+        assert_eq!(
+            stable[0].download,
+            format!(
+                "https://github.com/codemode-studio/monodrive/releases/download/v0.2.0/{}",
+                platform::asset(&Version::new(0, 2, 0))
+            )
+        );
+    }
+
+    #[test]
+    fn a_transferred_repository_still_offers_its_releases() {
+        let current = Version::parse("0.1.0").unwrap();
+        let feed = r#"
+            <link rel="alternate" href="https://github.com/new-owner/monodrive/releases/tag/v0.2.0"/>
+            <content>&lt;a href=&quot;https://github.com/other/tool/releases/tag/v9.0.0&quot;&gt;</content>"#;
+        let headers = "HTTP/2 301\r\nlocation: https://github.com/new-owner/monodrive/releases/latest\r\n\r\nHTTP/2 302\r\nlocation: https://github.com/new-owner/monodrive/releases/tag/v0.2.0\r\n\r\nHTTP/2 200\r\n";
+        for (page, channel) in [(feed, Channel::Nightly), (headers, Channel::Stable)] {
+            let found = newer(announced(page), channel, &current);
+            let tags: Vec<_> = found.iter().map(|r| r.version.to_string()).collect();
+            assert_eq!(tags, ["0.2.0"]);
+        }
     }
 
     #[test]

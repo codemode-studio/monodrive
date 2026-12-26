@@ -18,10 +18,12 @@ const FILE_READ_ONLY_VOLUME: u32 = 0x0008_0000;
 pub(crate) fn mounted(_hidden: bool) -> Vec<Volume> {
     let system = std::env::var_os("SystemDrive").map(PathBuf::from);
     let mask = unsafe { GetLogicalDrives() };
-    (0..26u8)
+    let mut drives: Vec<Volume> = (0..26u8)
         .filter(|i| mask & (1 << i) != 0)
         .filter_map(|i| drive(char::from(b'A' + i), system.as_deref()))
-        .collect()
+        .collect();
+    drives.sort_by_key(|drive| !drive.startup);
+    drives
 }
 
 fn drive(letter: char, system: Option<&Path>) -> Option<Volume> {

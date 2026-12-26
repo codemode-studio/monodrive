@@ -27,8 +27,8 @@ pkgbase = monodrive-bin
 	conflicts = monodrive
 	options = !strip
 	options = !debug
-	source = https://github.com/donnes/monodrive/releases/download/v0.1.0-nightly.20261208.207/Monodrive-0.1.0-nightly.20261208.207-x86_64-linux.tar.gz
-	source = LICENSE-0.1.0-nightly.20261208.207::https://raw.githubusercontent.com/donnes/monodrive/v0.1.0-nightly.20261208.207/LICENSE
+	source = https://github.com/codemode-studio/monodrive/releases/download/v0.1.0-nightly.20261208.207/Monodrive-0.1.0-nightly.20261208.207-x86_64-linux.tar.gz
+	source = LICENSE-0.1.0-nightly.20261208.207::https://raw.githubusercontent.com/codemode-studio/monodrive/v0.1.0-nightly.20261208.207/LICENSE
 	sha256sums = 952521e0500555ba33e99e77c6769d23e52ed09393beeeb94a945a630ec70944
 	sha256sums = 89e86cfa19864c69dc530c04dd64cb5d91035b109041fad40c43202ec1b43167
 

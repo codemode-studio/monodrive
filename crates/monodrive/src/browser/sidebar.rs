@@ -50,6 +50,9 @@ pub(super) struct Sidebar {
     /// Every mounted volume and cloud folder, hidden ones too. Read
     /// together, which is also when the window comes forward.
     pub(super) all_volumes: Vec<Volume>,
+    /// Those, and what's mounted where the sidebar doesn't look, such as
+    /// `/tmp`: what a folder's free space is read from.
+    pub(super) every_mount: Vec<Volume>,
     pub(super) all_cloud: Vec<CloudFolder>,
     /// What each cloud folder that reports free space said, once it has.
     /// Asked after the folders are listed, since iCloud Drive can take a
@@ -307,9 +310,9 @@ impl Browser {
         let drives = places.drives.clone();
         let listed = cx
             .background_executor()
-            .spawn(async move { (drives.list(), drives.cloud()) });
+            .spawn(async move { (drives.list(), drives.all(), drives.cloud()) });
         self.sidebar.load_volumes = Some(cx.spawn(async move |this, cx| {
-            let (volumes, cloud) = listed.await;
+            let (volumes, every_mount, cloud) = listed.await;
             let folders = cloud.clone();
             let _ = this.update(cx, |this, cx| {
                 let gone: Vec<_> = this
@@ -343,6 +346,7 @@ impl Browser {
                     pane.update(cx, |pane, cx| pane.navigate(home(), cx));
                 }
                 this.sidebar.all_volumes = volumes;
+                this.sidebar.every_mount = every_mount;
                 this.sidebar.all_cloud = cloud;
                 this.arrange_locations(cx);
                 this.load_lists(cx);
