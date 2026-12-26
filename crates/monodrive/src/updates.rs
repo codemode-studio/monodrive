@@ -26,8 +26,7 @@ pub fn bind(cx: &mut App) {
 }
 
 /// T3 Code's pace: the first check waits out the launch, then a release
-/// shows within minutes. 15 checks an hour stay well inside GitHub's 60
-/// anonymous requests. A short wait also means a Mac that slept, which
+/// shows within minutes. A short wait also means a Mac that slept, which
 /// pauses timers, checks again soon after it wakes.
 const FIRST_CHECK: Duration = Duration::from_secs(15);
 const CHECK: Duration = Duration::from_secs(4 * 60);
