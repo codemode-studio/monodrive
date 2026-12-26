@@ -59,7 +59,7 @@ priv fn wt_tint(t: Theme, repo: u64) -> ui.Color {
     }
 }
 
-priv fn wt_counted(n: u64, what: str) -> str {
+fn wt_counted(n: u64, what: str) -> str {
     if n == 1 { return "1 $what" }
     if what == "repository" { return "$n repositories" }
     "$n ${what}s"

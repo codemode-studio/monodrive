@@ -130,7 +130,7 @@ pub fn snapshot() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, ui.Windo
     let out = args[1]
     let desktop = Desktop.open()
     defer desktop.close()
-    if !desktop.attached { return 1 }
+    if desktop.desk == 0 { return 1 }
     let b = browser(1, folder, std.path.parent(folder) ?? "/", Settings { palette: "default", theme: "dark" })
     b.side.locations.push(SidePlace { id: "root", kind: .Drive, name: "File System", own: "File System", path: "/", used: .Some(0.62) })
     for name in ["Home", "Documents", "Downloads", "Pictures", "Videos", "Music"] {

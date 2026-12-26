@@ -1,0 +1,94 @@
+namespace monodrive.core
+
+pub shareable extern service Calls {
+    fn threads(least: u64) = "monodrive_core_threads"
+    fn begin(desk: u64, run: u64) = "monodrive_core_begin"
+    fn end(desk: u64, run: u64) = "monodrive_core_end"
+    fn wake(desk: u64) = "monodrive_core_wake"
+    fn call(desk: u64, run: u64, ask: [u8], mut answer: [u64]) -> u8 = "monodrive_core_call"
+    fn take(answer: u64, mut bytes: [u8]) = "monodrive_core_take"
+}
+
+pub enum Failure {
+    /// Why, in words for the user.
+    Said(str)
+    /// The window dismissed the request the call is part of.
+    Cancelled
+}
+
+/// Where page logic gets the disk, Git and saved state from. An ask blocks
+/// its thread until it's answered, so only a lane may make one.
+pub shareable service Core {
+    fn ask(ask: Ask) -> Vec<u8> fails { Failure }
+}
+
+@derive(std.Json)
+pub enum Ask {
+    Overview { ask: OverviewAsk }
+    Worktrees { ask: WorktreesAsk }
+}
+
+/// `monodrive_core`, for the request `run` of the desktop `desk`.
+pub layer Native(desk: u64, run: u64): Core needs { Calls } {
+    fn ask(ask: Ask) -> Vec<u8> fails { Failure } { native(desk, run, ask)? }
+}
+
+pub fn native(desk: u64, run: u64, ask: Ask) -> Vec<u8> needs { Calls } fails { Failure } {
+    let packet = std.bytes.of_str(std.json.encode(ask))
+    let answer: Vec<u64> = [0, 0]
+    let how = Calls.call(desk, run, packet.view_of(), mut answer.view_of_mut())
+    if how == 2 { fail .Cancelled }
+    let bytes = Vec.filled(answer[1], 0u8)
+    Calls.take(answer[0], mut bytes.view_of_mut())
+    if how == 0 { return move bytes }
+    fail .Said(std.text.from_utf8(bytes) ?? "The desktop service failed.")
+}
+
+/// An ask's answer as the type core gave it.
+fn read<T: std.Json>(ask: Ask) -> T needs { Core } fails { Failure } {
+    let bytes = Core.ask(ask)?
+    try { std.json.decode_bytes<T>(bytes.view_of())? } catch {
+        std.json.Bad { .. } => fail Failure.Said("Couldn’t read the desktop service reply.")
+    }
+}
+
+/// Two values in a list, as serde writes a pair.
+pub struct Pair<A, B> { a: A, b: B }
+
+impl<A: std.Json, B: std.Json> std.Json for Pair<A, B> {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        put(mut out, mut at, '[')
+        std.Json.to_json(x.a, mut out, mut at)
+        put(mut out, mut at, ',')
+        std.Json.to_json(x.b, mut out, mut at)
+        put(mut out, mut at, ']')
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Pair<A, B> fails { std.json.Bad } {
+        std.Json.from_json_at(bytes, mut at, 0)?
+    }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Pair<A, B> fails { std.json.Bad } {
+        take(bytes, mut at, '[')?
+        let a: A = std.Json.from_json_at(bytes, mut at, depth + 1)?
+        take(bytes, mut at, ',')?
+        let b: B = std.Json.from_json_at(bytes, mut at, depth + 1)?
+        take(bytes, mut at, ']')?
+        Pair { a: move a, b: move b }
+    }
+    fn absent() -> Pair<A, B> fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, expected: "a pair", found: .Missing }
+    }
+}
+
+priv fn put(mut out: [u8], mut at: u64, byte: u8) {
+    if at < out.len { out[at] = byte }
+    at += 1
+}
+
+priv fn take(bytes: [u8], mut at: u64, byte: u8) fails { std.json.Bad } {
+    if at >= bytes.len || bytes[at] != byte { fail std.json.Bad { at, expected: "a pair", found: .Other } }
+    at += 1
+}
+
+/// Whether a path crossed whole. Core shows what isn't UTF-8 in one as
+/// U+FFFD, and such a path leads nowhere.
+pub fn whole(path: str) -> bool { !path.contains("\u{FFFD}") }

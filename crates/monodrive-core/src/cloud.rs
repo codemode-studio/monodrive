@@ -7,7 +7,7 @@
 //! Linux has no placeholders, so there everything is local and nothing is
 //! in a cloud folder.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::fs::Metadata;
 use std::path::{Path, PathBuf};
 
@@ -25,9 +25,10 @@ pub use platform::{
 pub(crate) const SF_DATALESS: u32 = 0x4000_0000;
 
 /// A folder iCloud Drive or a File Provider app keeps on this Mac.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CloudFolder {
     pub name: String,
+    #[serde(serialize_with = "crate::wire::path")]
     pub path: PathBuf,
 }
 

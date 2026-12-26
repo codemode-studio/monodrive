@@ -1,0 +1,328 @@
+namespace monodrive
+
+priv const BUCKET_ROWS: u64 = 12
+priv const UPDATE_BATCH: u64 = 4
+priv const UPDATE_INTERVAL_NS: u64 = 250_000_000
+priv const CHANGES_SINCE: u64 = 86_400
+priv const CHANGES_SHOWN: u64 = 5
+priv const CURRENT: u64 = 300
+
+/// Where a read looks. The volumes and cloud folders stay as first listed,
+/// since listing them can wait on a slow share.
+priv struct OverviewReader {
+    env: core.Env
+    volumes: Vec<core.Volume>
+    cloud: Vec<core.CloudFolder>
+}
+
+priv fn OverviewReader.open() -> OverviewReader needs { core.Core } fails { core.Failure } {
+    OverviewReader { env: core.env()?, volumes: core.volumes()?, cloud: core.cloud_folders()? }
+}
+
+priv fn OverviewReader.read(r: OverviewReader, now: u64) -> core.OverviewRead needs { core.Core } fails { core.Failure } {
+    core.overview(r.env, r.volumes, r.cloud, now)?
+}
+
+priv fn OverviewReader.page(r: OverviewReader, read: core.OverviewRead, measured: Option<(u64, u64)>, now: u64) -> OverviewData needs { core.Core } fails { core.Failure } {
+    let changes = core.agent_changes(now.saturating_sub(CHANGES_SINCE), CHANGES_SHOWN)?
+    overview_data(read, changes, measured, now, r.env.home)
+}
+
+priv fn seconds_now() -> u64 needs { std.sys.Clock } {
+    std.num.max(std.sys.Clock.wall().ns, 0).to_u64() / 1_000_000_000
+}
+
+fn read_overview() -> OverviewData needs { core.Core, std.sys.Clock } fails { core.Failure } {
+    let reader = OverviewReader.open()?
+    let now = seconds_now()
+    reader.page(reader.read(now)?, .None, now)?
+}
+
+/// Measures what the Overview has due, a folder at a time, and says how it
+/// stands every few folders.
+fn measure_overview(say: |move OverviewData| -> ()) needs { core.Core, std.sys.Clock } fails { core.Failure } {
+    let reader = OverviewReader.open()?
+    let started = seconds_now()
+    let first = reader.read(started)?
+    let due = core.measurable(first.about.due, reader.volumes)?
+    let total = due.len()
+    if total == 0 {
+        say(reader.page(first, .None, started)?)
+        return
+    }
+    say(reader.page(first, .Some((0, total)), started)?)
+    let said = std.sys.Clock.now()
+    let done = 0u64
+    for folder in due {
+        let _ = core.measure(reader.env, folder, seconds_now())?
+        done += 1
+        if done % UPDATE_BATCH != 0 && done != total && std.sys.Clock.now() - said < UPDATE_INTERVAL_NS { continue }
+        let now = seconds_now()
+        say(reader.page(reader.read(now)?, if done < total { .Some((done, total)) } else { .None }, now)?)
+        said = std.sys.Clock.now()
+    }
+}
+
+fn scan_location(mount: str) -> OverviewData needs { core.Core, std.sys.Clock } fails { core.Failure } {
+    let _ = core.scan_volume(core.env()?, mount, seconds_now())?
+    read_overview()?
+}
+
+/// How long ago `at` was, when that's long enough to say.
+priv fn age(at: u64, now: u64) -> Option<str> {
+    let ago = now.saturating_sub(at)
+    if ago < CURRENT { return .None }
+    let (n, unit) = if ago < 3600 { (ago / 60, "minute") }
+        else if ago < 86_400 { (ago / 3600, "hour") }
+        else { (ago / 86_400, "day") }
+    .Some("$n $unit${if n == 1 { "" } else { "s" }} ago")
+}
+
+fn overview_amount(bytes: u64) -> str {
+    let n = bytes.to_f64()
+    let (value, unit) = if n >= 1e12 { (n / 1e12, "TB") }
+        else if n >= 1e9 { (n / 1e9, "GB") }
+        else if n >= 1e6 { (n / 1e6, "MB") }
+        else { (n / 1e3, "KB") }
+    let decimals = if value >= 100.0 || value - value.floor() < 0.05 { 0u64 } else { 1u64 }
+    "${std.text.fmt_f64_fixed_ties_even(value, decimals)} $unit"
+}
+
+priv fn at_least(bytes: u64, complete: bool) -> str {
+    if complete { overview_amount(bytes) } else { "${overview_amount(bytes)}+" }
+}
+
+priv fn percent(bytes: u64, of: u64) -> str {
+    let share = bytes.to_f64() * 100.0 / std.num.max(of, 1).to_f64()
+    if bytes > 0 && share < 1.0 { "<1%" } else { "${std.text.fmt_f64_fixed_ties_even(share, 0)}%" }
+}
+
+priv fn inside(path: str, folder: str) -> bool {
+    path == folder || path.starts_with(if folder.ends_with("/") { folder.clone() } else { "$folder/" })
+}
+
+fn path_name(path: str) -> str { std.path.file_name(path) ?? path.clone() }
+
+priv fn kind_key(kind: core.Kind) -> str {
+    match kind {
+        .Documents => "documents"
+        .Projects => "projects"
+        .Pictures => "pictures"
+        .Media => "media"
+        .Cloud => "cloud"
+        .Apps => "apps"
+        .Developer => "developer"
+        .System => "system"
+    }
+}
+
+/// A part's key, name and what it covers.
+priv fn part_said(part: core.Part) -> (str, str, str) {
+    let mac = std.os.target() is .MacOs
+    match part {
+        .Freeable => ("freeable", "Can be freed", "What the suggestions and the Trash give back. Each suggestion goes to the Trash first.")
+        .Other => ("other", "Other", "Used, and in none of the above or not measured yet.")
+        .Kind(kind) => {
+            let (name, covers) = match kind {
+                .Documents => ("Documents and folders", "Desktop, Documents, Downloads and the other folders in Home.")
+                .Projects => ("Projects", "Git repositories on this ${if mac { "Mac" } else { "computer" }}. A copy on another drive lists under its project.")
+                .Pictures => ("Pictures", "Your Pictures folder.")
+                .Media => if mac { ("Movies and music", "Your Movies and Music folders.") } else { ("Videos and music", "Your Videos and Music folders.") }
+                .Cloud => ("Cloud", "What cloud folders keep downloaded. Placeholders take no space.")
+                .Apps => ("Apps", if mac { "Applications, and what apps keep in Library." } else { "Installed apps, and what apps keep in Home's config and data folders." })
+                .Developer => ("Developer", "Developer tools, and the hidden folders in Home, which are mostly theirs.")
+                .System => if mac { ("macOS", "macOS's own volumes and the system's folders.") } else { ("System", "The system's own folders.") }
+            }
+            (kind_key(kind), name, covers)
+        }
+    }
+}
+
+/// The parts the picker lists: what core counted, `Can be freed` whenever the
+/// disk is low, and each kind that has folders though none is measured.
+priv fn listed_parts(read: core.OverviewRead, disk: core.Headline) -> Vec<(core.Part, Option<u64>)> {
+    let listed: Vec<(core.Part, Option<u64>)> = []
+    let leads = !read.parts.is_empty() && read.parts[0].a == .Freeable
+    if disk.low && !leads { listed.push((.Freeable, if read.about.due.is_empty() { .Some(0) } else { .None })) }
+    for part in read.parts {
+        if part.a != .Other { listed.push((part.a, .Some(part.b))) }
+    }
+    for group in read.about.stuff {
+        let part: core.Part = .Kind(group.kind)
+        let here = false
+        let measured = false
+        for spot in group.spots {
+            if spot.location != disk.name { continue }
+            here = true
+            if spot.size.is_some() { measured = true }
+        }
+        let known = for entry in listed { if entry.0 == part { break true } } else { false }
+        if here && !known { listed.push((part, if measured { .Some(0) } else { .None })) }
+    }
+    for part in read.parts {
+        if part.a == .Other { listed.push((part.a, .Some(part.b))) }
+    }
+    listed
+}
+
+/// What cleaning up would free inside `spot`, which only the startup disk's
+/// folders have.
+priv fn freeable_in(about: core.Overview, spot: core.Spot, startup: str) -> u64 {
+    let bytes = 0u64
+    if spot.location != startup { return bytes }
+    for suggestion in about.suggestions {
+        for folder in suggestion.folders {
+            if inside(folder.a, spot.path) { bytes += folder.b.unshared }
+        }
+    }
+    bytes
+}
+
+priv fn overview_group(about: core.Overview, group: core.Group, startup: str, now: u64, home: str) -> OverviewGroup {
+    let projects = group.kind == .Projects
+    let here: Option<u64> = .None
+    let freeable = 0u64
+    let partial = false
+    let near: Vec<str> = []
+    let far: Vec<str> = []
+    let names: Vec<str> = []
+    let spots: Vec<OverviewSpot> = []
+    for i in 0..group.spots.len() {
+        let spot = group.spots[i]
+        let on_startup = spot.location == startup
+        let whole = spot.size is .Some(size) && size.complete
+        if !whole { partial = true }
+        let frees = freeable_in(about, spot, startup)
+        freeable += frees
+        if spot.size is .Some(size) && on_startup { here = .Some(size.on_disk + (here ?? 0)) }
+        if on_startup { near.push(abbreviate_home(spot.path, home)) }
+        else if spot.size is .Some(size) { far.push("${at_least(size.on_disk, size.complete)} on ${spot.location}") }
+        else { far.push("Not measured on ${spot.location}") }
+        names.push(path_name(spot.path))
+        if !projects && i >= BUCKET_ROWS { continue }
+        let name = if group.spots.len() == 1 { group.name.clone() }
+            else if projects { spot.location.clone() }
+            else { path_name(spot.path) }
+        let detail: Vec<str> = [abbreviate_home(spot.path, home)]
+        if name != spot.location && !on_startup { detail.push("on ${spot.location}") }
+        if spot.size is .Some(size) && age(size.at, now) is .Some(ago) { detail.push(ago) }
+        spots.push(OverviewSpot {
+            name, path: spot.path.clone(), detail: std.text.join(detail, " · "), location: spot.location.clone()
+            reachable: spot.reachable, freeable: frees
+            on_disk: if spot.size is .Some(size) { .Some(size.on_disk) } else { .None }
+            partial: spot.size.is_some() && !whole
+        })
+    }
+    if projects { near.append_move(move far) }
+    OverviewGroup {
+        kind: kind_key(group.kind), name: group.name.clone(), here, freeable, partial, spots: move spots
+        places: if projects { std.text.join(near, " · ") } else { std.text.join(names, ", ") }
+    }
+}
+
+priv fn overview_location(place: core.Location, now: u64, home: str) -> OverviewLocation {
+    let free = if !place.connected { "Not connected" }
+        else if place.capacity is .Some(space) { "${overview_amount(space.b)} free" }
+        else { "" }
+    let state: Vec<str> = []
+    if free != "" { state.push(free.clone()) }
+    if place.scan is .Some(scan) { state.push("scanned ${age(scan.total.at, now) ?? "just now"}") }
+    else if place.mount.is_some() { state.push("not scanned") }
+    let shown = std.text.join(state, " · ")
+    if shown.starts_with("scanned") { shown = "S${shown[1..]}" }
+    if shown.starts_with("not scanned") { shown = "N${shown[1..]}" }
+    let rows: Vec<OverviewScanRow> = []
+    if place.scan is .Some(scan) {
+        for row in scan.rows {
+            let detail = if place.mount.is_some() { abbreviate_home(row.path, home) } else { "Not connected" }
+            if age(row.size.at, now) is .Some(ago) { detail = "$detail · scanned $ago" }
+            rows.push(OverviewScanRow {
+                name: row.name.clone(), path: row.path.clone(), detail
+                on_disk: row.size.on_disk, partial: !row.size.complete
+            })
+        }
+    }
+    OverviewLocation {
+        key: if place.mount is .Some(mount) { "on-$mount" } else { "named-${place.name}" }
+        name: place.name.clone()
+        kind: match place.kind { .Drive => "drive", .Disconnected => "disconnected", .Share { .. } => "share", .Sftp { .. } => "sftp" }
+        mount: if place.mount is .Some(mount) && core.whole(mount) { .Some(mount.clone()) } else { .None }
+        can_connect: place.mount.is_none() && place.kind is .Share { address: .Some(_) }
+        connected: place.connected, takes_trash: place.takes_trash
+        note: free, state: shown, scan_rows: move rows
+    }
+}
+
+/// How far measuring is, or when the startup disk was last measured.
+priv fn overview_footer(about: core.Overview, disk: str, measured: Option<(u64, u64)>, now: u64) -> str {
+    if measured is .Some((done, of)) { return "Measuring $disk, $done of $of folders…" }
+    let oldest: Option<u64> = .None
+    for group in about.stuff {
+        for spot in group.spots {
+            if spot.location != disk { continue }
+            if spot.size is .Some(size) && size.at < (oldest ?? size.at + 1) { oldest = .Some(size.at) }
+        }
+    }
+    if oldest is .Some(at) { "$disk measured ${age(at, now) ?? "just now"}" } else { "$disk not measured yet" }
+}
+
+fn overview_data(read: core.OverviewRead, changes: Vec<core.AgentChange>, measured: Option<(u64, u64)>, now: u64, home: str) -> OverviewData {
+    let about = read.about
+    let data = OverviewData { measuring: measured.is_some(), due: about.due.len() }
+    let startup = ""
+    let freed = 0u64
+    let certain = true
+    for i in 0..about.suggestions.len() {
+        let suggestion = about.suggestions[i]
+        freed += suggestion.size.unshared
+        if !suggestion.size.complete { certain = false }
+        let moves = !(suggestion.evidence is .Worktrees { .. }) && !suggestion.folders.is_empty() && core.whole(suggestion.folders[0].a)
+        let worktrees: Vec<str> = []
+        if suggestion.evidence is .Worktrees { worktrees: all, .. } {
+            for path in all { if core.whole(path) { worktrees.push(path.clone()) } }
+        }
+        data.suggestions.push(OverviewSuggestion {
+            title: read.suggested[i].title.clone(), why: read.suggested[i].why.clone()
+            size_text: at_least(suggestion.size.unshared, suggestion.size.complete)
+            trash_path: if moves { .Some(suggestion.folders[0].a.clone()) } else { .None }
+            worktrees: move worktrees
+        })
+    }
+    if about.headline is .Some(disk) {
+        startup = disk.name.clone()
+        if disk.trash is .Some(trash) && trash.unshared > 0 {
+            freed += trash.unshared
+            if !trash.complete { certain = false }
+            data.trash_size = .Some(at_least(trash.unshared, trash.complete))
+        }
+        data.headline = .Some(DiskHeadline {
+            name: disk.name.clone(), total: disk.total, free: disk.free, low: disk.low, system: disk.system
+            free_text: "${overview_amount(disk.free)} free"
+            total_text: "of ${overview_amount(disk.total)} on ${disk.name}"
+        })
+        let used = disk.total.saturating_sub(disk.free)
+        for (part, bytes) in listed_parts(read, disk) {
+            let (key, name, described) = part_said(part)
+            data.parts.push(DiskPart {
+                key, name, bytes, described
+                share: if bytes is .Some(n) { "${percent(n, used)} of used" } else { "" }
+            })
+        }
+        data.footer = overview_footer(about, disk.name, measured, now)
+    }
+    data.free_total = at_least(freed, certain)
+    for part in read.parts {
+        let (key, name, _) = part_said(part.a)
+        data.bar_parts.push(BarPart { key, name, bytes: part.b })
+    }
+    for group in about.stuff { data.stuff.push(overview_group(about, group, startup, now, home)) }
+    for place in about.locations { data.locations.push(overview_location(place, now, home)) }
+    for change in changes {
+        let items = if change.items == 1 { "1 item" } else { "${change.items} items" }
+        data.changes.push(OverviewChange {
+            client: change.client.clone() ?? "An agent"
+            detail: "${change.title}, $items, ${age(change.at, now) ?? "just now"}"
+        })
+    }
+    data
+}

@@ -9,7 +9,7 @@ pub extern service Native {
     fn window_glass(host: u64, on: u64) = "monodrive_window_glass"
     fn window_act(host: u64, act: u64) = "monodrive_window_act"
     fn screen_size() -> u64 = "monodrive_screen_size"
-    fn attach() -> u8 = "monodrive_attach"
+    fn attach() -> u64 = "monodrive_attach"
     fn detach() = "monodrive_detach"
     fn send(bytes: [u8]) -> u8 = "monodrive_send"
     fn receive(mut bytes: [u8], wait: u8, window: u64) -> u64 = "monodrive_receive"
@@ -49,7 +49,7 @@ fn launch(args: Vec<str>) -> Launch {
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, Native, ui.WindowHost } {
+    provide { std.sys.Host, std.tasks.PoolTasks, Native, core.Calls, ui.WindowHost } {
         match launch(std.os.args()) {
             .Mcp(profile) => Native.mcp(profile).to_u8()
             .Owner => Native.owner().to_u8()

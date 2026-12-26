@@ -236,7 +236,7 @@ pub fn bench() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, Native }
     }
     let desktop = Desktop.open()
     defer desktop.close()
-    if !desktop.attached {
+    if desktop.desk == 0 {
         std.sys.Stdio.eprintln("bench: couldn't attach to Native desktop service")
         return 1
     }

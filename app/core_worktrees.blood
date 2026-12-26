@@ -1,0 +1,73 @@
+namespace monodrive.core
+
+@derive(std.Json)
+pub enum WorktreesAsk {
+    Registered { store: Store }
+    Scan { store: Store, suggested: Vec<str> }
+    Status { path: str }
+    Removal { repo: str, path: str }
+}
+
+@derive(std.Json)
+pub enum State { Ok, Missing, Stale, Replaced, Unreadable(str) }
+
+@derive(std.Json)
+pub struct Worktree {
+    path: str
+    head: Option<str> = .None
+    branch: Option<str> = .None
+    main: bool = false
+    bare: bool = false
+    locked: Option<str> = .None
+    state: State = .Ok
+}
+
+@derive(std.Json)
+pub struct Inventory { common_dir: str, worktrees: Vec<Worktree> }
+
+@derive(std.Json)
+pub struct Found { repositories: Vec<Inventory> = [], problems: Vec<str> = [] }
+
+@derive(std.Json)
+pub struct Registration { common_dir: str, path: str }
+
+@derive(std.Json)
+pub struct Status {
+    ahead_behind: Option<Pair<u64, u64>> = .None
+    conflicted: u64 = 0
+    untracked: u64 = 0
+    paths: u64 = 0
+}
+
+@derive(std.Json)
+pub struct Commit { hash: str, subject: str }
+
+@derive(std.Json)
+pub struct Risk {
+    files: Vec<str> = []
+    paths: u64 = 0
+    commits: Vec<Commit> = []
+    unpushed: u64 = 0
+}
+
+@derive(std.Json)
+pub struct Removal { worktree: Worktree, folder: Option<str> = .None, risk: Risk = Risk {} }
+
+pub fn registered(store: Store) -> Vec<Registration> needs { Core } fails { Failure } {
+    read(.Worktrees { ask: .Registered { store: store.clone() } })?
+}
+
+/// Every repository the index, `suggested` or the user's own list leads to.
+pub fn scan_worktrees(store: Store, suggested: Vec<str>) -> Found needs { Core } fails { Failure } {
+    read(.Worktrees { ask: .Scan { store: store.clone(), suggested: suggested.clone() } })?
+}
+
+pub fn worktree_status(path: str) -> Status needs { Core } fails { Failure } {
+    read(.Worktrees { ask: .Status { path: path.clone() } })?
+}
+
+/// What removing the worktree would do. Core keeps the removal itself, which
+/// a `Confirm` with this request's id carries out exactly as reviewed.
+pub fn worktree_removal(repo: str, path: str) -> Removal needs { Core } fails { Failure } {
+    read(.Worktrees { ask: .Removal { repo: repo.clone(), path: path.clone() } })?
+}

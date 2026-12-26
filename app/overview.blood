@@ -130,18 +130,6 @@ priv fn overview_tint(t: Theme, kind: str) -> ui.Color {
     }
 }
 
-priv fn overview_amount(bytes: u64) -> str {
-    let n = bytes.to_f64()
-    let (value, unit) = if n >= 1000000000000.0 { (n / 1000000000000.0, "TB") }
-        else if n >= 1000000000.0 { (n / 1000000000.0, "GB") }
-        else if n >= 1000000.0 { (n / 1000000.0, "MB") }
-        else { (n / 1000.0, "KB") }
-    let whole = (value + 0.5).to_u64()
-    if value >= 100.0 || (value - value.floor()) < 0.05 { return "$whole $unit" }
-    let tenths = (value * 10.0 + 0.5).to_u64()
-    if tenths % 10 == 0 { "${tenths / 10} $unit" } else { "${tenths / 10}.${tenths % 10} $unit" }
-}
-
 priv fn overview_size_label(bytes: Option<u64>, partial: bool, measuring: bool) -> str {
     match bytes {
         .Some(b) => if partial { "${overview_amount(b)}+" } else { overview_amount(b) }

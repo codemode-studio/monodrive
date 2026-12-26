@@ -93,7 +93,7 @@ test "dev build update, finder, onboarding and notify roundtrips through the nat
     provide { std.sys.Host, Native } {
         let d = Desktop.open()
         defer d.close()
-        assert d.attached
+        assert d.desk != 0
         assert submit(Request { id: 10, task: .Updates { task: .Check { channel: "stable" } } })
         match receive(mut d, true) {
             .Some(Reply { id, event: .Updates { event: .Checked { can_update, releases, error, .. } } }) => {

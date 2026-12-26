@@ -1,0 +1,95 @@
+namespace monodrive
+
+priv fn git(dir: str, args: Vec<str>) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let argv: Vec<str> = ["git", "-C", dir.clone(), "-c", "user.name=Test", "-c", "user.email=test@example.com"]
+    for part in args { argv.push(part.clone()) }
+    let _ = std.sys.Process.run(std.sys.argv_command(argv))?
+}
+
+test "a real repository crosses from Git to the page and the removal card" {
+    provide { std.sys.Host, Native, core.Calls } {
+        let tmp = std.r#test.TempDir.with_prefix("monodrive-")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let dir = tmp.path()
+        let main = "$dir/home/app"
+        let linked = "$dir/home/wt/fix"
+        std.sys.Fs.make_dir_all(main)?
+        std.sys.write_text("$main/a.txt", "one")?
+        git(main, ["init", "-q", "-b", "main"])?
+        git(main, ["add", "."])?
+        git(main, ["commit", "-q", "-m", "Start"])?
+        git(main, ["worktree", "add", "-q", "-b", "fix", linked.clone()])?
+        std.sys.write_text("$linked/b.txt", "new")?
+        let d = Desktop.open()
+        defer d.close()
+        core.Calls.begin(d.desk, 7)
+        provide { ScratchCore(d.desk, 7, dir) } {
+            let scan = last_answer(.Pages { task: .WorktreesScan { suggested: [linked.clone()] } })
+            let .Pages { event: .Worktrees { data } } = scan else { assert false; return }
+            assert data.problems.is_empty() && data.repositories.len() == 1
+            let repo = data.repositories[0]
+            assert repo.name == "app" && repo.shown_path == "~/app" && !repo.registered
+            assert repo.worktrees.len() == 2 && repo.worktrees[0].main
+            assert repo.worktrees[1].branch == "fix" && repo.worktrees[1].state == "ok" && repo.worktrees[1].detail == "~/wt"
+
+            let status = last_answer(.Pages { task: .WorktreeStatus { path: linked.clone() } })
+            assert status is .Pages { event: .WorktreeStatus { path, detail, error: false } } && path == linked && detail == "1 untracked"
+            let lost = last_answer(.Pages { task: .WorktreeStatus { path: "$dir/gone" } })
+            assert lost is .Pages { event: .WorktreeStatus { error: true, .. } }
+
+            let dirty = last_answer(.Pages { task: .AskRemoveWorktree { repo: repo.common_dir.clone(), path: linked.clone() } })
+            assert dirty is .Pages { event: .WorktreeAsk { ask } } && ask.caution && ask.parts[1].lines == ["? b.txt"]
+            let kept = last_answer(.Pages { task: .AskRemoveWorktree { repo: repo.common_dir.clone(), path: main.clone() } })
+            assert kept is .Pages { event: .WorktreeAsk { ask } } && ask.refused && ask.title == "\"app\" stays" && !ask.parts[0].text.contains(main)
+        }
+    }
+}
+
+test "a branch, a lock and a folder that's gone each show as Git tells them" {
+    let found = core.Found { problems: ["/bad: no"], repositories: [core.Inventory {
+        common_dir: "/home/u/app/.git"
+        worktrees: [
+            core.Worktree { path: "/home/u/app", head: .Some("0123456789"), branch: .Some("main"), main: true }
+            core.Worktree { path: "/home/u/wt/one", head: .Some("0123456789"), locked: .Some("") }
+            core.Worktree { path: "/wt/gone", branch: .Some("fix"), state: .Missing }
+            core.Worktree { path: "/wt/new", state: .Unreadable("denied") }
+            core.Worktree { path: "/wt/\u{FFFD}", branch: .Some("odd") }
+        ]
+    }] }
+    let listed = Set.new<str>()
+    let _ = listed.insert("/home/u/app/.git")
+    let data = worktrees_data(found, listed, "/home/u")
+    assert data.problems == ["/bad: no"]
+    let repo = data.repositories[0]
+    assert repo.name == "app" && repo.shown_path == "~/app" && repo.registered && repo.worktrees.len() == 4
+    assert repo.worktrees[0].branch == "main" && repo.worktrees[0].detail == "main worktree" && !repo.worktrees[0].detached
+    assert repo.worktrees[1].branch == "detached at 0123456" && repo.worktrees[1].locked && repo.worktrees[1].detail == "~/wt"
+    assert repo.worktrees[2].state == "missing" && repo.worktrees[2].name == "gone"
+    assert repo.worktrees[3].state == "unreadable" && repo.worktrees[3].state_reason == "denied" && repo.worktrees[3].branch == "no commits"
+}
+
+test "a status counts each kind of change once and leaves out an even upstream" {
+    assert status_line(core.Status { ahead_behind: .Some(core.Pair { a: 0, b: 0 }) }) == "no changes"
+    assert status_line(core.Status { paths: 6, untracked: 2, conflicted: 1, ahead_behind: .Some(core.Pair { a: 3, b: 0 }) })
+        == "3 changed, 1 conflicted, 2 untracked, 3 ahead, 0 behind"
+}
+
+test "removing a worktree warns about what only it holds" {
+    let undo = if std.os.target() is .MacOs { "⌘Z" } else { "Ctrl+Z" }
+    let clean = core.Removal { worktree: core.Worktree { path: "/wt/one", branch: .Some("fix") }, folder: .Some("/wt/one") }
+    let ask = removal_ask(clean, "/wt/one")
+    assert ask.title == "Move \"one\" to the Trash?" && ask.button == "Move to Trash" && !ask.caution && !ask.refused
+    assert ask.parts[0].text == "The folder goes to the Trash and Git forgets the worktree. The branch fix stays. $undo puts both back."
+    let gone = removal_ask(core.Removal { folder: .None, ..clean.clone() }, "/wt/one")
+    assert gone.title == "Forget \"one\"?" && gone.button == "Forget" && gone.parts[0].text.ends_with(" $undo puts it back.")
+
+    let risky = removal_ask(core.Removal {
+        worktree: core.Worktree { path: "/wt/one" }, folder: .Some("/wt/one")
+        risk: core.Risk { files: ["M a", "? b"], paths: 5, commits: [core.Commit { hash: "0123456789", subject: "Try it" }], unpushed: 1 }
+    }, "/wt/one")
+    assert risky.title == "\"one\" holds work nothing else does" && risky.button == "Move to Trash Anyway" && risky.caution
+    assert risky.parts[0].text == "5 uncommitted changes go to the Trash with it:"
+    assert risky.parts[1].code && risky.parts[1].lines == ["M a", "? b", "and 3 more"]
+    assert risky.parts[2].text == "1 commit on no branch, tag or remote. Git may drop it at its next cleanup, and $undo can't bring it back after that:"
+    assert risky.parts[3].lines == ["0123456 Try it"] && risky.parts[4].text == "$undo puts it all back."
+}

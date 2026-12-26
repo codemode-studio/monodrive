@@ -1,0 +1,154 @@
+namespace monodrive.core
+
+@derive(std.Json)
+pub enum OverviewAsk {
+    Env
+    Volumes
+    CloudFolders
+    Read { env: Env, volumes: Vec<Volume>, cloud: Vec<CloudFolder>, now: u64 }
+    Measurable { due: Vec<str>, volumes: Vec<Volume> }
+    Measure { env: Env, folder: str, now: u64 }
+    Scan { env: Env, mount: str, now: u64 }
+    AgentChanges { since: u64, limit: u64 }
+}
+
+@derive(std.Json)
+pub struct Store { places: str, recents: str }
+
+@derive(std.Json)
+pub struct Env { home: str, root: str, trash: str, store: Store }
+
+@derive(std.Json)
+pub struct Volume {
+    name: str
+    mount: str
+    disk: Option<u64> = .None
+    @std.Json(raw: true) id: str = "null"
+    total: u64
+    free: u64
+    read_only: bool = false
+    network: bool = false
+    ejectable: bool = false
+    removable: bool = false
+    startup: bool = false
+    system: Option<u64> = .None
+}
+
+@derive(std.Json)
+pub struct CloudFolder { name: str, path: str }
+
+@derive(std.Json, Copy)
+pub struct Measured { on_disk: u64, unshared: u64, at: u64, complete: bool }
+
+@derive(std.Json)
+pub struct Headline {
+    name: str
+    total: u64
+    free: u64
+    trash: Option<Measured> = .None
+    system: Option<u64> = .None
+    low: bool = false
+}
+
+@derive(std.Json)
+pub enum Evidence {
+    BuildOutput { project: str }
+    ToolCache { tool: str }
+    Worktrees { worktrees: Vec<str>, repositories: Vec<str> }
+}
+
+@derive(std.Json)
+pub struct Suggestion {
+    evidence: Evidence
+    folders: Vec<Pair<str, Measured>>
+    size: Measured
+}
+
+@derive(std.Json, Copy, Eq)
+pub enum Kind { Documents, Projects, Pictures, Media, Cloud, Apps, Developer, System }
+
+@derive(std.Json, Copy, Eq)
+pub enum Part { Kind(Kind), Freeable, Other }
+
+@derive(std.Json)
+pub struct Spot { location: str, path: str, size: Option<Measured> = .None, reachable: bool = true }
+
+@derive(std.Json)
+pub struct Group { name: str, kind: Kind, spots: Vec<Spot> }
+
+@derive(std.Json)
+pub enum LocationKind {
+    Drive
+    Share { address: Option<str> }
+    Sftp { id: str }
+    Disconnected
+}
+
+@derive(std.Json)
+pub struct ScanRow { name: str, path: str, size: Measured }
+
+@derive(std.Json)
+pub struct Scan { total: Measured, rows: Vec<ScanRow> }
+
+@derive(std.Json)
+pub struct Location {
+    name: str
+    kind: LocationKind
+    mount: Option<str> = .None
+    capacity: Option<Pair<u64, u64>> = .None
+    connected: bool = false
+    scan: Option<Scan> = .None
+    takes_trash: bool = false
+}
+
+@derive(std.Json)
+pub struct Overview {
+    headline: Option<Headline> = .None
+    suggestions: Vec<Suggestion> = []
+    stuff: Vec<Group> = []
+    locations: Vec<Location> = []
+    due: Vec<str> = []
+}
+
+/// What the page and the `overview` tool both say about a suggestion.
+@derive(std.Json)
+pub struct Suggested { title: str, why: str }
+
+@derive(std.Json)
+pub struct OverviewRead {
+    about: Overview
+    parts: Vec<Pair<Part, u64>> = []
+    suggested: Vec<Suggested> = []
+}
+
+@derive(std.Json)
+pub struct AgentChange { client: Option<str> = .None, title: str, items: u64, at: u64 }
+
+pub fn env() -> Env needs { Core } fails { Failure } { read(.Overview { ask: .Env })? }
+
+pub fn volumes() -> Vec<Volume> needs { Core } fails { Failure } { read(.Overview { ask: .Volumes })? }
+
+pub fn cloud_folders() -> Vec<CloudFolder> needs { Core } fails { Failure } { read(.Overview { ask: .CloudFolders })? }
+
+pub fn overview(env: Env, volumes: Vec<Volume>, cloud: Vec<CloudFolder>, now: u64) -> OverviewRead needs { Core } fails { Failure } {
+    read(.Overview { ask: .Read { env: env.clone(), volumes: volumes.clone(), cloud: cloud.clone(), now } })?
+}
+
+/// Those of `due` that may be measured without asking the user, each once.
+pub fn measurable(due: Vec<str>, volumes: Vec<Volume>) -> Vec<str> needs { Core } fails { Failure } {
+    read(.Overview { ask: .Measurable { due: due.clone(), volumes: volumes.clone() } })?
+}
+
+/// Measures and saves one folder's total.
+pub fn measure(env: Env, folder: str, now: u64) -> Option<Measured> needs { Core } fails { Failure } {
+    read(.Overview { ask: .Measure { env: env.clone(), folder: folder.clone(), now } })?
+}
+
+/// Scans the volume at `mount` and saves its totals for `overview`.
+pub fn scan_volume(env: Env, mount: str, now: u64) -> Option<Scan> needs { Core } fails { Failure } {
+    read(.Overview { ask: .Scan { env: env.clone(), mount: mount.clone(), now } })?
+}
+
+pub fn agent_changes(since: u64, limit: u64) -> Vec<AgentChange> needs { Core } fails { Failure } {
+    read(.Overview { ask: .AgentChanges { since, limit } })?
+}

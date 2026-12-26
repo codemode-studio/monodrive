@@ -13,7 +13,7 @@ test "Blood reads core listings without losing paths or truncating a large reply
         }
         let d = Desktop.open()
         defer d.close()
-        assert d.attached
+        assert d.desk != 0
         let list = Browse { path: dir.clone() }
         assert submit(Request { id: 7, task: .List { browse: move list } })
         let result = receive(mut d, true)

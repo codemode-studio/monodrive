@@ -3,6 +3,7 @@ mod agents;
 #[cfg(target_os = "macos")]
 mod app_icon;
 mod archive;
+mod bridge;
 mod browse;
 mod changes;
 #[cfg(target_os = "linux")]

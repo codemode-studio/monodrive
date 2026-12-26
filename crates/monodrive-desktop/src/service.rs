@@ -12,9 +12,7 @@ use crate::{
     plans::{self, Plan, Review},
     platform, quick_look, servers,
     settings::{self, Settings},
-    sharing, sidebar,
-    storage::{self, Storage, Tree},
-    updates, usage,
+    sharing, sidebar, storage, updates, usage,
 };
 use monodrive_core::{
     archives, cloud, disk,
@@ -80,14 +78,14 @@ impl Sender {
         (self.deliver)(id, event)
     }
 
-    fn hold(&self, id: u64, request: Pending) {
+    pub(crate) fn hold(&self, id: u64, request: Pending) {
         self.reviews
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(id, request);
     }
 
-    fn take(&self, id: u64) -> Option<Pending> {
+    pub(crate) fn take(&self, id: u64) -> Option<Pending> {
         self.reviews
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -95,7 +93,7 @@ impl Sender {
     }
 }
 
-enum Pending {
+pub(crate) enum Pending {
     Operation(ops::Request),
     Cleanup(PathBuf),
     Fingerprint(monodrive_core::ops::rename::Fingerprint),
@@ -103,16 +101,6 @@ enum Pending {
 
 #[derive(Deserialize)]
 pub(crate) enum PagesTask {
-    Overview {
-        measure: bool,
-        #[serde(skip)]
-        progress: Arc<monodrive_core::storage::Progress>,
-    },
-    OverviewScan {
-        mount: PathBuf,
-        #[serde(skip)]
-        progress: Arc<monodrive_core::storage::Progress>,
-    },
     OverviewClean {
         path: PathBuf,
     },
@@ -120,17 +108,6 @@ pub(crate) enum PagesTask {
         path: PathBuf,
     },
     OverviewRemoveDownload {
-        path: PathBuf,
-    },
-    WorktreesScan {
-        #[serde(default)]
-        suggested: Vec<PathBuf>,
-    },
-    WorktreeStatus {
-        path: PathBuf,
-    },
-    AskRemoveWorktree {
-        repo: PathBuf,
         path: PathBuf,
     },
     ScanDuplicates {
@@ -180,20 +157,6 @@ pub(crate) enum PagesTask {
 
 #[derive(Serialize)]
 pub(crate) enum PagesEvent {
-    Overview {
-        data: storage::OverviewData,
-    },
-    Worktrees {
-        data: storage::WorktreesData,
-    },
-    WorktreeStatus {
-        path: String,
-        detail: String,
-        error: bool,
-    },
-    WorktreeAsk {
-        ask: storage::WorktreeAsk,
-    },
     DuplicatesProgress {
         items: u64,
         read: u64,
@@ -258,15 +221,9 @@ pub(crate) enum Task {
     QuickLook {
         task: quick_look::Task,
     },
-    Overview {
-        measure: bool,
-        #[serde(skip)]
-        progress: Arc<monodrive_core::storage::Progress>,
-    },
     Cleanup {
         path: PathBuf,
     },
-    Worktrees,
     ForgetRepo {
         path: PathBuf,
     },
@@ -567,12 +524,6 @@ pub(crate) enum Event {
         kind: OpenKind,
         tab: bool,
     },
-    Overview {
-        storage: Storage,
-    },
-    Worktrees {
-        trees: Vec<Tree>,
-    },
     Duplicates {
         groups: Vec<plans::DuplicateGroup>,
     },
@@ -808,21 +759,6 @@ impl Worker {
     fn run_pages(&mut self, id: u64, task: PagesTask, tx: &Sender) -> Result<Event, String> {
         let pages = |event: PagesEvent| Event::Pages { event };
         let event = match task {
-            PagesTask::Overview { measure: false, .. } => pages(PagesEvent::Overview {
-                data: storage::overview_page()?,
-            }),
-            PagesTask::Overview {
-                measure: true,
-                progress,
-            } => {
-                storage::measure_overview_page(&progress, |data| {
-                    tx.post(id, pages(PagesEvent::Overview { data }));
-                })?;
-                Event::Done
-            }
-            PagesTask::OverviewScan { mount, progress } => pages(PagesEvent::Overview {
-                data: storage::scan_overview_location(&mount, &progress)?,
-            }),
             PagesTask::OverviewClean { path } => Event::Changed {
                 changed: changes::outcome(storage::clean(&path, self.client()?)?, true),
             },
@@ -835,31 +771,6 @@ impl Worker {
             PagesTask::OverviewRemoveDownload { path } => Event::Notice {
                 message: storage::remove_overview_download(&path)?,
             },
-            PagesTask::WorktreesScan { suggested } => pages(PagesEvent::Worktrees {
-                data: storage::worktrees_page(self.shared.gate.running(), &suggested)?,
-            }),
-            PagesTask::WorktreeStatus { path } => {
-                let shown = path.display().to_string();
-                match storage::worktree_status_line(&path) {
-                    Ok(detail) => pages(PagesEvent::WorktreeStatus {
-                        path: shown,
-                        detail,
-                        error: false,
-                    }),
-                    Err(detail) => pages(PagesEvent::WorktreeStatus {
-                        path: shown,
-                        detail,
-                        error: true,
-                    }),
-                }
-            }
-            PagesTask::AskRemoveWorktree { repo, path } => {
-                let (ask, request) = storage::ask_remove_worktree(&repo, &path);
-                if let Some(request) = request {
-                    tx.hold(id, Pending::Operation(request));
-                }
-                pages(PagesEvent::WorktreeAsk { ask })
-            }
             PagesTask::ScanDuplicates {
                 folder,
                 smaller,
@@ -1161,15 +1072,6 @@ impl Worker {
                 }
                 Event::PickerClosed { picker }
             }
-            Task::Overview { measure: false, .. } => Event::Overview {
-                storage: storage::overview()?,
-            },
-            Task::Overview { progress, .. } => {
-                storage::measure_overview(&progress, |storage| {
-                    tx.post(id, Event::Overview { storage })
-                })?;
-                Event::Done
-            }
             Task::Cleanup { path } => {
                 let review = Review {
                     title: "Move to Trash?".into(),
@@ -1182,9 +1084,6 @@ impl Worker {
                 tx.hold(id, Pending::Cleanup(path));
                 Event::Review { review }
             }
-            Task::Worktrees => Event::Worktrees {
-                trees: storage::worktrees()?,
-            },
             Task::ForgetRepo { path } => {
                 store()?.forget_repository(&path)?;
                 Event::Done

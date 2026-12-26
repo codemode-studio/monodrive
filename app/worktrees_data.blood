@@ -1,0 +1,133 @@
+namespace monodrive
+
+fn read_worktrees(suggested: Vec<str>) -> WorktreesData needs { core.Core } fails { core.Failure } {
+    let env = core.env()?
+    let listed = Set.new<str>()
+    let known = try { core.registered(env.store)? } catch {
+        core.Failure.Said(_) => []
+        core.Failure.Cancelled => fail core.Failure.Cancelled
+    }
+    for repo in known { let _ = listed.insert(repo.common_dir.clone()) }
+    let found = try { core.scan_worktrees(env.store, suggested)? } catch {
+        core.Failure.Said(why) => core.Found { problems: [why] }
+        core.Failure.Cancelled => fail core.Failure.Cancelled
+    }
+    worktrees_data(found, listed, env.home)
+}
+
+fn worktrees_data(found: core.Found, listed: Set<str>, home: str) -> WorktreesData {
+    let data = WorktreesData { problems: found.problems.clone() }
+    for repo in found.repositories {
+        let main = if repo.worktrees.is_empty() { "" } else { repo.worktrees[0].path.clone() }
+        let named = if main != "" { main.clone() } else { std.path.parent(repo.common_dir) ?? "" }
+        let card = RepoCard {
+            common_dir: repo.common_dir.clone()
+            name: if named != "" && core.whole(named) { path_name(named) } else { path_name(repo.common_dir) }
+            shown_path: if core.whole(main) { abbreviate_home(main, home) } else { "" }
+            registered: listed.contains(repo.common_dir)
+        }
+        for tree in repo.worktrees { if core.whole(tree.path) { card.worktrees.push(worktree_row(tree, home)) } }
+        data.repositories.push(move card)
+    }
+    data
+}
+
+priv fn worktree_row(tree: core.Worktree, home: str) -> WorktreeRow {
+    let (state, reason) = match tree.state {
+        .Ok => ("ok", "")
+        .Missing => ("missing", "")
+        .Stale => ("stale", "")
+        .Replaced => ("replaced", "")
+        .Unreadable(why) => ("unreadable", why.clone())
+    }
+    WorktreeRow {
+        path: tree.path.clone(), name: path_name(tree.path)
+        branch: if tree.branch is .Some(branch) { branch.clone() }
+            else if tree.bare { "bare" }
+            else if tree.head is .Some(head) { "detached at ${short_hash(head)}" }
+            else { "no commits" }
+        detached: tree.branch.is_none(), main: tree.main, bare: tree.bare, locked: tree.locked.is_some()
+        state, state_reason: reason
+        detail: if tree.main { "main worktree" } else { abbreviate_home(std.path.parent(tree.path) ?? "", home) }
+    }
+}
+
+priv fn short_hash(hash: str) -> str { if hash.len() > 7 { hash[0..7].clone() } else { hash.clone() } }
+
+fn status_line(status: core.Status) -> str {
+    let said: Vec<str> = []
+    let changed = status.paths.saturating_sub(status.untracked).saturating_sub(status.conflicted)
+    for (n, what) in [(changed, "changed"), (status.conflicted, "conflicted"), (status.untracked, "untracked")] {
+        if n > 0 { said.push("$n $what") }
+    }
+    if status.ahead_behind is .Some(by) && (by.a > 0 || by.b > 0) { said.push("${by.a} ahead, ${by.b} behind") }
+    if said.is_empty() { "no changes" } else { std.text.join(said, ", ") }
+}
+
+fn read_worktree_status(path: str) -> PagesEvent needs { core.Core } fails { core.Failure } {
+    try { .WorktreeStatus { path: path.clone(), detail: status_line(core.worktree_status(path)?), error: false } } catch {
+        core.Failure.Said(why) => .WorktreeStatus { path: path.clone(), detail: why, error: true }
+        core.Failure.Cancelled => fail core.Failure.Cancelled
+    }
+}
+
+fn ask_remove_worktree(repo: str, path: str) -> WorktreeAsk needs { core.Core } fails { core.Failure } {
+    try { removal_ask(core.worktree_removal(repo, path)?, path) } catch {
+        core.Failure.Said(why) => {
+            let name = "\"${path_name(path)}\""
+            WorktreeAsk {
+                refused: true, title: "$name stays", button: "OK"
+                parts: [AskPart { text: std.text.replace(why, path, name) }]
+            }
+        }
+        core.Failure.Cancelled => fail core.Failure.Cancelled
+    }
+}
+
+/// The first of `all` lines, and how many more there are.
+priv fn listed_lines(move shown: Vec<str>, all: u64) -> AskPart {
+    if all > shown.len() { shown.push("and ${all - shown.len()} more") }
+    AskPart { code: true, lines: move shown }
+}
+
+fn removal_ask(removal: core.Removal, path: str) -> WorktreeAsk {
+    let undo = if std.os.target() is .MacOs { "⌘Z" } else { "Ctrl+Z" }
+    let name = "\"${path_name(path)}\""
+    let missing = removal.folder.is_none()
+    let gone = "Its folder isn't where Git expects it, maybe on a drive that isn't connected, so only Git's registration of it goes to the Trash."
+    let stays = if removal.worktree.branch is .Some(branch) { "The branch $branch stays. " } else { "" }
+    let risk = removal.risk
+    if risk.paths == 0 && risk.unpushed == 0 {
+        if missing {
+            return WorktreeAsk { title: "Forget $name?", button: "Forget", parts: [AskPart { text: "$gone $undo puts it back." }] }
+        }
+        return WorktreeAsk {
+            title: "Move $name to the Trash?", button: "Move to Trash"
+            parts: [AskPart { text: "The folder goes to the Trash and Git forgets the worktree. $stays$undo puts both back." }]
+        }
+    }
+    let parts: Vec<AskPart> = []
+    if missing { parts.push(AskPart { text: gone }) }
+    if risk.paths > 0 {
+        parts.push(AskPart { text: "${wt_counted(risk.paths, "uncommitted change")} go to the Trash with it:" })
+        parts.push(listed_lines(risk.files.clone(), risk.paths))
+    }
+    if risk.unpushed > 0 {
+        let commits = wt_counted(risk.unpushed, "commit")
+        let them = if risk.unpushed == 1 { "it" } else { "them" }
+        parts.push(AskPart { text: if removal.worktree.branch is .Some(branch) {
+            "$commits on $branch that no other branch, tag or remote has:"
+        } else {
+            "$commits on no branch, tag or remote. Git may drop $them at its next cleanup, and $undo can't bring $them back after that:"
+        } })
+        let lines: Vec<str> = []
+        for commit in risk.commits { lines.push("${short_hash(commit.hash)} ${commit.subject}") }
+        parts.push(listed_lines(move lines, risk.unpushed))
+    }
+    parts.push(AskPart { text: "$stays$undo puts it all back." })
+    WorktreeAsk {
+        title: "$name holds work nothing else does"
+        button: if missing { "Forget Anyway" } else { "Move to Trash Anyway" }
+        caution: true, parts: move parts
+    }
+}

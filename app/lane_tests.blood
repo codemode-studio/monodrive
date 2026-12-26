@@ -1,0 +1,32 @@
+namespace monodrive
+
+test "a lane answers its requests in order beside the window and leaves the rest to the native service" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Native, core.Calls } {
+        let tmp = std.r#test.TempDir.with_prefix("monodrive-")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let dir = tmp.path()
+        let d = Desktop.open()
+        defer d.close()
+        let desk = d.desk
+        let requests = std.sync.Channel.unbounded<Request>()
+        let replies = std.sync.Channel.unbounded<Reply>()
+        let lanes = Lanes { desk, analysis: requests.sink() }
+        scope {
+            let analysis = fork { work_lane(desk, requests, replies) }
+            for id in 7u64..10 {
+                assert lanes.send(Request { id, task: .Pages { task: .WorktreeStatus { path: "$dir/$id" } } })
+            }
+            assert lanes.send(Request { id: 10, task: .List { browse: Browse { path: dir.clone() } } })
+            for id in 7u64..10 {
+                let reply = replies.recv() ?? Reply { id: 0, event: .Done }
+                assert reply.id == id
+                assert reply.event is .Pages { event: .WorktreeStatus { path, error: true, .. } } && path == "$dir/$id"
+            }
+            assert receive(mut d, true) is .Some(reply) && reply.id == 10 && reply.event is .Listed { .. }
+            lanes.close()
+            analysis.join_ok()
+        }
+        std.sync.Channel.release(move requests)
+        std.sync.Channel.release(move replies)
+    }
+}

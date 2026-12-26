@@ -24,9 +24,10 @@ pub enum VolumeId {
     Url(String),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Volume {
     pub name: String,
+    #[serde(serialize_with = "crate::wire::path")]
     pub mount: PathBuf,
     /// The physical disk it's on, as IOKit's id for it. Ejecting the disk
     /// unmounts every volume with the same one. `None` for a network share.

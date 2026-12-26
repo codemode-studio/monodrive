@@ -1,0 +1,167 @@
+namespace monodrive
+
+/// Core itself, with a home and a disk made up under a test's folder.
+layer ScratchCore(desk: u64, run: u64, dir: str): core.Core needs { core.Calls } {
+    fn ask(ask: core.Ask) -> Vec<u8> fails { core.Failure } {
+        match ask {
+            .Overview { ask: .Env } => std.bytes.of_str(std.json.encode(core.Env {
+                home: "$dir/home", root: "$dir/disk", trash: "$dir/trash"
+                store: core.Store { places: "$dir/state/places.json", recents: "$dir/state/recents.json" }
+            }))
+            .Overview { ask: .Volumes } => {
+                let startup: Vec<core.Volume> = [core.Volume {
+                    name: "Scratch", mount: "/", id: r#"{"uuid":"scratch"}"#, total: 1_000_000_000, free: 800_000_000, startup: true
+                }]
+                std.bytes.of_str(std.json.encode(startup))
+            }
+            .Overview { ask: .CloudFolders | .AgentChanges { .. } } => std.bytes.of_str("[]")
+            _ => core.native(desk, run, ask)?
+        }
+    }
+}
+
+fn last_answer(task: Task) -> Event needs { core.Core, std.sys.Clock } { answer(task) { move _ => } }
+
+priv fn measured_spots(data: OverviewData) -> u64 {
+    let n = 0u64
+    for group in data.stuff { for spot in group.spots { if spot.on_disk.is_some() { n += 1 } } }
+    n
+}
+
+test "measuring says how it stands in batches, stops when dismissed and goes on from what it saved" {
+    provide { std.sys.Host, Native, core.Calls } {
+        let tmp = std.r#test.TempDir.with_prefix("monodrive-")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let dir = tmp.path()
+        for name in ["Alpha", "Beta", "Gamma", "Delta", "Epsilon", "Zeta"] {
+            std.sys.Fs.make_dir_all("$dir/home/$name")?
+            std.sys.write_text("$dir/home/$name/file.txt", "measured")?
+        }
+        let d = Desktop.open()
+        defer d.close()
+        let pages: Vec<OverviewData> = []
+        let measure: Task = .Pages { task: .Overview { measure: true } }
+        core.Calls.begin(d.desk, 7)
+        provide { ScratchCore(d.desk, 7, dir) } {
+            let last = answer(measure) { move event =>
+                if event is .Pages { event: .Overview { data } } { pages.push(data.clone()) }
+                if pages.len() == 2 { assert submit(Request { id: 8, task: .Dismiss { token: 7 } }) }
+            }
+            assert last is .Done
+        }
+        assert pages.len() == 2
+        assert pages[0].measuring && pages[0].footer == "Measuring Scratch, 0 of 6 folders…"
+        assert measured_spots(pages[1]) == 4 && pages[1].footer == "Measuring Scratch, 4 of 6 folders…"
+
+        pages.clear()
+        core.Calls.begin(d.desk, 9)
+        provide { ScratchCore(d.desk, 9, dir) } {
+            assert answer(measure, |move event| { if event is .Pages { event: .Overview { data } } { pages.push(data.clone()) } }) is .Done
+        }
+        assert pages[0].footer == "Measuring Scratch, 0 of 2 folders…"
+        let whole = pages[pages.len() - 1]
+        assert !whole.measuring && measured_spots(whole) == 6 && whole.footer == "Scratch measured just now"
+
+        pages.clear()
+        core.Calls.begin(d.desk, 10)
+        provide { ScratchCore(d.desk, 10, dir) } {
+            assert answer(measure, |move event| { if event is .Pages { event: .Overview { data } } { pages.push(data.clone()) } }) is .Done
+        }
+        assert pages.len() == 1 && !pages[0].measuring
+    }
+}
+
+test "a scan of something that isn't mounted says so and an unknown run answers nothing" {
+    provide { std.sys.Host, Native, core.Calls } {
+        let tmp = std.r#test.TempDir.with_prefix("monodrive-")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let dir = tmp.path()
+        let d = Desktop.open()
+        defer d.close()
+        let scan: Task = .Pages { task: .OverviewScan { mount: dir.clone() } }
+        core.Calls.begin(d.desk, 7)
+        provide { ScratchCore(d.desk, 7, dir) } {
+            assert last_answer(scan) is .Failed { error } && error == "$dir is no longer mounted."
+        }
+        core.Calls.end(d.desk, 7)
+        provide { ScratchCore(d.desk, 7, dir) } { assert last_answer(scan) is .Done }
+    }
+}
+
+priv fn took(on_disk: u64, unshared: u64, at: u64, complete: bool = true) -> core.Measured {
+    core.Measured { on_disk, unshared, at, complete }
+}
+
+test "the Overview words, groups and orders what core read" {
+    let now = 1_000_000u64
+    let read = core.OverviewRead {
+        about: core.Overview {
+            headline: .Some(core.Headline {
+                name: "Disk", total: 1_000_000_000_000, free: 100_500_000_000, low: true
+                trash: .Some(took(3_000_000, 2_000_000, now, false))
+            })
+            suggestions: [
+                core.Suggestion {
+                    evidence: .BuildOutput { project: "app" }, size: took(0, 1_970_000_000, now)
+                    folders: [core.Pair { a: "/home/u/app/target", b: took(0, 1_970_000_000, now) }]
+                }
+                core.Suggestion {
+                    evidence: .Worktrees { worktrees: ["/wt/one", "/wt/\u{FFFD}"], repositories: ["app"] }
+                    folders: [], size: took(0, 0, now)
+                }
+            ]
+            stuff: [
+                core.Group { name: "app", kind: .Projects, spots: [
+                    core.Spot { location: "Disk", path: "/home/u/app", size: .Some(took(5_000_000_000, 0, now - 7200)) }
+                    core.Spot { location: "Backup", path: "/mnt/b/app", size: .Some(took(120_000_000_000, 0, now, false)) }
+                    core.Spot { location: "Old", path: "/mnt/o/app", reachable: false }
+                ] }
+                core.Group { name: "Documents", kind: .Documents, spots: [core.Spot { location: "Disk", path: "/home/u/Documents" }] }
+            ]
+            locations: [
+                core.Location {
+                    name: "Backup", kind: .Drive, mount: .Some("/mnt/b"), connected: true
+                    capacity: .Some(core.Pair { a: 10, b: 2_000_000 })
+                }
+                core.Location { name: "Old", kind: .Disconnected, scan: .Some(core.Scan {
+                    total: took(1, 1, now - 90_000), rows: [core.ScanRow { name: "app", path: "/mnt/o/app", size: took(9, 9, now - 90_000) }]
+                }) }
+                core.Location { name: "nas", kind: .Share { address: .Some("smb://nas") } }
+            ]
+            due: ["/home/u/Documents"]
+        }
+        parts: [
+            core.Pair { a: .Kind(.Projects), b: 3_000_000_000 }
+            core.Pair { a: .Freeable, b: 1_972_000_000 }
+            core.Pair { a: .Other, b: 890_000_000_000 }
+        ]
+        suggested: [core.Suggested { title: "Clean", why: "Tagged." }, core.Suggested { title: "Remove", why: "Clean." }]
+    }
+    let changes: Vec<core.AgentChange> = [core.AgentChange { title: "Rename", items: 1, at: now - 600 }, core.AgentChange { client: .Some("Codex"), title: "Copy", items: 2, at: now }]
+    let data = overview_data(read, changes, .None, now, "/home/u")
+
+    assert data.headline is .Some(disk) && disk.free_text == "100 GB free" && disk.total_text == "of 1 TB on Disk"
+    assert data.free_total == "2.0 GB+" && data.trash_size == .Some("2 MB+")
+    assert data.suggestions[0].trash_path == .Some("/home/u/app/target") && data.suggestions[0].size_text == "2.0 GB"
+    assert data.suggestions[1].trash_path.is_none() && data.suggestions[1].worktrees == ["/wt/one"]
+
+    let keys: Vec<str> = []
+    for part in data.parts { keys.push("${part.key} ${part.share}") }
+    assert keys == ["freeable ", "projects <1% of used", "freeable <1% of used", "documents ", "other 99% of used"]
+    assert data.parts[1].bytes == .Some(3_000_000_000) && data.parts[3].bytes.is_none()
+
+    let app = data.stuff[0]
+    assert app.here == .Some(5_000_000_000) && app.freeable == 1_970_000_000 && app.partial
+    assert app.places == "~/app · 120 GB+ on Backup · Not measured on Old"
+    assert app.spots[0].name == "Disk" && app.spots[0].detail == "~/app · 2 hours ago"
+    assert app.spots[1].partial && !app.spots[2].partial && !app.spots[2].reachable
+    assert data.stuff[1].places == "Documents" && data.stuff[1].spots[0].name == "Documents"
+
+    assert data.locations[0].key == "on-/mnt/b" && data.locations[0].state == "2 MB free · not scanned"
+    assert data.locations[1].key == "named-Old" && data.locations[1].state == "Not connected · scanned 1 day ago"
+    assert data.locations[1].scan_rows[0].detail == "Not connected · scanned 1 day ago"
+    assert data.locations[2].can_connect && data.locations[2].state == "Not connected"
+    assert data.changes[0].client == "An agent" && data.changes[0].detail == "Rename, 1 item, 10 minutes ago"
+    assert data.changes[1].client == "Codex" && data.changes[1].detail == "Copy, 2 items, just now"
+    assert data.footer == "Disk measured 2 hours ago" && data.due == 1
+}

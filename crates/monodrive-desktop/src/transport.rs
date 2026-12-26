@@ -1,3 +1,4 @@
+use crate::bridge::{self, Desk};
 use crate::localsend;
 use crate::service::{Event, PagesTask, Request, Sender, Shared, Task, Worker};
 use monodrive_core::{servers::Cancel, storage::Progress};
@@ -132,6 +133,8 @@ struct Desktop {
     pending: Option<Vec<u8>>,
     running: HashMap<u64, Cancellation>,
     window: Arc<AtomicU64>,
+    core: Arc<Desk>,
+    desk: u64,
 }
 
 impl Desktop {
@@ -143,14 +146,15 @@ impl Desktop {
             if tx.send(encode(id, event)).is_err() {
                 return;
             }
-            let host = wake.load(Ordering::Acquire);
-            if host != 0 {
-                const EV_TICK: u64 = 1;
-                crate::platform::post_event(host, EV_TICK, 0, 0);
-            }
+            crate::platform::wake(wake.load(Ordering::Acquire));
         });
         crate::drag::listen(Some(sender.clone()));
         let shared = Shared::default();
+        let core = Arc::new(Desk::new(
+            sender.clone(),
+            Arc::clone(&shared.gate),
+            window.clone(),
+        ));
         Ok(Self {
             browse: Queue::open("folders", sender.clone(), &shared)?,
             search: Queue::open("search", sender.clone(), &shared)?,
@@ -168,24 +172,16 @@ impl Desktop {
             pending: None,
             running: HashMap::new(),
             window,
+            desk: bridge::open(Arc::clone(&core)),
+            core,
         })
     }
 
     fn send(&mut self, request: Request) -> bool {
         let cancel = match &request.task {
             Task::FindDuplicates { progress, .. }
-            | Task::Overview {
-                measure: true,
-                progress,
-            }
             | Task::Pages {
-                task:
-                    PagesTask::Overview {
-                        measure: true,
-                        progress,
-                    }
-                    | PagesTask::OverviewScan { progress, .. }
-                    | PagesTask::ScanDuplicates { progress, .. },
+                task: PagesTask::ScanDuplicates { progress, .. },
             } => Some(Cancellation::Scan(Arc::downgrade(progress))),
             Task::Connect { cancel, .. } => Some(Cancellation::Connect(Arc::downgrade(cancel))),
             Task::OpenRemote { cancel, .. }
@@ -195,6 +191,7 @@ impl Desktop {
                 task: crate::edits::EditTask::SaveMedia { cancel, .. },
             } => Some(Cancellation::Fetch(Arc::downgrade(cancel))),
             Task::Dismiss { token } => {
+                self.core.cancel(*token);
                 if let Some(request) = self.running.remove(token) {
                     request.cancel();
                 }
@@ -275,9 +272,7 @@ impl Desktop {
             Task::Search { .. } | Task::PaletteFiles { .. } | Task::Onboarding { .. } => {
                 &self.search
             }
-            Task::Overview { .. }
-            | Task::Cleanup { .. }
-            | Task::Worktrees
+            Task::Cleanup { .. }
             | Task::ForgetRepo { .. }
             | Task::Register { .. }
             | Task::Plan { .. }
@@ -289,12 +284,7 @@ impl Desktop {
             }
             | Task::Pages {
                 task:
-                    PagesTask::Overview { .. }
-                    | PagesTask::OverviewScan { .. }
-                    | PagesTask::WorktreesScan { .. }
-                    | PagesTask::WorktreeStatus { .. }
-                    | PagesTask::AskRemoveWorktree { .. }
-                    | PagesTask::ScanDuplicates { .. }
+                    PagesTask::ScanDuplicates { .. }
                     | PagesTask::ReviewDuplicates { .. }
                     | PagesTask::ProposeOrganize { .. }
                     | PagesTask::EmptyTrashCard,
@@ -341,6 +331,7 @@ impl Desktop {
     }
 
     fn close(self) {
+        bridge::close(self.desk);
         self.localsend.shutdown();
         for request in self.running.values() {
             request.cancel();
@@ -365,12 +356,13 @@ thread_local! {
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn monodrive_attach() -> u8 {
+extern "C" fn monodrive_attach() -> u64 {
     let Ok(desktop) = Desktop::open() else {
         return 0;
     };
+    let desk = desktop.desk;
     DESKTOP.set(Some(desktop));
-    1
+    desk
 }
 
 #[unsafe(no_mangle)]

@@ -13,6 +13,15 @@ pub(crate) fn post_event(host: u64, kind: u64, mods: u64, id: u64) {
     unsafe { blood_ui_post_event(host, kind, mods, i64::from(id as u32), (id >> 32) as i64) };
 }
 
+/// Has the window whose handle `host` is run a turn, so it reads what's
+/// waiting for it. Nothing listens before the first window opens.
+pub(crate) fn wake(host: u64) {
+    const EV_TICK: u64 = 1;
+    if host != 0 {
+        post_event(host, EV_TICK, 0, 0);
+    }
+}
+
 #[cfg(target_os = "linux")]
 mod accessibility;
 pub(crate) mod appearance;

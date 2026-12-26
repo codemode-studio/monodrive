@@ -34,6 +34,7 @@ pub mod updates;
 pub mod usage;
 pub mod user_commands;
 pub mod volumes;
+mod wire;
 pub mod worktrees;
 
 /// Who asked. An agent is known by the name its MCP client gives, not by

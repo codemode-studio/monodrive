@@ -1,0 +1,69 @@
+namespace monodrive
+
+/// The lanes' threads and the window's.
+const THREADS: u64 = 2
+
+/// Where requests go. Blood answers some itself, away from the window's
+/// thread: a lane takes one at a time, in order, so what waits on the same
+/// thing shares a lane. The native service answers the rest.
+linear struct Lanes {
+    desk: u64
+    analysis: std.sync.Sink<Request>
+}
+
+fn Lanes.close(move lanes: Lanes) {
+    let Lanes { desk: _, analysis } = move lanes
+    std.sync.Sink.release(move analysis)
+}
+
+/// False when nothing took `request`.
+fn Lanes.send(lanes: Lanes, request: Request) -> bool needs { Native, core.Calls } {
+    match request.task {
+        .Pages { task: .Overview { .. } | .OverviewScan { .. } | .WorktreesScan { .. } | .WorktreeStatus { .. } | .AskRemoveWorktree { .. } } => {
+            core.Calls.begin(lanes.desk, request.id)
+            lanes.analysis.try_send(request.clone()) is .Ok(_)
+        }
+        _ => submit(request)
+    }
+}
+
+fn work_lane(desk: u64, requests: std.sync.Channel<Request>, replies: std.sync.Channel<Reply>) needs { core.Calls, std.sys.Clock } {
+    loop {
+        let request = try { requests.recv()? } catch { std.sync.ChannelClosed => return }
+        let id = request.id
+        provide { core.Native(desk, id) } {
+            let last = answer(request.task) { move event => post(desk, replies, id, move event) }
+            core.Calls.end(desk, id)
+            post(desk, replies, id, move last)
+        }
+    }
+}
+
+priv fn post(desk: u64, replies: std.sync.Channel<Reply>, id: u64, move event: Event) needs { core.Calls } {
+    let _ = replies.try_send(Reply { id, event: move event })
+    core.Calls.wake(desk)
+}
+
+/// Answers one request, with `say` for what it has to show before it's done.
+fn answer(task: Task, say: |move Event| -> ()) -> Event needs { core.Core, std.sys.Clock } {
+    try {
+        match task {
+            .Pages { task: page } => match page {
+                .Overview { measure: false } => .Pages { event: .Overview { data: read_overview()? } }
+                .Overview { .. } => {
+                    measure_overview { move data => say(.Pages { event: .Overview { data: move data } }) }?
+                    .Done
+                }
+                .OverviewScan { mount } => .Pages { event: .Overview { data: scan_location(mount)? } }
+                .WorktreesScan { suggested } => .Pages { event: .Worktrees { data: read_worktrees(suggested)? } }
+                .WorktreeStatus { path } => .Pages { event: read_worktree_status(path)? }
+                .AskRemoveWorktree { repo, path } => .Pages { event: .WorktreeAsk { ask: ask_remove_worktree(repo, path)? } }
+                _ => .Failed { error: "The desktop service is unavailable." }
+            }
+            _ => .Failed { error: "The desktop service is unavailable." }
+        }
+    } catch {
+        core.Failure.Said(error) => .Failed { error }
+        core.Failure.Cancelled => .Done
+    }
+}

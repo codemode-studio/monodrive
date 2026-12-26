@@ -18,7 +18,7 @@ pub const RECENTS: usize = 50;
 pub const RECENT_SEARCHES: usize = 10;
 
 /// Where the lists are saved.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Store {
     /// `places.json`: the favorites, saved searches, registered repositories,
     /// saved commands, remote sources and saved servers.

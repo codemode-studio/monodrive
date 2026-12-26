@@ -1825,7 +1825,7 @@ fn erase(path: &Path) -> Result<(), String> {
 }
 
 /// A change an agent made, as the journal has it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct AgentChange {
     /// The name its MCP client gave.
     pub client: Option<String>,

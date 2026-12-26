@@ -29,15 +29,17 @@ pub struct Git {
 
 /// A repository's worktrees as `git worktree list` gives them, the main
 /// one first.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Inventory {
     /// The repository's identity: its common Git folder, past any links.
+    #[serde(serialize_with = "crate::wire::path")]
     pub common_dir: PathBuf,
     pub worktrees: Vec<Worktree>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Worktree {
+    #[serde(serialize_with = "crate::wire::path")]
     pub path: PathBuf,
     /// `None` for a bare repository and before the first commit.
     pub head: Option<String>,
@@ -55,7 +57,7 @@ pub struct Worktree {
     pub state: State,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub enum State {
     Ok,
     /// The folder is gone, maybe on a drive that isn't connected.
@@ -65,12 +67,12 @@ pub enum State {
     /// The folder holds another checkout than this worktree's.
     Replaced,
     /// The folder couldn't be read.
-    Unreadable(String),
+    Unreadable(#[serde(serialize_with = "crate::wire::unnamed")] String),
 }
 
 /// One worktree's changes, from `git status`, against what's known
 /// locally. Nothing is fetched.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Status {
     /// `None` before the first commit.
     pub head: Option<String>,
@@ -131,22 +133,24 @@ impl std::fmt::Display for Commit {
 }
 
 /// A worktree Monodrive may remove, and what removing it means.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Removal {
     pub worktree: Worktree,
     /// The folder Git keeps for it, `worktrees/<name>` in the common Git
     /// folder. Without it Git no longer lists the worktree, and its branch
     /// may be checked out elsewhere; the branch itself stays.
+    #[serde(serialize_with = "crate::wire::path")]
     pub registration: PathBuf,
     /// The checkout, when it's there to remove. `None` when only Git's
     /// registration is left: the folder is gone or no longer linked.
+    #[serde(serialize_with = "crate::wire::some_path")]
     pub folder: Option<PathBuf>,
     pub risk: Risk,
 }
 
 /// Every repository a scan found with a worktree besides its own checkout,
 /// and each registered one, with what Git couldn't answer for.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Found {
     pub repositories: Vec<Inventory>,
     /// A repository, or the index, and why it couldn't be read.

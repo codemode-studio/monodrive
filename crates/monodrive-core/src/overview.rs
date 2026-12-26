@@ -18,7 +18,7 @@
 mod layout;
 
 use crate::Origin;
-use crate::cloud::CloudFolder;
+use crate::cloud::{self, CloudFolder};
 use crate::disk;
 use crate::entries::Entry;
 use crate::ops::{self, Outcome, Request};
@@ -58,7 +58,7 @@ const MAX_FOUND: usize = 200;
 const CACHE_TAG: &[u8] = b"Signature: 8a477f597d28d172789f06886806bc55";
 
 /// Where the Overview reads and saves.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Env {
     pub home: PathBuf,
     /// Where the startup disk's own folders, such as Applications, are:
@@ -139,7 +139,7 @@ pub fn age(at: u64, now: u64) -> Option<String> {
 }
 
 /// The startup disk, which the page's headline is about.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Headline {
     pub name: String,
     pub total: u64,
@@ -160,7 +160,7 @@ impl Headline {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub enum Evidence {
     /// A build's output folder, tagged as a cache, beside its manifest.
     BuildOutput { project: String },
@@ -170,16 +170,18 @@ pub enum Evidence {
     /// across every repository, and those repositories' names. Plan 22's
     /// Worktrees page removes them, one at a time, under its own review.
     Worktrees {
+        #[serde(serialize_with = "crate::wire::paths")]
         worktrees: Vec<PathBuf>,
         repositories: Vec<String>,
     },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Suggestion {
     pub evidence: Evidence,
     /// What it frees, folder by folder, as measured: the one folder it moves
     /// to the Trash, or each clean worktree measured so far.
+    #[serde(serialize_with = "crate::wire::measured_paths")]
     pub folders: Vec<(PathBuf, Measured)>,
     /// All of `folders` together. Incomplete while a worktree isn't measured.
     pub size: Measured,
@@ -268,7 +270,7 @@ pub struct CleanWorktree {
 
 /// What fills the startup disk, by the kind of thing: a group's part of the
 /// disk's bar.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 pub enum Kind {
     /// Desktop, Documents, Downloads, and the other folders in Home.
     Documents,
@@ -304,9 +306,9 @@ impl Kind {
 }
 
 /// A part of the startup disk's used space.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum Part {
-    Kind(Kind),
+    Kind(#[serde(serialize_with = "crate::wire::unnamed")] Kind),
     /// What the suggestions and the Trash would give back.
     Freeable,
     /// Used, and in none of the above or not measured yet.
@@ -324,10 +326,11 @@ impl Part {
 }
 
 /// Where a group has things.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Spot {
     /// The location's name.
     pub location: String,
+    #[serde(serialize_with = "crate::wire::path")]
     pub path: PathBuf,
     pub size: Option<Measured>,
     /// Its location is mounted, so the path can be opened.
@@ -338,7 +341,7 @@ pub struct Spot {
 /// project with the same remote in several, each of them. A group of the rest
 /// of the disk, such as App data, has a spot for each folder it measures,
 /// largest first.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Group {
     pub name: String,
     pub kind: Kind,
@@ -356,7 +359,7 @@ impl Group {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub enum LocationKind {
     Drive,
     /// `address` is saved, without any password.
@@ -409,11 +412,12 @@ pub struct Scan {
     pub rows: Vec<ScanRow>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Location {
     pub name: String,
     pub kind: LocationKind,
     /// Where it's mounted. `None` means there's nothing to open or scan.
+    #[serde(serialize_with = "crate::wire::some_path")]
     pub mount: Option<PathBuf>,
     /// Total and free. Each location's stands alone: free space on a backup
     /// doesn't help a full startup disk, so it's never added up.
@@ -426,7 +430,7 @@ pub struct Location {
 }
 
 /// What the page and the `overview` tool show.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Overview {
     pub headline: Option<Headline>,
     pub suggestions: Vec<Suggestion>,
@@ -435,6 +439,7 @@ pub struct Overview {
     /// Every location but the startup disk.
     pub locations: Vec<Location>,
     /// Folders to measure now, because no total is saved or it's old.
+    #[serde(serialize_with = "crate::wire::paths")]
     pub due: Vec<PathBuf>,
 }
 
@@ -1203,6 +1208,37 @@ impl Overview {
                 .map_or(0, |(_, bytes)| bytes)
         })
     }
+}
+
+/// Those of `read`'s `due` list a page may measure without being asked, each
+/// once: on the startup disk, downloaded, and in no folder that needs consent.
+/// Consent and the volume are checked before anything touches the folder, so
+/// none of this prompts or waits on a share.
+pub fn measurable(
+    due: &[PathBuf],
+    volumes: &[Volume],
+    needs_consent: impl Fn(&Path) -> bool,
+) -> Vec<PathBuf> {
+    let refused = |path: &Path| {
+        needs_consent(path)
+            || holding(volumes, path).is_some_and(|volume| !volume.startup || volume.network)
+    };
+    let ready = |folder: &Path| {
+        if refused(folder) || cloud::refuse_placeholder(folder).is_err() {
+            return false;
+        }
+        let Ok(real) = crate::paths::canonical(folder) else {
+            return false;
+        };
+        (real == folder || !refused(&real))
+            && std::fs::symlink_metadata(&real)
+                .is_ok_and(|meta| meta.is_dir() && cloud::Availability::of(&meta).is_local())
+    };
+    let mut seen = HashSet::new();
+    due.iter()
+        .filter(|folder| seen.insert(*folder) && ready(folder))
+        .cloned()
+        .collect()
 }
 
 /// Measures `folder` and saves the total, for those of `read`'s `due` list.

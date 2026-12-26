@@ -602,17 +602,18 @@ struct Reply {
 }
 
 linear struct Desktop {
-    attached: bool
+    /// Its number among the attached, or 0 when it couldn't attach.
+    desk: u64
     buffer: Vec<u8>
 }
 
 fn Desktop.open() -> Desktop needs { Native } {
-    Desktop { attached: Native.attach() == 1u8, buffer: Vec.filled(65536, 0u8) }
+    Desktop { desk: Native.attach(), buffer: Vec.filled(65536, 0u8) }
 }
 
 fn Desktop.close(move desktop: Desktop) needs { Native } {
-    let Desktop { attached, buffer: _ } = move desktop
-    if attached { Native.detach() }
+    let Desktop { desk, buffer: _ } = move desktop
+    if desk != 0 { Native.detach() }
 }
 
 fn submit(request: Request) -> bool needs { Native } {

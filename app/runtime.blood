@@ -822,6 +822,15 @@ fn App.finish_done(mut app: App, id: u64) -> Option<u64> {
     changed
 }
 
+priv fn App.land(mut app: App, mut r: ui.app.Runner<u64, Msg>, move reply: Reply) {
+    if reply.event is .Done {
+        if app.finish_done(reply.id) is .Some(changed) { r.invalidate(changed) }
+        return
+    }
+    app.apply(move reply)
+    r.invalidate_all()
+}
+
 fn App.wake_window(app: App, r: ui.app.Runner<u64, Msg>) -> u64 {
     if !app.onboarding.holding_windows && !app.windows.is_empty() {
         let host = r.window_handle(app.windows[0].id)
@@ -854,7 +863,7 @@ fn App.save_preferences(mut app: App) {
     }
 }
 
-fn flush(mut app: App, mut r: ui.app.Runner<u64, Msg>) needs { Native, ui.WindowHost } {
+fn flush(mut app: App, mut r: ui.app.Runner<u64, Msg>, lanes: Lanes) needs { Native, core.Calls, ui.WindowHost } {
     app.save_preferences()
     if app.onboarding.open {
         let ob_host = r.window_handle(ONBOARDING_WIN)
@@ -925,7 +934,7 @@ fn flush(mut app: App, mut r: ui.app.Runner<u64, Msg>) needs { Native, ui.Window
         }
         let requests = std.mem.take(mut app.windows[i].outbox)
         for req in requests {
-            if !submit(req) {
+            if !lanes.send(req) {
                 app.windows[i].reply(req.id, .Failed { error: "The desktop service is unavailable." })
                 r.invalidate(app.windows[i].id)
             }
@@ -943,10 +952,29 @@ fn flush(mut app: App, mut r: ui.app.Runner<u64, Msg>) needs { Native, ui.Window
     }
 }
 
-fn run_window(move folder: str, chooser: bool) -> u8 needs { Native, ui.WindowHost, std.sys.Stdio } {
+fn run_window(move folder: str, chooser: bool) -> u8 needs { Native, core.Calls, ui.WindowHost, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks } {
+    core.Calls.threads(THREADS)
     let desktop = Desktop.open()
-    defer desktop.close()
-    if !desktop.attached || !submit(Request { id: 0, task: .Start { folder: move folder, chooser } }) {
+    let desk = desktop.desk
+    let requests = std.sync.Channel.unbounded<Request>()
+    let replies = std.sync.Channel.unbounded<Reply>()
+    let lanes = Lanes { desk, analysis: requests.sink() }
+    scope {
+        let analysis = fork { work_lane(desk, requests, replies) }
+        let status = show_windows(folder, chooser, mut desktop, lanes, replies)
+        desktop.close()
+        // A lane can be waiting for Git, which only the process's end stops.
+        std.sys.Process.exit(status)
+        analysis.join_ok()
+    }
+    lanes.close()
+    std.sync.Channel.release(move requests)
+    std.sync.Channel.release(move replies)
+    0
+}
+
+priv fn show_windows(folder: str, chooser: bool, mut desktop: Desktop, lanes: Lanes, replies: std.sync.Channel<Reply>) -> u8 needs { Native, core.Calls, ui.WindowHost, std.sys.Stdio } {
+    if desktop.desk == 0 || !submit(Request { id: 0, task: .Start { folder: folder.clone(), chooser } }) {
         std.sys.Stdio.eprintln("monodrive: couldn’t start desktop services")
         return 1
     }
@@ -976,10 +1004,6 @@ fn run_window(move folder: str, chooser: bool) -> u8 needs { Native, ui.WindowHo
         }
         let window = app.wake_window(r)
         while receive(mut desktop, false, window) is .Some(reply) {
-            if reply.event is .Done {
-                if app.finish_done(reply.id) is .Some(changed) { r.invalidate(changed) }
-                continue
-            }
             if reply.event is .Drag { drag } {
                 for i in 0..app.windows.len() {
                     if r.window_handle(app.windows[i].id) != drag.host { continue }
@@ -1018,15 +1042,13 @@ fn run_window(move folder: str, chooser: bool) -> u8 needs { Native, ui.WindowHo
                         break
                     }
                 }
-            } else {
-                app.apply(move reply)
-                r.invalidate_all()
-            }
+            } else { app.land(mut r, move reply) }
         }
+        while replies.try_recv() is .Ok(reply) { app.land(mut r, move reply) }
         if app.quit { break }
-        flush(mut app, mut r)
+        flush(mut app, mut r, lanes)
     }
     if app.dirty { app.store() }
-    flush(mut app, mut r)
+    flush(mut app, mut r, lanes)
     0
 }

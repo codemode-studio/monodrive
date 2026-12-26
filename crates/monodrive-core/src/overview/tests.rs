@@ -376,6 +376,54 @@ fn what_is_due_is_what_has_no_total_or_an_old_one() {
     assert!(due.contains(&none));
 }
 
+#[cfg(unix)]
+#[test]
+fn a_folder_behind_consent_or_on_another_volume_is_never_measured_unasked() {
+    use std::os::unix::fs::symlink;
+    let dir = TempDir::new().unwrap();
+    let home = env(&dir).home;
+    let at = crate::paths::canonical(dir.path()).unwrap();
+    let (documents, desktop) = (home.join("Documents"), home.join("Desktop"));
+    let (drive_at, share_at) = (at.join("Backup"), at.join("Share"));
+    for dir in [&documents, &desktop, &drive_at, &share_at] {
+        std::fs::create_dir(dir).unwrap();
+    }
+    let (pictures, music, linked) = (
+        home.join("Pictures"),
+        home.join("Music"),
+        home.join("Linked"),
+    );
+    symlink(&drive_at, &pictures).unwrap();
+    symlink(&share_at, &music).unwrap();
+    symlink(&documents, &linked).unwrap();
+    let volumes = [
+        startup(1_000, 900),
+        Volume {
+            mount: drive_at.clone(),
+            ..drive("backup", "Backup")
+        },
+        Volume {
+            mount: share_at,
+            network: true,
+            ..drive("share", "Share")
+        },
+    ];
+    let due = [
+        documents.clone(),
+        documents.clone(),
+        desktop.clone(),
+        drive_at,
+        pictures,
+        music,
+        home.join("Gone"),
+        linked.clone(),
+    ];
+    assert_eq!(
+        measurable(&due, &volumes, |path| path == desktop),
+        [documents, linked]
+    );
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn the_rest_of_the_disk_is_measured_where_it_goes_and_each_folder_once() {
