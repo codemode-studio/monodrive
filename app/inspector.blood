@@ -589,7 +589,7 @@ fn inspector(mut v: ui.View<Intent>, b: Browser, t: Theme, p: Pane) {
                 }
                 .Several { count, bytes, first, kinds, folders, parent } => {
                     v.col("identity", ui.Box { align: .Center, gap: 6.0, pad: ui.Insets { top: 24.0, bottom: 8.0 } }) { mut v =>
-                        draw_file_icon(mut v, t, b.icons, b.scale, "icon", first, INSPECTOR_ICON_SIDE, !p.remote())
+                        draw_file_icon(mut v, t, b.icons, b.scale, "icon", first, INSPECTOR_ICON_SIDE, p.on_disk())
                         v.spacer("sp", .Fixed(1.0), .Fixed(4.0))
                         fitted(mut v, "name", "$count items", t.ink, .Fill, TEXT_TITLE, .Center)
                         fitted(mut v, "kind", kinds, t.muted, .Fill, TEXT_SMALL, .Center)

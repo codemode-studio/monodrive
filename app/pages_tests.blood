@@ -144,6 +144,7 @@ test "archive pane opens subfolders, reports problems and leaves on Back or Up" 
 
     // Opening a subfolder stays in .Archive; Up returns to archive root; second Up returns to parent folder.
     b.choose(0, 0, ui.Mods {})
+    assert entry_art(b.tabs[0].panes[0].listing.row(0), b.tabs[0].panes[0].on_disk()) is .Folder
     b.action(.Open)
     assert b.tabs[0].panes[0].history.here.page == .Archive
     assert archive_inner(b.tabs[0].panes[0].history.here) == "docs"

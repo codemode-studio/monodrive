@@ -62,6 +62,9 @@ struct DuplicatesState {
     error: str = ""
     open: Set<str> = Set.new<str>()
     trash: Set<str> = Set.new<str>()
+    /// The cleanup being carried out, and what it moves.
+    cleaning: u64 = 0
+    moving: Vec<str> = []
     selected: Option<DupLine> = .None
 }
 
@@ -92,6 +95,25 @@ fn DuplicatesState.choosable(s: DuplicatesState, g: u64, m: u64) -> bool {
         if other.path != path && !s.trash.contains(other.path) { return true }
     }
     false
+}
+
+/// Takes what went to the Trash off the page, with a group left with one copy.
+fn DuplicatesState.cleaned(mut s: DuplicatesState) {
+    s.cleaning = 0
+    s.selected = .None
+    for path in s.moving { let _ = s.trash.remove(path) }
+    if s.found.take() is .Some(found) {
+        let groups: Vec<DupGroup> = []
+        for group in found.groups {
+            let left = group.clone()
+            left.members = []
+            for member in group.members { if !s.moving.contains(member.path) { left.members.push(member.clone()) } }
+            if left.members.len() > 1 { groups.push(move left) }
+        }
+        found.groups = move groups
+        s.found = .Some(move found)
+    }
+    s.moving = []
 }
 
 fn DuplicatesState.chosen(s: DuplicatesState) -> (u64, u64) {

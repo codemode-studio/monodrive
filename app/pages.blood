@@ -335,9 +335,17 @@ fn Browser.confirm_modal(mut b: Browser) {
             if ask.refused || token == 0 { return }
             let _ = b.send(.Confirm { token, folders: [] })
         }
-        .EmptyTrash(_) | .ReviewDuplicates(_) => {
+        .EmptyTrash(_) => {
             if token == 0 { return }
             let _ = b.send(.Confirm { token, folders: [] })
+        }
+        .ReviewDuplicates(_) => {
+            if token == 0 { return }
+            let (t, k) = b.focused()
+            let moving: Vec<str> = []
+            for path in b.tabs[t].panes[k].pages.duplicates.trash.items_view() { moving.push(path.clone()) }
+            b.tabs[t].panes[k].pages.duplicates.moving = move moving
+            b.tabs[t].panes[k].pages.duplicates.cleaning = b.send(.Confirm { token, folders: [] })
         }
         .None => {}
     }
@@ -822,6 +830,12 @@ fn Browser.pages_changed_reply(mut b: Browser, id: u64, changed: Option<Changed>
                 b.tabs[t].panes[k].pages.duplicates.error = error.clone()
                 return true
             }
+            if b.tabs[t].panes[k].pages.duplicates.cleaning == id && id != 0 {
+                if error == "" { b.tabs[t].panes[k].pages.duplicates.cleaned(); return false }
+                b.tabs[t].panes[k].pages.duplicates.cleaning = 0
+                b.start_duplicates(k, b.tabs[t].panes[k].pages.duplicates.smaller)
+                return false
+            }
             if b.tabs[t].panes[k].pages.overview_scan_req == id && error != "" {
                 b.tabs[t].panes[k].pages.overview_scan_req = 0
                 b.tabs[t].panes[k].pages.overview_scanning = ""
@@ -875,35 +889,6 @@ fn Browser.pages_changed_reply(mut b: Browser, id: u64, changed: Option<Changed>
         b.pages.modal_req = 0
         b.error = error.clone()
         return true
-    }
-    // If duplicates were trashed, prune moved copies from any open duplicates page.
-    if changed is .Some(c) && !c.paths.is_empty() {
-        for tab in mut b.tabs {
-            for p in mut tab.panes {
-                if p.history.here.page == .Duplicates && p.pages.duplicates.found.take() is .Some(found) {
-                    let moved = Set.new<str>()
-                    for path in c.paths { let _ = moved.insert(path.clone()) }
-                    let kept_groups: Vec<DupGroup> = []
-                    for g in found.groups {
-                        let kept_members: Vec<DupMember> = []
-                        for m in g.members {
-                            if !moved.contains(m.path) { kept_members.push(m.clone()) }
-                        }
-                        if kept_members.len() > 1 {
-                            kept_groups.push(DupGroup { members: move kept_members, ..g.clone() })
-                        }
-                    }
-                    found.groups = move kept_groups
-                    p.pages.duplicates.found = .Some(move found)
-                    let still = Set.new<str>()
-                    for path in p.pages.duplicates.trash.items_view() {
-                        if !moved.contains(path) { let _ = still.insert(path.clone()) }
-                    }
-                    p.pages.duplicates.trash = move still
-                    p.pages.duplicates.selected = .None
-                }
-            }
-        }
     }
     false
 }

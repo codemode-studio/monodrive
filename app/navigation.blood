@@ -174,6 +174,11 @@ fn Pane.remote(p: Pane) -> bool {
     p.history.here.page == .Remote && p.query.text == ""
 }
 
+/// Whether the rows' paths are on this computer's disk, not on a server or in an archive.
+fn Pane.on_disk(p: Pane) -> bool {
+    !p.remote() && !(p.history.here.page == .Archive && p.query.text == "")
+}
+
 fn Pane.trash(p: Pane) -> bool {
     p.history.here.page == .Trash && p.query.text == ""
 }

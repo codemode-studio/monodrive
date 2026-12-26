@@ -293,6 +293,7 @@ fn Browser.reload(mut b: Browser, include_remote: bool = false) {
     for t in 0..b.tabs.len() {
         for k in 0..b.tabs[t].panes.len() {
             let p = b.tabs[t].panes[k]
+            if p.history.here.page == .Duplicates && p.query.text == "" { continue }
             if p.query.text != "" && (t != b.active || p.indexing != "" || (p.request != 0 && !b.reads.contains(p.request))) { continue }
             if include_remote || !p.remote() {
                 b.refresh(t, k)

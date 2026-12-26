@@ -330,7 +330,7 @@ fn files(mut v: ui.View<Intent>, b: Browser, t: Theme, p: Pane, k: u64, view: La
     let has_bg = b.pane_background_key(k).is_some()
     let rows = Rows {
         t: t.clone(), active: focused, ink: t.ink, k, view
-        dims: b.picker is .Some(d) && d.directory, local: !p.remote(), scale: b.scale, thumbnails: b.prefs.thumbnails, has_bg
+        dims: b.picker is .Some(d) && d.directory, local: p.on_disk(), scale: b.scale, thumbnails: b.prefs.thumbnails, has_bg
     }
     v.stack("body", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
         v.col("pad", ui.Box { h: .Fill, pad: ui.Insets.all(CARD_PADDING) }) { mut v =>

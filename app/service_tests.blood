@@ -106,6 +106,17 @@ test "duplicate review keeps the last copy and dismissing never changes either f
         assert b.pages.modal is .None
         assert submit(b.outbox.pop()?)
         assert receive(mut d, true).get()?.event is .Done
+
+        b.update(.Pages(.DuplicatesReview(0)))
+        land_answer(desk, dir, mut b)?
+        b.confirm_modal()
+        let confirm = b.outbox.pop()?
+        assert confirm.task is .Confirm { .. }
+        b.reply(confirm.id, .Changed { changed: Changed { title: "Trash Duplicates", paths: ["/trash/first.txt"], error: "", job: false } })
+        b.reply(0, .JournalChanged)
+        for request in b.outbox { assert !(request.task is .Pages { .. }) }
+        let page = b.tabs[0].panes[0].pages.duplicates
+        assert page.trash.is_empty() && page.found is .Some(found) && found.groups.is_empty()
         b.action(.Back)
         assert b.tabs[0].panes[0].history.here.page == .Folder
         assert std.sys.Fs.read_text(first)? == "same bytes"

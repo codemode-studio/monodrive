@@ -476,7 +476,7 @@ fn Browser.prepare_images(mut b: Browser, host: u64) needs { ui.WindowHost } {
     for j in 0..b.tabs[t].panes.len() {
         let layout = b.layout(j)
         let p = b.tabs[t].panes[j]
-        let local = !p.remote()
+        let local = p.on_disk()
         if p.preview && p.selection.cursor is .Some(i) && i < p.listing.len() {
             let entry = p.inspect_entry(i)
             b.want_icon(entry, 100.0, local, omarchy)
@@ -556,7 +556,7 @@ fn Browser.prepare_images(mut b: Browser, host: u64) needs { ui.WindowHost } {
         }
     }
     if b.inspector_open() {
-        for entry in b.viewer.inspector.shown() { b.want_icon(entry, 100.0, !b.tabs[t].panes[k].remote(), omarchy) }
+        for entry in b.viewer.inspector.shown() { b.want_icon(entry, 100.0, b.tabs[t].panes[k].on_disk(), omarchy) }
     }
     if b.tabs[t].panes[k].preview && b.viewer.preview.details is .Some(d) {
         let listed: [str] = match d.body { .Archive { entries, .. } | .Folder { entries, .. } => entries.view_of(), _ => [] }
@@ -723,5 +723,5 @@ fn artwork(mut v: ui.View<Intent>, t: Theme, icons: IconCache, scale: f32, entry
 /// `artwork` for a file of the pane in front.
 fn entry_picture(mut v: ui.View<Intent>, b: Browser, t: Theme, entry: Entry, edge: u64, width: f32, height: f32) {
     let (tab, k) = b.focused()
-    artwork(mut v, t, b.icons, b.scale, entry, b.textures, Artwork { edge, width, height, local: !b.tabs[tab].panes[k].remote() })
+    artwork(mut v, t, b.icons, b.scale, entry, b.textures, Artwork { edge, width, height, local: b.tabs[tab].panes[k].on_disk() })
 }
