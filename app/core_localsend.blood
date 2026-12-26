@@ -301,9 +301,7 @@ pub fn ls_rename_new(from: str, to: str) -> LsExclusiveWrite needs { Core } fail
     ls(.RenameNew { from: from.clone(), to: to.clone() })?
 }
 pub fn ls_trash_temp(path: str) needs { Core } fails { Failure } {
-    let looked: Vec<monodrive.owner.Looked> = read(.Owner { ask: .Look { paths: [path.clone()] } })?
-    let .Ok(there) = looked[0].found else { return }
-    let _ = try Core.ask(.Owner { ask: .Shift { from: path.clone(), to: .None, stamp: there.stamp, from_trash: false } })
+    let _: str = read(.Disk { ask: .Trash { path: path.clone() } })?
 }
 
 /// Reads the picture on the clipboard as `(extension, bytes)`, or `None`.

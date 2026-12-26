@@ -39,6 +39,7 @@ pub struct ScanSummary { total: Taken, folders: Vec<Taken> }
 
 /// A change an agent made, as the operation owner's journal has it. `client` is
 /// the name its MCP client gave, and `at` is in seconds since 1970.
+@derive(std.Json)
 pub struct AgentChange { client: Option<str> = .None, title: str, items: u64, at: u64 }
 
 /// Suggestions appear only for a location with less than this share free.

@@ -68,11 +68,13 @@ fn edit_prepared_path(folder: str, extension: str) -> str needs { core.Core } fa
     std.path.join(folder, "$EDIT_PREPARED_PREFIX$tok.$extension")
 }
 
-/// Reads the `owner.Opened` stamp for `path` through the owner disk check.
+/// `path` as it is now, so a save can tell it's still that file.
 fn read_opened_edit(path: str) -> owner.Opened needs { core.Core } fails { core.Failure } {
     if !path.starts_with("/") { fail .Said("$path: paths must be absolute.") }
-    let found = try { owner.existing(path)? } catch { owner.Refused { why } => fail core.Failure.Said(why) }
-    owner.Opened { path: path.clone(), id: found.id, stamp: found.stamp }
+    match core.look([path.clone()])?[0].found {
+        .Ok(found) => owner.Opened { path: path.clone(), id: found.id, stamp: found.stamp }
+        .Err(why) => fail .Said("$path: $why")
+    }
 }
 
 /// Concatenates two 2D affine transforms: `first`, then `then`.

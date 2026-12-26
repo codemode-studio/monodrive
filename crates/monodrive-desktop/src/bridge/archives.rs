@@ -31,8 +31,6 @@ pub(super) enum Ask {
     Stamp { path: PathBuf },
     /// Where each name sorts among them, and what an item of its kind is called.
     Rank { items: Vec<(String, Kind)> },
-    /// What's at each path itself.
-    Members { paths: Vec<PathBuf> },
     /// What's directly in a folder, in no order.
     Inside { folder: PathBuf },
 }
@@ -52,10 +50,6 @@ impl Ask {
             } => json(&archives::tar_items(&path, packing, most)?),
             Self::Stamp { path } => json(&stamp(&path)?),
             Self::Rank { items } => json(&rank(&items)),
-            Self::Members { paths } => {
-                let members = paths.iter().map(|path| member(None, path));
-                json(&members.collect::<Vec<_>>())
-            }
             Self::Inside { folder } => json(&inside(&folder)?),
         }
     }

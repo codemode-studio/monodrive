@@ -3,7 +3,6 @@
 //! renamed over the installed binary, so a running copy keeps the one it
 //! started from.
 
-#[cfg(feature = "rules")]
 use super::{Release, download};
 use super::{clear, run};
 use semver::Version;
@@ -62,7 +61,6 @@ pub fn install_downloaded(
 /// effect on the next launch. Nothing changes unless every check passes.
 /// `progress` hears how much of the download has arrived, from 0 to 1.
 /// Blocks on the network and the disk, so call it off the UI thread.
-#[cfg(feature = "rules")]
 pub fn install(release: &Release, app: &Path, progress: impl FnMut(f32)) -> Result<(), String> {
     let work = crate::support_dir()
         .ok_or("HOME isn't set.")?
@@ -73,7 +71,6 @@ pub fn install(release: &Release, app: &Path, progress: impl FnMut(f32)) -> Resu
     result.and(clear(&work))
 }
 
-#[cfg(feature = "rules")]
 fn replace(
     release: &Release,
     work: &Path,

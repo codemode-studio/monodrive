@@ -195,19 +195,6 @@ pub fn info(path: str) -> Info needs { Core } fails { Failure } {
 
 priv fn infos(paths: Vec<str>) -> Vec<Looked> needs { Core } fails { Failure } { read(.Files { ask: .Infos { paths: paths.clone() } })? }
 
-pub fn enrich_linux_info(mut info: Info, env: LinuxEnv, db: MimeDb, vols: Vec<Volume>) needs { Core } fails { Failure } {
-    if info.kind_name == "" && info.kind != .Dir {
-        if db.mime_by_name(info.path) is .Some(mime) {
-            if linux_describe_mime(env, mime)? is .Some(desc) { info.kind_name = move desc }
-        }
-    }
-    if info.volume.is_none() {
-        if holding_volume(vols, info.path) is .Some(vol) {
-            info.volume = .Some(OnVolume { name: vol.name.clone(), mount: vol.mount.clone() })
-        }
-    }
-}
-
 /// Where the session's index is, without starting it.
 pub fn session_status() -> IndexStatus needs { Core } fails { Failure, monodrive.ToolError } { of_index(.Status)? }
 

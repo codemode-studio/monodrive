@@ -79,10 +79,6 @@ pub fn proc_next(id: u64, timeout_ms: Option<u64>, max: u64 = 65_536) -> ProcEve
     }
 }
 
-pub fn proc_wake(id: u64) needs { Core } fails { Failure } {
-    let _: bool = read(.Proc { ask: .Wake { id } })?
-}
-
 pub fn proc_signal(id: u64, force: bool) needs { Core } fails { Failure } {
     let _: bool = read(.Proc { ask: .Signal { id, force } })?
 }

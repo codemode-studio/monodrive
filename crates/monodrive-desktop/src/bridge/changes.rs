@@ -1,5 +1,8 @@
 use super::{Answer, Run, json};
-use monodrive_core::cloud;
+use monodrive_core::{
+    cloud,
+    ops::{Request, rename},
+};
 use serde::Deserialize;
 use std::path::PathBuf;
 
@@ -11,6 +14,17 @@ pub(super) enum Ask {
     },
     /// An id no other request to the owner has.
     RequestId,
+    /// What renaming `paths` by `rule` would do, held for the request this is
+    /// part of to confirm.
+    PreviewNames {
+        paths: Vec<PathBuf>,
+        rule: rename::Rule,
+    },
+    /// What agents changed since `since`, newest first.
+    AgentChanges {
+        since: u64,
+        limit: usize,
+    },
     CloudDownload {
         path: PathBuf,
     },
@@ -27,6 +41,20 @@ impl Ask {
         match self {
             Self::Owner { line } => json(&run.with_client(|client| client.relay(line))?),
             Self::RequestId => json(&run.with_client(|client| Ok(client.next_id()))?),
+            Self::PreviewNames { paths, rule } => {
+                let plan = rename::Plan::new(&paths, &rule);
+                let change = Request::RenameMany {
+                    preview: Some(plan.fingerprint()),
+                    paths,
+                    rule,
+                    skip_problems: false,
+                };
+                run.hold(serde_json::to_string(&change).map_err(|e| e.to_string())?);
+                json(&plan.rows)
+            }
+            Self::AgentChanges { since, limit } => {
+                json(&run.with_client(|client| Ok(client.agent_changes(since, limit)))?)
+            }
             Self::CloudDownload { path } => json(&cloud::download(&path)?),
             Self::CloudProgress { paths } => {
                 let states: Vec<cloud::Progress> =

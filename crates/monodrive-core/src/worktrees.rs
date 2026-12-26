@@ -2,44 +2,31 @@
 //! worktree's changes, read from Git itself. Git stays the authority; Monodrive
 //! keeps only the repositories the user registered, in places.json.
 
-#[cfg(feature = "rules")]
 use crate::disk::{executable, exited};
-#[cfg(feature = "rules")]
 use crate::os_ext::{CommandExt as _, OsStrExt};
-#[cfg(feature = "rules")]
 use crate::places::{self, Registration};
 use serde::{Deserialize, Serialize};
-#[cfg(feature = "rules")]
 use std::io::{self, Read};
-#[cfg(feature = "rules")]
 use std::path::{Path, PathBuf};
-#[cfg(feature = "rules")]
 use std::process::{Child, Command, Stdio};
-#[cfg(feature = "rules")]
 use std::sync::mpsc;
-#[cfg(feature = "rules")]
 use std::time::{Duration, Instant};
 
 /// The most Monodrive reads of what git prints, and of what it says went
 /// wrong.
-#[cfg(feature = "rules")]
 const OUTPUT_LIMIT: u64 = 8 << 20;
-#[cfg(feature = "rules")]
 const ERROR_LIMIT: u64 = 64 << 10;
 /// The most read of a `.git` file or a worktree's `gitdir`, which hold a
 /// path.
-#[cfg(feature = "rules")]
 const LINK_LIMIT: u64 = 64 << 10;
 
 /// The git Monodrive runs, and how long one command may take.
-#[cfg(feature = "rules")]
 #[derive(Clone, Debug)]
 pub struct Git {
     pub program: PathBuf,
     pub timeout: Duration,
 }
 
-#[cfg(feature = "rules")]
 /// A repository's worktrees as `git worktree list` gives them, the main
 /// one first.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -50,7 +37,6 @@ pub struct Inventory {
     pub worktrees: Vec<Worktree>,
 }
 
-#[cfg(feature = "rules")]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Worktree {
     #[serde(serialize_with = "crate::wire::path")]
@@ -71,7 +57,6 @@ pub struct Worktree {
     pub state: State,
 }
 
-#[cfg(feature = "rules")]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub enum State {
     Ok,
@@ -85,7 +70,6 @@ pub enum State {
     Unreadable(#[serde(serialize_with = "crate::wire::unnamed")] String),
 }
 
-#[cfg(feature = "rules")]
 /// One worktree's changes, from `git status`, against what's known
 /// locally. Nothing is fetched.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
@@ -112,7 +96,6 @@ pub struct Status {
     pub changed: u64,
 }
 
-#[cfg(feature = "rules")]
 /// How many changed files or commits a confirmation lists.
 pub const SHOWN: usize = 10;
 
@@ -142,7 +125,6 @@ pub struct Commit {
     pub subject: String,
 }
 
-#[cfg(feature = "rules")]
 impl std::fmt::Display for Commit {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let short: String = self.hash.chars().take(7).collect();
@@ -150,7 +132,6 @@ impl std::fmt::Display for Commit {
     }
 }
 
-#[cfg(feature = "rules")]
 /// A worktree Monodrive may remove, and what removing it means.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Removal {
@@ -169,7 +150,6 @@ pub struct Removal {
 
 /// Every repository a scan found with a worktree besides its own checkout,
 /// and each registered one, with what Git couldn't answer for.
-#[cfg(feature = "rules")]
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Found {
     pub repositories: Vec<Inventory>,
@@ -177,14 +157,12 @@ pub struct Found {
     pub problems: Vec<String>,
 }
 
-#[cfg(feature = "rules")]
 impl Status {
     pub fn is_clean(&self) -> bool {
         self.staged + self.unstaged + self.conflicted + self.untracked == 0
     }
 }
 
-#[cfg(feature = "rules")]
 impl Risk {
     /// Nothing that only this worktree holds.
     pub fn is_empty(&self) -> bool {
@@ -192,7 +170,6 @@ impl Risk {
     }
 }
 
-#[cfg(feature = "rules")]
 impl Git {
     /// The first `git` on `PATH`, then Homebrew's, so the window, which
     /// gets launchd's `PATH`, finds the git a terminal does. `/usr/bin/git`
@@ -334,7 +311,6 @@ impl Git {
 }
 
 /// Kills the git this call started, and only it, and reaps it.
-#[cfg(feature = "rules")]
 fn stop(child: &mut Child, why: String) -> String {
     let _ = child.kill();
     let _ = child.wait();
@@ -343,7 +319,6 @@ fn stop(child: &mut Child, why: String) -> String {
 
 /// Whether Xcode or the Command Line Tools are installed, asked of
 /// `xcode-select`, which never offers to install them.
-#[cfg(feature = "rules")]
 fn developer_tools() -> bool {
     let Ok(out) = Command::new("/usr/bin/xcode-select")
         .arg("-p")
@@ -358,7 +333,6 @@ fn developer_tools() -> bool {
 }
 
 /// The folder `dir` is checked to be one Git can be asked about.
-#[cfg(feature = "rules")]
 pub fn folder(dir: &Path) -> Result<(), String> {
     match std::fs::metadata(dir) {
         Ok(meta) if meta.is_dir() => Ok(()),
@@ -370,7 +344,6 @@ pub fn folder(dir: &Path) -> Result<(), String> {
     }
 }
 
-#[cfg(feature = "rules")]
 /// The common Git folder of the repository `dir` is in, past any links: the
 /// same for the repository, any folder in it, and each of its worktrees.
 pub fn common_dir(git: &Git, dir: &Path) -> Result<PathBuf, String> {
@@ -384,7 +357,6 @@ pub fn common_dir(git: &Git, dir: &Path) -> Result<PathBuf, String> {
     crate::paths::canonical(common).map_err(|e| format!("{}: {e}", common.display()))
 }
 
-#[cfg(feature = "rules")]
 /// The worktrees of the repository `dir` is in. Runs git twice and reads
 /// only the worktrees' own folders; it fetches nothing and changes nothing.
 pub fn list(git: &Git, dir: &Path) -> Result<Inventory, String> {
@@ -403,7 +375,6 @@ pub fn list(git: &Git, dir: &Path) -> Result<Inventory, String> {
     })
 }
 
-#[cfg(feature = "rules")]
 /// The changes in the worktree at `dir`, read without taking Git's locks.
 /// Refuses a repository whose own config gives a filter a command, since
 /// status runs it on any file whose times changed. Submodules are compared
@@ -432,7 +403,6 @@ pub fn status(git: &Git, dir: &Path) -> Result<Status, String> {
     Ok(parse_status(&out))
 }
 
-#[cfg(feature = "rules")]
 /// The filters the repository's config, not the user's own, gives a clean
 /// or process command, from `git config --list --show-scope -z`: a scope,
 /// then `key` and value split by a newline.
@@ -456,7 +426,6 @@ fn own_filters(config: &[u8]) -> Vec<String> {
     names
 }
 
-#[cfg(feature = "rules")]
 /// What removing the worktree at `dir` would put at risk. Runs status, so it
 /// refuses what status refuses, then reads the commits only HEAD reaches.
 pub fn risk(git: &Git, dir: &Path) -> Result<Risk, String> {
@@ -475,7 +444,6 @@ pub fn risk(git: &Git, dir: &Path) -> Result<Risk, String> {
     })
 }
 
-#[cfg(feature = "rules")]
 /// How many commits `head` reaches that no branch but `branch`, no tag and
 /// no remote does, and the newest `SHOWN` of them. `dir` is any folder of
 /// the repository, so a missing worktree's commits count too.
@@ -514,7 +482,6 @@ fn lone_commits(
     Ok((count, commits))
 }
 
-#[cfg(feature = "rules")]
 /// What removing the worktree at `path`, of the repository `repo` is in,
 /// would do, or why Monodrive won't: the repository's own checkout, a bare
 /// repository and a worktree Git has locked stay. `repo` may be the worktree
@@ -555,7 +522,6 @@ pub fn removal(git: &Git, repo: &Path, path: &Path) -> Result<Removal, String> {
     })
 }
 
-#[cfg(feature = "rules")]
 /// Checks the structural guards for removal without reading changes or
 /// commits. The full review calls this again with a fresh inventory.
 pub fn removal_registration(inventory: &Inventory, worktree: &Worktree) -> Result<PathBuf, String> {
@@ -615,7 +581,6 @@ pub fn removal_registration(inventory: &Inventory, worktree: &Worktree) -> Resul
     }
 }
 
-#[cfg(feature = "rules")]
 /// The folder in `common_dir/worktrees` that registers the worktree at
 /// `path`: the one its `.git` names, or, when that's gone, the one whose
 /// `gitdir` names `path`'s `.git`, which Git may have written relative to it.
@@ -637,7 +602,6 @@ fn registration(common_dir: &Path, path: &Path) -> Result<PathBuf, String> {
         .ok_or_else(|| format!("Git keeps no registration for {}.", path.display()))
 }
 
-#[cfg(feature = "rules")]
 /// `path` with `.` and `..` worked out by name, for a path that may not
 /// exist to be followed.
 fn normalized(path: &Path) -> PathBuf {
@@ -660,7 +624,6 @@ fn normalized(path: &Path) -> PathBuf {
 /// repository, each listed once by Git. A linked worktree's `.git` is a file
 /// that names its repository, so Git runs once per repository. Fetches and
 /// changes nothing. Runs Git, so call it off the UI thread.
-#[cfg(feature = "rules")]
 pub fn scan(
     git: &Git,
     store: &places::Store,
@@ -706,17 +669,14 @@ pub fn scan(
 }
 
 /// What the index is asked for: files named exactly `.git`.
-#[cfg(feature = "rules")]
 const GIT_FILES: &str = "^.git .git$ kind:file";
 /// The most `.git` files a scan reads.
-#[cfg(feature = "rules")]
 const SCANNED: usize = 20_000;
 
 /// The common Git folder a linked worktree's `.git` file leads to: its
 /// `gitdir` names `worktrees/<name>`, whose `commondir` names the common
 /// folder, relative to it. A submodule's `.git` names a folder under
 /// `modules` instead, which isn't a worktree.
-#[cfg(feature = "rules")]
 fn common_of_link(dot_git: &Path) -> Option<PathBuf> {
     let admin = link(dot_git, b"gitdir: ").ok()??;
     if admin.parent()?.file_name()? != "worktrees" {
@@ -728,7 +688,6 @@ fn common_of_link(dot_git: &Path) -> Option<PathBuf> {
 
 /// Remembers the repository `dir` is in, once however it's reached, and
 /// returns it as registered. Changes nothing in the repository.
-#[cfg(feature = "rules")]
 pub fn register(git: &Git, store: &places::Store, dir: &Path) -> Result<Registration, String> {
     let inventory = list(git, dir)?;
     let path = inventory
@@ -743,7 +702,6 @@ pub fn register(git: &Git, store: &places::Store, dir: &Path) -> Result<Registra
     Ok(registration)
 }
 
-#[cfg(feature = "rules")]
 /// `git worktree list --porcelain -z`: attributes end in NUL, and an empty
 /// one ends each worktree, so reasons and paths may hold newlines.
 fn parse_list(out: &[u8]) -> Vec<Worktree> {
@@ -796,7 +754,6 @@ fn parse_list(out: &[u8]) -> Vec<Worktree> {
     worktrees
 }
 
-#[cfg(feature = "rules")]
 /// Whether the worktree's folder is there and still its checkout.
 fn state(worktree: &Worktree, common_dir: &Path) -> State {
     if worktree.bare {
@@ -812,7 +769,6 @@ fn state(worktree: &Worktree, common_dir: &Path) -> State {
     }
 }
 
-#[cfg(feature = "rules")]
 /// Whether the folder's `.git` leads to this worktree's Git folder: the
 /// common one for the main worktree, or the one Git keeps for a linked
 /// worktree under `worktrees/`, whose `gitdir` file leads back.
@@ -837,7 +793,6 @@ fn is_checkout(worktree: &Worktree, common_dir: &Path) -> io::Result<bool> {
     Ok(back == Some(crate::paths::canonical(&dot_git)?))
 }
 
-#[cfg(feature = "rules")]
 /// The real path a one-line link file such as `.git` names after `prefix`,
 /// relative to the file's folder unless it's absolute. Anything in a
 /// worktree's folder can stand in its place, so it's opened without waiting
@@ -850,7 +805,6 @@ fn link(file: &Path, prefix: &[u8]) -> io::Result<Option<PathBuf>> {
 }
 
 /// What a safe non-blocking read of a link file (`.git`, `gitdir`, `commondir`) found.
-#[cfg(feature = "rules")]
 #[derive(Serialize)]
 pub enum LinkFile {
     Dir,
@@ -860,7 +814,6 @@ pub enum LinkFile {
 }
 
 /// Reads a small link file without blocking on a FIFO or filling memory.
-#[cfg(feature = "rules")]
 pub fn read_link_file(path: &Path) -> LinkFile {
     match std::fs::metadata(path) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return LinkFile::Missing,
@@ -915,7 +868,6 @@ pub fn read_link_file(path: &Path) -> LinkFile {
     }
 }
 
-#[cfg(feature = "rules")]
 /// What `link` reads, before following it, so it names a path that may be
 /// gone.
 fn linked(file: &Path, prefix: &[u8]) -> io::Result<Option<PathBuf>> {
@@ -943,7 +895,6 @@ fn linked(file: &Path, prefix: &[u8]) -> io::Result<Option<PathBuf>> {
     Ok(Some(base.join(std::ffi::OsStr::from_bytes(to))))
 }
 
-#[cfg(feature = "rules")]
 /// `git status --porcelain=v2 -z --branch`: headers, then a record per
 /// changed path. A rename's record is followed by its old path.
 fn parse_status(out: &[u8]) -> Status {
@@ -1002,7 +953,6 @@ fn parse_status(out: &[u8]) -> Status {
     status
 }
 
-#[cfg(feature = "rules")]
 /// Counts a changed path, and keeps it while fewer than `SHOWN` are.
 fn listed(status: &mut Status, letter: char, path: Option<&str>) {
     let line = format!("{letter} {}", path.unwrap_or_default());

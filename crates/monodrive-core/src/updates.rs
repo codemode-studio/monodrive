@@ -8,7 +8,6 @@
 mod platform;
 
 use crate::os_ext::CommandExt as _;
-#[cfg(feature = "rules")]
 pub use platform::install;
 #[cfg(unix)]
 pub use platform::install_downloaded;
@@ -25,36 +24,27 @@ pub fn put_in_place_for_test(
     platform::put_in_place(tarball, published, &version, app)
 }
 pub use platform::{installed_app, restart_into};
-#[cfg(feature = "rules")]
 use semver::Version;
-#[cfg(feature = "rules")]
 use serde::{Deserialize, Serialize};
-#[cfg(feature = "rules")]
 use std::fs::File;
-#[cfg(feature = "rules")]
 use std::io::{Read, Write};
 use std::path::Path;
 use std::process::Command;
-#[cfg(feature = "rules")]
 use std::process::{Child, Stdio};
 
 /// The curl the system ships: in /usr/bin on macOS and Linux, and in
 /// Windows' System32, which is on its PATH, since Windows 10.
-#[cfg(feature = "rules")]
 pub(crate) const CURL: &str = if cfg!(windows) {
     "curl.exe"
 } else {
     "/usr/bin/curl"
 };
 
-#[cfg(feature = "rules")]
 const RELEASES: &str = "https://github.com/codemode-studio/monodrive/releases";
 /// Has the notes and sizes, but answers only 60 anonymous requests an hour
 /// for everything on the user's address.
-#[cfg(feature = "rules")]
 const API: &str = "https://api.github.com/repos/codemode-studio/monodrive/releases?per_page=100";
 
-#[cfg(feature = "rules")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Channel {
@@ -62,7 +52,6 @@ pub enum Channel {
     Nightly,
 }
 
-#[cfg(feature = "rules")]
 impl Default for Channel {
     /// The channel this build came from.
     fn default() -> Self {
@@ -75,7 +64,6 @@ impl Default for Channel {
 }
 
 /// What `scripts/release-notes` wrote above the full list.
-#[cfg(feature = "rules")]
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct Notes {
     /// A paragraph on the new features, in releases from before the list.
@@ -88,7 +76,6 @@ pub struct Notes {
 }
 
 /// One bullet of a release's notes.
-#[cfg(feature = "rules")]
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Change {
     /// The bold lead, such as "Disk overview."
@@ -96,7 +83,6 @@ pub struct Change {
     pub text: String,
 }
 
-#[cfg(feature = "rules")]
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Release {
     #[serde(serialize_with = "crate::wire::display")]
@@ -113,7 +99,6 @@ pub struct Release {
 }
 
 /// A release as GitHub lists it.
-#[cfg(feature = "rules")]
 #[derive(Clone, Deserialize)]
 struct Listed {
     tag_name: String,
@@ -127,7 +112,6 @@ struct Listed {
     assets: Vec<Asset>,
 }
 
-#[cfg(feature = "rules")]
 #[derive(Clone, Deserialize)]
 struct Asset {
     name: String,
@@ -139,7 +123,6 @@ struct Asset {
 /// The releases on `channel` newer than this build, newest first; a Blood
 /// Alpha is only offered Blood's. Blocks on the network, so call it off the UI
 /// thread.
-#[cfg(feature = "rules")]
 pub fn pending(channel: Channel) -> Result<Vec<Release>, String> {
     let current = Version::parse(crate::VERSION).map_err(|e| e.to_string())?;
     if is_blood(&current) {
@@ -160,13 +143,11 @@ pub fn pending(channel: Channel) -> Result<Vec<Release>, String> {
 }
 
 /// The last releases, with their notes and sizes.
-#[cfg(feature = "rules")]
 fn detailed() -> Result<Vec<Listed>, String> {
     let listed = run(fetch().args(["--header", "Accept: application/vnd.github+json", API]))?;
     serde_json::from_slice(&listed).map_err(|e| e.to_string())
 }
 
-#[cfg(feature = "rules")]
 fn fetch() -> Command {
     let mut curl = Command::new(CURL);
     curl.args(["--fail", "--silent", "--show-error", "--location"]);
@@ -176,7 +157,6 @@ fn fetch() -> Command {
 
 /// The releases whose pages `text` links to, without their notes and sizes.
 /// The links name the repository's current owner, which a transfer changes.
-#[cfg(feature = "rules")]
 fn announced(text: &str) -> Vec<Listed> {
     let mut found: Vec<Listed> = Vec::new();
     for link in text.split("/monodrive/releases/tag/").skip(1) {
@@ -208,12 +188,10 @@ fn announced(text: &str) -> Vec<Listed> {
     found
 }
 
-#[cfg(feature = "rules")]
 fn is_blood(version: &Version) -> bool {
     version.pre.as_str().starts_with("blood")
 }
 
-#[cfg(feature = "rules")]
 fn newer_blood(listed: Vec<Listed>, current: &Version) -> Vec<Release> {
     let mut releases: Vec<Release> = listed
         .into_iter()
@@ -242,7 +220,6 @@ fn newer_blood(listed: Vec<Listed>, current: &Version) -> Vec<Release> {
     releases
 }
 
-#[cfg(feature = "rules")]
 fn newer(listed: Vec<Listed>, channel: Channel, current: &Version) -> Vec<Release> {
     if is_blood(current) {
         return newer_blood(listed, current);
@@ -282,7 +259,6 @@ fn newer(listed: Vec<Listed>, channel: Channel, current: &Version) -> Vec<Releas
 /// Reads a release's body: `scripts/release-notes`' header and list, or the
 /// highlights and fixes it wrote before, or GitHub's generated list on an
 /// older release.
-#[cfg(feature = "rules")]
 fn notes(body: &str) -> Notes {
     let summary = body.split("<details>").next().unwrap_or(body);
     let mut notes = Notes::default();
@@ -312,7 +288,6 @@ fn notes(body: &str) -> Notes {
 }
 
 /// A bullet, with its bold lead apart when it has one.
-#[cfg(feature = "rules")]
 fn change(line: &str) -> Change {
     let titled = line
         .strip_prefix("**")
@@ -328,7 +303,6 @@ fn change(line: &str) -> Change {
 }
 
 /// A line without its ending " (#123)", which only means something on GitHub.
-#[cfg(feature = "rules")]
 fn without_pull_request(line: &str) -> &str {
     line.rsplit_once(" (#")
         .filter(|(_, end)| {
@@ -339,7 +313,6 @@ fn without_pull_request(line: &str) -> &str {
 }
 
 /// The channel Settings saved. A missing or unreadable file means the default.
-#[cfg(feature = "rules")]
 pub fn saved_channel() -> Channel {
     #[derive(Deserialize)]
     struct Settings {
@@ -355,7 +328,6 @@ pub fn saved_channel() -> Channel {
 
 /// Saves the download to `to`. curl writes it to a pipe, so the bytes can be
 /// counted as they arrive.
-#[cfg(feature = "rules")]
 fn download(release: &Release, to: &Path, mut progress: impl FnMut(f32)) -> Result<(), String> {
     let mut curl = Command::new(CURL)
         .args(["--fail", "--silent", "--show-error", "--location"])
@@ -391,7 +363,6 @@ fn download(release: &Release, to: &Path, mut progress: impl FnMut(f32)) -> Resu
 
 /// Writes what `child` prints to `to`, telling `arrived` the bytes so far
 /// after each read.
-#[cfg(feature = "rules")]
 fn save(child: &mut Child, to: &Path, mut arrived: impl FnMut(u64)) -> Result<(), String> {
     let mut output = child.stdout.take().ok_or("curl printed nothing.")?;
     let mut file = File::create(to).map_err(|e| format!("{}: {e}", to.display()))?;
@@ -435,7 +406,7 @@ fn run(command: &mut Command) -> Result<Vec<u8>, String> {
     Err(error.trim().to_string())
 }
 
-#[cfg(all(test, feature = "rules"))]
+#[cfg(test)]
 mod tests {
     use super::*;
 

@@ -24,6 +24,14 @@ mod storage;
 mod syntax;
 mod transport;
 
+/// `monodrive ops`. Blood's `main` leaves SIGPIPE as the system has it, which
+/// would end the owner when a client or a server hangs up.
+#[unsafe(no_mangle)]
+pub extern "C" fn monodrive_owner() -> i32 {
+    monodrive_core::survive_broken_pipes();
+    monodrive_core::ops::run_owner()
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn monodrive_version() {
     println!("Monodrive {}", monodrive_core::VERSION);

@@ -3,11 +3,8 @@
 //! each of which finds credentials itself, in the Keychain, the keyring or
 //! Credential Manager. Monodrive never sees a password. Connecting only mounts; listing the share is a separate step.
 
-#[cfg(feature = "rules")]
 use crate::places::Store;
-#[cfg(any(feature = "rules", not(target_os = "linux")))]
 use crate::volumes::{Volume, VolumeId};
-#[cfg(feature = "rules")]
 use serde::Serialize;
 use std::path::PathBuf;
 use std::sync::mpsc::Sender;
@@ -30,7 +27,6 @@ pub enum Prompt {
 /// The address to mount for what was typed: `smb://` is assumed, a password
 /// is refused and a trailing `/` goes. Refusals never repeat what was typed,
 /// which may hold a password this didn't recognize as one.
-#[cfg(feature = "rules")]
 pub fn address(typed: &str) -> Result<String, String> {
     let typed = typed.trim();
     if typed.is_empty() {
@@ -78,7 +74,6 @@ pub fn address(typed: &str) -> Result<String, String> {
 
 /// What Connect to Server was given: a share to mount, or an SSH server to
 /// browse over SFTP.
-#[cfg(feature = "rules")]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub enum Server {
     Smb(#[serde(serialize_with = "crate::wire::unnamed")] String),
@@ -88,7 +83,6 @@ pub enum Server {
 /// The server for what was typed. `sftp://` or `ssh://` names an SSH host,
 /// `user@host` or alias, with an optional folder to start in; anything else
 /// is an smb:// address. Refusals never repeat what was typed.
-#[cfg(feature = "rules")]
 pub fn server(typed: &str) -> Result<Server, String> {
     let typed = typed.trim();
     let ssh = typed.split_once("://").and_then(|(scheme, rest)| {
@@ -124,7 +118,6 @@ pub fn server(typed: &str) -> Result<Server, String> {
 
 /// The mounted volume that's the share at `address`. macOS's remount address
 /// may add the account, and shares and hosts ignore case.
-#[cfg(any(feature = "rules", not(target_os = "linux")))]
 pub fn mounted<'a>(address: &str, volumes: &'a [Volume]) -> Option<&'a Volume> {
     let plain = |address: &str| {
         let rest = address.strip_prefix("smb://").unwrap_or(address);
@@ -143,7 +136,6 @@ pub fn mounted<'a>(address: &str, volumes: &'a [Volume]) -> Option<&'a Volume> {
 /// Mounts with `mount`, then saves the address: only an address that
 /// connected, and whose attempt nobody cancelled, is kept. Returns it and
 /// where it's mounted.
-#[cfg(feature = "rules")]
 pub fn connect(
     store: &Store,
     typed: &str,
@@ -227,7 +219,7 @@ impl Cancel {
     }
 }
 
-#[cfg(all(test, feature = "rules"))]
+#[cfg(test)]
 mod tests {
     #[cfg(target_os = "macos")]
     use super::platform::{USER_CANCELLED, failure};

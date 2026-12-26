@@ -1,14 +1,12 @@
 //! What Linux knows about an item beyond `lstat`: its kind, from the shared
 //! MIME database, and the volume holding it.
 
-#[cfg(feature = "rules")]
 use super::OnVolume;
 use super::Resources;
 use std::path::Path;
 use std::time::SystemTime;
 
 impl Resources {
-    #[cfg(feature = "rules")]
     pub(super) fn of(path: &Path) -> Self {
         let kind_name = if path.is_dir() {
             None
@@ -25,16 +23,10 @@ impl Resources {
             ..Self::default()
         }
     }
-
-    #[cfg(not(feature = "rules"))]
-    pub(super) fn of(_path: &Path) -> Self {
-        Self::default()
-    }
 }
 
 /// The MIME database's own description of a type, such as "Plain text
 /// document", in Title Case as macOS writes kinds.
-#[cfg(feature = "rules")]
 fn describe(mime: &str) -> Option<String> {
     let xml = std::env::var("XDG_DATA_DIRS")
         .ok()

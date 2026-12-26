@@ -331,7 +331,7 @@ impl<'a> Folders<'a> {
     }
 }
 
-#[cfg(all(test, feature = "rules"))]
+#[cfg(test)]
 mod tests {
     use super::super::listing::{Archive, UNIX_MODE};
     use super::*;

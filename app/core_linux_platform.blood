@@ -1,27 +1,5 @@
 namespace monodrive.core
 
-/// Percent-encodes a path as a `file://` URI path (keeping `/` and RFC 3986
-/// unreserved chars, uppercase hex).
-pub fn percent_encode_path(path: str) -> str {
-    let hex = "0123456789ABCDEF"
-    let b = std.text.Builder.new()
-    for i in 0..path.len() {
-        let ch = path.byte(i)
-        let safe = (ch >= 'a' && ch <= 'z')
-            || (ch >= 'A' && ch <= 'Z')
-            || (ch >= '0' && ch <= '9')
-            || ch == '/' || ch == '-' || ch == '_' || ch == '.' || ch == '~'
-        if safe {
-            b.push_byte(ch)
-        } else {
-            b.push_byte('%')
-            b.push_byte(hex.byte((ch >> 4).to_u64()))
-            b.push_byte(hex.byte((ch & 15u8).to_u64()))
-        }
-    }
-    b.finish()
-}
-
 priv fn hex_nibble(b: u8) -> Option<u8> {
     if b >= '0' && b <= '9' { .Some(b - '0') }
     else if b >= 'a' && b <= 'f' { .Some(b - 'a' + 10) }
@@ -54,6 +32,28 @@ pub fn path_of_file_uri(uri: str) -> Option<str> {
     }
     let path = std.text.from_utf8_slice(bytes.view_of()) ?? { return .None }
     if path.starts_with("/") { .Some(move path) } else { .None }
+}
+
+/// Percent-encodes a path as a `file://` URI path (keeping `/` and RFC 3986
+/// unreserved chars, uppercase hex).
+pub fn percent_encode_path(path: str) -> str {
+    let hex = "0123456789ABCDEF"
+    let b = std.text.Builder.new()
+    for i in 0..path.len() {
+        let ch = path.byte(i)
+        let safe = (ch >= 'a' && ch <= 'z')
+            || (ch >= 'A' && ch <= 'Z')
+            || (ch >= '0' && ch <= '9')
+            || ch == '/' || ch == '-' || ch == '_' || ch == '.' || ch == '~'
+        if safe {
+            b.push_byte(ch)
+        } else {
+            b.push_byte('%')
+            b.push_byte(hex.byte((ch >> 4).to_u64()))
+            b.push_byte(hex.byte((ch & 15u8).to_u64()))
+        }
+    }
+    b.finish()
 }
 
 /// Converts an absolute Unix path to a `file://` URI.

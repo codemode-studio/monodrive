@@ -1,6 +1,5 @@
-//! What Compress puts in an archive, for GPUI's app: the entries under the
-//! items, and a ZIP's headers. Blood's app has its own in
-//! `app/core_zip.blood`.
+//! What Compress puts in an archive: the entries under the items, and a ZIP's
+//! headers.
 
 use super::listing::{CENTRAL, END, END64, LOCATOR, TIMESTAMP, ZIP64};
 use super::pack::{Body, Item};

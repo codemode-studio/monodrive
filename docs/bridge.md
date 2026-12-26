@@ -1,15 +1,15 @@
 # Between Blood and core
 
-What Monodrive decides is Blood: every page, the operation owner, the MCP server,
-Git and worktrees, places, saved commands, SFTP, LocalSend, archives, folder
-scans, edits, previews, and Linux's desktop integration. Rust makes the calls
-Blood can't: the system's, fsearch's, codecs, TLS, image and video frames, and
-AppKit. It answers one call at a time and decides nothing.
+The window is Blood: its pages, selection, shortcuts, previews and settings.
+What Monodrive does to files belongs in `monodrive-core`, which GPUI's app, and so
+Windows, runs too. The operation owner, with its journal, undo, jobs, Trash,
+archives and batch renames, is there (see [operations](operations.md)).
 
-GPUI's app, and so Windows, still runs the Rust that Blood took over, which
-core's `rules` feature holds. `monodrive-desktop` builds core without it, and
-`scripts/check blood` fails when anything turns it on.
-`scripts/blood-tools/share` says how much of the Blood app's own code is Blood.
+The MCP server, SFTP, LocalSend, Git and worktrees, places, folder scans, edits
+and Linux's desktop integration still decide things in Blood and ask Rust one
+system or library call at a time. They're moving back to core an area at a time,
+so add no new rules to them in Blood. Until an area has moved, core holds a copy
+that GPUI runs, and a fix to one is a fix to both.
 
 A request goes from the window to a lane, a Blood task of its own, through
 `Lanes.send`. The lane runs `answer`, plain code that may block, and posts
@@ -20,8 +20,7 @@ thread waits, decodes or shapes what grows with the user's files.
 - **Asking core.** Page logic calls typed functions such as
   `core.worktree_status(path)`, which need the `Core` service. Each is one
   `Ask` that `bridge/<area>.rs` answers with one core call and core's own type.
-  Moving a piece of core to Blood replaces such a function's body, not its
-  callers.
+  Moving a piece back to core replaces such a function's body, not its callers.
 - **Stopping.** The window's `Dismiss` cancels a request's run. A call underway
   stops where core looks at its `Progress`, and it and every later one fail
   with `Cancelled`, which ends the lane's work on it, except those that give

@@ -1,6 +1,6 @@
-//! What an archive holds, and what goes where when it's extracted, for GPUI's
-//! app. Blood's app works both out in `app/core_archives.blood`,
-//! `app/core_zip.blood` and `app/owner_archives.blood`.
+//! What an archive holds, and what goes where when it's extracted. The Blood
+//! app lists one for its window in `app/core_archives.blood` and
+//! `app/core_zip.blood`.
 
 use super::stream::{self, TarKind};
 use super::write::{Below, Folder, Held, Put, Run, leads_out};

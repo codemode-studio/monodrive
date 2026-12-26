@@ -4,7 +4,6 @@ use super::{FileId, Stamp};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-#[cfg(feature = "rules")]
 pub use super::engine::rename::{Plan, Row, Status};
 
 /// How each new name is made from the old one.

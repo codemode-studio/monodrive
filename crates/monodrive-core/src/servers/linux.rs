@@ -2,10 +2,8 @@
 //! credentials in the keyring. GVfs puts each share in a folder of its FUSE
 //! mount in the runtime folder, which `volumes` lists.
 
-#[cfg(feature = "rules")]
 use super::mounted;
 use super::{CANCELLED, Cancel, Prompt};
-#[cfg(feature = "rules")]
 use crate::volumes;
 use std::io::Read as _;
 use std::path::PathBuf;
@@ -17,7 +15,6 @@ use std::sync::Arc;
 /// some it hasn't saved fails, whatever `prompt` allows. Waits for GVfs, so
 /// call it off the UI thread.
 pub fn mount(address: &str, prompt: Prompt, cancel: &Arc<Cancel>) -> Result<PathBuf, String> {
-    #[cfg(feature = "rules")]
     if let Some(volume) = mounted(address, &volumes::list()) {
         return Ok(volume.mount.clone());
     }
@@ -62,16 +59,9 @@ pub fn mount(address: &str, prompt: Prompt, cancel: &Arc<Cancel>) -> Result<Path
             format!("{address}: {why}")
         });
     }
-    #[cfg(feature = "rules")]
-    {
-        mounted(address, &volumes::list())
-            .map(|volume| volume.mount.clone())
-            .ok_or_else(|| format!("{address}: GVfs didn't say where it mounted."))
-    }
-    #[cfg(not(feature = "rules"))]
-    {
-        Ok(PathBuf::new())
-    }
+    mounted(address, &volumes::list())
+        .map(|volume| volume.mount.clone())
+        .ok_or_else(|| format!("{address}: GVfs didn't say where it mounted."))
 }
 
 /// Stops `gio mount`, the process `request` names, which the caller's lock

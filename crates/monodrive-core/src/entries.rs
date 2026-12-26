@@ -30,13 +30,11 @@ impl Kind {
     }
 }
 
-#[cfg(feature = "rules")]
 /// The type bits of a Unix mode, which ZIP archives and SFTP carry with the
 /// same values whatever the host.
 pub(crate) mod mode {
     pub const TYPE: u32 = 0o170_000;
     pub const DIR: u32 = 0o040_000;
-    #[cfg(feature = "rules")]
     pub const FILE: u32 = 0o100_000;
     pub const LINK: u32 = 0o120_000;
 }

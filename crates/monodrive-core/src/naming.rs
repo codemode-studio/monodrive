@@ -5,10 +5,8 @@
 //! what a file says; the name made of it is `suggest`'s, and Blood's own for
 //! its desktop (`app/core_naming.blood`).
 
-#[cfg(feature = "rules")]
 mod suggest;
 
-#[cfg(feature = "rules")]
 pub use suggest::{Style, suggest};
 
 use crate::cloud;

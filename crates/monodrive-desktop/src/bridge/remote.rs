@@ -54,14 +54,12 @@ pub(super) enum Ask {
     Write {
         id: u64,
         timeout_ms: u64,
-        job: Option<u64>,
     },
     /// Reads up to `max` bytes from child `id`'s stdout.
     Read {
         id: u64,
         max: usize,
         timeout_ms: u64,
-        job: Option<u64>,
     },
     /// Waits up to `wait_ms` for stderr EOF, returns the tail kept so far.
     Stderr {
@@ -73,18 +71,10 @@ pub(super) enum Ask {
         id: u64,
     },
 
-    /// Opens an existing local file for reading.
-    OpenRead {
-        path: PathBuf,
-    },
     /// Reads up to `max` bytes from open file `id`.
     ReadFile {
         id: u64,
         max: usize,
-    },
-    /// Stats and closes an open read file.
-    FinishRead {
-        id: u64,
     },
     /// Creates a new local file (`create_new(true)`, `mode`) for writing.
     CreateWrite {
@@ -111,16 +101,6 @@ pub(super) enum Ask {
     MakeDirAll {
         path: PathBuf,
     },
-    MakeSymlink {
-        target: String,
-        link: PathBuf,
-    },
-    ReadSymlink {
-        path: PathBuf,
-    },
-    StatLocal {
-        path: PathBuf,
-    },
     ReadDirs {
         dirs: Vec<PathBuf>,
     },
@@ -145,13 +125,6 @@ pub(super) enum Ask {
     Nfd {
         names: Vec<String>,
     },
-    JobCancelled {
-        job: u64,
-    },
-    AddCopied {
-        job: u64,
-        bytes: u64,
-    },
 }
 
 impl Ask {
@@ -171,29 +144,6 @@ enum Io<T> {
     Ok { value: T },
     Exists,
     Err { message: String },
-}
-
-#[derive(Serialize)]
-struct FileStamp {
-    size: u64,
-    mtime_secs: u64,
-    mtime_nanos: u32,
-}
-
-#[derive(Serialize)]
-struct OpenedLocal {
-    id: u64,
-    size: u64,
-    mode: u32,
-    mtime_secs: u64,
-    mtime_nanos: u32,
-}
-
-#[derive(Serialize)]
-struct LocalMeta {
-    kind: Kind,
-    size: u64,
-    mode: u32,
 }
 
 #[derive(Serialize)]
@@ -255,19 +205,6 @@ fn io_res<T>(res: std::io::Result<T>) -> Io<T> {
         Err(e) => Io::Err {
             message: e.to_string(),
         },
-    }
-}
-
-fn stamp_of(meta: &std::fs::Metadata) -> FileStamp {
-    let (mtime_secs, mtime_nanos) = meta
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map_or((0, 0), |d| (d.as_secs(), d.subsec_nanos()));
-    FileStamp {
-        size: meta.len(),
-        mtime_secs,
-        mtime_nanos,
     }
 }
 
@@ -376,11 +313,7 @@ impl State {
         Ok(id)
     }
 
-    fn cancelled(run: &Run, job: Option<u64>) -> bool {
-        run.progress.is_cancelled() || job.is_some_and(|j| run.desk.owner.is_cancelled(j))
-    }
-
-    fn write_proc(&self, run: &Run, id: u64, timeout_ms: u64, job: Option<u64>) -> Answer {
+    fn write_proc(&self, run: &Run, id: u64, timeout_ms: u64) -> Answer {
         let Some(proc) = lock(&self.procs).get(&id).cloned() else {
             return Ok(vec![IO_CLOSED]);
         };
@@ -393,7 +326,7 @@ impl State {
         let deadline = Instant::now() + Duration::from_millis(timeout_ms);
         let mut written = 0usize;
         while written < bytes.len() {
-            if Self::cancelled(run, job) {
+            if run.progress.is_cancelled() {
                 return Ok(vec![if written == 0 {
                     IO_CANCELLED
                 } else {
@@ -426,14 +359,7 @@ impl State {
         Ok(vec![IO_OK])
     }
 
-    fn read_proc(
-        &self,
-        run: &Run,
-        id: u64,
-        max: usize,
-        timeout_ms: u64,
-        job: Option<u64>,
-    ) -> Answer {
+    fn read_proc(&self, run: &Run, id: u64, max: usize, timeout_ms: u64) -> Answer {
         let Some(proc) = lock(&self.procs).get(&id).cloned() else {
             return Ok(vec![IO_CLOSED]);
         };
@@ -446,7 +372,7 @@ impl State {
         let fd = stdout.as_raw_fd();
         let deadline = Instant::now() + Duration::from_millis(timeout_ms);
         loop {
-            if Self::cancelled(run, job) {
+            if run.progress.is_cancelled() {
                 return Ok(vec![IO_CANCELLED]);
             }
             match stdout.read(&mut buf[1..]) {
@@ -518,39 +444,18 @@ impl State {
                 args,
                 lc_all_c,
             } => json(&self.start(&program, &args, lc_all_c)?),
-            Ask::Write {
-                id,
-                timeout_ms,
-                job,
-            } => self.write_proc(run, id, timeout_ms, job),
+            Ask::Write { id, timeout_ms } => self.write_proc(run, id, timeout_ms),
             Ask::Read {
                 id,
                 max,
                 timeout_ms,
-                job,
-            } => self.read_proc(run, id, max, timeout_ms, job),
+            } => self.read_proc(run, id, max, timeout_ms),
             Ask::Stderr { id, wait_ms } => json(&self.stderr_of(id, wait_ms)),
             Ask::Stop { id } => {
                 self.stop_proc(id);
                 json(&true)
             }
 
-            Ask::OpenRead { path } => {
-                let opened = File::open(&path).and_then(|file| {
-                    let meta = file.metadata()?;
-                    let stamp = stamp_of(&meta);
-                    let id = self.next_id();
-                    lock(&self.files).insert(id, file);
-                    Ok(OpenedLocal {
-                        id,
-                        size: stamp.size,
-                        mode: meta.mode() & 0o777,
-                        mtime_secs: stamp.mtime_secs,
-                        mtime_nanos: stamp.mtime_nanos,
-                    })
-                });
-                json(&io_res(opened))
-            }
             Ask::ReadFile { id, max } => {
                 let cap = max.clamp(1, MAX_READ_ASK);
                 let mut buf = vec![0u8; cap];
@@ -567,13 +472,6 @@ impl State {
                 }
                 buf.truncate(total);
                 Ok(buf)
-            }
-            Ask::FinishRead { id } => {
-                let file = lock(&self.files).remove(&id);
-                let res = file
-                    .ok_or_else(|| std::io::Error::other("File handle isn't open."))
-                    .and_then(|file| file.metadata().map(|meta| stamp_of(&meta)));
-                json(&io_res(res))
             }
             Ask::CreateWrite { path, mode } => {
                 let created = File::options()
@@ -617,21 +515,6 @@ impl State {
                 json(&io_res(DirBuilder::new().mode(mode).create(&path)))
             }
             Ask::MakeDirAll { path } => json(&io_res(std::fs::create_dir_all(&path))),
-            Ask::MakeSymlink { target, link } => {
-                json(&io_res(std::os::unix::fs::symlink(&target, &link)))
-            }
-            Ask::ReadSymlink { path } => {
-                let res = std::fs::read_link(&path).map(|t| t.into_os_string().into_string().ok());
-                json(&io_res(res))
-            }
-            Ask::StatLocal { path } => {
-                let res = std::fs::symlink_metadata(&path).map(|meta| LocalMeta {
-                    kind: Kind::of(meta.file_type()),
-                    size: meta.len(),
-                    mode: meta.mode() & 0o777,
-                });
-                json(&io_res(res))
-            }
             Ask::ReadDirs { dirs } => json(
                 &dirs
                     .iter()
@@ -675,11 +558,6 @@ impl State {
                     .map(|name| disk::name_key(name, false))
                     .collect::<Vec<_>>(),
             ),
-            Ask::JobCancelled { job } => json(&run.desk.owner.is_cancelled(job)),
-            Ask::AddCopied { job, bytes } => {
-                run.desk.owner.add_copied(job, bytes);
-                json(&true)
-            }
         }
     }
 }

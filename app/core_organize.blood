@@ -122,7 +122,7 @@ pub fn organize(folder: str) -> Proposal needs { Core } fails { Failure } {
     names.sort()
     let paths = names.map { name => std.path.join(folder, name) }
     let marked: Vec<bool> = read(.Names { ask: .Screenshots { paths: paths.clone() } })?
-    let looked: Vec<monodrive.owner.Looked> = read(.Owner { ask: .Look { paths: move paths } })?
+    let looked = look(paths)?
     for i in 0..names.len() {
         found.files.push(Loose { name: names[i].clone(), screenshot: marked[i], found: if looked[i].found is .Ok(was) { .Some(was) } else { .None } })
     }

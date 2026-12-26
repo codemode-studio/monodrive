@@ -8,9 +8,8 @@ use monodrive_core::{
     entries::{self, Entry, Kind, Sort, groups::GroupBy},
     index::{Caps, LineMatch, Wanted},
     servers, sizes,
+    volumes::Volume,
 };
-#[cfg(not(target_os = "linux"))]
-use monodrive_core::{ops, volumes::Volume};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -28,15 +27,9 @@ pub(super) enum Ask {
         sort: Sort,
         group: Option<GroupBy>,
     },
-    #[cfg(not(target_os = "linux"))]
     Trash {
         trash: PathBuf,
         volumes: Vec<Volume>,
-        sort: Sort,
-        group: Option<GroupBy>,
-    },
-    TrashPaths {
-        paths: Vec<PathBuf>,
         sort: Sort,
         group: Option<GroupBy>,
     },
@@ -198,21 +191,14 @@ impl Ask {
                 let (head, found) = listed(found, group);
                 pack(&head, found.iter().map(|entry| row(entry, true)))
             }
-            #[cfg(not(target_os = "linux"))]
             Self::Trash {
                 trash,
                 volumes,
                 sort,
                 group,
             } => {
-                let items = ops::trash_items(&ops::trashes(&trash, &volumes))?;
+                let items = super::plans::trash_items(&trash, &volumes)?;
                 let mut found = existing(items.into_iter().map(|item| item.path));
-                entries::sort(&mut found, sort);
-                let (head, found) = listed(found, group);
-                pack(&head, found.iter().map(|entry| row(entry, false)))
-            }
-            Self::TrashPaths { paths, sort, group } => {
-                let mut found = existing(paths.into_iter());
                 entries::sort(&mut found, sort);
                 let (head, found) = listed(found, group);
                 pack(&head, found.iter().map(|entry| row(entry, false)))

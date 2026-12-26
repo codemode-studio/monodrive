@@ -35,7 +35,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // An owner here trashes into a Trash of the made-up home's own: macOS
     // would use the real one whatever `HOME` says.
     let made_up = setup.home.parent().ok_or("the home has no folder")?;
-    std::fs::create_dir_all(disk::test_trash_in(made_up))?;
+    let owns = setup.owned || profile == "owner";
+    if owns {
+        std::fs::create_dir_all(disk::test_trash_in(made_up))?;
+    }
     let paths = ops::Paths {
         state: setup.state,
         settings: setup.settings.clone(),

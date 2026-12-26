@@ -22,20 +22,20 @@ use unicode_normalization::UnicodeNormalization;
 #[cfg_attr(windows, path = "disk/windows.rs")]
 mod platform;
 pub use platform::barrier;
-#[cfg(any(windows, all(target_os = "linux", feature = "rules")))]
+#[cfg(any(windows, target_os = "linux"))]
 pub use platform::forget_trashed;
 #[cfg(windows)]
 pub use platform::in_recycle_bin;
 #[cfg(unix)]
 pub(crate) use platform::peer_uid;
-#[cfg(all(target_os = "linux", feature = "rules"))]
+#[cfg(target_os = "linux")]
 pub(crate) use platform::percent_encode;
 #[cfg(target_os = "macos")]
 pub(crate) use platform::swap;
 #[cfg(windows)]
 pub(crate) use platform::trashed_name;
 pub use platform::unshared;
-#[cfg(all(target_os = "linux", feature = "rules"))]
+#[cfg(target_os = "linux")]
 pub use platform::user_dirs;
 pub use platform::{Watch, copy, free, home_trash, ignores_case};
 #[cfg(all(test, target_os = "macos"))]
@@ -302,7 +302,6 @@ fn mix_parts(inode: u64, size: u64, seconds: u64, nanoseconds: u64) -> u64 {
 
 /// Moves `path` to its volume's Trash and returns where it landed. Fails
 /// rather than deleting when the volume has no Trash.
-#[cfg(any(not(target_os = "linux"), feature = "rules"))]
 pub fn trash(path: &Path) -> Result<PathBuf, String> {
     #[cfg(any(test, feature = "test-support"))]
     if let Some(landed) = test_trash(path) {
@@ -313,7 +312,6 @@ pub fn trash(path: &Path) -> Result<PathBuf, String> {
 
 /// The Trashes at the top of the volume mounted at `top` that hold the
 /// user's items, as the platform names them.
-#[cfg(any(not(target_os = "linux"), feature = "rules"))]
 pub fn volume_trashes(top: &Path) -> Vec<PathBuf> {
     #[cfg(test)]
     if let Some(trash) = test_trashes(&top.join("item")).find(|trash| trash.starts_with(top)) {
@@ -323,7 +321,6 @@ pub fn volume_trashes(top: &Path) -> Vec<PathBuf> {
 }
 
 /// Whether `dir` is a Trash `volume_trashes` names at the top of its volume.
-#[cfg(any(not(target_os = "linux"), feature = "rules"))]
 pub fn in_volume_trash(dir: &Path) -> bool {
     dir.ancestors()
         .skip(1)
@@ -334,7 +331,6 @@ pub fn in_volume_trash(dir: &Path) -> bool {
 /// Looks through the Trash of the volume `original` was on for the item
 /// `id`, passing over what `taken` says another item already is: after a
 /// crash, the only record of where it went. Hard links share an `id`.
-#[cfg(any(not(target_os = "linux"), feature = "rules"))]
 pub fn find_in_trash(
     id: FileId,
     original: &Path,
@@ -404,7 +400,6 @@ pub fn shift_rename(from: &Path, to: &Path, stamp: Stamp) -> io::Result<Stamp> {
 /// Moves the item at `from`, stamped `stamp`, to the new path `to`, or to its
 /// volume's Trash without one. Returns where it went and its stamp there.
 /// `from_trash` says it leaves the Trash, which stops listing it.
-#[cfg(any(not(target_os = "linux"), feature = "rules"))]
 pub fn shift(
     from: &Path,
     to: Option<&Path>,

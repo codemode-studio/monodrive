@@ -2,11 +2,9 @@
 //! user settled on, are Blood's (`app/core_plans.blood`).
 
 use super::{Answer, Run, json};
-#[cfg(not(target_os = "linux"))]
 use monodrive_core::{disk, ops, volumes::Volume};
 use serde::Deserialize;
-#[cfg(not(target_os = "linux"))]
-use std::io::ErrorKind;
+use std::{io::ErrorKind, path::Path};
 
 #[derive(Deserialize)]
 pub(super) enum Ask {
@@ -16,7 +14,6 @@ pub(super) enum Ask {
     /// Hands over what's held for the request `token`, or for this one.
     TakeHeld { token: Option<u64> },
     /// What's in the Trash at home and on these volumes.
-    #[cfg(not(target_os = "linux"))]
     TrashItems { volumes: Vec<Volume> },
 }
 
@@ -28,24 +25,26 @@ impl Ask {
                 json(&())
             }
             Self::TakeHeld { token } => json(&run.desk.replies.take(token.unwrap_or(run.id))),
-            #[cfg(not(target_os = "linux"))]
-            Self::TrashItems { volumes } => json(&trash_items(&volumes)?),
+            Self::TrashItems { volumes } => {
+                let home = disk::home_trash().ok_or("Couldn't locate the Trash.")?;
+                json(&trash_items(&home, &volumes)?)
+            }
         }
     }
 }
 
-#[cfg(not(target_os = "linux"))]
-fn trash_items(volumes: &[Volume]) -> Result<Vec<ops::TrashItem>, String> {
-    let home = disk::home_trash().ok_or("Couldn't locate the Trash.")?;
-    let mut trashes = ops::trashes(&home, volumes);
-    match std::fs::symlink_metadata(&home) {
+/// What's in the Trash `home` and those of `volumes`. Nothing has been trashed yet
+/// where `home` is missing.
+pub(super) fn trash_items(home: &Path, volumes: &[Volume]) -> Result<Vec<ops::TrashItem>, String> {
+    let mut trashes = ops::trashes(home, volumes);
+    match std::fs::symlink_metadata(home) {
         Ok(meta) if !meta.is_dir() => {
             return Err(format!(
                 "{}: isn't the Trash folder it was, so nothing was erased.",
                 home.display()
             ));
         }
-        Err(e) if e.kind() == ErrorKind::NotFound => trashes.retain(|trash| *trash != home),
+        Err(e) if e.kind() == ErrorKind::NotFound => trashes.retain(|trash| trash != home),
         _ => {}
     }
     ops::trash_items(&trashes)

@@ -79,7 +79,6 @@ pub struct Permissions {
     pub writable: bool,
 }
 
-#[cfg(feature = "rules")]
 impl Info {
     /// Called what it is when the system has no name for it.
     pub(crate) fn named(mut self) -> Self {
@@ -97,7 +96,6 @@ impl Info {
 }
 
 /// What Get Info shows for `path`. See `read`.
-#[cfg(feature = "rules")]
 pub fn info(path: &Path) -> Result<Info, String> {
     read(path).map(Info::named)
 }

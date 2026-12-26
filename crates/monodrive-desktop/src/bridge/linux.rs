@@ -5,16 +5,10 @@
 use super::{Answer, Run, json};
 #[cfg(target_os = "linux")]
 use crate::{chooser, details, file_icons, platform, service::Event};
-use monodrive_core::{
-    cloud,
-    disk::{self, Stamp},
-    thumbnails,
-    volumes::Volume,
-};
+use monodrive_core::{cloud, disk, thumbnails, volumes::Volume};
 use serde::{Deserialize, Serialize};
 use std::{
-    fs::File,
-    io::{self, Write as _},
+    io,
     os::unix::fs::{DirBuilderExt as _, MetadataExt as _},
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -53,10 +47,6 @@ pub(super) enum Ask {
     ReadEntries {
         dirs: Vec<PathBuf>,
     },
-    /// Direct entry names in one directory, preserving the OS error.
-    ReadEntriesTry {
-        dir: PathBuf,
-    },
     /// `stat` metadata (following links) for each path, or its OS error.
     Stat {
         paths: Vec<PathBuf>,
@@ -64,23 +54,6 @@ pub(super) enum Ask {
     /// `lstat` metadata (not following links) for each path, or its OS error.
     Lstat {
         paths: Vec<PathBuf>,
-    },
-    /// `lstat` for one path, distinguishing `NotFound` from other errors.
-    LstatOne {
-        path: PathBuf,
-    },
-    /// Local wall-clock time as `[year, month, day, hour, minute, second]`.
-    LocalTime,
-    /// Exclusively creates `path` (`O_CREAT | O_EXCL`) and writes `content`.
-    CreateNewWrite {
-        path: PathBuf,
-        content: String,
-    },
-    /// Renames `from` to `to` without replacing, updating `stamp`.
-    RenameStamp {
-        from: PathBuf,
-        to: PathBuf,
-        stamp: Stamp,
     },
     /// `std::path::absolute` for each path, or its OS error.
     Absolute {
@@ -283,28 +256,6 @@ impl From<std::fs::Metadata> for FileMeta {
             mtime: meta.mtime(),
         }
     }
-}
-
-#[derive(Serialize)]
-enum LstatOut {
-    Found { meta: FileMeta },
-    NotFound,
-    Err { error: String },
-}
-
-#[derive(Serialize)]
-enum CreateWriteOut {
-    Ok,
-    Exists,
-    OpenErr { error: String },
-    WriteErr { error: String },
-}
-
-#[derive(Serialize)]
-enum RenameStampOut {
-    Ok { stamp: Stamp },
-    Exists,
-    Err { error: String },
 }
 
 #[derive(Serialize)]
@@ -605,17 +556,6 @@ impl Ask {
             Self::ReadEntries { dirs } => {
                 json(&dirs.iter().map(|dir| read_entries(dir)).collect::<Vec<_>>())
             }
-            Self::ReadEntriesTry { dir } => {
-                let res: Result<Vec<String>, String> = std::fs::read_dir(&dir)
-                    .map(|items| {
-                        items
-                            .filter_map(Result::ok)
-                            .map(|item| item.file_name().to_string_lossy().into_owned())
-                            .collect()
-                    })
-                    .map_err(|e| e.to_string());
-                json(&res)
-            }
             Self::Stat { paths } => json(
                 &paths
                     .iter()
@@ -636,47 +576,6 @@ impl Ask {
                     })
                     .collect::<Vec<_>>(),
             ),
-            Self::LstatOne { path } => {
-                let out = match std::fs::symlink_metadata(&path) {
-                    Ok(meta) => LstatOut::Found {
-                        meta: FileMeta::from(meta),
-                    },
-                    Err(e) if e.kind() == io::ErrorKind::NotFound => LstatOut::NotFound,
-                    Err(e) => LstatOut::Err {
-                        error: e.to_string(),
-                    },
-                };
-                json(&out)
-            }
-            Self::LocalTime => {
-                let (y, mo, d, h, mi, s) = disk::local_time();
-                json(&[y as i64, mo as i64, d as i64, h as i64, mi as i64, s as i64])
-            }
-            Self::CreateNewWrite { path, content } => {
-                let out = match File::options().write(true).create_new(true).open(&path) {
-                    Ok(mut file) => match file.write_all(content.as_bytes()) {
-                        Ok(()) => CreateWriteOut::Ok,
-                        Err(e) => CreateWriteOut::WriteErr {
-                            error: e.to_string(),
-                        },
-                    },
-                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => CreateWriteOut::Exists,
-                    Err(e) => CreateWriteOut::OpenErr {
-                        error: format!("{}: {e}", path.display()),
-                    },
-                };
-                json(&out)
-            }
-            Self::RenameStamp { from, to, stamp } => {
-                let out = match disk::shift_rename(&from, &to, stamp) {
-                    Ok(now) => RenameStampOut::Ok { stamp: now },
-                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => RenameStampOut::Exists,
-                    Err(e) => RenameStampOut::Err {
-                        error: e.to_string(),
-                    },
-                };
-                json(&out)
-            }
             Self::Absolute { paths } => json(
                 &paths
                     .iter()

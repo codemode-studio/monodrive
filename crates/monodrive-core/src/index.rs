@@ -7,15 +7,12 @@
 use crate::cloud::Availability;
 use crate::entries;
 use crate::entries::{Entry, Kind};
-#[cfg(feature = "rules")]
 use crate::search::{Query, Scope, Search};
 use serde::{Deserialize, Serialize};
-#[cfg(feature = "rules")]
 use std::fmt;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
-#[cfg(feature = "rules")]
 use std::time::SystemTime;
 
 /// What `kind:` names. The groups are fsearch's `type:` extension lists,
@@ -74,10 +71,8 @@ pub struct LineMatch {
 
 /// How much of a matching line a row shows before the first match, past
 /// which the start is cut so the match stays in view.
-#[cfg(feature = "rules")]
 const LEAD: usize = 24;
 
-#[cfg(feature = "rules")]
 impl LineMatch {
     /// The line as a row shows it: without its indent, cut at the start if
     /// the first match is far in, and with `matches` moved to suit. A range
@@ -146,7 +141,6 @@ pub struct Caps {
     pub lines: usize,
 }
 
-#[cfg(feature = "rules")]
 impl Default for Caps {
     fn default() -> Self {
         Self {
@@ -199,7 +193,6 @@ impl Status {
     }
 
     /// How full a progress bar is, when that can be told.
-    #[cfg(feature = "rules")]
     pub fn fraction(&self) -> Option<f32> {
         match self.progress {
             Progress::Ready { .. } => Some(1.),
@@ -214,7 +207,6 @@ impl Status {
 }
 
 /// One line for people and agents, such as "Indexing 3.1M of ~8.2M files".
-#[cfg(feature = "rules")]
 impl fmt::Display for Progress {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match *self {
@@ -240,12 +232,10 @@ impl fmt::Display for Progress {
     }
 }
 
-#[cfg(feature = "rules")]
 fn millions(n: usize) -> String {
     format!("{:.1}M", n as f64 / 1e6)
 }
 
-#[cfg(feature = "rules")]
 fn thousands(n: usize) -> String {
     let digits = n.to_string();
     let mut out = String::new();
@@ -445,7 +435,6 @@ impl Index {
 }
 
 /// The same for what's typed.
-#[cfg(feature = "rules")]
 impl Index {
     /// Name search for what was typed, everywhere. See `search`.
     pub fn find(&self, query: &str, limit: usize) -> Result<Vec<Entry>, String> {
@@ -527,7 +516,6 @@ fn fsearch_query(wanted: &Wanted, home: &str) -> Result<fsearch::Query, String> 
     Ok(q)
 }
 
-#[cfg(feature = "rules")]
 pub(crate) fn now() -> i64 {
     SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)

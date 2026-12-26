@@ -2,7 +2,6 @@
 //! udisks for unmounting and powering off, and the mount table's poll for
 //! changes.
 
-#[cfg(feature = "rules")]
 mod rules_impl {
     use super::super::{Volume, VolumeId, whole_disk};
     use std::ffi::{CString, OsStr};
@@ -421,12 +420,10 @@ mod rules_impl {
     }
 }
 
-#[cfg(feature = "rules")]
 pub use rules_impl::unmount;
-#[cfg(feature = "rules")]
 pub(crate) use rules_impl::{FIXED_DISKS_EJECT, mounted};
 
-#[cfg(all(feature = "rules", feature = "test-support"))]
+#[cfg(feature = "test-support")]
 pub mod parity {
     use super::rules_impl;
     use serde::Serialize;
@@ -538,7 +535,7 @@ impl Drop for Watch {
     }
 }
 
-#[cfg(all(test, feature = "rules"))]
+#[cfg(test)]
 mod tests {
     use super::rules_impl::*;
     use std::path::{Path, PathBuf};

@@ -68,8 +68,8 @@ fn McpSession.submit(session: McpSession, request: owner.Request, request_id: Op
 
 /// Refuses `what` while agents may not change files, before anything is
 /// written.
-fn McpSession.check_may(session: McpSession, what: str) needs { core.Core } fails { ToolError } {
-    if !owner.agents_change_files(session.settings) {
+fn McpSession.check_may(session: McpSession, what: str) needs { core.Core } fails { ToolError, core.Failure } {
+    if !agent_settings(session.settings)?.agents_change_files {
         fail ToolError.new(.AgentsDisabled, "Agents can't $what: Let agents change files is off in Monodrive's Agents settings.")
     }
 }

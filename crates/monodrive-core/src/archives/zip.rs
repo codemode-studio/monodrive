@@ -3,8 +3,7 @@
 //! from the 32 KiB before it, so the archive barely grows, and ends on a byte
 //! boundary, so the pieces join into one deflate stream. One thread writes
 //! them in order, leaving room for each header, which `write_at` fills in once
-//! its checksum and sizes are known. The headers are whoever's who asks: see
-//! `create` for GPUI's app, and `app/core_zip.blood` for Blood's.
+//! its checksum and sizes are known. The headers are `create`'s.
 
 use crate::os_ext::FileExt;
 use flate2::{Compress, Compression, FlushCompress, Status};

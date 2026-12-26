@@ -16,13 +16,8 @@ pub enum LinuxAsk {
         follow_dir_links: bool = false
     }
     ReadEntries { dirs: Vec<str> }
-    ReadEntriesTry { dir: str }
     Stat { paths: Vec<str> }
     Lstat { paths: Vec<str> }
-    LstatOne { path: str }
-    LocalTime
-    CreateNewWrite { path: str, content: str }
-    RenameStamp { from: str, to: str, stamp: monodrive.owner.Stamp }
     Absolute { paths: Vec<str> }
     RefusePlaceholders { paths: Vec<str> }
     Run { program: str, args: Vec<str>, cwd: Option<str> = .None, how: RunHow = .Read }
@@ -78,28 +73,6 @@ pub struct FileMeta {
     is_symlink: bool
     size: u64
     mtime: i64
-}
-
-@derive(std.Json)
-pub enum LstatOut {
-    Found { meta: FileMeta }
-    NotFound
-    Err { error: str }
-}
-
-@derive(std.Json)
-pub enum CreateWriteOut {
-    Ok
-    Exists
-    OpenErr { error: str }
-    WriteErr { error: str }
-}
-
-@derive(std.Json)
-pub enum RenameStampOut {
-    Ok { stamp: monodrive.owner.Stamp }
-    Exists
-    Err { error: str }
 }
 
 @derive(std.Json)
@@ -241,32 +214,12 @@ pub fn linux_read_entries(dirs: Vec<str>) -> Vec<Option<Vec<str>>> needs { Core 
     linux_read(.ReadEntries { dirs: dirs.clone() })?
 }
 
-pub fn linux_read_entries_try(dir: str) -> OsTry<Vec<str>> needs { Core } fails { Failure } {
-    linux_read(.ReadEntriesTry { dir: dir.clone() })?
-}
-
 pub fn linux_stat(paths: Vec<str>) -> Vec<OsTry<FileMeta>> needs { Core } fails { Failure } {
     linux_read(.Stat { paths: paths.clone() })?
 }
 
 pub fn linux_lstat(paths: Vec<str>) -> Vec<OsTry<FileMeta>> needs { Core } fails { Failure } {
     linux_read(.Lstat { paths: paths.clone() })?
-}
-
-pub fn linux_lstat_one(path: str) -> LstatOut needs { Core } fails { Failure } {
-    linux_read(.LstatOne { path: path.clone() })?
-}
-
-pub fn linux_local_time() -> Vec<i64> needs { Core } fails { Failure } {
-    linux_read(.LocalTime)?
-}
-
-pub fn linux_create_new_write(path: str, content: str) -> CreateWriteOut needs { Core } fails { Failure } {
-    linux_read(.CreateNewWrite { path: path.clone(), content: content.clone() })?
-}
-
-pub fn linux_rename_stamp(from: str, to: str, stamp: monodrive.owner.Stamp) -> RenameStampOut needs { Core } fails { Failure } {
-    linux_read(.RenameStamp { from: from.clone(), to: to.clone(), stamp })?
 }
 
 pub fn linux_absolute(paths: Vec<str>) -> Vec<OsTry<str>> needs { Core } fails { Failure } {
@@ -485,34 +438,6 @@ fn linux_answer(ask: Ask) -> Option<Vec<u8>> needs { Core } fails { Failure } {
             .ShareMenu { .. } => fail .Said("Share is only on macOS.")
             .ChoosePaths { files, directories, multiple, prompt } => encoded(linux_choose_paths(files, directories, multiple, prompt)?)
         }
-        .Owner { ask: .Shift { from, to: .None, stamp, .. } } => encoded(linux_trash_shift(from, stamp)?)
-        .Owner { ask: .FindTrashed { id, original, taken } } => encoded(linux_find_in_trash(id, original, taken)?)
-        .Owner { ask: .InVolumeTrash { path } } => encoded(linux_in_volume_trash(path)?)
         _ => .None
     }
-}
-
-/// Finishes on Linux what Rust answered: an item that left the Trash is
-/// forgotten there, and what an item is called and what opens it are added.
-fn linux_finish(ask: Ask, move answer: Vec<u8>) -> Vec<u8> needs { Core } fails { Failure } {
-    match ask {
-        .Owner { ask: .Shift { from, to: .Some(_), from_trash: true, .. } } => linux_forget_trashed(from)
-        .Owner { ask: .Erase { listed, .. } } => linux_forget_trashed(listed)
-        .Files { ask: .Infos { .. } } => {
-            let looked: Vec<Looked> = decoded(answer.view_of())?
-            let env = read_linux_env()?
-            let db = load_mime_db(env)?
-            let volumes = all_volumes()?
-            for i in 0..looked.len() {
-                if looked[i] is .Found { info: own } {
-                    let info = own.clone()
-                    enrich_linux_info(mut info, env, db, volumes)?
-                    looked[i] = .Found { info: move info }
-                }
-            }
-            return std.bytes.of_str(std.json.encode(looked))
-        }
-        _ => {}
-    }
-    move answer
 }

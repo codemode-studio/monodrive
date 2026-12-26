@@ -1,4 +1,4 @@
-//! The Rust owner process, which GPUI's app starts as `monodrive ops`.
+//! The owner process, which either app starts as `monodrive ops`.
 
 use super::Engine;
 use super::jobs::{self, Shared};

@@ -36,10 +36,11 @@ struct McpSession {
 priv struct AgentSettings {
     /// "Management tools", on the Agents page.
     agents_all_tools: bool = false
+    agents_change_files: bool = true
     localsend: bool = false
 }
 
-priv fn agent_settings(settings: str) -> AgentSettings needs { core.Core } fails { core.Failure } {
+fn agent_settings(settings: str) -> AgentSettings needs { core.Core } fails { core.Failure } {
     std.json.decode<AgentSettings>(core.texts([settings.clone()])?[0] ?? "") ?? AgentSettings {}
 }
 

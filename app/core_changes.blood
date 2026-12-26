@@ -5,6 +5,8 @@ pub enum ChangesAsk {
     /// Sends the operation owner a line and answers with its own.
     Owner { line: str }
     RequestId
+    PreviewNames { paths: Vec<str>, rule: monodrive.owner.Rule }
+    AgentChanges { since: u64, limit: u64 }
     CloudDownload { path: str }
     CloudProgress { paths: Vec<str> }
     CloudRemove { path: str }
@@ -43,6 +45,14 @@ pub enum JobState {
     Interrupted
 }
 
+/// An item of a batch rename and its new name.
+@derive(std.Json)
+pub struct NameRow { path: str, name: str, status: NameStatus }
+
+/// Whether a row can take its new name, or why not.
+@derive(std.Json, Eq)
+pub enum NameStatus { Ok, Unchanged, Invalid(str), Collision(str) }
+
 @derive(std.Json, Copy, Eq)
 pub enum CloudAsked {
     Requested
@@ -61,6 +71,18 @@ pub fn owner_line(line: str) -> str needs { Core } fails { Failure } { read(.Cha
 
 /// An id no other request has, from any process.
 pub fn request_id() -> str needs { Core } fails { Failure } { read(.Changes { ask: .RequestId })? }
+
+/// What renaming `paths` by `rule` would do, held for the request this is part
+/// of to confirm.
+pub fn preview_names(paths: Vec<str>, rule: monodrive.owner.Rule) -> Vec<NameRow> needs { Core } fails { Failure } {
+    read(.Changes { ask: .PreviewNames { paths: paths.clone(), rule: rule.clone() } })?
+}
+
+/// What agents changed since `since`, newest first, at most `limit`. Starts no
+/// owner.
+pub fn agent_changes(since: u64, limit: u64) -> Vec<AgentChange> needs { Core } fails { Failure } {
+    read(.Changes { ask: .AgentChanges { since, limit } })?
+}
 
 /// Has the operation owner do what the window asks.
 pub fn submit_change(request: monodrive.owner.Request) -> monodrive.owner.Outcome needs { Core } fails { Failure } {

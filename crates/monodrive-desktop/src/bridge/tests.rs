@@ -93,3 +93,12 @@ fn an_ask_carries_bytes_beside_its_words() {
     assert_eq!(super::unpacked(&packet), (&b"{\"a\""[..], &b"\0bytes"[..]));
     assert_eq!(super::unpacked(b"{}"), (&b"{}"[..], &b""[..]));
 }
+
+#[test]
+fn a_trash_nothing_has_gone_to_yet_is_empty() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("files");
+    assert!(plans::trash_items(&home, &[]).unwrap().is_empty());
+    std::fs::write(&home, "").unwrap();
+    assert!(plans::trash_items(&home, &[]).is_err());
+}

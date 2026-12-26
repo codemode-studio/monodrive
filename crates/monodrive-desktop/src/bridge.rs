@@ -17,7 +17,6 @@ pub(crate) mod media;
 mod names;
 mod notices;
 mod overview;
-mod owner;
 pub(crate) mod plans;
 mod proc;
 mod remote;
@@ -67,7 +66,6 @@ enum Ask {
     Names { ask: names::Ask },
     Notices { ask: notices::Ask },
     Overview { ask: overview::Ask },
-    Owner { ask: owner::Ask },
     Plans { ask: plans::Ask },
     Proc { ask: proc::Ask },
     Remote { ask: remote::Ask },
@@ -125,8 +123,6 @@ pub(crate) struct Desk {
     journal: Mutex<Option<(Watch, mpsc::Receiver<()>)>>,
     /// An agent's session, for a desk that serves MCP instead of windows.
     session: Mutex<Option<files::Session>>,
-    /// The operation owner, for a desk that serves its clients.
-    owner: owner::State,
     /// Running child processes, keyed by id.
     proc: proc::Table,
     /// Child processes, local file handles and locks for Blood's SFTP client.
@@ -221,7 +217,6 @@ impl Desk {
             scans: Mutex::default(),
             journal: Mutex::default(),
             session: Mutex::default(),
-            owner: owner::State::default(),
             proc: proc::Table::default(),
             remote: remote::State::default(),
             edits: edits::State::default(),
@@ -311,7 +306,6 @@ impl Desk {
             Ask::Names { ask } => ask.answer(),
             Ask::Notices { ask } => ask.answer(),
             Ask::Overview { ask } => ask.answer(),
-            Ask::Owner { ask } => self.owner.answer(ask, run.bytes),
             Ask::Plans { ask } => ask.answer(&run),
             Ask::Proc { ask } => self.proc.answer(ask),
             Ask::Remote { ask } => self.remote.answer(ask, &run),

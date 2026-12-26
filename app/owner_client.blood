@@ -1,5 +1,21 @@
 namespace monodrive.owner
 
+/// What a client asks, one JSON line each, as core's `Client` writes it.
+@derive(std.Json)
+@std.Json(rename_all: "snake_case")
+priv enum Message {
+    /// Answered with the outcome.
+    Submit { @std.Json(flatten: true) submission: Submission }
+    Jobs
+    /// Runs the saved command `name` on `paths`, answered with the run's id.
+    /// The same `id` again returns that run instead of starting another.
+    RunCommand { id: str, origin: monodrive.core.Origin, name: str, paths: Vec<str> }
+    Runs
+    CancelRun { run: u64 }
+    /// Where each of these items in the Trash came from, if Monodrive knows.
+    Origins { paths: Vec<str> }
+}
+
 /// Asks the operation owner, starting it if none runs. Fails with why nothing
 /// changed. A lost connection sends the line again under the same request id,
 /// which the owner answers from its journal.

@@ -5,36 +5,25 @@
 //! they share one journal, one list of jobs and one undo history.
 //! docs/operations.md records why.
 
-#[cfg(feature = "rules")]
 mod eject;
-#[cfg(feature = "rules")]
 mod engine;
-#[cfg(feature = "rules")]
 mod job;
-#[cfg(feature = "rules")]
 pub mod organize;
 mod owner;
-#[cfg(feature = "rules")]
 pub mod rename;
-#[cfg(feature = "rules")]
 mod request;
 mod trash;
 
-#[cfg(all(test, feature = "rules"))]
+#[cfg(test)]
 pub(crate) use engine::TRASH_JOB_AT;
-#[cfg(feature = "rules")]
 pub use engine::{AgentChange, Owner, agent_changes, run_owner};
-#[cfg(feature = "rules")]
 pub use job::{Conflict, Done, Job, Kind as JobKind, State, Task, Transfer};
 pub use owner::{Claim, Client, Heard, Post};
-#[cfg(feature = "rules")]
 pub use request::{Copies, Item, Opened, Outcome, Request, SaveTo, Submission};
 pub use trash::TrashItem;
-#[cfg(any(not(target_os = "linux"), feature = "rules"))]
 pub use trash::{trash_items, trashes};
 
 use crate::disk::{self, FileId, Stamp};
-#[cfg(feature = "rules")]
 use crate::places;
 use serde::{Deserialize, Serialize};
 use std::fs::File;
@@ -62,7 +51,6 @@ impl Paths {
         })
     }
 
-    #[cfg(feature = "rules")]
     /// The lists saved beside settings.json, as `places::Store::user` puts
     /// them.
     fn places(&self) -> places::Store {
@@ -124,7 +112,6 @@ pub fn clones(from: &Path, into: &Path) -> bool {
     device(from).is_some() && device(from) == device(into) && disk::clones(from, into)
 }
 
-#[cfg(feature = "rules")]
 /// The Agents setting, read from the app's settings for each request so a
 /// change applies at once. A missing or unreadable file means the default,
 /// on, as the app reads it.

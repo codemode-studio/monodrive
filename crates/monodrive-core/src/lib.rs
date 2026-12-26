@@ -8,12 +8,11 @@ pub mod cloud;
 pub mod disk;
 pub mod edits;
 pub mod entries;
-#[cfg(all(target_os = "linux", feature = "rules"))]
+#[cfg(target_os = "linux")]
 pub mod hyprland;
 pub mod index;
 pub mod info;
 pub mod localsend;
-#[cfg(feature = "rules")]
 pub mod mcp;
 pub mod naming;
 #[cfg(target_os = "linux")]
@@ -22,29 +21,23 @@ pub mod ops;
 pub(crate) mod os_ext;
 #[cfg(unix)]
 pub use os_ext::survive_broken_pipes;
-#[cfg(feature = "rules")]
 pub mod overview;
 pub mod paths;
 pub mod places;
 pub mod preview;
-#[cfg(feature = "rules")]
 pub mod remote;
 pub mod reveal;
-#[cfg(feature = "rules")]
 pub mod search;
 pub mod servers;
 pub mod sizes;
 pub mod storage;
 pub mod thumbnails;
 // Blood updates the app on Linux itself.
-#[cfg(any(not(target_os = "linux"), feature = "rules"))]
 pub mod updates;
 pub mod usage;
-#[cfg(feature = "rules")]
 pub mod user_commands;
 pub mod volumes;
 mod wire;
-#[cfg(feature = "rules")]
 pub mod worktrees;
 
 /// Who asked. An agent is known by the name its MCP client gives, not by

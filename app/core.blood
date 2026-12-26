@@ -44,7 +44,6 @@ pub enum Ask {
     Names { ask: NamesAsk }
     Notices { ask: NoticesAsk }
     Overview { ask: OverviewAsk }
-    Owner { ask: monodrive.owner.Ask }
     Plans { ask: PlansAsk }
     Proc { ask: ProcAsk }
     Remote { ask: RemoteAsk }
@@ -74,11 +73,10 @@ priv fn packet_of(ask: Ask) -> Vec<u8> {
 /// Rust's answer to `ask`. What it no longer does on Linux, Blood does here, so
 /// a test that swaps `Core` swaps both.
 pub fn native(desk: u64, run: u64, ask: Ask) -> Vec<u8> needs { Calls } fails { Failure } {
-    if !(std.os.target() is .Linux) { return rust_answer(desk, run, ask)? }
-    provide { Native(desk, run) } {
-        if linux_answer(ask)? is .Some(answer) { return answer }
-        linux_finish(ask, rust_answer(desk, run, ask)?)?
+    if std.os.target() is .Linux {
+        provide { Native(desk, run) } { if linux_answer(ask)? is .Some(answer) { return answer } }
     }
+    rust_answer(desk, run, ask)?
 }
 
 priv fn rust_answer(desk: u64, run: u64, ask: Ask) -> Vec<u8> needs { Calls } fails { Failure } {

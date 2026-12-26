@@ -3,11 +3,8 @@
 //! and never a name, path or anything else about the user's files. PostHog
 //! makes no person profile and skips its location lookup for them.
 
-#[cfg(feature = "rules")]
 use crate::os_ext::CommandExt as _;
-#[cfg(feature = "rules")]
 use serde::Serialize;
-#[cfg(feature = "rules")]
 use std::process::Command;
 
 /// PostHog's project key, set only by the release workflow. Dev builds and
@@ -55,7 +52,6 @@ pub fn new_id() -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-#[cfg(feature = "rules")]
 #[derive(Serialize)]
 struct Capture<'a> {
     api_key: &'a str,
@@ -64,7 +60,6 @@ struct Capture<'a> {
     properties: Properties,
 }
 
-#[cfg(feature = "rules")]
 #[derive(Serialize)]
 struct Properties {
     #[serde(rename = "$process_person_profile")]
@@ -90,19 +85,18 @@ pub fn os() -> (&'static str, String) {
 }
 
 /// The kernel's release, since distributions version themselves apart.
-#[cfg(all(target_os = "linux", feature = "rules"))]
+#[cfg(target_os = "linux")]
 pub fn os() -> (&'static str, String) {
     let release = std::fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default();
     ("Linux", release.trim().to_owned())
 }
 
 /// Windows' version isn't read yet.
-#[cfg(all(windows, feature = "rules"))]
+#[cfg(windows)]
 pub fn os() -> (&'static str, String) {
     ("Windows", String::new())
 }
 
-#[cfg(feature = "rules")]
 fn body(key: &str, id: &str, event: &str) -> Result<String, String> {
     let (os, os_version) = os();
     serde_json::to_string(&Capture {
@@ -121,7 +115,6 @@ fn body(key: &str, id: &str, event: &str) -> Result<String, String> {
 }
 
 /// Posts a JSON usage payload to `url` via curl.
-#[cfg(feature = "rules")]
 pub fn post(url: &str, body: &str) -> Result<(), String> {
     let output = Command::new(crate::updates::CURL)
         .args([
@@ -151,14 +144,13 @@ pub fn post(url: &str, body: &str) -> Result<(), String> {
 
 /// Sends `event` as the Mac with `id`. Blocks on the network, so call it off
 /// the UI thread.
-#[cfg(feature = "rules")]
 pub fn send(id: &str, event: &str) -> Result<(), String> {
     let Some(key) = KEY else { return Ok(()) };
     let body = body(key, id, event)?;
     post(&format!("{HOST}/i/v0/e/"), &body)
 }
 
-#[cfg(all(test, feature = "rules"))]
+#[cfg(test)]
 mod tests {
     use super::*;
 

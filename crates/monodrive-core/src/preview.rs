@@ -5,7 +5,6 @@
 use crate::cloud::{self, Availability};
 use crate::sizes::needs_consent;
 use std::io::Read;
-#[cfg(feature = "rules")]
 use std::ops::Range;
 use std::path::Path;
 
@@ -121,7 +120,6 @@ fn is_env(name: &str) -> bool {
 /// Where each line of an env file holds a value, by `str::lines`: after the
 /// `=` of an assignment, commented out or not, and every line of a quoted value
 /// that runs on past its own. A commented one ends with its line.
-#[cfg(feature = "rules")]
 pub fn env_values(text: &str) -> Vec<Option<Range<usize>>> {
     let mut open: Option<char> = None;
     text.lines()
@@ -150,7 +148,6 @@ pub fn env_values(text: &str) -> Vec<Option<Range<usize>>> {
 
 /// Where the value starts in `KEY=value`, `export KEY=value` or `# KEY=value`,
 /// and whether it's commented out.
-#[cfg(feature = "rules")]
 fn assignment(line: &str) -> Option<(usize, bool)> {
     let bare = line.trim_start_matches('\u{feff}').trim_start();
     let body = bare.trim_start_matches('#').trim_start();
@@ -169,7 +166,6 @@ fn assignment(line: &str) -> Option<(usize, bool)> {
 }
 
 /// `line` from `start`, without the space around it, unless that's nothing.
-#[cfg(feature = "rules")]
 fn trimmed(line: &str, start: usize) -> Option<Range<usize>> {
     let rest = &line[start..];
     let from = start + (rest.len() - rest.trim_start().len());
@@ -178,7 +174,6 @@ fn trimmed(line: &str, start: usize) -> Option<Range<usize>> {
 }
 
 /// Whether `text` holds an unescaped `quote`.
-#[cfg(feature = "rules")]
 fn closes(text: &str, quote: char) -> bool {
     let mut escaped = false;
     for c in text.chars() {
@@ -192,7 +187,6 @@ fn closes(text: &str, quote: char) -> bool {
 }
 
 /// The start of a text file, and whether there was more.
-#[cfg(feature = "rules")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TextFile {
     pub text: String,
@@ -200,7 +194,6 @@ pub struct TextFile {
 }
 
 /// Why a preview has no text to show.
-#[cfg(feature = "rules")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NoText {
     Binary,
@@ -208,7 +201,6 @@ pub enum NoText {
 }
 
 /// `text`, or why there's none, in words.
-#[cfg(feature = "rules")]
 pub fn read_text(path: &Path) -> Result<TextFile, String> {
     text(path).map_err(|why| match why {
         NoText::Binary => "This file isn't text.".to_string(),
@@ -217,7 +209,6 @@ pub fn read_text(path: &Path) -> Result<TextFile, String> {
 }
 
 /// Reads up to `TEXT_LIMIT`, refusing what isn't text, off the UI thread.
-#[cfg(feature = "rules")]
 pub fn text(path: &Path) -> Result<TextFile, NoText> {
     cloud::without_downloads(|| {
         let mut bytes = Vec::new();
@@ -242,7 +233,6 @@ const PRETTY_LIMIT: usize = 2 * TEXT_LIMIT as usize;
 
 /// A JSON or XML file laid out one value or tag per line, when that differs
 /// from the file. A file cut at `TEXT_LIMIT` doesn't parse, so it has none.
-#[cfg(feature = "rules")]
 pub fn prettified(file: &TextFile, path: &Path) -> Option<String> {
     if file.cut {
         return None;
@@ -257,7 +247,6 @@ pub fn prettified(file: &TextFile, path: &Path) -> Option<String> {
 }
 
 /// Reindents rather than reserializes, so numbers and key order stay as written.
-#[cfg(feature = "rules")]
 fn pretty_json(text: &str) -> Option<String> {
     serde_json::from_str::<serde::de::IgnoredAny>(text).ok()?;
     let mut out = String::with_capacity(text.len() * 2);

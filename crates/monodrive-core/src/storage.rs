@@ -6,14 +6,10 @@
 //! cleanup is a plan the operation owner checks again before it trashes
 //! anything. docs/storage.md records why the numbers mean what they do.
 
-#[cfg(feature = "rules")]
 mod duplicates;
-#[cfg(feature = "rules")]
 mod scan;
 
-#[cfg(feature = "rules")]
 pub use duplicates::{Cleanup, Duplicates, Group, Match, Member};
-#[cfg(feature = "rules")]
 pub use scan::*;
 
 use crate::disk::{self, FileId, Stamp};
@@ -31,7 +27,6 @@ const READERS: usize = 2;
 const SAMPLE: u64 = 64 * 1024;
 const CHUNK: usize = 256 * 1024;
 /// How often, in items met or bytes read, `Progress` calls its notify.
-#[cfg(feature = "rules")]
 const NOTIFY_ITEMS: u64 = 4096;
 const NOTIFY_BYTES: u64 = 64 * 1024 * 1024;
 
@@ -79,7 +74,6 @@ impl Progress {
         self.read.load(Ordering::Relaxed)
     }
 
-    #[cfg(feature = "rules")]
     fn met(&self) {
         self.add(&self.items, 1, NOTIFY_ITEMS);
     }
@@ -253,5 +247,5 @@ fn digest(
     }
 }
 
-#[cfg(all(test, feature = "rules"))]
+#[cfg(test)]
 mod tests;

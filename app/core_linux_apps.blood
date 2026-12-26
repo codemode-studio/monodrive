@@ -628,53 +628,6 @@ pub fn linux_make_default_in(env: LinuxEnv, app: str, like: str) needs { Core } 
     }
 }
 
-/// The MIME database's `<comment>` description of `mime`, in Title Case.
-pub fn parse_mime_comment(xml: str) -> Option<str> {
-    let open = xml.find("<comment>") ?? { return .None }
-    let start = open + 9
-    let close_rel = xml[start..].find("</comment>") ?? { return .None }
-    let comment = xml[start..start + close_rel].clone()
-    let parts: Vec<str> = []
-    for word in comment.split(" ") {
-        parts.push(title_word(word))
-    }
-    let out = std.text.Builder.new()
-    for i in 0..parts.len() {
-        if i > 0 { out.push_str(" ") }
-        out.push_str(parts[i])
-    }
-    .Some(out.finish())
-}
-
-priv fn title_word(word: str) -> str {
-    let out = std.text.Builder.new()
-    let first = true
-    for c: u32 in word.chars() {
-        if first {
-            let s = std.text.from_scalar(c)
-            out.push_str(std.text.upper(s))
-            first = false
-        } else {
-            let _ = out.push_scalar(c)
-        }
-    }
-    out.finish()
-}
-
-pub fn linux_describe_mime(env: LinuxEnv, mime: str) -> Option<str> needs { Core } fails { Failure } {
-    let system = if env.xdg_data_dirs is .Some(s) && s != "" { s.clone() } else { "/usr/local/share:/usr/share" }
-    let paths: Vec<str> = []
-    for d in system.split(":") {
-        paths.push(unix_join(unix_join(d, "mime"), "$mime.xml"))
-    }
-    for raw in texts(paths)? {
-        if raw is .Some(xml) {
-            if parse_mime_comment(xml) is .Some(desc) { return .Some(move desc) }
-        }
-    }
-    .None
-}
-
 // ---------------------------------------------------------------------------
 // Cross-platform Open With & Handlers (replaces apps::offered & platform/handlers.rs)
 // ---------------------------------------------------------------------------

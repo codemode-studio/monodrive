@@ -470,18 +470,6 @@ test "real sftp-server lists unusual names, pages, reads ranges, renames safely 
             let wrong_src: RemoteError = try { let _ = conn.list(other, 0, 10)?; .Cancelled } catch { e => e }
             assert wrong_src.message().contains("isn't on box")
 
-            // Discard refuses non-temp names, removes temp trees without following links
-            let refused_discard: RemoteError = try { conn.discard(remote_path_new("box", "$root/b")?)?; .Cancelled } catch { e => e }
-            assert refused_discard is .BadPath(_) && (std.sys.Fs.read_text("$root/b") ?? "") == "b"
-            std.sys.Fs.make_dir_all("$root/.monodrive-1-0-abc/sub")?
-            std.sys.write_text("$root/.monodrive-1-0-abc/sub/x", "x")?
-            let ln = std.sys.command("ln")
-            for arg in ["-s", "$root/b", "$root/.monodrive-1-0-abc/lnk"] { std.sys.arg(mut ln, arg) }
-            let _ = std.sys.Process.run(ln)?
-            conn.discard(remote_path_new("box", "$root/.monodrive-1-0-abc")?)?
-            assert !(std.sys.Fs.exists("$root/.monodrive-1-0-abc") ?? true)
-            assert (std.sys.Fs.read_text("$root/b") ?? "") == "b"
-
             // PreviewCache downloads read-only and enforces limit
             let cache = PreviewCache.open("$root/cache", 10)?
             let fetched = cache.fetch(mut conn, remote_path_new("box", "$root/plain.txt")?)?
@@ -510,7 +498,7 @@ test "scripted hostile and broken SFTP servers are caught without hanging" {
             for which in ["over_limit", "max_len", "empty_frame", "short_id", "string_past_end", "attrs_short", "wrong_kind", "ok_status_for_attrs"] {
                 let conn = open_fake_conn(script, "malformed_$which", 5000, 1000)?
                 let err: RemoteError = try { let _ = conn.follow(a)?; .Cancelled } catch { e => e }
-                assert err is .Protocol(_) && err.is_connection() && !conn.is_alive()
+                assert err is .Protocol(_) && !conn.is_alive()
                 let again: RemoteError = try { let _ = conn.follow(a)?; .Cancelled } catch { e => e }
                 assert again == err
                 conn.close()
@@ -555,7 +543,7 @@ test "scripted hostile and broken SFTP servers are caught without hanging" {
 
             // 9. Short reads re-requested and assembled exact; shrunk file reports Changed
             let sr = open_fake_conn(script, "short_reads", 5000, 5000)?
-            sr.fetch_file(a, "$dir/downloaded", u64.MAX, .None)?
+            sr.fetch_file(a, "$dir/downloaded", u64.MAX)?
             let expected = Vec.with_capacity<u8>(70_000)
             for i in 0..70_000u64 { expected.push(((i * 13 + 7) % 251).to_u8()) }
             let got = std.sys.Fs.read("$dir/downloaded")?
@@ -563,23 +551,9 @@ test "scripted hostile and broken SFTP servers are caught without hanging" {
             sr.close()
 
             let shrunk = open_fake_conn(script, "shrunk_file", 5000, 5000)?
-            let shrunk_err: RemoteError = try { shrunk.fetch_file(a, "$dir/shrunk", u64.MAX, .None)?; .Cancelled } catch { e => e }
+            let shrunk_err: RemoteError = try { shrunk.fetch_file(a, "$dir/shrunk", u64.MAX)?; .Cancelled } catch { e => e }
             assert shrunk_err is .Changed(_) && shrunk_err.message().contains("shorter")
             shrunk.close()
-
-            // 10. Server lies about uploaded file size -> Changed
-            std.sys.write_text("$dir/up.txt", "hello world!")?
-            let liar = open_fake_conn(script, "lie_upload_size", 5000, 5000)?
-            let lie_err: RemoteError = try { liar.put("$dir/up.txt", RemoteTree {}, a, .None) { => .None }?; .Cancelled } catch { e => e }
-            assert lie_err is .Changed(_) && lie_err.message().contains("the server has 1 bytes of 12")
-            liar.close()
-
-            // 11. Server without posix-rename reports can_replace == false and refuses replace
-            let no_pr_sftp = SftpConn.open("/usr/bin/python3", ["-u", script.clone(), "no_posix_rename"], "box.example", false, 5000, 1000)?
-            assert !no_pr_sftp.can_replace
-            let no_pr_err: RemoteError = try { no_pr_sftp.replace("/a", "/b")?; .Cancelled } catch { e => e }
-            assert no_pr_err is .Unsupported(_)
-            no_pr_sftp.close()
         }
     }
 }
@@ -613,82 +587,19 @@ test "a server whose connection was cancelled isn't saved" {
     }
 }
 
-test "an SFTP connection outlives a cancel halfway through a reply" {
-    provide { std.sys.Host, Calls, std.tasks.PoolTasks } {
-        let tmp = std.r#test.TempDir.with_prefix("md-split-")?
-        defer std.r#test.TempDir.close(move tmp)?
-        let dir = std.sys.Fs.resolve(tmp.path())?
-        let script = "$dir/fake_sftp.py"
-        let gate = "$dir/gate"
-        std.sys.write_text(script, FAKE_SFTP_PY)?
-        let mk = std.sys.command("mkfifo")
-        std.sys.arg(mut mk, gate)
-        let _ = std.sys.Process.run(mk)?
-        let desk = Calls.open()
-        defer Calls.close(desk)
-        Calls.begin(desk, 1)
-        Calls.begin(desk, 2)
-        let said = ""
-        scope {
-            let stopper = fork {
-                provide { Native(desk, 2) } {
-                    let _: Option<str> = try std.sys.Fs.read_text(gate)
-                    let _: Option<Vec<u8>> = try Core.ask(.Owner { ask: .StopJob { job: 78 } })
-                }
-            }
-            provide { Native(desk, 1) } {
-                said = try {
-                    let sftp = SftpConn.open("/usr/bin/python3", ["-u", script.clone(), "split_frame", gate.clone()], "box.example", false, 5000, 5000)?
-                    let conn = RemoteConn.open(monodrive.RemoteSource { id: "box", host: "box.example" }, move sftp)
-                    let a = remote_path_new("box", "/a")?
-                    let err: RemoteError = try { conn.fetch_file(a, "$dir/out", u64.MAX, .Some(78))?; .Failed("none") } catch { e => e }
-                    let after = try { "${conn.metadata(a)?.size} bytes" } catch { e => e.message() }
-                    conn.close()
-                    if err == .Cancelled { after } else { err.message() }
-                } catch { e => e.message() }
-            }
-            stopper.join_ok()
-        }
-        assert said == "100 bytes"
+/// Which signals this process ignores, as Linux says it.
+priv fn ignored() -> u64 needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    for line in std.sys.Fs.read_text("/proc/self/status")?.lines() {
+        if line.starts_with("SigIgn:") { return std.num.parse_u64_radix(line[7..].trim(), 16) ?? 0 }
     }
+    0
 }
 
-test "cancelling a hung SFTP transfer from another thread stops promptly without sleeping" {
-    provide { std.sys.Host, Calls, std.tasks.PoolTasks } {
-        let tmp = std.r#test.TempDir.with_prefix("md-cancel-")?
-        defer std.r#test.TempDir.close(move tmp)?
-        let dir = std.sys.Fs.resolve(tmp.path())?
-        let script = "$dir/fake_sftp.py"
-        let gate = "$dir/gate"
-        std.sys.write_text(script, FAKE_SFTP_PY)?
-        let mk = std.sys.command("mkfifo")
-        std.sys.arg(mut mk, gate)
-        let _ = std.sys.Process.run(mk)?
+test "a server that hangs up can't end the process, whatever is being written to it" {
+    if !(std.os.target() is .Linux) { return }
+    provide { std.sys.Host, Calls } {
         let desk = Calls.open()
         defer Calls.close(desk)
-        Calls.begin(desk, 1)
-        Calls.begin(desk, 2)
-        let err_was_cancel = false
-        scope {
-            let stopper = fork {
-                provide { Native(desk, 2) } {
-                    let _: Option<str> = try std.sys.Fs.read_text(gate)
-                    let _: Option<Vec<u8>> = try Core.ask(.Owner { ask: .StopJob { job: 77 } })
-                }
-            }
-            provide { Native(desk, 1) } {
-                let res: RemoteError = try {
-                    let sftp = SftpConn.open("/usr/bin/python3", ["-u", script.clone(), "hang_on_read", gate.clone()], "box.example", false, 5000, 30_000)?
-                    let conn = RemoteConn.open(monodrive.RemoteSource { id: "box", host: "box.example" }, move sftp)
-                    let a = remote_path_new("box", "/a")?
-                    let out: RemoteError = try { conn.fetch_file(a, "$dir/out", u64.MAX, .Some(77))?; .Failed("none") } catch { e => e }
-                    conn.close()
-                    out
-                } catch { e => e }
-                err_was_cancel = res == .Cancelled
-            }
-            stopper.join_ok()
-        }
-        assert err_was_cancel
+        assert ignored()? & 0x1000 != 0
     }
 }

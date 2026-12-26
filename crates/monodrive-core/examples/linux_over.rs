@@ -12,7 +12,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 #[cfg(target_os = "linux")]
 mod linux {
-    use monodrive_core::{apps, disk, hyprland, info, omarchy, ops, thumbnails, updates, volumes};
+    use monodrive_core::{apps, disk, hyprland, omarchy, thumbnails, updates, volumes};
     use serde::Deserialize;
     use serde_json::{Value, json};
     use std::path::{Path, PathBuf};
@@ -53,13 +53,11 @@ mod linux {
                         let can: Vec<Value> = apps::can_open(p).iter().map(app_json).collect();
                         let def = apps::default_for(p).map(|a| app_json(&a));
                         let icons = apps::icon_names(p);
-                        let kind = info::read(p).ok().map(|i| i.kind_name).unwrap_or_default();
                         json!({
                             "path": p.to_string_lossy(),
                             "can_open": can,
                             "default": def,
                             "icon_names": icons,
-                            "kind_name": kind,
                         })
                     })
                     .collect();
@@ -175,72 +173,6 @@ mod linux {
                 );
                 let after = std::fs::read_to_string(&args[4]).ok();
                 json!({ "ok": res.is_ok(), "err": res.err(), "after": after })
-            }
-            "trash" => {
-                let file = Path::new(&args[1]);
-                let id_before = disk::id(file);
-                let res = disk::trash(file);
-                let (landed, info_text, found, found_skip) = match &res {
-                    Ok(landed) => {
-                        let info = landed.parent().and_then(|p| p.parent()).map(|r| {
-                            r.join("info").join(format!(
-                                "{}.trashinfo",
-                                landed.file_name().unwrap().to_string_lossy()
-                            ))
-                        });
-                        let text = info.as_ref().and_then(|p| std::fs::read_to_string(p).ok());
-                        let found = id_before
-                            .and_then(|id| disk::find_in_trash(id, file, |_| false))
-                            .map(|p| p.to_string_lossy().into_owned());
-                        let found_skip = id_before
-                            .and_then(|id| disk::find_in_trash(id, file, |p| p == landed))
-                            .map(|p| p.to_string_lossy().into_owned());
-                        (
-                            Some(landed.to_string_lossy().into_owned()),
-                            text,
-                            found,
-                            found_skip,
-                        )
-                    }
-                    Err(_) => (None, None, None, None),
-                };
-                json!({
-                    "ok": res.is_ok(),
-                    "err": res.err(),
-                    "landed": landed,
-                    "trashinfo": info_text,
-                    "found": found,
-                    "found_skip": found_skip,
-                })
-            }
-            "trash-list" => {
-                let home = Path::new(&args[1]);
-                let top = Path::new(&args[2]);
-                let vtrashes: Vec<String> = disk::volume_trashes(top)
-                    .into_iter()
-                    .map(|p| p.to_string_lossy().into_owned())
-                    .collect();
-                let in_vol: Vec<bool> = vtrashes
-                    .iter()
-                    .map(|p| disk::in_volume_trash(Path::new(p)))
-                    .collect();
-                let mut all_trashes = vec![home.to_path_buf()];
-                all_trashes.extend(disk::volume_trashes(top));
-                let items = ops::trash_items(&all_trashes).map(|list| {
-                    list.into_iter()
-                        .map(|it| it.path.to_string_lossy().into_owned())
-                        .collect::<Vec<_>>()
-                });
-                json!({
-                    "volume_trashes": vtrashes,
-                    "in_volume_trash": in_vol,
-                    "items_ok": items.as_ref().ok(),
-                    "items_err": items.as_ref().err(),
-                })
-            }
-            "forget-trashed" => {
-                disk::forget_trashed(Path::new(&args[1]));
-                json!({ "ok": true })
             }
             "bench-apps" => {
                 let files: Vec<PathBuf> =

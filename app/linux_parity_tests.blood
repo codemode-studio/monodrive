@@ -188,11 +188,7 @@ test "Blood and Rust agree on Linux apps, MIME globs, mimeapps.list, user-dirs a
                 let can = core.linux_can_open_in(env, p)?
                 let def = core.linux_default_for_in(env, p)?
                 let icons = db.icon_names(p)
-                let is_dir = p == f_dir
-                let kind = if !is_dir {
-                    if db.mime_by_name(p) is .Some(m) { core.linux_describe_mime(env, m)? ?? "" } else { "" }
-                } else { "" }
-                file_rows.push("{\"path\":${std.json.encode(p)},\"can_open\":${apps_to_json(can)},\"default\":${std.json.encode(def)},\"icon_names\":${std.json.encode(icons)},\"kind_name\":${std.json.encode(kind)}}")
+                file_rows.push("{\"path\":${std.json.encode(p)},\"can_open\":${apps_to_json(can)},\"default\":${std.json.encode(def)},\"icon_names\":${std.json.encode(icons)}}")
             }
             let by_id: Vec<str> = []
             for id in bundle_ids {
@@ -460,122 +456,6 @@ test "Blood and Rust agree on Omarchy theme files, Hyprland IPC socket, thumbnai
             core.linux_put_in_place("$root/upd_b/Monodrive.tar.gz", good_sum, ver, info.arch, app_b)?
             assert r_ok.get_view("ok") is .Some(v) && v.as_bool() == .Some(true)
             assert std.sys.Fs.read_text(app_b)? == std.sys.Fs.read_text(app_r)?
-        }
-    }
-}
-
-priv fn strip_deletion_date(text: str) -> str {
-    let out: Vec<str> = []
-    for line in text.lines() {
-        if line.starts_with("DeletionDate=") {
-            assert line.len() == "DeletionDate=2026-01-01T00:00:00".len()
-            out.push("DeletionDate=<DATE>")
-        } else {
-            out.push(line.clone())
-        }
-    }
-    std.text.join(out, "\n")
-}
-
-test "Blood and Rust agree on Linux Trash safety, .trashinfo, collisions, volume trashes and listing" {
-    if !(std.os.target() is .Linux) { return }
-    provide { std.sys.Host, core.Calls } {
-        let tmp = std.r#test.TempDir.with_prefix("monodrive-linux-trash-")?
-        defer std.r#test.TempDir.close(move tmp)?
-        let root = std.sys.Fs.resolve(tmp.path())?
-        let r_data = "$root/r_data"
-        let b_data = "$root/b_data"
-        let r_src = "$root/r_src"
-        let b_src = "$root/b_src"
-        for d in [r_data.clone(), b_data.clone(), r_src.clone(), b_src.clone()] { std.sys.Fs.make_dir_all(d)? }
-
-        let desk = core.Calls.open()
-        defer core.Calls.close(desk)
-        core.Calls.begin(desk, 1)
-        let uid = provide { core.Native(desk, 1) } { core.linux_uid()? }
-
-        // 1. Trashing files with spaces, quotes, emoji & collisions: compare landed name, .trashinfo, find_in_trash, forget_trashed.
-        let tricky = "café 🚀 \"1\".txt"
-        parity_write("$r_src/$tricky", "v1")?
-        parity_write("$b_src/$tricky", "v1")?
-        let r_env: Vec<str> = ["HOME=$root/r_home", "XDG_DATA_HOME=$r_data", "PATH=/usr/bin:/bin"]
-        let b_env = core.LinuxEnv { home: .Some("$root/b_home"), xdg_data_home: .Some(b_data.clone()) }
-
-        let r1 = run_linux_over(r_env, ["trash", "$r_src/$tricky"])?
-        provide { EnvCore(desk, 1, b_env, []) } {
-            let meta1 = match core.linux_lstat(["$b_src/$tricky"])?[0] { .Ok(m) => m, .Err(e) => { assert false; return } }
-            let id1 = owner.FileId { dev: meta1.dev, ino: meta1.ino }
-            let landed1 = core.linux_trash_shift_in(b_env, uid, "$b_src/$tricky", owner.Stamp { entries: 0, size: 0, digest: 0 })?.a
-            assert core.unix_file_name(landed1) == .Some(tricky.clone())
-            assert r1.get_view("ok") is .Some(v) && v.as_bool() == .Some(true)
-            let r_info1 = if r1.get_view("trashinfo") is .Some(v) { v.as_str() ?? "" } else { "" }
-            let b_info1 = std.sys.Fs.read_text("$b_data/Trash/info/$tricky.trashinfo")?
-            assert strip_deletion_date(r_info1).replace(r_src, "<SRC>") == strip_deletion_date(b_info1).replace(b_src, "<SRC>")
-            assert core.linux_find_in_trash_in(b_env, uid, id1, "$b_src/$tricky", [])? == .Some(landed1.clone())
-            assert core.linux_find_in_trash_in(b_env, uid, id1, "$b_src/$tricky", [landed1.clone()])? == .None
-
-            // Collision: trashing another file with the same name lands as "café 🚀 \"1\" 2.txt".
-            parity_write("$r_src/$tricky", "v2")?
-            parity_write("$b_src/$tricky", "v2")?
-            let r2 = run_linux_over(r_env, ["trash", "$r_src/$tricky"])?
-            let landed2 = core.linux_trash_shift_in(b_env, uid, "$b_src/$tricky", owner.Stamp { entries: 0, size: 0, digest: 0 })?.a
-            let expected2 = "café 🚀 \"1\" 2.txt"
-            assert core.unix_file_name(landed2) == .Some(expected2.clone())
-            let r_landed2 = if r2.get_view("landed") is .Some(v) { v.as_str() ?? "" } else { "" }
-            assert core.unix_file_name(r_landed2) == .Some(expected2.clone())
-
-            // Pre-existing orphan .trashinfo skips to "3" without overwriting.
-            parity_write("$b_data/Trash/info/café 🚀 \"1\" 3.txt.trashinfo", "keep")?
-            parity_write("$b_src/$tricky", "v3")?
-            let landed4 = core.linux_trash_shift_in(b_env, uid, "$b_src/$tricky", owner.Stamp { entries: 0, size: 0, digest: 0 })?.a
-            assert core.unix_file_name(landed4) == .Some("café 🚀 \"1\" 4.txt")
-            assert std.sys.Fs.read_text("$b_data/Trash/info/café 🚀 \"1\" 3.txt.trashinfo")? == "keep"
-
-            // forget_trashed removes ONLY the .trashinfo record, leaving the file in place.
-            core.linux_forget_trashed(landed1)
-            assert core.linux_lstat_one("$b_data/Trash/info/$tricky.trashinfo")? is .NotFound
-            assert core.linux_lstat_one(landed1)? is .Found { .. }
-
-            // Symlink-as-Trash refusal: original file MUST remain untouched!
-            let sym_data = "$root/sym_data"
-            let decoy = "$root/decoy"
-            std.sys.Fs.make_dir_all(sym_data)?
-            std.sys.Fs.make_dir_all(decoy)?
-            let _ = parity_sh(root, "ln -s '$decoy' '$sym_data/Trash'")?
-            parity_write("$b_src/precious.txt", "safe")?
-            let sym_env = core.LinuxEnv { xdg_data_home: .Some(sym_data.clone()) }
-            let sym_err = try {
-                let _ = core.linux_trash_shift_in(sym_env, uid, "$b_src/precious.txt", owner.Stamp { entries: 0, size: 0, digest: 0 })?
-                ""
-            } catch { core.Failure.Said(e) => e, core.Failure.Cancelled => "cancelled" }
-            assert sym_err.contains("isn't a Trash folder of yours, so nothing was moved.")
-            assert std.sys.Fs.read_text("$b_src/precious.txt")? == "safe"
-
-            // Volume trashes, in_volume_trash, trash_items (.DS_Store skipped, unreadable dir error), and count_trash.
-            let fake_top = "$root/fake_vol"
-            std.sys.Fs.make_dir_all("$fake_top/.Trash/$uid/files")?
-            std.sys.Fs.make_dir_all("$fake_top/.Trash-$uid/files")?
-            parity_write("$fake_top/.Trash-$uid/files/vol_item.txt", "v")?
-            parity_write("$b_data/Trash/files/.DS_Store", "ignore")?
-            parity_write("$b_data/Trash/files/.hidden.txt", "h")?
-            let r_list = run_linux_over(r_env, ["trash-list", "$b_data/Trash/files", fake_top.clone()])?
-            let b_vtrashes = core.linux_volume_trashes_in(fake_top, uid)?
-            let b_in_vol: Vec<bool> = []
-            for vt in b_vtrashes { b_in_vol.push(core.linux_in_volume_trash_in(vt, uid)?) }
-            let all_t: Vec<str> = ["$b_data/Trash/files"]
-            for vt in b_vtrashes { all_t.push(vt.clone()) }
-            let b_items = core.linux_trash_items(all_t)?
-            let b_item_paths: Vec<str> = []
-            for it in b_items { b_item_paths.push(it.path.clone()) }
-            let b_list = std.json.Value.parse("{\"volume_trashes\":${std.json.encode(b_vtrashes)},\"in_volume_trash\":${std.json.encode(b_in_vol)},\"items_ok\":${std.json.encode(b_item_paths)},\"items_err\":null}")?
-            assert difference(r_list, b_list, "trash-list") == .None
-
-            // Unreadable Trash dir returns an error.
-            let locked_t = "$root/locked_trash"
-            std.sys.Fs.make_dir_all(locked_t)?
-            let _ = parity_sh(root, "chmod 000 locked_trash")?
-            defer { let _: Option<str> = try parity_sh(root, "chmod 755 locked_trash") }
-            assert (try core.linux_trash_items([locked_t.clone()])) is .Err(_)
         }
     }
 }

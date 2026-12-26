@@ -4,7 +4,7 @@
 
 #[cfg(unix)]
 pub use std::os::unix::ffi::{OsStrExt, OsStringExt};
-#[cfg(all(unix, feature = "rules"))]
+#[cfg(unix)]
 pub use std::os::unix::fs::FileTypeExt;
 #[cfg(unix)]
 pub use std::os::unix::fs::{DirBuilderExt, FileExt, MetadataExt, OpenOptionsExt, PermissionsExt};
@@ -28,7 +28,6 @@ pub trait CommandExt {
     /// can be stopped.
     fn detached(&mut self) -> &mut Self;
 
-    #[cfg(any(feature = "rules", target_os = "macos"))]
     /// On Windows, with no console window of its own, which would flash
     /// open over the app while a console program runs.
     fn windowless(&mut self) -> &mut Self;
@@ -49,7 +48,7 @@ impl CommandExt for std::process::Command {
         )
     }
 
-    #[cfg(all(unix, any(feature = "rules", target_os = "macos")))]
+    #[cfg(unix)]
     fn windowless(&mut self) -> &mut Self {
         self
     }

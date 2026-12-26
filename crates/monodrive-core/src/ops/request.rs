@@ -1,5 +1,5 @@
-//! What GPUI's app asks the operation owner, and what the owner says. Blood
-//! has its own (`app/owner_wire.blood`), and both read each other's.
+//! What the operation owner is asked, and what it says. The Blood app writes
+//! and reads the same lines with its own types (`app/owner_wire.blood`).
 
 use super::{Client, Conflict, Job, Seen, TrashItem, organize, rename};
 use crate::Origin;

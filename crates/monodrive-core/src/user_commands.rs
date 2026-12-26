@@ -5,52 +5,37 @@
 //! docs/commands.md records why.
 
 use crate::Origin;
-#[cfg(feature = "rules")]
 use crate::disk::executable;
-#[cfg(feature = "rules")]
 use crate::disk::exited;
-#[cfg(feature = "rules")]
 use crate::os_ext::CommandExt as _;
-#[cfg(feature = "rules")]
 use crate::os_ext::OsStrExt;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-#[cfg(feature = "rules")]
 use std::collections::VecDeque;
-#[cfg(feature = "rules")]
 use std::ffi::OsStr;
 use std::ffi::OsString;
-#[cfg(feature = "rules")]
 use std::io::{self, Read, Write};
-#[cfg(feature = "rules")]
 use std::ops::RangeInclusive;
-#[cfg(all(unix, feature = "rules"))]
+#[cfg(unix)]
 use std::os::unix::net::UnixStream;
-#[cfg(all(unix, feature = "rules"))]
+#[cfg(unix)]
 use std::os::unix::process::ExitStatusExt;
-#[cfg(feature = "rules")]
 use std::path::Path;
 use std::path::PathBuf;
-#[cfg(feature = "rules")]
 use std::process::{Command, Stdio};
-#[cfg(feature = "rules")]
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
-#[cfg(feature = "rules")]
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-#[cfg(all(windows, feature = "rules"))]
+#[cfg(windows)]
 use uds_windows::UnixStream;
 
-#[cfg(feature = "rules")]
 /// An argument that stands for every selected path, each its own argument.
 pub const PATHS: &str = "{paths}";
 /// An argument that stands for one selected path; the command runs once per
 /// path.
-#[cfg(feature = "rules")]
 pub const PATH: &str = "{path}";
 /// Where a program given by name is looked for, and the `PATH` it runs
 /// with, unless the definition sets its own. Windows programs install
 /// anywhere, so there it's the user's own `PATH`.
-#[cfg(feature = "rules")]
 fn search_path() -> OsString {
     if cfg!(windows) {
         std::env::var_os("PATH").unwrap_or_default()
@@ -61,7 +46,6 @@ fn search_path() -> OsString {
 
 /// What a command's environment keeps of the owner's. Windows programs
 /// need where the system, the profile and temporary files are.
-#[cfg(feature = "rules")]
 const INHERITED: &[&str] = if cfg!(windows) {
     &[
         "SystemRoot",
@@ -84,23 +68,16 @@ const INHERITED: &[&str] = if cfg!(windows) {
     &["HOME", "USER", "LOGNAME", "TMPDIR"]
 };
 
-#[cfg(feature = "rules")]
 const TIMEOUTS: RangeInclusive<u64> = 1..=86_400;
-#[cfg(feature = "rules")]
 const OUTPUT_LIMITS: RangeInclusive<u64> = 1 << 10..=1 << 20;
 /// How long a program has to exit after SIGTERM before its group gets
 /// SIGKILL.
-#[cfg(feature = "rules")]
 const GRACE: Duration = Duration::from_secs(2);
-#[cfg(feature = "rules")]
 const MOST_PATHS: usize = 1000;
 /// At most this many runs at once; another is refused.
-#[cfg(feature = "rules")]
 const RUNNING: usize = 8;
 /// How many ended runs clients are shown.
-#[cfg(feature = "rules")]
 const SHOWN: usize = 20;
-#[cfg(feature = "rules")]
 /// Names that suggest a secret, which a definition saved in plain text
 /// mustn't hold.
 const SECRETS: [&str; 7] = [
@@ -114,7 +91,6 @@ const SECRETS: [&str; 7] = [
 ];
 
 /// A command the user saved.
-#[cfg(feature = "rules")]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Definition {
     pub name: String,
@@ -139,18 +115,15 @@ pub struct Definition {
     pub output_limit: u64,
 }
 
-#[cfg(feature = "rules")]
 fn timeout() -> u64 {
     60
 }
 
-#[cfg(feature = "rules")]
 fn output_limit() -> u64 {
     64 << 10
 }
 
 /// The folder a command runs in.
-#[cfg(feature = "rules")]
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Cwd {
@@ -163,7 +136,6 @@ pub enum Cwd {
 
 /// What a command runs on. Only local items: a remote source's paths mustn't
 /// be taken for local ones.
-#[cfg(feature = "rules")]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Sources {
@@ -265,7 +237,6 @@ impl RunState {
     }
 }
 
-#[cfg(feature = "rules")]
 impl Definition {
     /// The definition as it's saved, its name trimmed, or why it can't be.
     pub fn validated(mut self) -> Result<Self, String> {
@@ -354,7 +325,6 @@ impl Definition {
     }
 }
 
-#[cfg(feature = "rules")]
 /// Whether `program` runs the argument after `flag` as code, as `sh -c`
 /// does, so a selected name there would be run rather than read.
 fn runs_code(program: &Path, flag: &str) -> bool {
@@ -375,7 +345,6 @@ fn runs_code(program: &Path, flag: &str) -> bool {
     flags.contains(&flag)
 }
 
-#[cfg(feature = "rules")]
 /// What running `definition` on `paths` would start, read from the disk
 /// now: the program found, each path checked, and each invocation's
 /// arguments and folder. Paths must be absolute, so none can be taken for
@@ -429,7 +398,6 @@ pub fn preview(definition: &Definition, paths: &[PathBuf]) -> Result<Plan, Strin
     })
 }
 
-#[cfg(feature = "rules")]
 /// Checks that `path` is a local item of the kind the command takes.
 fn source(path: &Path, sources: Sources) -> Result<(), String> {
     let shown = path.display();
@@ -457,7 +425,6 @@ fn source(path: &Path, sources: Sources) -> Result<(), String> {
     }
 }
 
-#[cfg(feature = "rules")]
 /// The program at its absolute path, or the first of its name on `search`.
 fn resolve(program: &Path, search: &OsStr) -> Result<PathBuf, String> {
     if program.is_absolute() {
@@ -492,7 +459,6 @@ fn resolve(program: &Path, search: &OsStr) -> Result<PathBuf, String> {
         })
 }
 
-#[cfg(feature = "rules")]
 /// The folder an invocation on `paths` runs in.
 fn folder(cwd: &Cwd, paths: &[PathBuf]) -> Result<PathBuf, String> {
     let dir = match cwd {
@@ -523,7 +489,6 @@ fn folder(cwd: &Cwd, paths: &[PathBuf]) -> Result<PathBuf, String> {
 
 /// An environment of Monodrive's own, the same whichever process started
 /// the owner, then the definition's additions.
-#[cfg(feature = "rules")]
 fn environment(plan: &Plan) -> BTreeMap<OsString, OsString> {
     let mut env: BTreeMap<OsString, OsString> = INHERITED
         .iter()
@@ -540,7 +505,6 @@ fn environment(plan: &Plan) -> BTreeMap<OsString, OsString> {
 }
 
 /// The start of what a run printed and a ring of its end.
-#[cfg(feature = "rules")]
 struct Capture {
     head: Vec<u8>,
     tail: VecDeque<u8>,
@@ -548,7 +512,6 @@ struct Capture {
     limit: usize,
 }
 
-#[cfg(feature = "rules")]
 impl Capture {
     fn new(limit: u64) -> Self {
         Self {
@@ -582,7 +545,6 @@ impl Capture {
     }
 }
 
-#[cfg(feature = "rules")]
 enum Event {
     Exited,
     /// Every holder of the output pipe has closed it.
@@ -591,7 +553,6 @@ enum Event {
 }
 
 /// A run, shared by the thread running it and the clients asking about it.
-#[cfg(feature = "rules")]
 struct Live {
     id: u64,
     /// The client's id for the request, so a resent request doesn't run
@@ -603,7 +564,6 @@ struct Live {
     state: Mutex<Going>,
 }
 
-#[cfg(feature = "rules")]
 struct Going {
     state: RunState,
     /// When each invocation started, and how it ended and how long it took.
@@ -614,7 +574,6 @@ struct Going {
     current: Option<mpsc::Sender<Event>>,
 }
 
-#[cfg(feature = "rules")]
 impl Live {
     fn new(id: u64, request: String, origin: Origin, plan: Plan) -> Self {
         let started = SystemTime::now()
@@ -861,7 +820,7 @@ impl Live {
 
 /// Stops the process group Monodrive made for an invocation: SIGTERM, or
 /// SIGKILL when `force`.
-#[cfg(all(unix, feature = "rules"))]
+#[cfg(unix)]
 fn stop(group: libc::pid_t, force: bool) {
     // SAFETY: killpg has no memory preconditions; `group` is the group of
     // a child this process hasn't reaped.
@@ -870,10 +829,10 @@ fn stop(group: libc::pid_t, force: bool) {
 
 /// The job object an invocation's process is in, and with it every process
 /// it starts.
-#[cfg(all(windows, feature = "rules"))]
+#[cfg(windows)]
 struct Job(windows_sys::Win32::Foundation::HANDLE);
 
-#[cfg(all(windows, feature = "rules"))]
+#[cfg(windows)]
 impl Job {
     /// A job holding `child`, which is left out if it has already exited,
     /// since Windows won't add a process that has.
@@ -897,7 +856,7 @@ impl Job {
     }
 }
 
-#[cfg(all(windows, feature = "rules"))]
+#[cfg(windows)]
 impl Drop for Job {
     fn drop(&mut self) {
         // SAFETY: the handle is this job's own, open since `holding`.
@@ -906,25 +865,24 @@ impl Drop for Job {
 }
 
 /// Ends every process in the invocation's job at once.
-#[cfg(all(windows, feature = "rules"))]
+#[cfg(windows)]
 fn stop(job: &Job, _force: bool) {
     // SAFETY: the job's handle is open while `job` lives.
     unsafe { windows_sys::Win32::System::JobObjects::TerminateJobObject(job.0, 1) };
 }
 
-#[cfg(all(unix, feature = "rules"))]
+#[cfg(unix)]
 fn signal_of(status: std::process::ExitStatus) -> i32 {
     status.signal().unwrap_or(0)
 }
 
 /// Every Windows exit has a code.
-#[cfg(all(windows, feature = "rules"))]
+#[cfg(windows)]
 fn signal_of(_status: std::process::ExitStatus) -> i32 {
     0
 }
 
 /// The owner's runs, newest first: those going and the latest ended.
-#[cfg(feature = "rules")]
 pub struct Runs {
     runs: Mutex<(u64, Vec<Arc<Live>>)>,
     /// Wakes the owner's poll loop when a run ends, so it can exit once
@@ -932,7 +890,6 @@ pub struct Runs {
     wake: Option<UnixStream>,
 }
 
-#[cfg(feature = "rules")]
 impl Runs {
     pub fn new(wake: Option<UnixStream>) -> Arc<Self> {
         Arc::new(Self {

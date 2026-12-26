@@ -1,6 +1,5 @@
-//! The Rust operation owner's engine: the journal, the undo history and how
-//! each request changes the disk. GPUI's app runs it; the Blood desktop's own is
-//! `app/owner_engine.blood`, and the two read each other's journals.
+//! The operation owner's engine: the journal, the undo history and how
+//! each request changes the disk.
 
 mod jobs;
 mod owner;

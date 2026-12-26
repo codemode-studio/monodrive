@@ -82,7 +82,6 @@ pub fn measure(
 }
 
 /// What `walk` meets, a folder's items all together.
-#[cfg_attr(not(feature = "rules"), allow(dead_code))]
 pub(crate) enum Met<'a> {
     /// A folder inside folder `parent`. Folders are numbered from 1 as
     /// they're met; the one walked is 0. A placeholder folder isn't walked.

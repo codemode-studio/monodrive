@@ -6,20 +6,15 @@
 //! settings.json.
 
 use crate::disk;
-#[cfg(feature = "rules")]
 use crate::search::Query;
-#[cfg(feature = "rules")]
 use crate::user_commands::Definition;
-#[cfg(feature = "rules")]
 use crate::volumes::{self, Volume, VolumeId};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 /// How many recently opened files are kept.
-#[cfg(feature = "rules")]
 pub const RECENTS: usize = 50;
 /// How many recent searches are kept.
-#[cfg(feature = "rules")]
 pub const RECENT_SEARCHES: usize = 10;
 
 /// Where the lists are saved.
@@ -33,7 +28,6 @@ pub struct Store {
 }
 
 /// A pinned folder.
-#[cfg(feature = "rules")]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Favorite {
     /// Where it was when it was pinned.
@@ -46,7 +40,6 @@ pub struct Favorite {
 
 /// The volume a favorite was pinned on, so it's found again by identity
 /// wherever that volume mounts, and never on another of the same name.
-#[cfg(feature = "rules")]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Pinned {
     pub id: VolumeId,
@@ -55,7 +48,6 @@ pub struct Pinned {
     pub mount: PathBuf,
 }
 
-#[cfg(feature = "rules")]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub enum Availability {
     /// Where the folder is now, on a remounted volume maybe not where it
@@ -65,14 +57,12 @@ pub enum Availability {
     Unavailable(#[serde(serialize_with = "crate::wire::unnamed")] String),
 }
 
-#[cfg(feature = "rules")]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Place {
     pub favorite: Favorite,
     pub availability: Availability,
 }
 
-#[cfg(feature = "rules")]
 impl Place {
     /// Where it is now, if it can be opened.
     pub fn at(&self) -> Option<&Path> {
@@ -84,7 +74,6 @@ impl Place {
 }
 
 /// A repository the user asked Monodrive to remember.
-#[cfg(feature = "rules")]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Registration {
     pub common_dir: PathBuf,
@@ -92,7 +81,6 @@ pub struct Registration {
     pub path: PathBuf,
 }
 
-#[cfg(feature = "rules")]
 impl Registration {
     /// Whether the repository is still there, without running git.
     pub fn resolve(&self) -> Availability {
@@ -111,7 +99,6 @@ impl Registration {
 }
 
 /// A saved server. Forgetting one changes nothing on it.
-#[cfg(feature = "rules")]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Source {
     pub id: String,
@@ -123,7 +110,6 @@ pub struct Source {
 }
 
 /// Where a search looks when its query has no `in:`.
-#[cfg(feature = "rules")]
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Scope {
@@ -135,7 +121,6 @@ pub enum Scope {
 }
 
 /// A search kept by name. Saving one never runs it.
-#[cfg(feature = "rules")]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SavedSearch {
     pub name: String,
@@ -147,7 +132,6 @@ pub struct SavedSearch {
 
 /// A search the window ran and showed results for. Agents' searches aren't
 /// kept, so no tool reads these.
-#[cfg(feature = "rules")]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RecentSearch {
     /// As `Search::stored` prints it.
@@ -156,31 +140,23 @@ pub struct RecentSearch {
     pub scope: Scope,
 }
 
-#[cfg(feature = "rules")]
 #[derive(Default, Serialize, Deserialize)]
 struct Saved {
     /// `None` until the first change, which keeps the defaults until then.
-    #[cfg(feature = "rules")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     favorites: Option<Vec<Favorite>>,
-    #[cfg(feature = "rules")]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     searches: Vec<SavedSearch>,
     /// Newest first.
-    #[cfg(feature = "rules")]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     recent_searches: Vec<RecentSearch>,
-    #[cfg(feature = "rules")]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     repositories: Vec<Registration>,
-    #[cfg(feature = "rules")]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     commands: Vec<Definition>,
-    #[cfg(feature = "rules")]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     remotes: Vec<Source>,
     /// Connect to Server's addresses, never with a password.
-    #[cfg(feature = "rules")]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     servers: Vec<String>,
     /// Preserves keys owned by Blood or future versions when Rust writes.
@@ -189,7 +165,6 @@ struct Saved {
 }
 
 /// `path` if there's a folder there now, or why not. Reads the disk.
-#[cfg(feature = "rules")]
 pub fn folder_at(path: PathBuf) -> Availability {
     match std::fs::metadata(&path) {
         Ok(meta) if meta.is_dir() => Availability::Available(path),
@@ -201,7 +176,6 @@ pub fn folder_at(path: PathBuf) -> Availability {
     }
 }
 
-#[cfg(feature = "rules")]
 impl Favorite {
     /// The folder at `path` as it's on `volumes` now.
     pub fn of(path: &Path, volumes: &[Volume]) -> Self {
@@ -264,7 +238,6 @@ impl Store {
 
     /// The favorites in order, each with where it is now or why it can't
     /// be opened. Reads the disk for each.
-    #[cfg(feature = "rules")]
     pub fn places(&self, volumes: &[Volume]) -> Result<Vec<Place>, String> {
         Ok(self
             .favorites()?
@@ -280,7 +253,6 @@ impl Store {
     /// where it really is. A folder that's already pinned moves to `at`, or
     /// stays where it is without one. One saved at `path` with no folder
     /// there now moves to `at` all the same.
-    #[cfg(feature = "rules")]
     pub fn pin(
         &self,
         path: &Path,
@@ -321,7 +293,6 @@ impl Store {
     /// in the list as it is now, as a line drawn between two rows shows. One
     /// already pinned moves, and leaving from above `at` takes one off it.
     /// All of them or none.
-    #[cfg(feature = "rules")]
     pub fn pin_before(
         &self,
         paths: &[PathBuf],
@@ -361,7 +332,6 @@ impl Store {
 
     /// Moves this saved favorite to position `at`, whether it's available or
     /// not: a folder at its path now may be another drive's.
-    #[cfg(feature = "rules")]
     pub fn move_favorite(&self, favorite: &Favorite, at: usize) -> Result<(), String> {
         locked(&self.places, || {
             let mut favorites = self.favorites()?;
@@ -378,7 +348,6 @@ impl Store {
     /// Forgets the favorite that's the folder at `path` now, or else one
     /// saved at `path`, so an unavailable one can be forgotten too. The
     /// folder itself stays where it is.
-    #[cfg(feature = "rules")]
     pub fn unpin(&self, path: &Path, volumes: &[Volume]) -> Result<(), String> {
         let real = crate::paths::canonical(path).unwrap_or_else(|_| path.into());
         locked(&self.places, || {
@@ -394,7 +363,6 @@ impl Store {
     }
 
     /// The saved searches in their order.
-    #[cfg(feature = "rules")]
     pub fn searches(&self) -> Result<Vec<SavedSearch>, String> {
         Ok(self.saved()?.searches)
     }
@@ -402,7 +370,6 @@ impl Store {
     /// Saves `search` at position `at`, or last, and returns it as saved,
     /// its query reprinted. One already saved under its name is replaced
     /// where it is, or moved to `at`.
-    #[cfg(feature = "rules")]
     pub fn save_search(
         &self,
         search: SavedSearch,
@@ -416,7 +383,6 @@ impl Store {
     /// Saves `search`, whose query is as `Query` prints it, at position `at`,
     /// or last, and returns it as saved. One already saved under its name is
     /// replaced where it is, or moved to `at`.
-    #[cfg(feature = "rules")]
     pub fn keep_search(
         &self,
         search: SavedSearch,
@@ -453,7 +419,6 @@ impl Store {
         Ok(search)
     }
 
-    #[cfg(feature = "rules")]
     pub fn rename_search(&self, name: &str, to: &str) -> Result<(), String> {
         let to = named(to)?;
         self.change_searches(|searches| {
@@ -469,7 +434,6 @@ impl Store {
         })
     }
 
-    #[cfg(feature = "rules")]
     pub fn remove_search(&self, name: &str) -> Result<(), String> {
         self.change_searches(|searches| {
             let ix = searches
@@ -482,13 +446,11 @@ impl Store {
     }
 
     /// The searches run lately, newest first.
-    #[cfg(feature = "rules")]
     pub fn recent_searches(&self) -> Result<Vec<RecentSearch>, String> {
         Ok(self.saved()?.recent_searches)
     }
 
     /// Records that `search` ran, keeping the newest `RECENT_SEARCHES`.
-    #[cfg(feature = "rules")]
     pub fn searched(&self, search: RecentSearch) -> Result<(), String> {
         locked(&self.places, || {
             let mut saved = self.saved()?;
@@ -500,7 +462,6 @@ impl Store {
         })
     }
 
-    #[cfg(feature = "rules")]
     pub fn clear_recent_searches(&self) -> Result<(), String> {
         locked(&self.places, || {
             let mut saved = self.saved()?;
@@ -509,7 +470,6 @@ impl Store {
         })
     }
 
-    #[cfg(feature = "rules")]
     fn change_searches(
         &self,
         change: impl FnOnce(&mut Vec<SavedSearch>) -> Result<(), String>,
@@ -522,14 +482,12 @@ impl Store {
     }
 
     /// The registered repositories in the order they were registered.
-    #[cfg(feature = "rules")]
     pub fn repositories(&self) -> Result<Vec<Registration>, String> {
         Ok(self.saved()?.repositories)
     }
 
     /// Adds `repo`, or updates the one with its common Git folder where it
     /// is. `worktrees::register` finds what to pass.
-    #[cfg(feature = "rules")]
     pub fn register_repository(&self, repo: Registration) -> Result<(), String> {
         locked(&self.places, || {
             let mut saved = self.saved()?;
@@ -545,7 +503,6 @@ impl Store {
     /// Forgets the repository shown at `path`, or whose common Git folder
     /// it is, and returns it. Only the bookmark goes; Git and the files are
     /// untouched.
-    #[cfg(feature = "rules")]
     pub fn forget_repository(&self, path: &Path) -> Result<Registration, String> {
         let real = crate::paths::canonical(path).unwrap_or_else(|_| path.into());
         locked(&self.places, || {
@@ -566,12 +523,10 @@ impl Store {
     }
 
     /// The saved commands in the order they were saved.
-    #[cfg(feature = "rules")]
     pub fn commands(&self) -> Result<Vec<Definition>, String> {
         Ok(self.saved()?.commands)
     }
 
-    #[cfg(feature = "rules")]
     pub fn command(&self, name: &str) -> Result<Definition, String> {
         self.commands()?
             .into_iter()
@@ -581,7 +536,6 @@ impl Store {
 
     /// Validates `command` and saves it, replacing the one saved under its
     /// name where it is, and returns it as saved. Running it is separate.
-    #[cfg(feature = "rules")]
     pub fn save_command(&self, command: Definition) -> Result<Definition, String> {
         let command = command.validated()?;
         locked(&self.places, || {
@@ -596,7 +550,6 @@ impl Store {
         Ok(command)
     }
 
-    #[cfg(feature = "rules")]
     pub fn remove_command(&self, name: &str) -> Result<(), String> {
         locked(&self.places, || {
             let mut saved = self.saved()?;
@@ -611,13 +564,11 @@ impl Store {
     }
 
     /// The saved remote sources in the order they were added.
-    #[cfg(feature = "rules")]
     pub fn remotes(&self) -> Result<Vec<Source>, String> {
         Ok(self.saved()?.remotes)
     }
 
     /// Runs a read, change and write of the saved remote sources.
-    #[cfg(feature = "rules")]
     pub(crate) fn change_remotes<T>(
         &self,
         change: impl FnOnce(&mut Vec<Source>) -> Result<T, String>,
@@ -634,7 +585,6 @@ impl Store {
     }
 
     /// Forgets the source `id` and returns it. Nothing on the server changes.
-    #[cfg(feature = "rules")]
     pub fn forget_remote(&self, id: &str) -> Result<Source, String> {
         locked(&self.places, || {
             let mut saved = self.saved()?;
@@ -650,13 +600,11 @@ impl Store {
     }
 
     /// Connect to Server's saved addresses in the order they were saved.
-    #[cfg(feature = "rules")]
     pub fn servers(&self) -> Result<Vec<String>, String> {
         Ok(self.saved()?.servers)
     }
 
     /// Keeps `address`, as `servers::address` wrote it, unless it's saved.
-    #[cfg(feature = "rules")]
     pub fn save_server(&self, address: &str) -> Result<(), String> {
         locked(&self.places, || {
             let mut saved = self.saved()?;
@@ -669,7 +617,6 @@ impl Store {
     }
 
     /// Forgets the saved `address`. A share mounted from it stays mounted.
-    #[cfg(feature = "rules")]
     pub fn forget_server(&self, address: &str) -> Result<(), String> {
         locked(&self.places, || {
             let mut saved = self.saved()?;
@@ -695,7 +642,6 @@ impl Store {
 
     /// Files opened through Monodrive, newest first. A file that doesn't
     /// read is an error, so `opened` never replaces it.
-    #[cfg(feature = "rules")]
     pub fn recents(&self) -> Result<Vec<PathBuf>, String> {
         match std::fs::read(&self.recents) {
             Ok(bytes) => serde_json::from_slice(&bytes)
@@ -707,7 +653,6 @@ impl Store {
 
     /// Records that the file at `path` was opened, keeping the newest
     /// `RECENTS`.
-    #[cfg(feature = "rules")]
     pub fn opened(&self, path: &Path) -> Result<(), String> {
         locked(&self.recents, || {
             let mut recents = self.recents()?;
@@ -719,7 +664,6 @@ impl Store {
     }
 
     /// Empties the list, even one that doesn't read.
-    #[cfg(feature = "rules")]
     pub fn clear_recents(&self) -> Result<(), String> {
         locked(&self.recents, || {
             write(&self.recents, &Vec::<PathBuf>::new())
@@ -729,12 +673,10 @@ impl Store {
     /// The saved favorites, or the defaults until they're first changed. A
     /// file that doesn't read is an error, so a change never replaces a
     /// list Monodrive couldn't read.
-    #[cfg(feature = "rules")]
     fn favorites(&self) -> Result<Vec<Favorite>, String> {
         Ok(self.saved()?.favorites.unwrap_or_else(defaults))
     }
 
-    #[cfg(feature = "rules")]
     fn saved(&self) -> Result<Saved, String> {
         match std::fs::read(&self.places) {
             Ok(bytes) => serde_json::from_slice(&bytes)
@@ -744,7 +686,6 @@ impl Store {
         }
     }
 
-    #[cfg(feature = "rules")]
     fn save_favorites(&self, favorites: Vec<Favorite>) -> Result<(), String> {
         let mut saved = self.saved()?;
         saved.favorites = Some(favorites);
@@ -753,7 +694,6 @@ impl Store {
 }
 
 /// A saved search's name, trimmed.
-#[cfg(feature = "rules")]
 fn named(name: &str) -> Result<String, String> {
     let name = name.trim();
     if name.is_empty() {
@@ -767,7 +707,6 @@ fn named(name: &str) -> Result<String, String> {
 /// so there it's Home and those of Documents, Downloads, Pictures and Videos
 /// that exist. Windows has Explorer's: Home and the profile's Desktop,
 /// Documents, Downloads, Pictures, Music and Videos that exist.
-#[cfg(feature = "rules")]
 fn defaults() -> Vec<Favorite> {
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let mac = cfg!(target_os = "macos");
@@ -799,7 +738,6 @@ fn defaults() -> Vec<Favorite> {
         .collect()
 }
 
-#[cfg(feature = "rules")]
 /// Runs a read, change and write of `file` holding its lock file, which
 /// the window and every MCP server share, so no change is lost to another.
 fn locked<T>(file: &Path, change: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
@@ -807,14 +745,13 @@ fn locked<T>(file: &Path, change: impl FnOnce() -> Result<T, String>) -> Result<
     change()
 }
 
-#[cfg(feature = "rules")]
 /// Replaces the file at `path` with `value` as JSON.
 fn write(path: &Path, value: &impl Serialize) -> Result<(), String> {
     let json = serde_json::to_vec_pretty(value).map_err(|e| e.to_string())?;
     disk::replace_file(path, &json).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-#[cfg(all(test, feature = "rules"))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::worktrees::tests::real_tempdir;

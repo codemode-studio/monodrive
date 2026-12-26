@@ -2,14 +2,10 @@
 //! opening files with a chosen app, and changing the default for a file's
 //! type. Only the window offers these; an agent opens files itself.
 
-#[cfg(feature = "rules")]
 use std::collections::HashSet;
-#[cfg(feature = "rules")]
 use std::path::Path;
-#[cfg(any(not(target_os = "linux"), feature = "rules"))]
 use std::path::PathBuf;
 
-#[cfg(any(not(target_os = "linux"), feature = "rules"))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct App {
     /// As the system shows it: without `.app` on macOS, the desktop entry's
@@ -27,23 +23,21 @@ pub struct App {
 #[cfg(target_os = "macos")]
 #[path = "apps/macos.rs"]
 mod platform;
-#[cfg(all(target_os = "linux", feature = "rules"))]
+#[cfg(target_os = "linux")]
 #[path = "apps/linux.rs"]
 mod platform;
 #[cfg(windows)]
 #[path = "apps/windows.rs"]
 mod platform;
-#[cfg(all(target_os = "linux", feature = "rules"))]
+#[cfg(target_os = "linux")]
 pub(crate) use platform::mime_by_name;
 #[cfg(target_os = "macos")]
 pub use platform::reveal_in_finder;
-#[cfg(any(not(target_os = "linux"), feature = "rules"))]
 pub use platform::{can_open, default_for, make_default, open_with, with_bundle_id};
-#[cfg(all(target_os = "linux", feature = "rules"))]
+#[cfg(target_os = "linux")]
 pub use platform::{desktop_icon, globs_for, icon_names, name_matches, with_wm_class};
 
 /// The apps Open With offers.
-#[cfg(feature = "rules")]
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Offered {
     /// A to Z, the default first.
@@ -56,7 +50,6 @@ pub struct Offered {
 /// selection can be thousands of files, so regular files with an extension ask
 /// once per extension. A link, a folder or a file with no extension may be any
 /// type, so each of those asks for itself. Reads the disk.
-#[cfg(feature = "rules")]
 pub fn offered(
     files: &[PathBuf],
     can_open: impl Fn(&Path) -> Vec<App>,
@@ -97,7 +90,7 @@ pub fn offered(
     }
 }
 
-#[cfg(all(test, any(not(target_os = "linux"), feature = "rules")))]
+#[cfg(test)]
 mod tests {
     use super::*;
 

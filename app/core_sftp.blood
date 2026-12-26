@@ -26,24 +26,19 @@ priv const FXP_VERSION: u8 = 2
 priv const FXP_OPEN: u8 = 3
 priv const FXP_CLOSE: u8 = 4
 priv const FXP_READ: u8 = 5
-priv const FXP_WRITE: u8 = 6
 priv const FXP_LSTAT: u8 = 7
 priv const FXP_OPENDIR: u8 = 11
 priv const FXP_READDIR: u8 = 12
-priv const FXP_REMOVE: u8 = 13
 priv const FXP_MKDIR: u8 = 14
-priv const FXP_RMDIR: u8 = 15
 priv const FXP_REALPATH: u8 = 16
 priv const FXP_STAT: u8 = 17
 priv const FXP_RENAME: u8 = 18
 priv const FXP_READLINK: u8 = 19
-priv const FXP_SYMLINK: u8 = 20
 priv const FXP_STATUS: u8 = 101
 priv const FXP_HANDLE: u8 = 102
 priv const FXP_DATA: u8 = 103
 priv const FXP_NAME: u8 = 104
 priv const FXP_ATTRS: u8 = 105
-priv const FXP_EXTENDED: u8 = 200
 
 priv const FX_OK: u32 = 0
 priv const FX_EOF: u32 = 1
@@ -58,9 +53,6 @@ priv const ATTR_ACMODTIME: u32 = 8
 priv const ATTR_EXTENDED: u32 = 0x8000_0000
 
 pub const SFTP_OPEN_READ: u32 = 1
-pub const SFTP_OPEN_NEW: u32 = 42
-
-priv const POSIX_RENAME: str = "posix-rename@openssh.com"
 
 priv const IO_OK: u8 = 0
 priv const IO_CLOSED: u8 = 1
@@ -72,23 +64,18 @@ priv const IO_BROKEN_CANCEL: u8 = 4
 pub enum RemoteAsk {
     SshConfig
     Start { program: str, args: Vec<str>, lc_all_c: bool }
-    Write { id: u64, timeout_ms: u64, job: Option<u64> = .None }
-    Read { id: u64, max: u64, timeout_ms: u64, job: Option<u64> = .None }
+    Write { id: u64, timeout_ms: u64 }
+    Read { id: u64, max: u64, timeout_ms: u64 }
     Stderr { id: u64, wait_ms: u64 }
     Stop { id: u64 }
 
-    OpenRead { path: str }
     ReadFile { id: u64, max: u64 }
-    FinishRead { id: u64 }
     CreateWrite { path: str, mode: u32 }
     WriteFile { id: u64 }
     FinishWrite { id: u64, mtime: Option<u64> = .None }
     CloseFile { id: u64 }
     MakeDir { path: str, mode: u32 }
     MakeDirAll { path: str }
-    MakeSymlink { target: str, link: str }
-    ReadSymlink { path: str }
-    StatLocal { path: str }
     ReadDirs { dirs: Vec<str> }
 
     Pid
@@ -98,8 +85,6 @@ pub enum RemoteAsk {
     RenameFile { from: str, to: str }
     RemoveCache { path: str }
     Nfd { names: Vec<str> }
-    JobCancelled { job: u64 }
-    AddCopied { job: u64, bytes: u64 }
 }
 
 /// Structured local I/O answer so Blood distinguishes AlreadyExists.
@@ -109,15 +94,6 @@ pub enum LocalIo<T> {
     Exists
     Err { message: str }
 }
-
-@derive(std.Json, Copy, Eq)
-pub struct FileStamp { size: u64, mtime_secs: u64, mtime_nanos: u32 }
-
-@derive(std.Json, Copy)
-pub struct OpenedLocal { id: u64, size: u64, mode: u32, mtime_secs: u64, mtime_nanos: u32 }
-
-@derive(std.Json, Copy)
-pub struct LocalMeta { kind: EntryKind, size: u64, mode: u32 }
 
 @derive(std.Json)
 pub struct LocalDirEntry { name: Option<str> = .None, kind: EntryKind, size: u64, mode: u32 }
@@ -156,13 +132,6 @@ pub enum RemoteError {
     Changed(str)
     TooBig(str)
     Cancelled
-}
-
-/// The connection is the problem, not one item: a job stops, recoverably,
-/// rather than failing each of its items the same way.
-pub fn RemoteError.is_connection(e: RemoteError) -> bool {
-    e is .InteractiveAuth(_) | .AuthFailed { .. } | .HostKeyChanged(_) | .HostKeyUnknown(_)
-        | .Unreachable { .. } | .NoSftp(_) | .Timeout(_) | .Disconnected(_) | .Protocol(_)
 }
 
 /// The same error, saying which item it's about.
@@ -453,7 +422,6 @@ pub struct SftpConn {
     host: str
     alive: bool
     lost: Option<RemoteError> = .None
-    can_replace: bool = false
     next_id: u32 = 0
     timeout_ms: u64 = REMOTE_REQUEST_MS
     buf: std.bytes.Bytes = std.bytes.Bytes.new()
@@ -490,8 +458,8 @@ priv fn SftpConn.agree_on_version(mut conn: SftpConn, connect_ms: u64) needs { C
     init.push_u32_be(5u32)
     init.push_byte(FXP_INIT)
     init.push_u32_be(3u32)
-    conn.write_raw(std.bytes.Bytes.into_vec(move init), connect_ms, .None)?
-    let reply = conn.read_reply(0u32, connect_ms, .None, [])?
+    conn.write_raw(std.bytes.Bytes.into_vec(move init), connect_ms)?
+    let reply = conn.read_reply(0u32, connect_ms, [])?
     if reply.kind != FXP_VERSION {
         fail conn.malformed("didn't answer with its SFTP version")
     }
@@ -500,12 +468,9 @@ priv fn SftpConn.agree_on_version(mut conn: SftpConn, connect_ms: u64) needs { C
     if version < 3u32 {
         fail conn.malformed("speaks SFTP $version, older than 3")
     }
-    let ext_rename = std.bytes.of_str(POSIX_RENAME)
     while !reader.is_empty() {
-        let name = read_sftp_bytes(mut reader) ?? { fail conn.malformed("sent a reply cut short") }
-        let matched = std.bytes.eq(name, ext_rename.view_of())
         let _ = read_sftp_bytes(mut reader) ?? { fail conn.malformed("sent a reply cut short") }
-        if matched { conn.can_replace = true }
+        let _ = read_sftp_bytes(mut reader) ?? { fail conn.malformed("sent a reply cut short") }
     }
 }
 
@@ -562,9 +527,9 @@ priv fn SftpConn.next_req_id(mut c: SftpConn) -> u32 {
     c.next_id
 }
 
-pub fn SftpConn.write_raw(mut c: SftpConn, move bytes: Vec<u8>, timeout_ms: u64, job: Option<u64>) needs { Core } fails { RemoteError } {
+pub fn SftpConn.write_raw(mut c: SftpConn, move bytes: Vec<u8>, timeout_ms: u64) needs { Core } fails { RemoteError } {
     if c.lost is .Some(err) { fail err.clone() }
-    let reply = try { remote_carry(.Write { id: c.proc_id, timeout_ms, job }, move bytes)? } catch {
+    let reply = try { remote_carry(.Write { id: c.proc_id, timeout_ms }, move bytes)? } catch {
         Failure.Cancelled => fail RemoteError.Cancelled
         Failure.Said(_) => fail c.ended(.Disconnected("the connection closed"))
     }
@@ -595,7 +560,7 @@ pub fn SftpConn.encode_frame(mut c: SftpConn, mut out: std.bytes.Bytes, kind: u8
     id
 }
 
-priv fn SftpConn.ensure_bytes(mut c: SftpConn, want: u64, deadline_ns: u64, timeout_ms: u64, job: Option<u64>) needs { Core, std.sys.Clock } fails { RemoteError } {
+priv fn SftpConn.ensure_bytes(mut c: SftpConn, want: u64, deadline_ns: u64, timeout_ms: u64) needs { Core, std.sys.Clock } fails { RemoteError } {
     while c.buf.len() - c.head < want {
         if c.head == c.buf.len() {
             c.buf.clear()
@@ -607,7 +572,7 @@ priv fn SftpConn.ensure_bytes(mut c: SftpConn, want: u64, deadline_ns: u64, time
         let now = std.sys.Clock.now()
         if now >= deadline_ns { fail c.timed_out(timeout_ms) }
         let rem_ms = std.num.max((deadline_ns - now + 999_999) / 1_000_000, 1)
-        let chunk = try { remote_raw(.Read { id: c.proc_id, max: 131_072, timeout_ms: rem_ms, job })? } catch {
+        let chunk = try { remote_raw(.Read { id: c.proc_id, max: 131_072, timeout_ms: rem_ms })? } catch {
             Failure.Cancelled => fail RemoteError.Cancelled
             Failure.Said(why) => fail c.lose(.Protocol("reading from the server failed: $why"))
         }
@@ -628,19 +593,19 @@ priv fn SftpConn.ensure_bytes(mut c: SftpConn, want: u64, deadline_ns: u64, time
 /// Takes the next frame, which then ends at `c.head`, and returns how long it is
 /// after its length. A wait that's cancelled takes nothing, so the connection
 /// can still be used.
-priv fn SftpConn.next_frame(mut c: SftpConn, deadline_ns: u64, timeout_ms: u64, job: Option<u64>) -> u64 needs { Core, std.sys.Clock } fails { RemoteError } {
-    c.ensure_bytes(4, deadline_ns, timeout_ms, job)?
+priv fn SftpConn.next_frame(mut c: SftpConn, deadline_ns: u64, timeout_ms: u64) -> u64 needs { Core, std.sys.Clock } fails { RemoteError } {
+    c.ensure_bytes(4, deadline_ns, timeout_ms)?
     let length = std.bytes.load_u32_be(c.buf.view_of(), c.head).to_u64()
     if length == 0 || length > SFTP_MAX_PACKET {
         fail c.lose(.Protocol("the server sent a frame of $length bytes, outside what SFTP allows. A shell startup file printing text on the server does this."))
     }
-    c.ensure_bytes(4 + length, deadline_ns, timeout_ms, job)?
+    c.ensure_bytes(4 + length, deadline_ns, timeout_ms)?
     c.head += 4 + length
     length
 }
 
-priv fn SftpConn.read_frame(mut c: SftpConn, deadline_ns: u64, timeout_ms: u64, job: Option<u64>) -> (u8, u32, Vec<u8>) needs { Core, std.sys.Clock } fails { RemoteError } {
-    let length = c.next_frame(deadline_ns, timeout_ms, job)?
+priv fn SftpConn.read_frame(mut c: SftpConn, deadline_ns: u64, timeout_ms: u64) -> (u8, u32, Vec<u8>) needs { Core, std.sys.Clock } fails { RemoteError } {
+    let length = c.next_frame(deadline_ns, timeout_ms)?
     let start = c.head - length
     let kind = c.buf.byte(start)
     if kind == FXP_VERSION {
@@ -657,7 +622,7 @@ priv fn SftpConn.read_frame(mut c: SftpConn, deadline_ns: u64, timeout_ms: u64, 
 
 /// Reads until the reply for `want_id` arrives, stashing out-of-order replies
 /// whose id is in `keep_ids` and ignoring replies for unknown ids.
-pub fn SftpConn.read_reply(mut c: SftpConn, want_id: u32, timeout_ms: u64, job: Option<u64>, keep_ids: Vec<u32>) -> SftpReply needs { Core, std.sys.Clock } fails { RemoteError } {
+pub fn SftpConn.read_reply(mut c: SftpConn, want_id: u32, timeout_ms: u64, keep_ids: Vec<u32>) -> SftpReply needs { Core, std.sys.Clock } fails { RemoteError } {
     if c.lost is .Some(err) { fail err.clone() }
     for i in 0..c.early.len() {
         if c.early[i].id == want_id {
@@ -668,7 +633,7 @@ pub fn SftpConn.read_reply(mut c: SftpConn, want_id: u32, timeout_ms: u64, job: 
     }
     let deadline_ns = std.sys.Clock.now() + timeout_ms * 1_000_000
     loop {
-        let (kind, id, body) = c.read_frame(deadline_ns, timeout_ms, job)?
+        let (kind, id, body) = c.read_frame(deadline_ns, timeout_ms)?
         if id == want_id { return SftpReply { kind, body: move body } }
         if keep_ids.contains(id) && c.early.len() < 64 {
             c.early.push(EarlyReply { id, reply: SftpReply { kind, body: move body } })
@@ -684,7 +649,7 @@ priv fn in_id_range(id: u32, min_keep: u32, max_keep: u32) -> bool {
 /// `c.buf` and appends `FXP_DATA` payload bytes into `out` without intermediate
 /// allocations. Returns the number of data bytes appended (0 on `FX_EOF`).
 pub fn SftpConn.read_data_into(
-    mut c: SftpConn, want_id: u32, min_keep: u32, max_keep: u32, len: u32, timeout_ms: u64, job: Option<u64>, mut out: std.bytes.Bytes
+    mut c: SftpConn, want_id: u32, min_keep: u32, max_keep: u32, len: u32, timeout_ms: u64, mut out: std.bytes.Bytes
 ) -> u32 needs { Core, std.sys.Clock } fails { RemoteError } {
     if c.lost is .Some(err) { fail err.clone() }
     for i in 0..c.early.len() {
@@ -699,7 +664,7 @@ pub fn SftpConn.read_data_into(
     }
     let deadline_ns = std.sys.Clock.now() + timeout_ms * 1_000_000
     loop {
-        let length = c.next_frame(deadline_ns, timeout_ms, job)?
+        let length = c.next_frame(deadline_ns, timeout_ms)?
         let start = c.head - length
         let kind = c.buf.byte(start)
         if kind == FXP_VERSION { continue }
@@ -729,51 +694,11 @@ pub fn SftpConn.read_data_into(
     }
 }
 
-/// Fast path for bulk uploads: reads and checks `FXP_STATUS` for `want_id`
-/// directly out of `c.buf`, avoiding allocations on `FX_OK`.
-pub fn SftpConn.read_checked_range(
-    mut c: SftpConn, want_id: u32, min_keep: u32, max_keep: u32, timeout_ms: u64, job: Option<u64>
-) needs { Core, std.sys.Clock } fails { RemoteError } {
-    if c.lost is .Some(err) { fail err.clone() }
-    for i in 0..c.early.len() {
-        if c.early[i].id == want_id {
-            let found = c.early[i].reply.clone()
-            let _ = try c.early.remove(i)
-            c.checked(found)?
-            return
-        }
-    }
-    let deadline_ns = std.sys.Clock.now() + timeout_ms * 1_000_000
-    loop {
-        let length = c.next_frame(deadline_ns, timeout_ms, job)?
-        let start = c.head - length
-        let kind = c.buf.byte(start)
-        if kind == FXP_VERSION { continue }
-        if length < 5 { fail c.lose(.Protocol("the server sent a reply too short to read")) }
-        let id_slice = c.buf.view_range(start + 1, start + 5)
-        let id = ((id_slice[0].to_u32() << 24u32) | (id_slice[1].to_u32() << 16u32) | (id_slice[2].to_u32() << 8u32) | id_slice[3].to_u32())
-        if id != want_id {
-            if in_id_range(id, min_keep, max_keep) && c.early.len() < 64 {
-                c.early.push(EarlyReply { id, reply: SftpReply { kind, body: c.buf.view_range(start + 5, start + length).to_vec() } })
-            }
-            continue
-        }
-        if kind == FXP_STATUS && length >= 9 {
-            let cs = c.buf.view_range(start + 5, start + 9)
-            let code = ((cs[0].to_u32() << 24u32) | (cs[1].to_u32() << 16u32) | (cs[2].to_u32() << 8u32) | cs[3].to_u32())
-            if code == FX_OK { return }
-        }
-        let reply = SftpReply { kind, body: c.buf.view_range(start + 5, start + length).to_vec() }
-        c.checked(reply)?
-        return
-    }
-}
-
 priv fn SftpConn.ask(mut c: SftpConn, kind: u8, body: [u8]) -> SftpReply needs { Core, std.sys.Clock } fails { RemoteError } {
     let frame = std.bytes.Bytes.with_capacity(9 + body.len())
     let id = c.encode_frame(mut frame, kind, body)?
-    c.write_raw(std.bytes.Bytes.into_vec(move frame), c.timeout_ms, .None)?
-    c.read_reply(id, c.timeout_ms, .None, [])?
+    c.write_raw(std.bytes.Bytes.into_vec(move frame), c.timeout_ms)?
+    c.read_reply(id, c.timeout_ms, [])?
 }
 
 priv fn put_sftp_str(mut out: std.bytes.Bytes, s: str) {
@@ -934,8 +859,8 @@ pub fn SftpConn.close_handle(mut c: SftpConn, handle: [u8], short_timeout: bool)
     let timeout = if short_timeout { std.num.min(CLOSE_CANCELLED_MS, c.timeout_ms) } else { c.timeout_ms }
     let frame = std.bytes.Bytes.with_capacity(9 + body.len())
     let id = c.encode_frame(mut frame, FXP_CLOSE, body.view_of())?
-    c.write_raw(std.bytes.Bytes.into_vec(move frame), timeout, .None)?
-    let reply = c.read_reply(id, timeout, .None, [])?
+    c.write_raw(std.bytes.Bytes.into_vec(move frame), timeout)?
+    let reply = c.read_reply(id, timeout, [])?
     c.checked(reply)?
 }
 
@@ -960,22 +885,6 @@ pub fn SftpConn.encode_read(mut c: SftpConn, mut out: std.bytes.Bytes, handle: [
     out.push_bytes(handle)
     out.push_u64_be(offset)
     out.push_u32_be(len)
-    id
-}
-
-pub fn SftpConn.encode_write(mut c: SftpConn, mut out: std.bytes.Bytes, handle: [u8], offset: u64, data: [u8]) -> u32 fails { RemoteError } {
-    if c.lost is .Some(err) { fail err.clone() }
-    let length = 5 + 4 + handle.len + 8 + 4 + data.len
-    if length > SFTP_MAX_PACKET { fail .Failed("That path is too long.") }
-    let id = c.next_req_id()
-    out.push_u32_be(length.to_u32())
-    out.push_byte(FXP_WRITE)
-    out.push_u32_be(id)
-    out.push_u32_be(handle.len.to_u32())
-    out.push_bytes(handle)
-    out.push_u64_be(offset)
-    out.push_u32_be(data.len.to_u32())
-    out.push_bytes(data)
     id
 }
 
@@ -1008,39 +917,5 @@ pub fn SftpConn.rename(mut c: SftpConn, from: str, to: str) needs { Core, std.sy
     put_sftp_str(mut body, from)
     put_sftp_str(mut body, to)
     let reply = c.ask(FXP_RENAME, body.view_of())?
-    c.checked(reply)?
-}
-
-pub fn SftpConn.replace(mut c: SftpConn, from: str, to: str) needs { Core, std.sys.Clock } fails { RemoteError } {
-    if !c.can_replace {
-        fail .Unsupported("That server doesn't support replacing files.")
-    }
-    let body = std.bytes.Bytes.with_capacity(12 + POSIX_RENAME.len() + from.len() + to.len())
-    put_sftp_str(mut body, POSIX_RENAME)
-    put_sftp_str(mut body, from)
-    put_sftp_str(mut body, to)
-    let reply = c.ask(FXP_EXTENDED, body.view_of())?
-    c.checked(reply)?
-}
-
-pub fn SftpConn.symlink(mut c: SftpConn, target: str, link: str) needs { Core, std.sys.Clock } fails { RemoteError } {
-    let body = std.bytes.Bytes.with_capacity(8 + target.len() + link.len())
-    put_sftp_str(mut body, target)
-    put_sftp_str(mut body, link)
-    let reply = c.ask(FXP_SYMLINK, body.view_of())?
-    c.checked(reply)?
-}
-
-pub fn SftpConn.remove(mut c: SftpConn, path: str) needs { Core, std.sys.Clock } fails { RemoteError } {
-    let body = std.bytes.Bytes.with_capacity(4 + path.len())
-    put_sftp_str(mut body, path)
-    let reply = c.ask(FXP_REMOVE, body.view_of())?
-    c.checked(reply)?
-}
-
-pub fn SftpConn.rmdir(mut c: SftpConn, path: str) needs { Core, std.sys.Clock } fails { RemoteError } {
-    let body = std.bytes.Bytes.with_capacity(4 + path.len())
-    put_sftp_str(mut body, path)
-    let reply = c.ask(FXP_RMDIR, body.view_of())?
     c.checked(reply)?
 }

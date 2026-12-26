@@ -2,7 +2,6 @@
 //! an update trusts what macOS trusts: a download only replaces the app once
 //! Apple's notary and this team's signature both vouch for it.
 
-#[cfg(feature = "rules")]
 use super::{Release, download};
 use super::{clear, run};
 use semver::Version;
@@ -16,7 +15,6 @@ const SIGNED_BY_US: &str =
     "=anchor apple generic and certificate leaf[subject.OU] = \"YNNZS92R87\"";
 
 /// The release's disk image.
-#[cfg(feature = "rules")]
 pub(super) fn asset(version: &Version) -> String {
     let prefix = if version.pre.as_str().starts_with("blood") {
         "Monodrive-Blood"
@@ -75,7 +73,6 @@ pub fn install_downloaded(
 /// how much of the download has arrived, from 0 to 1, each time that passes
 /// another percent. Blocks on the network and the disk, so call it off the
 /// UI thread.
-#[cfg(feature = "rules")]
 pub fn install(release: &Release, app: &Path, progress: impl FnMut(f32)) -> Result<(), String> {
     let work = crate::support_dir()
         .ok_or("HOME isn't set.")?
@@ -90,7 +87,6 @@ pub fn install(release: &Release, app: &Path, progress: impl FnMut(f32)) -> Resu
     result.and(cleaned)
 }
 
-#[cfg(feature = "rules")]
 fn stage(
     release: &Release,
     work: &Path,

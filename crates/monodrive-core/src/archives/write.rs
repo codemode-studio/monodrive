@@ -1,6 +1,5 @@
 //! Writing an archive's entries, whichever format they come from, once what
-//! goes where is worked out: by `listing` for GPUI's app, and by
-//! `app/owner_archives.blood` for Blood's.
+//! goes where is worked out by `listing`.
 
 use super::platform::{Dir, blocked, finish_file};
 use super::{CHUNK, Format, stream};
