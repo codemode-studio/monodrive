@@ -196,7 +196,7 @@ main() {
 
   if [ -z "$version" ]; then
     if [ "$channel" = stable ]; then
-      latest=$(curl -fsSI "https://github.com/$repo/releases/latest") ||
+      latest=$(curl -fsSIL "https://github.com/$repo/releases/latest") ||
         fail "couldn't reach GitHub. Check your connection, or pass --version."
       version=$(printf '%s\n' "$latest" | sed -n 's|^[Ll]ocation: .*/releases/tag/v\([^[:space:]]*\).*|\1|p')
       # GitHub sends this to the list of releases until there's a stable one.
