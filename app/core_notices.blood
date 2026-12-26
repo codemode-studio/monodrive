@@ -1,0 +1,32 @@
+namespace monodrive.core
+
+@derive(std.Json)
+pub enum NoticesAsk {
+    Watched
+    Say { kind: monodrive.NotifyKind, tag: str, body: str }
+    Keep { said: Said }
+}
+
+/// When each storage notice was last said, in seconds since 1970.
+@derive(std.Json, Copy, Eq)
+pub struct Said { low_disk: Option<u64> = .None, worktrees: Option<u64> = .None }
+
+/// What a look at storage may say, and when it last said each.
+@derive(std.Json, Copy)
+pub struct Watched {
+    low_disk: bool
+    worktrees: bool
+    /// What clean worktrees take before that's worth saying, in GB.
+    worktrees_over: u64
+    said: Said
+}
+
+/// `None` when nothing it found would be said.
+pub fn watched() -> Option<Watched> needs { Core } fails { Failure } { read(.Notices { ask: .Watched })? }
+
+/// Shows a system notification. False when it wasn't shown.
+pub fn say(kind: monodrive.NotifyKind, tag: str, body: str) -> bool needs { Core } fails { Failure } {
+    read(.Notices { ask: .Say { kind, tag: tag.clone(), body: body.clone() } })?
+}
+
+pub fn keep_said(said: Said) needs { Core } fails { Failure } { let _ = Core.ask(.Notices { ask: .Keep { said } })? }

@@ -95,61 +95,53 @@ priv fn took(on_disk: u64, unshared: u64, at: u64, complete: bool = true) -> cor
 
 test "the Overview words, groups and orders what core read" {
     let now = 1_000_000u64
-    let read = core.OverviewRead {
-        about: core.Overview {
-            headline: .Some(core.Headline {
-                name: "Disk", total: 1_000_000_000_000, free: 100_500_000_000, low: true
-                trash: .Some(took(3_000_000, 2_000_000, now, false))
-            })
-            suggestions: [
-                core.Suggestion {
-                    evidence: .BuildOutput { project: "app" }, size: took(0, 1_970_000_000, now)
-                    folders: [core.Pair { a: "/home/u/app/target", b: took(0, 1_970_000_000, now) }]
-                }
-                core.Suggestion {
-                    evidence: .Worktrees { worktrees: ["/wt/one", "/wt/\u{FFFD}"], repositories: ["app"] }
-                    folders: [], size: took(0, 0, now)
-                }
-            ]
-            stuff: [
-                core.Group { name: "app", kind: .Projects, spots: [
-                    core.Spot { location: "Disk", path: "/home/u/app", size: .Some(took(5_000_000_000, 0, now - 7200)) }
-                    core.Spot { location: "Backup", path: "/mnt/b/app", size: .Some(took(120_000_000_000, 0, now, false)) }
-                    core.Spot { location: "Old", path: "/mnt/o/app", reachable: false }
-                ] }
-                core.Group { name: "Documents", kind: .Documents, spots: [core.Spot { location: "Disk", path: "/home/u/Documents" }] }
-            ]
-            locations: [
-                core.Location {
-                    name: "Backup", kind: .Drive, mount: .Some("/mnt/b"), connected: true
-                    capacity: .Some(core.Pair { a: 10, b: 2_000_000 })
-                }
-                core.Location { name: "Old", kind: .Disconnected, scan: .Some(core.Scan {
-                    total: took(1, 1, now - 90_000), rows: [core.ScanRow { name: "app", path: "/mnt/o/app", size: took(9, 9, now - 90_000) }]
-                }) }
-                core.Location { name: "nas", kind: .Share { address: .Some("smb://nas") } }
-            ]
-            due: ["/home/u/Documents"]
-        }
-        parts: [
-            core.Pair { a: .Kind(.Projects), b: 3_000_000_000 }
-            core.Pair { a: .Freeable, b: 1_972_000_000 }
-            core.Pair { a: .Other, b: 890_000_000_000 }
+    let about = core.Overview {
+        headline: .Some(core.Headline {
+            name: "Disk", total: 1_000_000_000_000, free: 100_500_000_000, low: true
+            trash: .Some(took(3_000_000, 2_000_000, now, false))
+        })
+        suggestions: [
+            core.Suggestion {
+                evidence: .BuildOutput { project: "app" }, size: took(0, 1_970_000_000, now)
+                folders: [("/home/u/app/target", took(0, 1_970_000_000, now))]
+            }
+            core.Suggestion {
+                evidence: .Worktrees { worktrees: ["/wt/one", "/wt/two"], repositories: ["app"] }
+                folders: [("/wt/one", took(0, 0, now))], size: took(0, 0, now)
+            }
         ]
-        suggested: [core.Suggested { title: "Clean", why: "Tagged." }, core.Suggested { title: "Remove", why: "Clean." }]
+        stuff: [
+            core.Group { name: "app", kind: .Projects, spots: [
+                core.Spot { location: "Disk", path: "/home/u/app", size: .Some(took(5_000_000_000, 0, now - 7200)) }
+                core.Spot { location: "Backup", path: "/mnt/b/app", size: .Some(took(120_000_000_000, 0, now, false)) }
+                core.Spot { location: "Old", path: "/mnt/o/app", reachable: false }
+            ] }
+            core.Group { name: "Documents", kind: .Documents, spots: [core.Spot { location: "Disk", path: "/home/u/Documents" }] }
+        ]
+        locations: [
+            core.Location { name: "Backup", kind: .Drive, mount: .Some("/mnt/b"), connected: true, capacity: .Some((10, 2_000_000)) }
+            core.Location { name: "Old", kind: .Disconnected, scan: .Some(core.Scan {
+                volume: core.VolumeKey { mount: .Some("/mnt/o") }, name: "Old", total: took(1, 1, now - 90_000)
+                rows: [core.ScanRow { name: "app", path: "/mnt/o/app", size: took(9, 9, now - 90_000) }]
+            }) }
+            core.Location { name: "nas", kind: .Share { address: .Some("smb://nas") } }
+        ]
+        due: ["/home/u/Documents"]
     }
     let changes: Vec<core.AgentChange> = [core.AgentChange { title: "Rename", items: 1, at: now - 600 }, core.AgentChange { client: .Some("Codex"), title: "Copy", items: 2, at: now }]
-    let data = overview_data(read, changes, .None, now, "/home/u")
+    let data = overview_data(about, changes, .None, now, "/home/u")
 
     assert data.headline is .Some(disk) && disk.free_text == "100 GB free" && disk.total_text == "of 1 TB on Disk"
     assert data.free_total == "2.0 GB+" && data.trash_size == .Some("2 MB+")
     assert data.suggestions[0].trash_path == .Some("/home/u/app/target") && data.suggestions[0].size_text == "2.0 GB"
-    assert data.suggestions[1].trash_path.is_none() && data.suggestions[1].worktrees == ["/wt/one"]
+    assert data.suggestions[0].title == "Clean app's build" && data.suggestions[1].title == "Remove 2 clean worktrees"
+    assert data.suggestions[1].why == "Measured 1 of 2. No changes or commits only they hold. In app."
+    assert data.suggestions[1].trash_path.is_none() && data.suggestions[1].worktrees == ["/wt/one", "/wt/two"]
 
     let keys: Vec<str> = []
     for part in data.parts { keys.push("${part.key} ${part.share}") }
     assert keys == ["freeable ", "projects <1% of used", "freeable <1% of used", "documents ", "other 99% of used"]
-    assert data.parts[1].bytes == .Some(3_000_000_000) && data.parts[3].bytes.is_none()
+    assert data.parts[1].bytes == .Some(3_030_000_000) && data.parts[3].bytes.is_none()
 
     let app = data.stuff[0]
     assert app.here == .Some(5_000_000_000) && app.freeable == 1_970_000_000 && app.partial

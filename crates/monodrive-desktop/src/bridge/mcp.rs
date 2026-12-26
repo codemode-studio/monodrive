@@ -1,0 +1,148 @@
+//! What Blood's MCP server asks for: the tools that haven't moved to Blood,
+//! over one session that lasts as long as the desk.
+
+use super::{Answer, Run, json, lock};
+use monodrive_core::{
+    mcp::{Profile, Session, TOOLS, code_of},
+    ops, places,
+    storage::Summary,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::path::PathBuf;
+
+#[derive(Deserialize)]
+pub(super) enum Ask {
+    /// Where this user's session keeps things.
+    Paths,
+    /// Starts the session.
+    Open { paths: Paths },
+    /// The name the agent's client gave, which its changes go under.
+    Named { client: Option<String> },
+    /// Every tool that hasn't moved, in the order agents see them.
+    Tools,
+    /// `None` when there's no such tool here.
+    Call { name: String, arguments: Value },
+    /// Which of these SSH servers the session has open.
+    Connected { ids: Vec<String> },
+    /// The paths the session's index finds, or `None` when no tool has
+    /// started one.
+    Find { name: String, limit: usize },
+    /// The code an error from a service has.
+    Code { message: String },
+    /// Why `line` isn't JSON.
+    Misread { line: String },
+}
+
+#[derive(Deserialize, Serialize)]
+pub(super) struct Paths {
+    state: PathBuf,
+    settings: PathBuf,
+    trash: PathBuf,
+    store: places::Store,
+    /// What to run as the operation owner when none is running.
+    owner: Option<PathBuf>,
+}
+
+impl Paths {
+    fn user() -> Option<Self> {
+        let ops::Paths {
+            state,
+            settings,
+            trash,
+        } = ops::Paths::user()?;
+        Some(Self {
+            state,
+            settings,
+            trash,
+            store: places::Store::user()?,
+            owner: monodrive_core::current_exe().ok(),
+        })
+    }
+
+    fn open(self) -> Session {
+        let paths = ops::Paths {
+            state: self.state,
+            settings: self.settings,
+            trash: self.trash,
+        };
+        Session::new(ops::Client::new(paths, self.owner), self.store)
+    }
+}
+
+#[derive(Serialize)]
+struct Listed {
+    name: &'static str,
+    description: &'static str,
+    profile: Profile,
+    /// This platform has what the tool does.
+    here: bool,
+    /// Its entry in `tools/list`.
+    entry: Value,
+}
+
+#[derive(Serialize)]
+struct Called {
+    /// `tools/call`'s result.
+    result: Value,
+    /// A scan it made, which the Overview keeps when it's of a whole drive.
+    scanned: Option<Summary>,
+}
+
+/// Runs `ask` over the session `Open` started.
+fn with(run: &Run, ask: impl FnOnce(&mut Session) -> Answer) -> Answer {
+    ask(lock(&run.desk.session)
+        .as_mut()
+        .ok_or("No MCP session is open.")?)
+}
+
+impl Ask {
+    pub(super) fn answer(self, run: &Run) -> Answer {
+        match self {
+            Self::Paths => {
+                monodrive_core::seed_dev_support();
+                json(&Paths::user().ok_or("no home folder")?)
+            }
+            Self::Open { paths } => {
+                *lock(&run.desk.session) = Some(paths.open());
+                json(&())
+            }
+            Self::Named { client } => with(run, |session| json(&session.named(client))),
+            Self::Tools => json(
+                &TOOLS
+                    .iter()
+                    .map(|tool| Listed {
+                        name: tool.name,
+                        description: tool.description,
+                        profile: tool.profile,
+                        here: tool.is_here(),
+                        entry: tool.listed(),
+                    })
+                    .collect::<Vec<_>>(),
+            ),
+            Self::Call { name, arguments } => with(run, |session| {
+                json(&session.call(&name, arguments).map(|result| Called {
+                    result,
+                    scanned: session.take_scanned(),
+                }))
+            }),
+            Self::Connected { ids } => with(run, |session| {
+                let open = |id: &String| session.is_connected(id);
+                json(&ids.into_iter().filter(open).collect::<Vec<_>>())
+            }),
+            Self::Find { name, limit } => with(run, |session| {
+                let Some(index) = session.started_index() else {
+                    return json(&None::<()>);
+                };
+                let found = index.find(&name, limit)?;
+                let paths = found.iter().filter_map(|entry| entry.path.to_str());
+                json(&Some(paths.collect::<Vec<_>>()))
+            }),
+            Self::Code { message } => json(&code_of(&message)),
+            Self::Misread { line } => {
+                let read = serde_json::from_str::<Value>(&line);
+                json(&read.err().map(|e| e.to_string()))
+            }
+        }
+    }
+}

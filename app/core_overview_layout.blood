@@ -1,0 +1,84 @@
+namespace monodrive.core
+
+/// Where a platform keeps what the Overview measures: relative paths are in
+/// Home, absolute ones on the startup disk.
+priv struct Layout {
+    /// Home's folders the user fills.
+    known: Vec<str>
+    /// Where developer tools keep what they download and build.
+    tools: Vec<str>
+    applications: Vec<str>
+    /// The folders in Home whose folders are each an app's data.
+    app_data: Vec<str>
+    system: Vec<str>
+    /// Folders that cloud folders are in, which are measured as those.
+    cloud_homes: Vec<str>
+    /// The folder in Home the Trash is in, when it isn't the Trash itself.
+    trash_homes: Vec<str>
+    /// Downloads each tool fetches again when it needs them, and whose cleanup
+    /// it doesn't own. The pnpm store isn't here: `node_modules` folders
+    /// hard-link into it, and only pnpm knows what's unused.
+    caches: Vec<(str, str)>
+}
+
+priv fn layout_on(os: std.os.Os) -> Layout {
+    if os is .MacOs {
+        Layout {
+            known: ["Desktop", "Documents", "Downloads", "Movies", "Music", "Pictures"]
+            tools: ["Library/Developer", "Library/Android", "Library/pnpm", "/Library/Developer", "/opt/homebrew", "/usr/local"]
+            applications: ["/Applications", "Applications"]
+            app_data: ["Library"]
+            system: ["/Library", "/private"]
+            cloud_homes: ["Library/CloudStorage", "Library/Mobile Documents"]
+            trash_homes: []
+            caches: [
+                ("Homebrew", "Library/Caches/Homebrew")
+                ("Xcode", "Library/Developer/Xcode/DerivedData")
+                ("pip", "Library/Caches/pip")
+                ("Yarn", "Library/Caches/Yarn")
+                ("CocoaPods", "Library/Caches/CocoaPods")
+                ("Cargo", ".cargo/registry/cache")
+            ]
+        }
+    } else {
+        Layout {
+            known: ["Desktop", "Documents", "Downloads", "Videos", "Music", "Pictures"]
+            tools: [".local/share/mise", ".local/share/pnpm", "Android", "/usr/local"]
+            applications: ["/opt", "/var/lib/flatpak", ".local/share/flatpak", "/var/lib/snapd/snaps"]
+            app_data: [".config", ".local/share", ".cache", ".var/app"]
+            system: ["/usr", "/var", "/etc", "/boot"]
+            cloud_homes: []
+            trash_homes: [".local/share/Trash"]
+            caches: [
+                ("Homebrew", ".cache/Homebrew")
+                ("pip", ".cache/pip")
+                ("Yarn", ".cache/yarn")
+                ("Go", ".cache/go-build")
+                ("npm", ".npm/_cacache")
+                ("Cargo", ".cargo/registry/cache")
+            ]
+        }
+    }
+}
+
+/// Each of `list` in Home or on the startup disk.
+fn Env.places(env: Env, list: Vec<str>) -> Vec<str> {
+    list.map { at => if at.starts_with("/") { std.path.join(env.root, at[1..].clone()) } else { std.path.join(env.home, at) } }
+}
+
+/// The folders measured as themselves, never again as a hidden folder or an
+/// app's data.
+fn Env.set_apart(env: Env, layout: Layout) -> Set<str> {
+    let lists = env.places(layout.known)
+    lists.append_cloned(env.places(layout.tools))
+    lists.append_cloned(env.places(layout.applications))
+    lists.append_cloned(env.places(layout.app_data))
+    lists.append_cloned(env.places(layout.cloud_homes))
+    lists.append_cloned(env.places(layout.trash_homes))
+    // The hidden folder an app data folder is in, as `.local` holds `.local/share`.
+    for at in layout.app_data { lists.push(std.path.join(env.home, at.split("/")[0])) }
+    lists.push(env.trash.clone())
+    let apart = Set.new<str>()
+    for path in lists { let _ = apart.insert(path.clone()) }
+    apart
+}

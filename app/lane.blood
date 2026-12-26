@@ -57,6 +57,7 @@ fn Lanes.send(lanes: Lanes, request: Request) -> bool needs { Native, core.Calls
     match request.task {
         .Pages { task: .Overview { .. } | .OverviewScan { .. } | .WorktreesScan { .. } | .WorktreeStatus { .. } | .AskRemoveWorktree { .. } } =>
             queue(lanes.desk, lanes.analysis, request)
+        .Notify { task: .CheckStorage } => queue(lanes.desk, lanes.analysis, request)
         .Pages { task: .ScanDuplicates { .. } } => queue(lanes.desk, lanes.scans, request)
         .Pages { task: .SuggestBatch { .. } } => queue(lanes.desk, lanes.names, request)
         .Pages { task: .ReviewDuplicates { .. } | .ProposeOrganize { .. } | .PreviewBatch { .. } | .ArchivePage { .. } | .EmptyTrashCard } =>
@@ -162,6 +163,7 @@ fn answer(task: Task, say: |move Event| -> ()) -> Event needs { core.Core, std.s
                 .CloudRemove { path } => run_cloud_remove(path, say)?
                 _ => .Failed { error: "The desktop service is unavailable." }
             }
+            .Notify { task: .CheckStorage } => { check_storage()?; .Done }
             .Settings { settings } => { save_settings(settings)?; .Done }
             .Remember { session } => { remember_session(session)?; .Done }
             .SettingsOp { op } => match op {

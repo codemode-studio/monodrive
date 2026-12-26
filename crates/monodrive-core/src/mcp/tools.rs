@@ -8,6 +8,8 @@ mod files;
 mod git;
 mod jobs;
 mod localsend;
+#[cfg(feature = "rules")]
+mod overview;
 mod places;
 mod searches;
 mod space;
@@ -65,6 +67,17 @@ impl Tool {
         self.name.starts_with("localsend_")
     }
 
+    /// Its entry in `tools/list`.
+    pub fn listed(&self) -> Value {
+        json!({
+            "name": self.name,
+            "description": self.description,
+            "inputSchema": self.input_schema(),
+            "outputSchema": self.output_schema(),
+            "annotations": self.hints.to_json(),
+        })
+    }
+
     pub(super) fn run(&self, session: &mut Session, arguments: Value) -> Result<Answer, ToolError> {
         (self.call)(session, arguments)
     }
@@ -105,23 +118,6 @@ fn call<C: Call>(session: &mut Session, arguments: Value) -> Result<Answer, Tool
         data,
         image: reply.image,
     })
-}
-
-/// `tools/list`'s entries for the tools a session `offers`.
-pub(super) fn list(offers: impl Fn(&Tool) -> bool) -> Vec<Value> {
-    TOOLS
-        .iter()
-        .filter(|tool| offers(tool))
-        .map(|tool| {
-            json!({
-                "name": tool.name,
-                "description": tool.description,
-                "inputSchema": tool.input_schema(),
-                "outputSchema": tool.output_schema(),
-                "annotations": tool.hints.to_json(),
-            })
-        })
-        .collect()
 }
 
 /// A `tools/call` result: the terse text, the typed result, and whether it
@@ -249,7 +245,7 @@ const fn short_timeout() -> u64 {
 
 use Profile::{All, Core};
 
-pub const TOOLS: [Tool; 56] = [
+pub const TOOLS: &[Tool] = &[
     // Core: find and read.
     tool::<files::FindFiles>(
         "find_files",
@@ -317,7 +313,8 @@ pub const TOOLS: [Tool; 56] = [
         placeholders at their size without downloading them. Stops at timeout_seconds with partial: \
         true.",
     ),
-    tool::<space::Overview>(
+    #[cfg(feature = "rules")]
+    tool::<overview::Overview>(
         "overview",
         Core,
         Hints::READ,

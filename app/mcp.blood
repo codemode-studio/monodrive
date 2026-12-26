@@ -1,0 +1,170 @@
+namespace monodrive
+
+/// Newest first. A client asking for another version gets the newest.
+priv const PROTOCOL_VERSIONS: [str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
+
+/// What `initialize` reports as `monodrive/contract`. It counts breaking
+/// changes, apart from the app's version (`docs/mcp.md`).
+const CONTRACT: u64 = 1
+
+/// Short: Codex repeats it after every tool's description.
+priv const INSTRUCTIONS: str = "Monodrive: an always-current index of this Mac's files, faster than Spotlight or find. Paths are absolute or start with ~; a saved SSH server's are id:/path. Changes share the Monodrive window's undo history. A failed call ends with (error: code)."
+
+/// One agent's connection. What its tools share while some of them are still
+/// core's, such as the index and the plans of dry runs, core holds for it.
+struct McpSession {
+    profile: core.McpProfile
+    settings: str
+    /// Read on the first request that needs them, since their schemas are
+    /// worked out each time core lists them.
+    tools: Vec<core.ToolListed> = []
+}
+
+/// What the app's saved settings say about a session's tools.
+@derive(std.Json, Copy)
+priv struct AgentSettings {
+    /// "Management tools", on the Agents page.
+    agents_all_tools: bool = false
+    localsend: bool = false
+}
+
+priv fn agent_settings(settings: str) -> AgentSettings needs { core.Core } fails { core.Failure } {
+    std.json.decode<AgentSettings>(core.texts([settings.clone()])?[0] ?? "") ?? AgentSettings {}
+}
+
+/// Starts a session. `profile` is the command line's; without one, Settings says.
+fn McpSession.open(profile: Option<core.McpProfile>) -> McpSession needs { core.Core } fails { core.Failure } {
+    let paths = core.mcp_paths()?
+    core.open_session(paths)?
+    let saved: core.McpProfile = if agent_settings(paths.settings)?.agents_all_tools { .All } else { .Core }
+    McpSession { profile: profile ?? saved, settings: paths.settings.clone() }
+}
+
+/// Whether the session offers `tool`: its profile does, this platform has it,
+/// and it isn't LocalSend's while that's off. Settings are read again each
+/// time, so turning LocalSend off reaches a session under way.
+priv fn McpSession.offers(session: McpSession, tool: core.ToolListed, localsend: bool) -> bool {
+    (session.profile == .All || tool.profile == .Core) && tool.here && (localsend || !tool.name.starts_with("localsend_"))
+}
+
+priv fn McpSession.tools(mut session: McpSession) -> Vec<core.ToolListed> needs { core.Core } fails { core.Failure } {
+    if session.tools.is_empty() { session.tools = mcp_tools()? }
+    session.tools.clone()
+}
+
+/// Answers one line, when it's a request. Notifications and responses get no reply.
+fn McpSession.handle(mut session: McpSession, line: str) -> Option<str> needs { core.Core, std.sys.Clock } fails { core.Failure } {
+    let message = std.json.Value.parse(line) ?? {
+        return .Some(protocol_error("null", -32700, "parse error: ${core.misread(line)? ?? "not a message"}"))
+    }
+    let .Some(method) = text_at(message, "method") else { return .None }
+    let id = if message.get_view("id") is .Some(id) { id.encode() } else { return .None }
+    let params = if message.get_view("params") is .Some(params) { params.to_owned() } else { std.json.Value.Null }
+    let result = match method {
+        "initialize" => {
+            let client: Option<str> = if params.get_view("clientInfo") is .Some(info) { text_at(info, "name") } else { .None }
+            core.name_session(client)?
+            greeting(text_at(params, "protocolVersion"))?
+        }
+        "ping" => "{}"
+        "tools/list" => {
+            let localsend = agent_settings(session.settings)?.localsend
+            let entries: Vec<str> = []
+            for tool in session.tools()? { if session.offers(tool, localsend) { entries.push(tool.entry.clone()) } }
+            "{\"tools\":[${std.text.join(entries, ",")}]}"
+        }
+        "tools/call" => {
+            let name = text_at(params, "name") ?? ""
+            // MCP lets a call without parameters leave out `arguments`.
+            let arguments = if params.get_view("arguments") is .Some(given) { given.encode() } else { "{}" }
+            session.call(name, arguments)? ?? { return .Some(protocol_error(id, -32602, "unknown tool $name")) }
+        }
+        _ => { return .Some(protocol_error(id, -32601, "unknown method $method")) }
+    }
+    .Some("{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$result}")
+}
+
+/// `tools/call`'s result, or `None` for a tool the session doesn't offer.
+priv fn McpSession.call(mut session: McpSession, name: str, arguments: str) -> Option<str> needs { core.Core, std.sys.Clock } fails { core.Failure } {
+    let localsend = agent_settings(session.settings)?.localsend
+    let own: Option<OwnTool> = std.FromName.from_name(name)
+    if own is .Some(tool) {
+        if !session.offers(tool.listed(), localsend) { return .None }
+        let given = std.json.Value.parse(arguments) ?? std.json.Value.Null
+        return .Some(try { tool.run(given)?.result() } catch {
+            ToolError { code, message, retryable, path } => (ToolError { code, message, retryable, path }).result()
+            core.Failure.Said(why) => ToolError.from_service(why)?.result()
+            core.Failure.Cancelled => fail core.Failure.Cancelled
+        })
+    }
+    let known = for tool in session.tools()? { if tool.name == name { break session.offers(tool, localsend) } } else { false }
+    if !known { return .None }
+    let .Some(called) = core.call_tool(name, arguments)? else { return .None }
+    if called.scanned is .Some(scan) { keep_drive_scan(scan)? }
+    .Some(called.result.clone())
+}
+
+priv fn text_at(value: std.json.Value, key: str) -> Option<str> { if value.get_view(key) is .Some(found) { found.as_str() } else { .None } }
+
+@derive(std.Json)
+priv struct Greeting {
+    @std.Json(rename: "protocolVersion") protocol: str
+    @std.Json(raw: true) capabilities: str
+    @std.Json(rename: "serverInfo") server: ServerInfo
+    instructions: str = INSTRUCTIONS
+}
+
+@derive(std.Json)
+priv struct ServerInfo { name: str = "monodrive", version: str }
+
+/// What `initialize` says, in the protocol's version the client asked for.
+priv fn greeting(asked: Option<str>) -> str needs { core.Core } fails { core.Failure } {
+    let protocol = PROTOCOL_VERSIONS[0].clone()
+    for version in PROTOCOL_VERSIONS { if asked == .Some(version.clone()) { protocol = version.clone() } }
+    std.json.encode(Greeting {
+        protocol
+        capabilities: "{\"tools\":{},\"experimental\":{\"monodrive/contract\":{\"version\":$CONTRACT}}}"
+        server: ServerInfo { version: core.build_info()?.version }
+    })
+}
+
+priv fn protocol_error(id: str, code: i64, message: str) -> str {
+    "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":$code,\"message\":${std.json.encode(message)}}}"
+}
+
+/// `monodrive mcp`: a Model Context Protocol server on stdin and stdout, one
+/// message a line, until stdin closes.
+fn run_mcp(profile: Option<core.McpProfile>) -> u8 needs { core.Calls, std.sys.Clock, std.sys.Stdio } {
+    let desk = core.Calls.open()
+    core.Calls.begin(desk, 1)
+    let status = provide { core.Native(desk, 1) } { serve_mcp(profile) }
+    core.Calls.close(desk)
+    status
+}
+
+fn serve_mcp(profile: Option<core.McpProfile>) -> u8 needs { core.Core, std.sys.Clock, std.sys.Stdio } {
+    try {
+        let session = McpSession.open(profile)?
+        let input = std.bytes.Bytes.new()
+        loop {
+            let read = std.sys.Stdio.read_in(mut input)?
+            let from = 0u64
+            // The last line may end with the input instead of a newline.
+            loop {
+                let to = std.bytes.find_byte(input.view_of(), from, input.len(), '\n')
+                if to == input.len() && (read > 0 || from == to) { break }
+                let line = std.text.from_utf8_slice(input.view_of()[from..to])?
+                from = std.num.min(to + 1, input.len())
+                if line.trim() == "" { continue }
+                if session.handle(line)? is .Some(reply) { std.sys.Stdio.write_out(std.bytes.of_str("$reply\n").view_of())? }
+            }
+            if read == 0 { break 0 }
+            input.consume(from)
+        }
+    } catch {
+        std.sys.IoError { path, kind, .. } => { std.sys.Stdio.eprintln("monodrive mcp: $path: $kind"); 1 }
+        std.Malformed { .. } => { std.sys.Stdio.eprintln("monodrive mcp: stream did not contain valid UTF-8"); 1 }
+        core.Failure.Said(why) => { std.sys.Stdio.eprintln("monodrive mcp: $why"); 1 }
+        core.Failure.Cancelled => 1
+    }
+}

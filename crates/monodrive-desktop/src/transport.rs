@@ -177,13 +177,7 @@ impl Desktop {
             | Task::Finder { .. }
             | Task::Feedback { .. }
             | Task::QuickLook { .. }
-            | Task::Notify {
-                task:
-                    crate::notify::Task::Post { .. }
-                    | crate::notify::Task::Dismiss { .. }
-                    | crate::notify::Task::OpenSettings
-                    | crate::notify::Task::Status,
-            }
+            | Task::Notify { .. }
             | Task::LocalSend {
                 task:
                     localsend::Task::ChooseFiles { .. }
@@ -206,12 +200,9 @@ impl Desktop {
                 task: crate::edits::EditTask::Open { .. },
             }
             | Task::Suggest { .. } => &self.preview,
-            Task::ForgetRepo { .. }
-            | Task::Register { .. }
-            | Task::Dismiss { .. }
-            | Task::Notify {
-                task: crate::notify::Task::CheckStorage,
-            } => &self.analysis,
+            Task::ForgetRepo { .. } | Task::Register { .. } | Task::Dismiss { .. } => {
+                &self.analysis
+            }
             _ => &self.operations,
         };
         queue.submit.send(request).is_ok()

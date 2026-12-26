@@ -7,7 +7,6 @@ use monodrive_core::{
     entries::{self, Entry, Kind, Sort, groups::GroupBy},
     index::{Caps, LineMatch, Progress},
     ops,
-    overview::Env,
     places::{Favorite, RecentSearch, SavedSearch, Store},
     remote::{
         self, Connection, Connections, Preview, Previews, RemoteEntry, RemoteError, RemotePath,
@@ -40,7 +39,7 @@ pub(super) enum Ask {
         takes: Option<Vec<String>>,
     },
     Trash {
-        env: Env,
+        trash: PathBuf,
         volumes: Vec<Volume>,
         sort: Sort,
         group: Option<GroupBy>,
@@ -468,12 +467,12 @@ impl Ask {
                 )
             }
             Self::Trash {
-                env,
+                trash,
                 volumes,
                 sort,
                 group,
             } => {
-                let items = ops::trash_items(&ops::trashes(&env.trash, &volumes))?;
+                let items = ops::trash_items(&ops::trashes(&trash, &volumes))?;
                 let mut found = existing(items.into_iter().map(|item| item.path));
                 entries::sort(&mut found, sort);
                 let (head, found) = listed(found, group);

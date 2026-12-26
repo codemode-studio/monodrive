@@ -5,7 +5,10 @@
 pub(crate) mod archives;
 mod browse;
 mod changes;
+mod disk;
 mod markdown;
+mod mcp;
+mod notices;
 mod overview;
 pub(crate) mod plans;
 mod settings;
@@ -19,6 +22,8 @@ use crate::{
     service::{Event, PagesEvent, Pending, Sender},
 };
 use monodrive_core::{
+    entries::Entry,
+    mcp::Session,
     ops,
     servers::Cancel,
     sizes::{self, Sizes},
@@ -40,7 +45,10 @@ enum Ask {
     Archives { ask: archives::Ask },
     Browse { ask: browse::Ask },
     Changes { ask: changes::Ask },
+    Disk { ask: disk::Ask },
     Markdown { ask: markdown::Ask },
+    Mcp { ask: mcp::Ask },
+    Notices { ask: notices::Ask },
     Overview { ask: overview::Ask },
     Plans { ask: plans::Ask },
     Settings { ask: settings::Ask },
@@ -83,6 +91,8 @@ pub(crate) struct Desk {
     runs: Mutex<HashMap<u64, Stop>>,
     scans: Mutex<HashMap<u64, Arc<Progress>>>,
     servers: browse::Servers,
+    /// An agent's session, for a desk that serves MCP instead of windows.
+    session: Mutex<Option<Session>>,
 }
 
 /// What a `Dismiss` stops a request's calls with. A mount takes its own.
@@ -169,6 +179,7 @@ impl Desk {
             runs: Mutex::default(),
             scans: Mutex::default(),
             servers: browse::Servers::default(),
+            session: Mutex::default(),
         }
     }
 
@@ -205,6 +216,15 @@ impl Desk {
         Arc::clone(lock(&self.scans).entry(run).or_insert_with(start))
     }
 
+    /// What the index finds by name if it's running: the agent's own in its
+    /// session, the window's anywhere else.
+    fn find(&self, name: &str, limit: usize) -> Option<Result<Vec<Entry>, String>> {
+        match lock(&self.session).as_ref() {
+            Some(session) => Some(session.started_index()?.find(name, limit)),
+            None => Some(self.gate.running()?.find(name, limit)),
+        }
+    }
+
     /// `None` once the run is cancelled, whatever core answered.
     fn answer(&self, id: u64, ask: &[u8]) -> Option<Answer> {
         let Stop { progress, mount } = lock(&self.runs).get(&id)?.clone();
@@ -222,7 +242,10 @@ impl Desk {
                 Ask::Archives { ask } => ask.answer(&run),
                 Ask::Browse { ask } => ask.answer(&run),
                 Ask::Changes { ask } => ask.answer(&run),
+                Ask::Disk { ask } => ask.answer(),
                 Ask::Markdown { ask } => ask.answer(&run),
+                Ask::Mcp { ask } => ask.answer(&run),
+                Ask::Notices { ask } => ask.answer(),
                 Ask::Overview { ask } => ask.answer(&run),
                 Ask::Plans { ask } => ask.answer(&run),
                 Ask::Settings { ask } => ask.answer(&run),
@@ -270,6 +293,24 @@ extern "C" fn monodrive_core_threads(least: u64) {
         // SAFETY: `main` calls this first, while the process has one thread.
         unsafe { std::env::set_var("BLOOD_THREADS", least.to_string()) };
     }
+}
+
+/// Opens a desk with no window, for `monodrive mcp`.
+#[unsafe(no_mangle)]
+extern "C" fn monodrive_core_open() -> u64 {
+    open(Arc::new(Desk::new(
+        Sender::new(|_, _| {}),
+        IndexGate::system(),
+        Arc::default(),
+        Arc::default(),
+        Arc::default(),
+    )))
+}
+
+/// Closes such a desk, and with it the session's index and connections.
+#[unsafe(no_mangle)]
+extern "C" fn monodrive_core_close(desk: u64) {
+    close(desk);
 }
 
 #[unsafe(no_mangle)]

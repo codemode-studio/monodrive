@@ -193,6 +193,28 @@ pub struct Report {
     files: Vec<Record>,
 }
 
+/// The most folders a `Summary` names.
+const SUMMARY_FOLDERS: usize = 12;
+
+/// What's kept of a drive's scan: its total and its largest folders, largest
+/// first.
+#[derive(Clone, Debug, Serialize)]
+pub struct Summary {
+    pub total: Taken,
+    pub folders: Vec<Taken>,
+}
+
+/// What a folder takes up.
+#[derive(Clone, Debug, Serialize)]
+pub struct Taken {
+    #[serde(serialize_with = "wire::path")]
+    pub path: PathBuf,
+    pub on_disk: u64,
+    pub unshared: u64,
+    /// False when some of it couldn't be read, or wasn't reached.
+    pub complete: bool,
+}
+
 /// Scans `folder`: every file under it, without following links, added up
 /// per folder. Stops early when cancelled, at `deadline` or after
 /// `MAX_ITEMS`, keeping what it had met. Fails only when `folder` can't be
@@ -361,6 +383,21 @@ impl Report {
     /// The folder scanned.
     pub fn root(&self) -> &Folder {
         &self.folders[0]
+    }
+
+    pub fn summary(&self) -> Summary {
+        let taken = |folder: &Folder, complete: bool| Taken {
+            path: folder.path.clone(),
+            on_disk: folder.usage.on_disk,
+            unshared: folder.usage.unshared,
+            complete: complete && !folder.unreadable,
+        };
+        let root = self.root();
+        let largest = root.children.iter().take(SUMMARY_FOLDERS);
+        Summary {
+            total: taken(root, self.stopped.is_none()),
+            folders: largest.map(|&at| taken(&self.folders[at], true)).collect(),
+        }
     }
 
     /// The `n` files that take up the most on disk, largest first, then by

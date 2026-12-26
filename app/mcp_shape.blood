@@ -1,0 +1,182 @@
+namespace monodrive
+
+/// What a tool's arguments or its reply look like, read off their types, so
+/// what `tools/list` publishes can't drift from what a tool takes and says.
+enum Shape {
+    Text
+    Flag
+    Count
+    List(Vec<Shape>)
+    /// Left out when there's none.
+    Maybe(Vec<Shape>)
+    Choice { about: str, of: Vec<str> }
+    Record { about: str, fields: Vec<ShapeField> }
+}
+
+/// `default` is the JSON an absent argument reads as.
+struct ShapeField { name: str, about: str, shape: Shape, default: str = "" }
+
+/// `@derive(Shaped)` reads a struct's fields with their doc comments and
+/// defaults.
+@deriver(monodrive.derive_shaped)
+trait Shaped {
+    fn shape() -> Shape from {}
+}
+
+impl Shaped for str { fn shape() -> Shape { .Text } }
+impl Shaped for bool { fn shape() -> Shape { .Flag } }
+impl Shaped for u64 { fn shape() -> Shape { .Count } }
+impl<T: Shaped> Shaped for Vec<T> { fn shape() -> Shape { .List([Shaped.shape<T>()]) } }
+impl<T: Shaped> Shaped for Option<T> { fn shape() -> Shape { .Maybe([Shaped.shape<T>()]) } }
+
+fn shape_field(name: str, about: str, move shape: Shape, default: str) -> ShapeField {
+    ShapeField { name: name.clone(), about: doc_line(about), shape: move shape, default: default.clone() }
+}
+
+fn shape_record(about: str, move fields: Vec<ShapeField>) -> Shape { .Record { about: doc_line(about), fields: move fields } }
+
+priv fn doc_line(doc: str) -> str { doc.replace("\n", " ") }
+
+fn derive_shaped(s: std.meta.Schema) -> std.meta.DerivePlan {
+    let info = std.meta.def_info(s, s.target)
+    let b = std.meta.builder(s)
+    let about = std.meta.str_lit(mut b, info.doc)
+    match info.shape {
+        std.meta.DefShape.Struct { fields, .. } => {
+            let items: Vec<std.meta.ListItem> = []
+            for field in fields {
+                let default = match field.default {
+                    std.meta.Default.Required => ""
+                    std.meta.Default.Literal { value: std.meta.Literal.U64 { value } } => "$value"
+                    std.meta.Default.Literal { value: std.meta.Literal.Int { low, .. } } => "$low"
+                    std.meta.Default.Literal { value: std.meta.Literal.Bool { value } } => "$value"
+                    _ => ""
+                }
+                let (key, doc, preset) = (std.meta.str_lit(mut b, field.name), std.meta.str_lit(mut b, field.doc), std.meta.str_lit(mut b, default))
+                let shape = std.meta.trait_call_typed(mut b, s.trait_def, "shape", [field.ty], [])
+                items.push(std.meta.ListItem.Value { expr: quote { monodrive.shape_field($key, $doc, $shape, $preset) } })
+            }
+            let list = std.meta.push_expr(mut b, std.meta.ExprNode.List { items: move items, clause: .None })
+            std.meta.emit_one(b, "shape", std.meta.OverflowMode.Default, quote { monodrive.shape_record($about, $list) })
+        }
+        _ => std.meta.DerivePlan.Refuse { field: "", reason: "Shaped expects a struct" }
+    }
+}
+
+/// A tool's arguments as JSON Schema. Strict, so a misspelled one fails
+/// instead of quietly doing the default.
+fn input_schema(shape: Shape) -> str {
+    let w = std.json.Writer.new()
+    write_schema(mut w, shape, "", "", true, true)
+    std.json.Writer.finish(move w)
+}
+
+/// A tool's reply as JSON Schema. Open, so new fields can come, and with no
+/// required field at the top, since a failed call's holds only `error`.
+fn output_schema(shape: Shape) -> str {
+    let whole = shape.clone()
+    if whole is .Record { fields, about } {
+        let all = fields.clone()
+        all.push(ShapeField { name: "error", about: "", shape: Shaped.shape<ToolError>() })
+        whole = .Record { about: about.clone(), fields: move all }
+    }
+    let w = std.json.Writer.new()
+    write_schema(mut w, whole, "", "", true, false)
+    std.json.Writer.finish(move w)
+}
+
+priv fn write_schema(mut w: std.json.Writer, shape: Shape, about: str, default: str, top: bool, input: bool) {
+    if shape is .Maybe(of) { write_schema(mut w, of[0], about, default, top, input); return }
+    w.begin_object()
+    let own = match shape { .Choice { about: doc, .. } | .Record { about: doc, .. } => doc.clone(), _ => "" }
+    let said = if about != "" { about.clone() } else { own }
+    if said != "" && !top { w.field_str("description", said) }
+    match shape {
+        .Text => w.field_str("type", "string")
+        .Flag => w.field_str("type", "boolean")
+        .Count => { w.field_str("type", "integer"); w.field_u64("minimum", 0) }
+        .List(of) => { w.field_str("type", "array"); w.key("items"); write_schema(mut w, of[0], "", "", false, input) }
+        .Choice { of, .. } => { w.field_str("type", "string"); w.field("enum", of) }
+        .Record { fields, .. } => {
+            w.field_str("type", "object")
+            w.key("properties")
+            w.begin_object()
+            let required: Vec<str> = []
+            for field in fields {
+                w.key(field.name)
+                write_schema(mut w, field.shape, field.about, if input { field.default.clone() } else { "" }, false, input)
+                if field.needed(input) { required.push(field.name.clone()) }
+            }
+            w.end_object()
+            if !required.is_empty() && !(top && !input) { w.field("required", required) }
+            if input { w.field_bool("additionalProperties", false) }
+        }
+        .Maybe(_) => {}
+    }
+    if default != "" { w.key("default"); w.raw(default) ?? w.null() }
+    w.end_object()
+}
+
+priv fn ShapeField.needed(field: ShapeField, input: bool) -> bool { !(field.shape is .Maybe(_)) && !(input && field.default != "") }
+
+/// Why `value` doesn't fit, in the words agents already get from serde, which
+/// call it `called`.
+fn Shape.misfit(shape: Shape, value: std.json.Value, called: str) -> Option<str> {
+    match shape {
+        .Text => if value.is_str() { .None } else { wrong_type(value, "a string") }
+        .Flag => if value.is_bool() { .None } else { wrong_type(value, "a boolean") }
+        .Count => if value.as_u64().is_some() { .None }
+            else if value.as_i64().is_some() { .Some("invalid value: ${found(value)}, expected u64") }
+            else { wrong_type(value, "u64") }
+        .Maybe(of) => if value.is_null() { .None } else { of[0].misfit(value, called) }
+        .List(of) => {
+            if !value.is_array() { return wrong_type(value, "a sequence") }
+            for i in 0..value.len() { if value.at_view(i) is .Some(item) && of[0].misfit(item, called) is .Some(why) { return .Some(why) } }
+            .None
+        }
+        .Choice { of, .. } => {
+            let .Some(name) = value.as_str() else { return wrong_type(value, "string or map") }
+            if of.contains(name) { .None } else { .Some("unknown variant `$name`, ${expected(of)}") }
+        }
+        .Record { fields, .. } => {
+            let .Object { keys, values } = value else { return wrong_type(value, "struct $called") }
+            for i in 0..keys.len() {
+                let field: Option<ShapeField> = for field in fields { if field.name == keys[i] { break .Some(field.clone()) } } else { .None }
+                let .Some(known) = field else { return .Some("unknown field `${keys[i]}`, ${expected(fields.map { field => field.name.clone() })}") }
+                if known.shape.misfit(values[i], known.name) is .Some(why) { return .Some(why) }
+            }
+            for field in fields { if field.needed(true) && value.get_view(field.name).is_none() { return .Some("missing field `${field.name}`") } }
+            .None
+        }
+    }
+}
+
+priv fn wrong_type(value: std.json.Value, wanted: str) -> Option<str> { .Some("invalid type: ${found(value)}, expected $wanted") }
+
+priv fn found(value: std.json.Value) -> str {
+    match value {
+        .Null => "null"
+        .Bool { value: b } => "boolean `$b`"
+        .Number { value: n } => if value.as_u64().is_some() || value.as_i64().is_some() { "integer `${n.text}`" } else { "floating point `${float_text(n.text)}`" }
+        .Str { .. } => "string ${std.json.encode(value)}"
+        .List { .. } => "sequence"
+        .Object { .. } => "map"
+    }
+}
+
+/// `text` as serde_json writes the number: `1e2` is 100.0.
+priv fn float_text(text: str) -> str {
+    let shown = "${std.num.parse_f64(text) ?? 0.0}"
+    if shown.contains("e") { shown.replace("e", "e+").replace("e+-", "e-") } else if shown.contains(".") { shown } else { "$shown.0" }
+}
+
+/// What serde says it knows, given the names.
+priv fn expected(names: Vec<str>) -> str {
+    let quoted = names.map { name => "`$name`" }
+    match quoted.len() {
+        0 => "there are no fields"
+        1 => "expected ${quoted[0]}"
+        2 => "expected ${quoted[0]} or ${quoted[1]}"
+        _ => "expected one of ${std.text.join(quoted, ", ")}"
+    }
+}

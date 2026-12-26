@@ -184,7 +184,7 @@ fn the_core_profile_lists_file_tools_only_and_stays_cheap() {
 
 #[test]
 fn every_tool_has_strict_inputs_open_outputs_and_hints() {
-    for tool in &TOOLS {
+    for tool in TOOLS {
         let input = tool.input_schema();
         assert_eq!(input["type"], "object", "{}", tool.name);
         assert_eq!(input["additionalProperties"], false, "{}", tool.name);

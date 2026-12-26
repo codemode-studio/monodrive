@@ -286,8 +286,8 @@ test "settings meta helpers, terminals, onboarding paths and index status match 
     assert mcp_command_for("/bin/monodrive") == "/bin/monodrive mcp"
 
     let tools = format_mcp_tools([
-        core.McpToolInfo { name: "search", description: "Find", profile: .Core }
-        core.McpToolInfo { name: "localsend_send", description: "Send", profile: .All }
+        core.ToolListed { name: "search", description: "Find", profile: .Core }
+        core.ToolListed { name: "localsend_send", description: "Send", profile: .All }
     ])
     assert tools[0].core && !tools[0].localsend
     assert !tools[1].core && tools[1].localsend

@@ -8,12 +8,19 @@ run() {
   case "$1" in
     design) scripts/check-design ;;
     format) cargo fmt --all --check ;;
-    clippy) cargo clippy --workspace --all-targets --all-features --locked -- -D warnings ;;
+    clippy)
+      cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+      # As Blood links it, without the Rust that Blood replaced.
+      cargo clippy -p monodrive-desktop --locked -- -D warnings ;;
     test) cargo test --workspace --locked -- --test-threads=2 ;;
     blood)
       scripts/blood lint
       scripts/blood test
       scripts/blood build
+      if grep -aqE 'monodrive_core(8overview|3mcp6server)' target/debug/libmonodrive_desktop.a; then
+        echo "The Blood app links Rust that Blood replaced: monodrive-core's rules feature is on." >&2
+        exit 1
+      fi
       target/blood/monodrive --version ;;
     *)
       echo "usage: scripts/check [design|format|clippy|test|blood]..." >&2

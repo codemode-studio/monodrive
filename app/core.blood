@@ -2,6 +2,8 @@ namespace monodrive.core
 
 pub shareable extern service Calls {
     fn threads(least: u64) = "monodrive_core_threads"
+    fn open() -> u64 = "monodrive_core_open"
+    fn close(desk: u64) = "monodrive_core_close"
     fn begin(desk: u64, run: u64) = "monodrive_core_begin"
     fn end(desk: u64, run: u64) = "monodrive_core_end"
     fn wake(desk: u64) = "monodrive_core_wake"
@@ -28,7 +30,10 @@ pub enum Ask {
     Archives { ask: ArchivesAsk }
     Browse { ask: BrowseAsk }
     Changes { ask: ChangesAsk }
+    Disk { ask: DiskAsk }
     Markdown { ask: MarkdownAsk }
+    Mcp { ask: McpAsk }
+    Notices { ask: NoticesAsk }
     Overview { ask: OverviewAsk }
     Plans { ask: PlansAsk }
     Settings { ask: SettingsAsk }

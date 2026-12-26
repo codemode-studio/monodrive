@@ -5,10 +5,12 @@ use super::session::Session;
 use super::tools;
 use crate::ops;
 use crate::places;
+#[cfg(feature = "test-support")]
+use crate::volumes::Volume;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::io::{BufRead, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Newest first. A client asking for another version gets the newest.
 const PROTOCOL_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
@@ -35,22 +37,7 @@ pub fn serve_stdio(profile: Option<Profile>) -> std::io::Result<()> {
         profile,
     )
     .following_settings(settings);
-    let mut stdout = std::io::stdout().lock();
-    for line in std::io::stdin().lock().lines() {
-        let line = line?;
-        if line.trim().is_empty() {
-            continue;
-        }
-        let reply = match serde_json::from_str::<Value>(&line) {
-            Ok(message) => server.handle(&message),
-            Err(e) => Some(error(&Value::Null, -32700, &format!("parse error: {e}"))),
-        };
-        if let Some(reply) = reply {
-            writeln!(stdout, "{reply}")?;
-            stdout.flush()?;
-        }
-    }
-    Ok(())
+    server.serve(std::io::stdin().lock(), std::io::stdout().lock())
 }
 
 /// What the app's saved settings say about a session's tools, by the
@@ -79,7 +66,7 @@ pub struct Server {
     offers_localsend: bool,
     /// The app's saved settings, read again on each request for whether
     /// LocalSend is on, so turning it off reaches a session under way.
-    settings: Option<std::path::PathBuf>,
+    settings: Option<PathBuf>,
 }
 
 impl Server {
@@ -93,7 +80,7 @@ impl Server {
     }
 
     /// Follows the LocalSend switch in the app's saved `settings`.
-    pub fn following_settings(mut self, settings: std::path::PathBuf) -> Self {
+    pub fn following_settings(mut self, settings: PathBuf) -> Self {
         self.settings = Some(settings);
         self
     }
@@ -102,6 +89,34 @@ impl Server {
     pub fn offering_localsend(mut self, on: bool) -> Self {
         self.offers_localsend = on;
         self
+    }
+
+    /// Reads the Overview of a made-up home, startup disk and list of volumes.
+    #[cfg(feature = "test-support")]
+    pub fn over(mut self, home: PathBuf, root: PathBuf, volumes: Vec<Volume>) -> Self {
+        self.session.home = home;
+        self.session.root = root;
+        self.session.volumes = Box::new(move || volumes.clone());
+        self
+    }
+
+    /// Answers each line of `input` until it ends.
+    pub fn serve(&mut self, input: impl BufRead, mut output: impl Write) -> std::io::Result<()> {
+        for line in input.lines() {
+            let line = line?;
+            if line.trim().is_empty() {
+                continue;
+            }
+            let reply = match serde_json::from_str::<Value>(&line) {
+                Ok(message) => self.handle(&message),
+                Err(e) => Some(error(&Value::Null, -32700, &format!("parse error: {e}"))),
+            };
+            if let Some(reply) = reply {
+                writeln!(output, "{reply}")?;
+                output.flush()?;
+            }
+        }
+        Ok(())
     }
 
     fn localsend_on(&self) -> bool {
@@ -152,7 +167,13 @@ impl Server {
                 let localsend = self.localsend_on();
                 result(
                     id,
-                    json!({ "tools": tools::list(|tool| self.offers(tool, localsend)) }),
+                    json!({
+                        "tools": tools::TOOLS
+                            .iter()
+                            .filter(|tool| self.offers(tool, localsend))
+                            .map(tools::Tool::listed)
+                            .collect::<Vec<_>>()
+                    }),
                 )
             }
             "tools/call" => {

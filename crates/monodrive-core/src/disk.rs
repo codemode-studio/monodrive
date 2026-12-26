@@ -397,6 +397,87 @@ pub fn replace_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
     std::fs::rename(&tmp, path)
 }
 
+/// Which write of a file this is: each is a new file, so no two are alike.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Written {
+    id: FileId,
+    size: u64,
+    modified: (i64, i64),
+}
+
+/// A file several processes change with `replace_shared`, as one write left it.
+pub fn read_shared(path: &Path) -> Option<(Vec<u8>, Written)> {
+    use std::io::Read as _;
+    let mut file = File::open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).ok()?;
+    let written = Written {
+        id: FileId::of(&meta),
+        size: meta.len(),
+        modified: (meta.mtime(), meta.mtime_nsec()),
+    };
+    Some((bytes, written))
+}
+
+/// Holds the lock that covers changing the file at `path`, which every
+/// process takes, until it's dropped. Makes the file's folder.
+pub fn lock_shared(path: &Path) -> Result<File, String> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    let lock = path.with_extension("lock");
+    File::create(&lock)
+        .and_then(|file| file.lock().map(|()| file))
+        .map_err(|e| format!("{}: {e}", lock.display()))
+}
+
+/// Writes `bytes` over the write `was` under the file's lock. False, with
+/// nothing written, when another process has written since.
+pub fn replace_shared(path: &Path, was: Option<Written>, bytes: &[u8]) -> Result<bool, String> {
+    let _held = lock_shared(path)?;
+    if read_shared(path).map(|(_, written)| written) != was {
+        return Ok(false);
+    }
+    replace_file(path, bytes)
+        .map(|()| true)
+        .map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Whether someone holds the file at `path` locked, as Cargo does its
+/// `.cargo-lock` while it builds. Tries for a shared lock without waiting,
+/// and lets it go at once.
+pub fn is_locked(path: &Path) -> bool {
+    File::open(path).is_ok_and(|file| {
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsRawFd as _;
+            // SAFETY: the descriptor is open for this call, and closing the
+            // file releases what it took.
+            let taken = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) };
+            taken != 0 && io::Error::last_os_error().raw_os_error() == Some(libc::EWOULDBLOCK)
+        }
+        #[cfg(windows)]
+        matches!(
+            file.try_lock_shared(),
+            Err(std::fs::TryLockError::WouldBlock)
+        )
+    })
+}
+
+/// The folders directly in `dir`, without following links, by name.
+pub fn folders_in(dir: &Path) -> Vec<PathBuf> {
+    let mut folders: Vec<PathBuf> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+        .map(|entry| entry.path())
+        .collect();
+    folders.sort();
+    folders
+}
+
 /// The volume `path` is on.
 #[cfg(unix)]
 pub fn volume(path: &Path) -> io::Result<u64> {

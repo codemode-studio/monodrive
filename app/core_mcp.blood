@@ -1,0 +1,70 @@
+namespace monodrive.core
+
+@derive(std.Json)
+pub enum McpAsk {
+    Paths
+    Open { paths: McpPaths }
+    Named { client: Option<str> }
+    Tools
+    Call { name: str, @std.Json(raw: true) arguments: str }
+    Connected { ids: Vec<str> }
+    Find { name: str, limit: u64 }
+    Code { message: str }
+    Misread { line: str }
+}
+
+/// Where a session keeps things, and what to run as the operation owner.
+@derive(std.Json)
+pub struct McpPaths { state: str, settings: str, trash: str, store: Store, owner: Option<str> = .None }
+
+/// Which tools a session offers: the default ones, or all of them.
+@derive(std.Json, Copy, Eq, Show)
+pub enum McpProfile { Core, All }
+
+/// A tool as `tools/list` describes it, `entry` its whole entry there.
+@derive(std.Json)
+pub struct ToolListed {
+    name: str
+    description: str
+    profile: McpProfile
+    /// This platform has what the tool does.
+    here: bool = true
+    @std.Json(raw: true) entry: str = "{}"
+}
+
+/// What a tool that hasn't moved replied, and the scan it made if any.
+@derive(std.Json)
+pub struct ToolCalled { @std.Json(raw: true) result: str, scanned: Option<ScanSummary> = .None }
+
+priv fn mcp<T: std.Json>(move ask: McpAsk) -> T needs { Core } fails { Failure } { read(.Mcp { ask: move ask })? }
+
+pub fn mcp_paths() -> McpPaths needs { Core } fails { Failure } { mcp(.Paths)? }
+
+/// Starts the session the tools that haven't moved share: their index,
+/// connections, and the plans their dry runs kept.
+pub fn open_session(paths: McpPaths) needs { Core } fails { Failure } { let _ = Core.ask(.Mcp { ask: .Open { paths: paths.clone() } })? }
+
+/// The name the agent's client gave, which its changes go under.
+pub fn name_session(client: Option<str>) needs { Core } fails { Failure } { let _ = Core.ask(.Mcp { ask: .Named { client: client.clone() } })? }
+
+/// Every tool that hasn't moved, in the order agents see them.
+pub fn tools_in_core() -> Vec<ToolListed> needs { Core } fails { Failure } { mcp(.Tools)? }
+
+/// `tools/call`'s result from a tool that hasn't moved, or `None` when there's
+/// no such tool.
+pub fn call_tool(name: str, arguments: str) -> Option<ToolCalled> needs { Core } fails { Failure } {
+    mcp(.Call { name: name.clone(), arguments: arguments.clone() })?
+}
+
+/// Which of the SSH servers `ids` the session has open.
+pub fn session_connected(ids: Vec<str>) -> Vec<str> needs { Core } fails { Failure } { mcp(.Connected { ids: ids.clone() })? }
+
+/// What the session's index finds by name, or `None` when no tool has started
+/// one.
+pub fn session_find(name: str, limit: u64) -> Option<Vec<str>> needs { Core } fails { Failure } { mcp(.Find { name: name.clone(), limit })? }
+
+/// The error code for what a service said.
+pub fn error_code(message: str) -> str needs { Core } fails { Failure } { mcp(.Code { message: message.clone() })? }
+
+/// Why `line` isn't JSON.
+pub fn misread(line: str) -> Option<str> needs { Core } fails { Failure } { mcp(.Misread { line: line.clone() })? }

@@ -235,37 +235,3 @@ test "cloud downloads, recents, restorable and AirDrop sequencing follow core re
         std.sync.Channel.release(move sent2)
     }
 }
-
-priv layer FakeCleanCore(asked: std.sync.Channel<str>, refused: bool): core.Core {
-    fn ask(ask: core.Ask) -> Vec<u8> fails { core.Failure } {
-        let _ = asked.try_send(std.json.encode(ask))
-        match ask {
-            .Overview { ask: .Env } => std.bytes.of_str(std.json.encode(core.Env {
-                home: "/home/u", root: "/", trash: "/trash", store: core.Store { places: "/p", recents: "/r" }
-            }))
-            .Overview { ask: .Clean { .. } } | .Changes { ask: .Submit { change: .Trash { .. } } } => {
-                let result: core.ItemResult = if refused { .Err { error: "Busy" } } else { .Ok { path: "/trash/x" } }
-                std.bytes.of_str(std.json.encode(core.Outcome { op: 4, title: "Trash", items: [core.OutcomeItem { path: "/x", result }] }))
-            }
-            .Overview { ask: .Forget { .. } } => std.bytes.of_str("null")
-            _ => fail .Said("unexpected ask")
-        }
-    }
-}
-
-test "the Overview forgets what it cleaned, and keeps what wouldn't go" {
-    provide { std.sys.Host } {
-        for refused in [false, true] {
-            let asked = std.sync.Channel.unbounded<str>()
-            provide { FakeCleanCore(asked, refused) } {
-                assert last_answer(.Pages { task: .OverviewClean { path: "/home/u/target" } }) is .Changed { changed } && changed.undo.is_none() == refused
-                assert last_answer(.Pages { task: .OverviewTrashRow { path: "/home/u/old" } }) is .Changed { .. }
-            }
-            let forgot: Vec<str> = []
-            while asked.try_recv() is .Ok(ask) { if ask.contains("Forget") { forgot.push(move ask) } }
-            assert forgot.len() == (if refused { 0u64 } else { 2u64 })
-            assert refused || (forgot[0].contains("target") && forgot[0].contains("\"scanned\":false") && forgot[1].contains("old") && forgot[1].contains("\"scanned\":true"))
-            std.sync.Channel.release(move asked)
-        }
-    }
-}

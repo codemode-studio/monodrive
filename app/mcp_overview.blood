@@ -1,0 +1,196 @@
+namespace monodrive
+
+@derive(std.Json, Shaped, Copy)
+priv struct OverviewArgs { timeout_seconds: u64 = 5 }
+
+@derive(std.Json, Shaped)
+priv struct DiskSaid {
+    name: str
+    free: u64
+    total: u64
+    low: bool
+    /// What emptying the Trash would free, once measured.
+    @std.Json(omit_empty: true) trash: Option<u64>
+    /// What its used space is made of, as the window's bar shows it; Other
+    /// holds what isn't measured yet.
+    used_by: Vec<UsedBy>
+}
+
+@derive(std.Json, Shaped)
+priv struct UsedBy { kind: str, on_disk: u64 }
+
+@derive(std.Json, Shaped)
+priv struct SuggestionSaid {
+    /// The folder to move to the Trash. Empty for clean worktrees, which
+    /// `worktrees` lists.
+    path: str
+    /// What trashing it frees once the Trash is emptied, at least.
+    frees: u64
+    title: str
+    why: str
+    /// Clean worktrees, to remove one at a time with remove_worktree.
+    @std.Json(omit_empty: true) worktrees: Option<Vec<str>>
+}
+
+@derive(std.Json, Shaped)
+priv struct SpotSaid {
+    group: str
+    path: str
+    location: str
+    /// Absent until measured.
+    @std.Json(omit_empty: true) on_disk: Option<u64>
+}
+
+@derive(std.Json, Shaped)
+priv struct LocationSaid {
+    name: str
+    /// drive, share or sftp.
+    kind: str
+    connected: bool
+    @std.Json(omit_empty: true) free: Option<u64>
+    @std.Json(omit_empty: true) total: Option<u64>
+    /// On disk at its last scan; absent when never scanned.
+    @std.Json(omit_empty: true) scanned: Option<u64>
+}
+
+@derive(std.Json, Shaped)
+priv struct OverviewSaid {
+    @std.Json(omit_empty: true) disk: Option<DiskSaid>
+    suggestions: Vec<SuggestionSaid>
+    stuff: Vec<SpotSaid>
+    locations: Vec<LocationSaid>
+    /// Some folders aren't measured yet; ask again with a longer timeout.
+    partial: bool
+}
+
+fn overview_tool() -> ToolSpec {
+    ToolSpec {
+        after: "folder_size", profile: .Core, hints: READS
+        input: Shaped.shape<OverviewArgs>(), output: Shaped.shape<OverviewSaid>()
+        description: "What could free space, where the user's things are, and which locations are connected, as the window's Overview shows them. Measures known folders until timeout_seconds and never walks the whole disk. Scan a drive with storage_scan; clean up with trash."
+    }
+}
+
+fn run_overview(args: OverviewArgs) -> ToolReply needs { core.Core, std.sys.Clock } fails { core.Failure } {
+    let (env, volumes, cloud) = (core.env()?, core.volumes()?, core.cloud_folders()?)
+    let sources: Vec<RemoteSource> = core.said(try core.places<Vec<RemoteSource>>(env.store, .Remotes))? ?? []
+    let connected = core.session_connected(sources.map { source => source.id.clone() })?
+    let started = std.sys.Clock.now()
+
+    // Only an index this session already started: looking at the Overview must
+    // never start one.
+    let _ = core.said(try core.discover(env))?
+    // Worktrees are worth asking Git about only when suggestions show. Without
+    // the index, those registered or clean last time are asked about again.
+    if core.overview(env, volumes, cloud, connected, seconds_now())?.headline is .Some(disk) && disk.low {
+        let _ = core.said(try core.check_worktrees(env))?
+    }
+    let now = seconds_now()
+    for folder in core.overview(env, volumes, cloud, connected, now)?.due {
+        let spent = (std.sys.Clock.now() - started) / 1_000_000
+        if spent / 1000 >= args.timeout_seconds { break }
+        let _ = core.measure(env, folder, .Some(std.num.min(args.timeout_seconds, 1_000_000_000) * 1000 - spent), now)?
+    }
+    let about = core.overview(env, volumes, cloud, connected, now)?
+    ToolReply.new(overview_text(about, now), overview_said(about))
+}
+
+/// Keeps a scan another tool made, when it's of a whole drive: it's what the
+/// Overview shows for it.
+fn keep_drive_scan(scan: core.ScanSummary) needs { core.Core, std.sys.Clock } fails { core.Failure } {
+    if core.volume_at(core.volumes()?, scan.total.path) is .Some(volume) {
+        let _ = core.said(try core.keep_scan(core.env()?, volume, scan, seconds_now()))?
+    }
+}
+
+priv fn overview_said(about: core.Overview) -> OverviewSaid {
+    let said = OverviewSaid { disk: .None, suggestions: [], stuff: [], locations: [], partial: !about.due.is_empty() }
+    if about.headline is .Some(disk) {
+        said.disk = .Some(DiskSaid {
+            name: disk.name.clone(), free: disk.free, total: disk.total, low: disk.low
+            trash: if disk.trash is .Some(trash) { .Some(trash.unshared) } else { .None }
+            used_by: about.parts().map { part => UsedBy { kind: part_said(part.0).1, on_disk: part.1 } }
+        })
+    }
+    for suggestion in about.suggestions {
+        let worktrees = suggestion.worktrees()
+        said.suggestions.push(SuggestionSaid {
+            path: suggestion.trash() ?? "", frees: suggestion.size.unshared, title: suggestion.title(), why: suggestion.why()
+            worktrees: if worktrees.is_empty() { .None } else { .Some(move worktrees) }
+        })
+    }
+    for group in about.stuff {
+        for spot in group.spots {
+            said.stuff.push(SpotSaid {
+                group: group.name.clone(), path: spot.path.clone(), location: spot.location.clone()
+                on_disk: if spot.size is .Some(size) { .Some(size.on_disk) } else { .None }
+            })
+        }
+    }
+    for place in about.locations {
+        said.locations.push(LocationSaid {
+            name: place.name.clone(), kind: location_kind(place.kind), connected: place.connected
+            free: if place.capacity is .Some((_, free)) { .Some(free) } else { .None }
+            total: if place.capacity is .Some((total, _)) { .Some(total) } else { .None }
+            scanned: if place.scan is .Some(scan) { .Some(scan.total.on_disk) } else { .None }
+        })
+    }
+    said
+}
+
+priv fn location_kind(kind: core.LocationKind) -> str {
+    match kind { .Drive | .Disconnected => "drive", .Share { .. } => "share", .Sftp { .. } => "sftp" }
+}
+
+/// A size in a disk's terms, as the space tools report it.
+priv fn disk_size(n: u64) -> str {
+    let bytes = n.to_f64()
+    if bytes < 1e9 { "${std.text.fmt_f64_fixed_ties_even(bytes / 1e6, 0)} MB" }
+        else if bytes < 1e12 { "${std.text.fmt_f64_fixed_ties_even(bytes / 1e9, 1)} GB" }
+        else { "${std.text.fmt_f64_fixed_ties_even(bytes / 1e12, 2)} TB" }
+}
+
+/// " at least 3.0 GB on disk, 2 hours ago".
+priv fn aged(size: core.Measured, now: u64) -> str {
+    let age = if core.age(size.at, now) is .Some(ago) { ", $ago" } else { "" }
+    "${if size.complete { "" } else { " at least" }} ${disk_size(size.on_disk)} on disk$age"
+}
+
+/// The Overview in lines: the startup disk, then each section that has anything.
+fn overview_text(about: core.Overview, now: u64) -> str {
+    let out = ""
+    if about.headline is .Some(disk) {
+        out.push("${disk.name}: ${disk_size(disk.free)} free of ${disk_size(disk.total)}")
+        if disk.low { out.push(", low") }
+        if disk.trash is .Some(trash) && trash.unshared >= 1_000_000 {
+            out.push(", ${if trash.complete { "" } else { "at least " }}${disk_size(trash.unshared)} more after emptying the Trash")
+            if core.age(trash.at, now) is .Some(ago) { out.push(" ($ago)") }
+        }
+        out.push("\n")
+        let parts = about.parts().map { part => "${part_said(part.0).1} ${disk_size(part.1)}" }
+        if !parts.is_empty() { out.push("used by: ${std.text.join(parts, ", ")}\n") }
+    }
+    if !about.suggestions.is_empty() { out.push("suggestions:\n") }
+    for suggestion in about.suggestions {
+        let short = if suggestion.size.complete { "" } else { "at least " }
+        let age = if core.age(suggestion.size.at, now) is .Some(ago) { ", $ago" } else { "" }
+        out.push("frees $short${disk_size(suggestion.size.unshared)}$age ${suggestion.trash() ?? "worktrees"}: ${suggestion.title()}. ${suggestion.why()}\n")
+        for worktree in suggestion.worktrees() { out.push("  $worktree\n") }
+    }
+    if !about.stuff.is_empty() { out.push("stuff:\n") }
+    for group in about.stuff {
+        for spot in group.spots {
+            out.push("${spot.path}/ (${group.name}, on ${spot.location}):${if spot.size is .Some(size) { aged(size, now) } else { " not measured" }}\n")
+        }
+    }
+    if !about.locations.is_empty() { out.push("locations:\n") }
+    for place in about.locations {
+        out.push("${place.name} (${location_kind(place.kind)}): ${if place.connected { "connected" } else { "not connected" }}")
+        if place.capacity is .Some((total, free)) { out.push(", ${disk_size(free)} free of ${disk_size(total)}") }
+        if place.scan is .Some(scan) {
+            out.push(", last scan${aged(scan.total, now)}\n")
+            for row in scan.rows { out.push("${row.path}/:${aged(row.size, now)}\n") }
+        } else { out.push(if place.mount.is_some() { ", not scanned\n" } else { "\n" }) }
+    }
+    out
+}

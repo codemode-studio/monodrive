@@ -1,0 +1,237 @@
+namespace monodrive
+
+/// `MadeUpCore`, but what's sent to the operation owner is only noted.
+layer OwnerlessCore(desk: u64, run: u64, m: MadeUp, sent: std.sync.Channel<str>, refused: bool): core.Core needs { core.Calls } {
+    fn ask(ask: core.Ask) -> Vec<u8> fails { core.Failure } {
+        match ask {
+            .Changes { ask: .Submit { change } } => {
+                let _ = sent.try_send(std.json.encode(change))
+                let result: core.ItemResult = if refused { .Err { error: "Busy" } } else { .Ok { path: "/trash/x" } }
+                std.bytes.of_str(std.json.encode(core.Outcome { op: 4, title: "Move to Trash", items: [core.OutcomeItem { path: "/x", result }] }))
+            }
+            _ => { provide { MadeUpCore(desk, run, m) } { core.Core.ask(ask)? } }
+        }
+    }
+}
+
+const TAGGED: str = "Signature: 8a477f597d28d172789f06886806bc55\n"
+
+fn MadeUp.cargo_project(m: MadeUp, name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    m.file("home/$name/Cargo.toml", "")?
+    m.file("home/$name/target/CACHEDIR.TAG", TAGGED)?
+    m.file("home/$name/target/debug/.cargo-lock", "")?
+    m.file("home/$name/target/x86_64-unknown-linux-gnu/release/.cargo-lock", "")?
+    "${m.home}/$name/target"
+}
+
+fn why_not(path: str) -> str needs { core.Core } {
+    try { let _ = clean_suggestion(path)?; "" } catch { core.Failure.Said(why) => why, core.Failure.Cancelled => "cancelled" }
+}
+
+test "cleaning refuses whatever has no proof or is being built, at the moment it's asked" {
+    provide { std.sys.Host, core.Calls } {
+        let tmp = std.r#test.TempDir.with_prefix("monodrive-")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let m = MadeUp.under(std.sys.Fs.resolve(tmp.path())?)?
+        let target = m.cargo_project("app")?
+        let desk = core.Calls.open()
+        core.Calls.begin(desk, 1)
+        let sent = std.sync.Channel.unbounded<str>()
+        defer std.sync.Channel.release(move sent)
+        provide { OwnerlessCore(desk, 1, m, sent, false) } {
+            let unsafe_now = "$target is no longer safe to clean up."
+            let tag = "$target/CACHEDIR.TAG"
+            let manifest = "${m.home}/app/Cargo.toml"
+
+            std.sys.Fs.rename(tag, "$tag.moved")?
+            assert why_not(target) == unsafe_now
+            std.sys.write_text(tag, "not the signature")?
+            assert why_not(target) == unsafe_now
+            std.sys.Fs.rename("$tag.moved", tag)?
+
+            std.sys.Fs.rename(manifest, "$manifest.moved")?
+            assert why_not(target) == unsafe_now
+            std.sys.Fs.make_dir_all(manifest)?
+            assert why_not(target) == unsafe_now
+            std.sys.Fs.remove_tree(manifest)?
+            std.sys.Fs.rename("$manifest.moved", manifest)?
+
+            std.sys.Fs.rename(target, "${m.home}/app/build")?
+            assert why_not("${m.home}/app/build") == "${m.home}/app/build is no longer safe to clean up."
+            std.sys.Fs.rename("${m.home}/app/build", target)?
+            assert why_not("app/target") == "app/target: paths must be absolute."
+            assert why_not("${m.home}/app") == "${m.home}/app is no longer safe to clean up."
+
+            for profile in ["debug", "x86_64-unknown-linux-gnu/release"] {
+                let lock = std.sys.Fs.open("$target/$profile/.cargo-lock", std.sys.OpenHow.Read)?
+                defer std.sys.Fs.close(move lock)?
+                std.sys.Fs.lock(lock, .Exclusive)?
+                assert why_not(target) == "Cargo is building in app. Try again when it finishes."
+            }
+
+            let cache = "${m.home}/.cargo/registry/cache"
+            assert why_not(cache) == "$cache is no longer safe to clean up."
+            m.file("home/.cargo/registry/cache", "a file, not the cache")?
+            assert why_not(cache) == "$cache is no longer safe to clean up."
+            assert sent.try_recv() is .Err(_)
+
+            std.sys.Fs.remove(cache)?
+            m.file("home/.cargo/registry/cache/crate", "")?
+            assert why_not(cache) == "" && why_not(target) == ""
+            assert sent.try_recv() is .Ok(first) && first.contains("\"$cache\"") && first.contains("Trash")
+            assert sent.try_recv() is .Ok(second) && second.contains("\"$target\"")
+            assert sent.try_recv() is .Err(_)
+        }
+        core.Calls.close(desk)
+    }
+}
+
+test "the Overview forgets what it cleaned, and keeps what wouldn't go" {
+    provide { std.sys.Host, core.Calls } {
+        for refused in [false, true] {
+            let tmp = std.r#test.TempDir.with_prefix("monodrive-")?
+            defer std.r#test.TempDir.close(move tmp)?
+            let m = MadeUp.under(std.sys.Fs.resolve(tmp.path())?)?
+            let target = m.cargo_project("app")?
+            let size = "{\"on_disk\":1,\"unshared\":1,\"at\":1,\"complete\":true}"
+            let old = "${m.dir}/backup/old"
+            m.file("support/overview.json", "{\"version\":1,\"totals\":{\"$target\":$size,\"/kept\":$size},\"scans\":[{\"volume\":{\"id\":{\"uuid\":\"backup\"}},\"name\":\"Backup\",\"total\":$size,\"rows\":[{\"name\":\"old\",\"path\":\"$old\",\"size\":$size},{\"name\":\"new\",\"path\":\"/kept/new\",\"size\":$size}]}]}")?
+            let desk = core.Calls.open()
+            core.Calls.begin(desk, 1)
+            let sent = std.sync.Channel.unbounded<str>()
+            defer std.sync.Channel.release(move sent)
+            provide { OwnerlessCore(desk, 1, m, sent, refused) } {
+                assert last_answer(.Pages { task: .OverviewClean { path: target.clone() } }) is .Changed { changed } && changed.undo.is_none() == refused
+                assert last_answer(.Pages { task: .OverviewTrashRow { path: old.clone() } }) is .Changed { .. }
+            }
+            let saved = std.sys.Fs.read_text("${m.dir}/support/overview.json")?
+            assert saved.contains("\"$target\"") == refused && saved.contains("\"$old\"") == refused
+            assert saved.contains("\"/kept\"") && saved.contains("\"/kept/new\"")
+            core.Calls.close(desk)
+        }
+    }
+}
+
+/// `MadeUpCore`, where another process writes the totals just before this one
+/// does, once.
+layer RacedCore(desk: u64, run: u64, m: MadeUp, theirs: std.sync.Channel<str>): core.Core needs { core.Calls } {
+    fn ask(ask: core.Ask) -> Vec<u8> fails { core.Failure } {
+        provide { MadeUpCore(desk, run, m) } {
+            if ask is .Disk { ask: .Replace { path, .. } } && theirs.try_recv() is .Ok(text) { core.change_shared(path, |_| text.clone())? }
+            core.Core.ask(ask)?
+        }
+    }
+}
+
+test "a total saved while another process saves one keeps both" {
+    provide { std.sys.Host, core.Calls } {
+        let tmp = std.r#test.TempDir.with_prefix("monodrive-")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let m = MadeUp.under(std.sys.Fs.resolve(tmp.path())?)?
+        m.file("home/Documents/a", "text")?
+        let desk = core.Calls.open()
+        core.Calls.begin(desk, 1)
+        let theirs = std.sync.Channel.unbounded<str>()
+        defer std.sync.Channel.release(move theirs)
+        let _ = theirs.try_send("{\"version\":1,\"totals\":{\"/theirs\":{\"on_disk\":1,\"unshared\":1,\"at\":1,\"complete\":true}}}")
+        provide { RacedCore(desk, 1, m, theirs) } { assert core.measure(core.env()?, "${m.home}/Documents", .None, 5)?.is_some() }
+        let saved = std.sys.Fs.read_text("${m.dir}/support/overview.json")?
+        assert saved.contains("\"/theirs\"") && saved.contains("/home/Documents\"")
+        core.Calls.close(desk)
+    }
+}
+
+/// `MadeUpCore`, with `gated` behind a privacy prompt, noting what's touched.
+layer GatedCore(desk: u64, run: u64, m: MadeUp, gated: str, touched: std.sync.Channel<str>): core.Core needs { core.Calls } {
+    fn ask(ask: core.Ask) -> Vec<u8> fails { core.Failure } {
+        match ask {
+            .Disk { ask: .NeedConsent { paths } } => std.bytes.of_str(std.json.encode(paths.map { path => core.within(path, gated) }))
+            _ => {
+                if ask is .Disk { ask: .Resolve { .. } | .LocalFolders { .. } } { let _ = touched.try_send(std.json.encode(ask)) }
+                provide { MadeUpCore(desk, run, m) } { core.Core.ask(ask)? }
+            }
+        }
+    }
+}
+
+test "a folder behind consent or on another volume is never touched unasked" {
+    provide { std.sys.Host, core.Calls } {
+        let tmp = std.r#test.TempDir.with_prefix("monodrive-")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let m = MadeUp.under(std.sys.Fs.resolve(tmp.path())?)?
+        for folder in ["home/Documents", "home/Gated", "backup/Films"] { std.sys.Fs.make_dir_all("${m.dir}/$folder")? }
+        std.sys.Fs.symlink("${m.home}/Gated", "${m.home}/to-gated")?
+        std.sys.Fs.symlink("${m.dir}/backup/Films", "${m.home}/to-films")?
+        m.file("home/file", "")?
+        let desk = core.Calls.open()
+        core.Calls.begin(desk, 1)
+        let touched = std.sync.Channel.unbounded<str>()
+        defer std.sync.Channel.release(move touched)
+        provide { GatedCore(desk, 1, m, "${m.home}/Gated", touched) } {
+            let due: Vec<str> = ["${m.home}/Documents", "${m.home}/Documents", "${m.home}/Gated", "${m.home}/to-gated", "${m.dir}/backup/Films", "${m.home}/to-films", "${m.home}/file", "${m.home}/none", "/odd\u{FFFD}"]
+            assert core.measurable(due, m.volumes)? == ["${m.home}/Documents"]
+        }
+        while touched.try_recv() is .Ok(ask) { assert !ask.contains("/Gated\"") && !ask.contains("/Films\"") }
+        core.Calls.close(desk)
+    }
+}
+
+/// `MadeUpCore`, with an index that found `paths`.
+layer IndexedCore(desk: u64, run: u64, m: MadeUp, paths: Vec<str>): core.Core needs { core.Calls } {
+    fn ask(ask: core.Ask) -> Vec<u8> fails { core.Failure } {
+        if ask is .Mcp { ask: .Find { .. } } { return std.bytes.of_str(std.json.encode(paths)) }
+        provide { MadeUpCore(desk, run, m) } { core.Core.ask(ask)? }
+    }
+}
+
+test "discovery keeps only what Git or the tag confirms" {
+    provide { std.sys.Host, core.Calls } {
+        // Not under the checkout or the test's own folder: either may be hidden, and hidden repositories aren't projects.
+        let dir = "${std.sys.Fs.resolve("/tmp")?}/monodrive-discovery-${std.sys.Process.pid()}"
+        defer std.sys.Fs.remove_tree(dir)?
+        let m = MadeUp.under(dir)?
+        let target = m.cargo_project("app")?
+        m.file("home/fake/target/CACHEDIR.TAG", TAGGED)?
+        for repo in ["home/app", "home/.hidden/tool"] {
+            std.sys.Fs.make_dir_all("${m.dir}/$repo")?
+            m.git(repo, ["init", "-q"])?
+            m.git(repo, ["commit", "-q", "--allow-empty", "-m", "Start"])?
+        }
+        m.git("home/app", ["worktree", "add", "-q", "../linked"])?
+        std.sys.Fs.make_dir_all("${m.home}/empty/.git")?
+        let home = m.home.clone()
+        let found: Vec<str> = ["$target/CACHEDIR.TAG", "$home/fake/target/CACHEDIR.TAG", "$home/app/.git", "$home/app/.gitignore", "$home/.hidden/tool/.git", "$home/linked/.git", "$home/empty/.git"]
+        let desk = core.Calls.open()
+        core.Calls.begin(desk, 1)
+        for _ in 0..2u64 { provide { IndexedCore(desk, 1, m, found) } { core.discover(core.env()?)? } }
+        let saved = std.json.Value.parse(std.sys.Fs.read_text("${m.dir}/support/overview.json")?)?
+        assert member(saved, "projects").encode() == "[\"$home/app\"]"
+        assert member(saved, "tagged").encode() == "[\"$target\"]"
+        core.Calls.close(desk)
+    }
+}
+
+test "storage is said past its line, then not again for a week" {
+    let now = 1_800_000_000u64
+    let gb = 1_000_000_000u64
+    let look = storage_look(40 * gb, 24 * gb, now)
+    let first = storage_notices(look, 20, core.Said {}, now)
+    assert first[0].body == "Macintosh HD has 40.00 GB free. Monodrive found 12.00 GB you can free in Overview."
+    assert first[1].body == "2 clean worktrees take 24.00 GB. Git says they hold nothing their repositories don't."
+    let small = storage_notices(storage_look(40 * gb, 19 * gb, now), 20, core.Said {}, now)
+    assert small.len() == 1 && small[0].kind == .LowDisk
+
+    let said = core.Said { low_disk: .Some(now), worktrees: .Some(now) }
+    assert storage_notices(look, 20, said, now + 6 * 86_400).is_empty()
+    assert storage_notices(look, 20, said, now + 7 * 86_400).len() == 2
+}
+
+priv fn storage_look(free: u64, worktrees: u64, now: u64) -> StorageFound {
+    StorageFound {
+        low: .Some((core.Headline { name: "Macintosh HD", total: 500_000_000_000, free, low: true }, 12_000_000_000))
+        worktrees: .Some(core.Suggestion {
+            evidence: .Worktrees { worktrees: ["/a", "/b"], repositories: ["app"] }, folders: []
+            size: core.Measured { on_disk: worktrees, unshared: worktrees, at: now, complete: true }
+        })
+    }
+}

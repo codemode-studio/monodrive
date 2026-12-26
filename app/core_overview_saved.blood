@@ -1,0 +1,99 @@
+namespace monodrive.core
+
+/// The version of `overview.json`, which GPUI's app writes too.
+priv const SAVED_VERSION: u64 = 1
+
+/// Totals for the startup disk's folders by path, drives' scans by volume, and
+/// what the index and Git last found.
+@derive(std.Json)
+priv struct Saved {
+    version: u64
+    totals: Map<str, Measured> = Map.new()
+    scans: Vec<Scan> = []
+    /// Repositories' main folders the index found and Git confirmed.
+    projects: Vec<str> = []
+    /// Folders the index found with a cache directory tag.
+    tagged: Vec<str> = []
+    /// Linked worktrees Git last said could go.
+    worktrees: Vec<CleanWorktree> = []
+}
+
+/// A linked worktree that could go with nothing lost, and its repository.
+@derive(std.Json)
+priv struct CleanWorktree { path: str, common_dir: str, repository: str }
+
+@derive(std.Json, Eq)
+pub struct VolumeId {
+    @std.Json(omit_empty: true) uuid: Option<str> = .None
+    @std.Json(omit_empty: true) url: Option<str> = .None
+}
+
+/// Which volume a scan was of: its identity, or where it was mounted when it
+/// has none.
+@derive(std.Json, Eq)
+pub struct VolumeKey {
+    @std.Json(omit_empty: true) id: Option<VolumeId> = .None
+    @std.Json(omit_empty: true) mount: Option<str> = .None
+}
+
+@derive(std.Json)
+pub struct ScanRow {
+    name: str
+    path: str
+    size: Measured
+    /// Its normalized `origin`, when it's a Git repository.
+    @std.Json(omit_empty: true) remote: Option<str> = .None
+}
+
+/// A drive's or share's last scan, its largest folders first.
+@derive(std.Json)
+pub struct Scan { volume: VolumeKey, name: str, total: Measured, rows: Vec<ScanRow> }
+
+priv fn volume_key(volume: Volume) -> VolumeKey {
+    let id = std.json.decode<Option<VolumeId>>(volume.id) ?? .None
+    if id.is_some() { VolumeKey { id: move id } } else { VolumeKey { mount: .Some(volume.mount.clone()) } }
+}
+
+/// What a file says. One from another version, or that doesn't read, means
+/// nothing is saved yet: it's only a cache of what can be measured again.
+fn Saved.parse(text: str) -> Saved {
+    let saved = std.json.decode<Saved>(text) ?? Saved { version: SAVED_VERSION }
+    if saved.version == SAVED_VERSION { saved } else { Saved { version: SAVED_VERSION } }
+}
+
+fn Env.saved_at(env: Env) -> str { std.path.join(std.path.parent(env.store.places) ?? "/", "overview.json") }
+
+priv fn saved(env: Env) -> Saved needs { Core } fails { Failure } { Saved.parse(shared_text(env.saved_at())?) }
+
+/// The window and each agent's server change the file at the same time, so
+/// `change` runs again on what another wrote first.
+priv fn change_saved(env: Env, change: |mut Saved| -> ()) needs { Core } fails { Failure } {
+    change_shared(env.saved_at()) { text =>
+        let saved = Saved.parse(text)
+        change(mut saved)
+        std.json.encode_pretty(saved)
+    }?
+}
+
+/// Volume `key`'s last scan, its rows where it's mounted now: it may mount
+/// somewhere else, and another drive may have taken the old path, which its
+/// rows would otherwise open and trash.
+fn Saved.scan_at(saved: Saved, key: VolumeKey, mount: str) -> Option<Scan> {
+    for scan in saved.scans {
+        if scan.volume != key { continue }
+        let here = scan.clone()
+        for row in mut here.rows { row.path = std.path.join(mount, row.name) }
+        return .Some(here)
+    }
+    .None
+}
+
+/// Keeps `scan` as its volume's last.
+fn Saved.keep_scan(mut saved: Saved, scan: Scan) {
+    saved.scans.retain { old => old.volume != scan.volume }
+    saved.scans.push(scan.clone())
+}
+
+fn Saved.forget_row(mut saved: Saved, path: str) {
+    for scan in mut saved.scans { scan.rows.retain { row => row.path != path } }
+}

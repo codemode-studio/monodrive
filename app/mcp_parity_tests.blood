@@ -1,0 +1,287 @@
+namespace monodrive
+
+/// A home, a startup disk and saved lists made up under a test's folder, as
+/// core's `mcp_over` example reads them too.
+@derive(std.Json)
+struct MadeUp {
+    dir: str
+    home: str
+    root: str
+    state: str
+    settings: str
+    trash: str
+    store: core.Store
+    volumes: Vec<core.Volume>
+}
+
+fn MadeUp.under(dir: str) -> MadeUp needs { std.sys.Fs } fails { std.sys.IoError } {
+    for folder in ["home", "disk", "support", "backup"] { std.sys.Fs.make_dir_all("$dir/$folder")? }
+    MadeUp {
+        dir: dir.clone(), home: "$dir/home", root: "$dir/disk", state: "$dir/support/ops", settings: "$dir/support/settings.json", trash: "$dir/home/.Trash"
+        store: core.Store { places: "$dir/support/places.json", recents: "$dir/support/recents.json" }
+        volumes: [
+            core.Volume { name: "Scratch", mount: "/", id: "{\"uuid\":\"startup\"}", total: 1_000_000_000, free: 100_000_000, startup: true }
+            core.Volume { name: "Backup", mount: "$dir/backup", id: "{\"uuid\":\"backup\"}", total: 4_000_000_000, free: 3_000_000_000 }
+        ]
+    }
+}
+
+/// Writes a file whole, so what it takes on disk can't change between two looks.
+fn MadeUp.file(m: MadeUp, at: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = "${m.dir}/$at"
+    std.sys.Fs.make_dir_all(std.path.parent(path) ?? "/")?
+    let fd = std.sys.Fs.open(path, std.sys.OpenHow.Truncate)?
+    defer std.sys.Fs.close(move fd)?
+    std.sys.Fs.write_all(fd, std.bytes.of_str(text).view_of())?
+    std.sys.Fs.sync(fd, .Stable)?
+}
+
+fn MadeUp.git(m: MadeUp, at: str, args: Vec<str>) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let git = std.sys.command("git")
+    for arg in ["-C", "${m.dir}/$at", "-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "init.defaultBranch=main"] { std.sys.arg(mut git, arg) }
+    for arg in args { std.sys.arg(mut git, arg) }
+    let _ = std.sys.Process.run(git)?
+}
+
+/// Core itself, over a made-up home.
+layer MadeUpCore(desk: u64, run: u64, m: MadeUp): core.Core needs { core.Calls } {
+    fn ask(ask: core.Ask) -> Vec<u8> fails { core.Failure } {
+        match ask {
+            .Overview { ask: .Env } => std.bytes.of_str(std.json.encode(core.Env { home: m.home.clone(), root: m.root.clone(), trash: m.trash.clone(), store: m.store.clone() }))
+            .Overview { ask: .Volumes } => std.bytes.of_str(std.json.encode(m.volumes))
+            .Overview { ask: .CloudFolders } => std.bytes.of_str("[]")
+            .Mcp { ask: .Paths } => std.bytes.of_str(std.json.encode(core.McpPaths {
+                state: m.state.clone(), settings: m.settings.clone(), trash: m.trash.clone(), store: m.store.clone()
+            }))
+            _ => core.native(desk, run, ask)?
+        }
+    }
+}
+
+/// What the Rust server says to `lines`, sent on its stdin.
+fn rust_says(m: MadeUp, profile: str, lines: str) -> Vec<str> needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    std.sys.write_text("${m.dir}/setup.json", std.json.encode(m))?
+    std.sys.write_text("${m.dir}/requests", lines)?
+    let sh = std.sys.command("sh")
+    let server = std.sys.Env.var("MONODRIVE_MCP_OVER") ?? "mcp_over"
+    for arg in ["-c", "\"$$0\" \"$$1\" \"$$2\" < \"$$3\"", server, "${m.dir}/setup.json", profile.clone(), "${m.dir}/requests"] { std.sys.arg(mut sh, arg) }
+    replies(std.sys.Process.run(sh)?.stdout)
+}
+
+/// What Blood's server says to the same.
+fn blood_says(m: MadeUp, profile: str, lines: str) -> Vec<str> needs { core.Calls, std.sys.Clock } fails { std.Malformed } {
+    let desk = core.Calls.open()
+    core.Calls.begin(desk, 1)
+    let said = provide { MadeUpCore(desk, 1, m), std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.feed_text(lines)
+        assert serve_mcp(if profile == "all" { .Some(.All) } else { .Some(.Core) }) == 0u8
+        std.sys.Stdio.Capture.stdout_text()?
+    }
+    core.Calls.close(desk)
+    replies(said)
+}
+
+priv fn replies(said: str) -> Vec<str> {
+    let lines = said.lines()
+    lines.retain { line => line != "" }
+    lines
+}
+
+/// The first place two JSON values differ, whatever order their members are in.
+fn difference(a: std.json.Value, b: std.json.Value, at: str) -> Option<str> {
+    if a is .Object { keys, values } && b.is_object() {
+        for i in 0..keys.len() {
+            let .Some(other) = b.get_view(keys[i]) else { return .Some("$at.${keys[i]}: only Rust has it") }
+            if difference(values[i], other, "$at.${keys[i]}") is .Some(found) { return .Some(found) }
+        }
+        if b is .Object { keys: theirs, .. } {
+            for i in 0..theirs.len() { if a.get_view(theirs[i]).is_none() { return .Some("$at.${theirs[i]}: only Blood has it") } }
+        }
+        return .None
+    }
+    if a.is_array() && b.is_array() && a.len() == b.len() {
+        for i in 0..a.len() {
+            if a.at_view(i) is .Some(x) && b.at_view(i) is .Some(y) && difference(x, y, "$at[$i]") is .Some(found) { return .Some(found) }
+        }
+        return .None
+    }
+    if a.as_str() is .Some(x) && b.as_str() is .Some(y) && x != y {
+        let (theirs, ours) = (x.lines(), y.lines())
+        for i in 0..std.num.min(theirs.len(), ours.len()) {
+            if theirs[i] != ours[i] { return .Some("$at, line $i:\n  Rust:  ${theirs[i]}\n  Blood: ${ours[i]}") }
+        }
+    }
+    if a.encode() == b.encode() { .None } else { .Some("$at:\n  Rust:  ${a.encode()}\n  Blood: ${b.encode()}") }
+}
+
+/// Where the two servers' replies first differ, or "" when they say the same.
+fn compared(rust: Vec<str>, blood: Vec<str>) -> str {
+    if rust.len() != blood.len() { return "Rust replied ${rust.len()} times, Blood ${blood.len()}" }
+    for i in 0..rust.len() {
+        let a = std.json.Value.parse(rust[i]) ?? { return "Rust's reply $i isn't JSON: ${rust[i]}" }
+        let b = std.json.Value.parse(blood[i]) ?? { return "Blood's reply $i isn't JSON: ${blood[i]}" }
+        if difference(a, b, "reply $i") is .Some(found) { return found }
+    }
+    ""
+}
+
+fn member(value: std.json.Value, key: str) -> std.json.Value { if value.get_view(key) is .Some(found) { found.to_owned() } else { .Null } }
+
+fn call_line(name: str, arguments: str) -> str {
+    "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"$name\",\"arguments\":$arguments}}"
+}
+
+/// `megabytes` of text.
+priv fn bulk(megabytes: u64) -> str { std.text.from_utf8(Vec.filled(megabytes * 1_000_000, 'x')) ?? "" }
+
+/// A home with something for each part of the Overview, on a disk running low.
+fn MadeUp.fill(m: MadeUp) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    for path in ["home/Documents/a.txt", "home/Pictures/b.jpg", "home/Loose/c", "home/.tool/d", "home/.config/app/e", "home/Library/Mail/f", "disk/usr/local/g", "disk/opt/app/h", "disk/Library/i"] {
+        m.file(path, "0123456789")?
+    }
+    m.file("home/.cargo/registry/cache/crate", bulk(1))?
+    m.file("home/.Trash/old.txt", bulk(2))?
+    let tag = "Signature: 8a477f597d28d172789f06886806bc55\n"
+    for project in ["app", "lib"] {
+        m.file("home/$project/Cargo.toml", "")?
+        m.file("home/$project/target/CACHEDIR.TAG", tag)?
+        m.file("home/$project/target/debug/out", "built")?
+    }
+    m.git("home/app", ["init", "-q"])?
+    m.git("home/app", ["remote", "add", "origin", "git@GitHub.com:me/app.git"])?
+    m.file("home/app/big.txt", bulk(3))?
+    m.git("home/app", ["add", "big.txt"])?
+    m.git("home/app", ["commit", "-q", "-m", "Start"])?
+    m.git("home/app", ["worktree", "add", "-q", "-b", "done", "../wt-done"])?
+    m.git("home/app", ["worktree", "add", "-q", "-b", "busy", "../wt-busy"])?
+    m.file("home/wt-busy/new.txt", "unsaved")?
+    m.file("backup/app/.git/config", "[core]\n[remote \"origin\"]\n\turl = https://github.com/me/app\n")?
+    m.file("backup/Films/one", "film")?
+    let home = m.home.clone()
+    m.file("support/places.json", "{\"repositories\":[{\"common_dir\":\"$home/app/.git\",\"path\":\"$home/app\"}],\"remotes\":[{\"id\":\"box\",\"host\":\"me@box\"}],\"servers\":[\"smb://nas/media\"]}")?
+    // Written by another version: a member nobody knows, totals old enough to
+    // say their age, and a drive that's gone.
+    m.file("support/overview.json", "{\"version\":1,\"later\":{\"x\":[1]},\"projects\":[\"$home/lib\"],\"tagged\":[\"$home/lib/target\"],\"totals\":{\"$home/Documents\":{\"on_disk\":5000000,\"unshared\":4000000,\"at\":1000000,\"complete\":false},\"$home/lib/target\":{\"on_disk\":7000000,\"unshared\":7000000,\"at\":1000000,\"complete\":true}},\"scans\":[{\"volume\":{\"mount\":\"/mnt/gone\"},\"name\":\"Gone\",\"total\":{\"on_disk\":9000000000,\"unshared\":9000000000,\"at\":1000000,\"complete\":true},\"rows\":[{\"name\":\"app\",\"path\":\"/mnt/gone/app\",\"size\":{\"on_disk\":1234567890,\"unshared\":1,\"at\":1000000,\"complete\":true},\"remote\":\"github.com/me/app\"},{\"name\":\"old\",\"path\":\"/mnt/gone/old\",\"size\":{\"on_disk\":2000000,\"unshared\":1,\"at\":1000000,\"complete\":false}}]}]}")?
+}
+
+/// What both servers said, and the first place they differed, if any.
+struct Compared { differ: str, said: Vec<str> }
+
+/// Runs `lines` on both servers, each over `m` as it is now, and compares what
+/// they say and what they save.
+fn MadeUp.compare(m: MadeUp, profile: str, lines: Vec<str>) -> Compared needs { core.Calls, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { std.sys.IoError, std.sys.Nonzero, std.Malformed } {
+    let sent = "${std.text.join(lines, "\n")}\n"
+    let saved = "${m.dir}/support/overview.json"
+    let before = std.sys.Fs.exists(saved)?
+    let kept = if before { std.sys.Fs.read_text(saved)? } else { "" }
+    let rust = rust_says(m, profile, sent)?
+    let rust_saved = if std.sys.Fs.exists(saved)? { std.sys.Fs.read_text(saved)? } else { "" }
+    if before { std.sys.write_text(saved, kept)? } else if std.sys.Fs.exists(saved)? { std.sys.Fs.remove(saved)? }
+    let blood = blood_says(m, profile, sent)?
+    let blood_saved = if std.sys.Fs.exists(saved)? { std.sys.Fs.read_text(saved)? } else { "" }
+    let differ = compared(rust, blood)
+    if differ == "" {
+        let (theirs, ours) = (undated(rust_saved), undated(blood_saved))
+        for line in theirs { if !ours.contains(line) { differ = "only Rust saved $line" } }
+        for line in ours { if !theirs.contains(line) { differ = "only Blood saved $line" } }
+    }
+    Compared { differ, said: move blood }
+}
+
+/// What a saved file says, sorted, but for when each total was measured.
+priv fn undated(saved: str) -> Vec<str> {
+    let lines = (std.json.format_pretty(saved) ?? saved).lines()
+    lines.retain { line => !line.contains("\"at\":") }
+    let said = lines.map { line => line.trim().replace(",", "") }
+    said.sort()
+    said
+}
+
+test "Blood's server and Rust's say the same about the protocol, the profiles and the Overview" {
+    provide { std.sys.Host, core.Calls } {
+        let tmp = std.r#test.TempDir.with_prefix("monodrive-")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let m = MadeUp.under(std.sys.Fs.resolve(tmp.path())?)?
+        m.fill()?
+
+        let protocol: Vec<str> = [
+            "{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"clientInfo\":{\"name\":\"parity\"}}}"
+            "{\"jsonrpc\":\"2.0\",\"id\":\"é\\n\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"1999-01-01\"}}"
+            "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
+            ""
+            "  {\"jsonrpc\":\"2.0\",\"id\":null,\"method\":\"ping\"}\r"
+            "{\"id\":18446744073709551615,\"method\":\"ping\",\"method\":\"tools/unlist\"}"
+            "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":7}"
+            "{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{}}"
+            "[1,2]"
+            "nonsense"
+            "{\"id\":1,"
+            "{\"id\":1} x"
+            "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/list\"}"
+            "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\"}"
+            "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"tools/call\",\"params\":{\"name\":\"index_status\"}}"
+            call_line("rm_rf", "{}")
+            call_line("pin", "{\"path\":\"/nowhere\"}")
+            call_line("localsend_devices", "{\"wait_seconds\":0}")
+            call_line("folder_size", "{\"path\":\"${m.home}/Documents\"}")
+            call_line("folder_size", "{\"path\":\"${m.home}/none\"}")
+            call_line("stat", "{\"paths\":\"/tmp\"}")
+            call_line("copy", "{\"paths\":[\"/a\"],\"into\":\"/b\",\"conflict\":\"merge\"}")
+        ]
+        for wrong in ["{\"timeout_second\":1}", "{\"timeout_seconds\":\"5\\\"\"}", "{\"timeout_seconds\":-1}", "{\"timeout_seconds\":1.5}", "{\"timeout_seconds\":1e2}"
+            "{\"timeout_seconds\":1e300}", "{\"timeout_seconds\":1e15}", "{\"timeout_seconds\":1e16}", "{\"timeout_seconds\":1.25e-7}", "{\"timeout_seconds\":0.0001}", "{\"timeout_seconds\":null}", "{\"timeout_seconds\":[1]}", "{\"timeout_seconds\":{}}", "{\"timeout_seconds\":true}", "null", "7", "\"x\""] {
+            protocol.push(call_line("overview", wrong))
+        }
+        assert m.compare("core", protocol)?.differ == ""
+
+        m.file("support/settings.json", "{\"localsend\":true,\"agents_all_tools\":true,\"theme\":\"x\"}")?
+        let listed = m.compare("all", ["{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}"])?
+        assert listed.differ == ""
+        assert listed.said[0].contains("localsend_send") && listed.said[0].contains("\"name\":\"overview\"")
+
+        // Only what's saved, as another version left it.
+        let old = m.compare("core", [call_line("overview", "{\"timeout_seconds\":0}")])?
+        assert old.differ == ""
+        assert old.said[0].contains("Gone (drive): not connected, last scan 9.0 GB on disk") && old.said[0].contains("frees 7 MB")
+        assert old.said[0].contains("\"location\":\"Gone\"") && old.said[0].contains("smb://nas/media (share): not connected")
+
+        // Everything measured, a drive scanned, and all of it read again.
+        let all = m.compare("core", [
+            call_line("overview", "{}"), call_line("storage_scan", "{\"path\":\"${m.dir}/backup\"}"), call_line("storage_scan", "{\"path\":\"${m.home}/Loose\"}")
+            call_line("overview", "{\"timeout_seconds\":60}")
+        ])?
+        assert all.differ == ""
+        assert all.said[0].contains("Remove 1 clean worktree") && all.said[0].contains("wt-done") && !all.said[0].contains("  ${m.home}/wt-busy")
+        assert all.said[0].contains("Clear Cargo's cache") && all.said[0].contains("2 MB more after emptying the Trash") && all.said[0].contains("\"partial\":false")
+        assert all.said[3].contains("Backup (drive): connected") && all.said[3].contains("\"location\":\"Backup\"") && all.said[3].contains("/backup/Films/")
+
+        // Each reads what the other just wrote.
+        let again = [call_line("overview", "{\"timeout_seconds\":0}")]
+        let sent = "${again[0]}\n"
+        let blood_first = blood_says(m, "core", sent)?
+        assert compared(rust_says(m, "core", sent)?, blood_first) == ""
+        assert compared(rust_says(m, "core", sent)?, blood_says(m, "core", sent)?) == ""
+    }
+}
+
+test "Blood's tools keep the published contract" {
+    provide { std.sys.Host, core.Calls } {
+        let contract = std.json.Value.parse(std.sys.Fs.read_text("../crates/monodrive-core/contract/v1.json")?)?
+        assert member(contract, "version").as_u64() == .Some(CONTRACT)
+        let desk = core.Calls.open()
+        core.Calls.begin(desk, 1)
+        let tools = provide { core.Native(desk, 1) } { mcp_tools()? }
+        core.Calls.close(desk)
+        let published = member(contract, "tools")
+        assert tools.len() == published.len()
+        for tool in tools {
+            let entry = std.json.Value.parse(tool.entry)?
+            let known: Option<std.json.Value> = for i in 0..published.len() { if published.at_view(i) is .Some(one) && member(one, "name").as_str() == .Some(tool.name.clone()) { break .Some(one.to_owned()) } } else { .None }
+            let .Some(one) = known else { std.r#test.fail_msg("${tool.name} isn't in the contract"); return }
+            assert member(one, "profile").as_str() == .Some(if tool.profile == .All { "all" } else { "core" })
+            for part in ["inputSchema", "outputSchema", "annotations"] {
+                assert difference(member(one, part), member(entry, part), "${tool.name}.$part").is_none()
+            }
+        }
+    }
+}

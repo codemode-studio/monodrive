@@ -74,6 +74,11 @@ case "$verb" in
     esac
     cargo build --locked -p monodrive-desktop --target-dir "$root/target" ${flags[@]+"${flags[@]}"} ;;
 esac
+if [[ $verb == test ]]; then
+  # The Rust MCP server, whose replies Blood's are compared with.
+  cargo build --locked -p monodrive-core --example mcp_over --features test-support --target-dir "$root/target" ${flags[@]+"${flags[@]}"}
+  export MONODRIVE_MCP_OVER=$MONODRIVE_LIB/examples/mcp_over
+fi
 scripts/blood-tools/prepare "$tools/blood"
 cd app
 # A store written by another compiler version refuses to check.

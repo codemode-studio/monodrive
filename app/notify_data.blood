@@ -1,0 +1,66 @@
+namespace monodrive
+
+/// A storage notice says so once, then keeps quiet this long.
+priv const QUIET: u64 = 7 * 86_400
+
+/// What a look at storage found: the startup disk when it's low, with what
+/// Monodrive could free on it, and the clean worktrees.
+struct StorageFound {
+    low: Option<(core.Headline, u64)> = .None
+    worktrees: Option<core.Suggestion> = .None
+}
+
+struct StorageNotice { kind: NotifyKind, tag: str, body: str }
+
+/// Looks for a low startup disk and clean worktrees past the size Settings
+/// picks, and says what's new about each.
+fn check_storage() needs { core.Core, std.sys.Clock } fails { core.Failure } {
+    let .Some(watched) = core.watched()? else { return }
+    let found = look_at_storage(watched)?
+    let now = seconds_now()
+    let said = watched.said
+    for notice in storage_notices(found, watched.worktrees_over, said, now) {
+        if !core.say(notice.kind, notice.tag, notice.body)? { continue }
+        if notice.kind == .LowDisk { said.low_disk = .Some(now) } else { said.worktrees = .Some(now) }
+    }
+    if said != watched.said { core.keep_said(said)? }
+}
+
+priv fn look_at_storage(watched: core.Watched) -> StorageFound needs { core.Core, std.sys.Clock } fails { core.Failure } {
+    let (env, volumes, found) = (core.env()?, core.volumes()?, StorageFound {})
+    if watched.worktrees {
+        let _ = core.said(try core.check_worktrees(env))?
+        for folder in core.clean_worktrees(env, volumes, seconds_now())?.1 { let _ = core.measure(env, folder, .None, seconds_now())? }
+        found.worktrees = core.clean_worktrees(env, volumes, seconds_now())?.0
+    }
+    if watched.low_disk {
+        let about = core.overview(env, volumes, core.cloud_folders()?, [], seconds_now())?
+        if about.headline is .Some(disk) && disk.low {
+            let freeable = if disk.trash is .Some(trash) { trash.unshared } else { 0 }
+            for suggestion in about.suggestions { freeable += suggestion.size.unshared }
+            found.low = .Some((disk.clone(), freeable))
+        }
+    }
+    found
+}
+
+/// What's worth saying, each unless it was said within the week.
+fn storage_notices(found: StorageFound, over_gb: u64, said: core.Said, now: u64) -> Vec<StorageNotice> {
+    let notices: Vec<StorageNotice> = []
+    if found.low is .Some((disk, freeable)) && !quiet(said.low_disk, now) {
+        let free = size_text(disk.free)
+        notices.push(StorageNotice { kind: .LowDisk, tag: "low-disk", body: if freeable == 0 { "${disk.name} has $free free." }
+            else { "${disk.name} has $free free. Monodrive found ${size_text(freeable)} you can free in Overview." } })
+    }
+    if found.worktrees is .Some(clean) && clean.size.unshared >= over_gb * 1_000_000_000 && !quiet(said.worktrees, now) {
+        let size = "${if clean.size.complete { "" } else { "at least " }}${size_text(clean.size.unshared)}"
+        let n = clean.worktrees().len()
+        notices.push(StorageNotice {
+            kind: .Worktrees, tag: "worktrees"
+            body: "${wt_counted(n, "clean worktree")} take $size. Git says they hold nothing their repositories don't."
+        })
+    }
+    notices
+}
+
+priv fn quiet(last: Option<u64>, now: u64) -> bool { last is .Some(at) && now < at + QUIET }

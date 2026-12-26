@@ -5,7 +5,7 @@ pub enum BrowseAsk {
     NeedsConsent { path: str }
     Free { path: str }
     Folder { path: str, hidden: bool, sort: monodrive.Order, group: Option<str>, takes: Option<Vec<str>> }
-    Trash { env: Env, volumes: Vec<Volume>, sort: monodrive.Order, group: Option<str> }
+    Trash { trash: str, volumes: Vec<Volume>, sort: monodrive.Order, group: Option<str> }
     Recents { store: Store, group: Option<str> }
     Indexing
     Search { query: monodrive.Query, limit: u64 }
@@ -127,7 +127,7 @@ pub fn folder(path: str, from: monodrive.Browse, group: Option<str>) -> Packed n
 }
 
 pub fn trash(env: Env, volumes: Vec<Volume>, sort: monodrive.Order, group: Option<str>) -> Packed needs { Core } fails { Failure } {
-    packed(.Trash { env: env.clone(), volumes: volumes.clone(), sort: sort.clone(), group: group.clone() })?
+    packed(.Trash { trash: env.trash.clone(), volumes: volumes.clone(), sort: sort.clone(), group: group.clone() })?
 }
 
 pub fn recents(store: Store, group: Option<str>) -> Packed needs { Core } fails { Failure } {

@@ -1,7 +1,6 @@
 //! Core's types as the Blood desktop reads them, where serde's own JSON
 //! doesn't fit.
 
-use crate::overview::Measured;
 use serde::Serialize;
 use serde::ser::{SerializeStruct, Serializer};
 use std::path::{Path, PathBuf};
@@ -16,21 +15,6 @@ pub(crate) fn some_path<S: Serializer>(path: &Option<PathBuf>, to: S) -> Result<
     path.as_ref()
         .map(|path| path.to_string_lossy())
         .serialize(to)
-}
-
-pub(crate) fn paths<S: Serializer>(paths: &[PathBuf], to: S) -> Result<S::Ok, S::Error> {
-    to.collect_seq(paths.iter().map(|path| path.to_string_lossy()))
-}
-
-pub(crate) fn measured_paths<S: Serializer>(
-    folders: &[(PathBuf, Measured)],
-    to: S,
-) -> Result<S::Ok, S::Error> {
-    to.collect_seq(
-        folders
-            .iter()
-            .map(|(path, size)| (path.to_string_lossy(), size)),
-    )
 }
 
 /// The value of a variant that doesn't name it. Blood's derived JSON writes

@@ -2,6 +2,7 @@
 //! and the plans its dry runs kept.
 
 use super::contract::{self, Code, JobView, Method, Page, Reply, ToolError};
+use super::tools;
 use crate::Origin;
 use crate::disk::FileId;
 use crate::entries::{self, Entry};
@@ -10,9 +11,12 @@ use crate::localsend::{self, Device};
 use crate::ops::{self, Job, Request, organize, rename};
 use crate::places;
 use crate::remote::{self, Connection, Connections, RemoteError, RemotePath};
-use crate::storage::Cleanup;
+use crate::storage::{Cleanup, Summary};
 use crate::user_commands::Run;
+#[cfg(feature = "rules")]
+use crate::volumes::{self, Volume};
 use crate::worktrees::Git;
+use serde_json::Value;
 use std::hash::{BuildHasher, RandomState};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -25,7 +29,7 @@ const MOST_WAIT: u64 = 60;
 const PREVIEWS_KEPT: usize = 16;
 const PREVIEW_LIFE: Duration = Duration::from_secs(600);
 
-pub(super) struct Session {
+pub struct Session {
     /// Started on the first tool that needs it, so connecting an agent
     /// never kicks off a disk crawl by itself.
     index: Option<Result<Index, String>>,
@@ -35,9 +39,16 @@ pub(super) struct Session {
     pub(super) client: Option<String>,
     pub(super) places: places::Store,
     /// Where the startup disk's own folders are, which the Overview measures.
-    pub(super) root: std::path::PathBuf,
+    #[cfg(feature = "rules")]
+    pub(super) root: PathBuf,
     /// The home folder the Overview measures.
-    pub(super) home: std::path::PathBuf,
+    #[cfg(feature = "rules")]
+    pub(super) home: PathBuf,
+    /// The volumes the Overview reads.
+    #[cfg(feature = "rules")]
+    pub(super) volumes: Box<dyn Fn() -> Vec<Volume> + Send>,
+    /// What storage_scan last scanned, which the Overview keeps of a drive.
+    pub(super) scanned: Option<Summary>,
     /// Found on the first Git tool, and again until one is found.
     git: Option<Git>,
     /// What dry runs planned, oldest first, so a confirm runs only that.
@@ -91,21 +102,48 @@ pub(super) enum Preview {
 }
 
 impl Session {
-    pub(super) fn new(ops: ops::Client, places: places::Store) -> Self {
+    pub fn new(ops: ops::Client, places: places::Store) -> Self {
         Self {
             index: None,
             ops,
             client: None,
             remote: Connections::new(places.clone(), remote::ssh::connector()),
             places,
+            #[cfg(feature = "rules")]
             root: crate::paths::startup_disk(),
+            #[cfg(feature = "rules")]
             home: std::env::var_os("HOME").map(Into::into).unwrap_or_default(),
+            #[cfg(feature = "rules")]
+            volumes: Box::new(volumes::list),
+            scanned: None,
             previews: Vec::new(),
             git: None,
             localsend: None,
             nearby: Vec::new(),
             listed: None,
         }
+    }
+
+    /// The name the agent's MCP client gave.
+    pub fn named(&mut self, client: Option<String>) {
+        self.client = client;
+    }
+
+    /// `tools/call`'s result for the tool `name`, or `None` when there's no
+    /// such tool here.
+    pub fn call(&mut self, name: &str, arguments: Value) -> Option<Value> {
+        let tool = tools::TOOLS.iter().find(|tool| tool.name == name)?;
+        Some(tools::answer(tool.run(self, arguments)))
+    }
+
+    /// What the last call scanned, for whoever keeps the Overview.
+    pub fn take_scanned(&mut self) -> Option<Summary> {
+        self.scanned.take()
+    }
+
+    /// Whether this session has the SSH server `id` open.
+    pub fn is_connected(&self, id: &str) -> bool {
+        self.remote.is_connected(id)
     }
 
     /// `page` of `folder` as `list_dir` pages it, and the cursor for the
@@ -416,7 +454,7 @@ impl Session {
         Ok(git)
     }
 
-    /// Where the index is, without starting it.
+    #[cfg(feature = "rules")]
     pub(super) fn overview_env(&self) -> crate::overview::Env {
         crate::overview::Env {
             root: self.root.clone(),
@@ -428,6 +466,7 @@ impl Session {
         }
     }
 
+    /// Where the index is, without starting it.
     pub(super) fn status(&self) -> Result<Status, ToolError> {
         match &self.index {
             None => Ok(Status::not_started(index::saved())),
@@ -440,7 +479,7 @@ impl Session {
 
     /// The index if this session already started it, for tools that must
     /// never start one.
-    pub(super) fn started_index(&self) -> Option<&Index> {
+    pub fn started_index(&self) -> Option<&Index> {
         self.index.as_ref().and_then(|index| index.as_ref().ok())
     }
 

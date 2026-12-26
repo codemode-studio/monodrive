@@ -1,0 +1,168 @@
+namespace monodrive
+
+/// The tools Blood answers itself, by their names in snake_case. One that's
+/// listed here has an entry and runs.
+@derive(Copy, Eq, std.Variants, std.Name, std.FromName)
+enum OwnTool { Overview }
+
+fn OwnTool.spec(tool: OwnTool) -> ToolSpec {
+    match tool {
+        .Overview => overview_tool()
+    }
+}
+
+fn OwnTool.run(tool: OwnTool, arguments: std.json.Value) -> ToolReply needs { core.Core, std.sys.Clock } fails { ToolError, core.Failure } {
+    match tool {
+        .Overview => run_overview(arguments_as(tool, arguments)?)?
+    }
+}
+
+/// How agents see a tool. `after` is the tool that `tools/list` has before it.
+struct ToolSpec {
+    after: str
+    profile: core.McpProfile
+    hints: ToolHints
+    description: str
+    input: Shape
+    output: Shape
+}
+
+/// MCP's tool annotations: advice for clients. The operation owner is what
+/// enforces the Agents setting.
+@derive(std.Json, Copy)
+struct ToolHints {
+    @std.Json(rename: "readOnlyHint") read_only: bool = false
+    @std.Json(rename: "destructiveHint") destructive: bool = false
+    @std.Json(rename: "idempotentHint") idempotent: bool = false
+    /// It can reach another machine: an SSH server, a share, GitHub.
+    @std.Json(rename: "openWorldHint") open_world: bool = false
+}
+
+const READS: ToolHints = ToolHints { read_only: true, idempotent: true }
+
+@derive(std.Json)
+priv struct ToolEntry {
+    name: str
+    description: str
+    @std.Json(raw: true, rename: "inputSchema") input: str
+    @std.Json(raw: true, rename: "outputSchema") output: str
+    annotations: ToolHints
+}
+
+fn OwnTool.listed(tool: OwnTool) -> core.ToolListed {
+    let (name, spec) = (std.Name.name(tool), tool.spec())
+    core.ToolListed {
+        name: name.clone(), description: spec.description.clone(), profile: spec.profile
+        entry: std.json.encode(ToolEntry {
+            name, description: spec.description.clone()
+            input: input_schema(spec.input), output: output_schema(spec.output), annotations: spec.hints
+        })
+    }
+}
+
+/// Every tool, Blood's own among those that haven't moved, in the order agents
+/// see them.
+fn mcp_tools() -> Vec<core.ToolListed> needs { core.Core } fails { core.Failure } {
+    let tools = core.tools_in_core()?
+    for own in std.Variants.values<OwnTool>() {
+        let after = own.spec().after
+        let at = for i in 0..tools.len() { if tools[i].name == after { break i + 1 } } else { tools.len() }
+        tools.insert(at, own.listed()) ?? {}
+    }
+    tools
+}
+
+/// A tool's answer: the terse text a model reads, and the same as typed data
+/// for `structuredContent`.
+struct ToolReply { text: str, data: str }
+
+fn ToolReply.new<T: std.Json>(text: str, data: T) -> ToolReply { ToolReply { text: text.clone(), data: std.json.encode(data) } }
+
+@derive(std.Json, std.Name, std.FromName, std.Variants, Copy, Eq)
+@std.Json(rename_all: "snake_case")
+enum ErrorCode {
+    InvalidArgument
+    NotFound
+    PermissionDenied
+    NameTaken
+    ChangedSincePreview
+    NoTrashOnVolume
+    NotDownloaded
+    UnsupportedOnSource
+    AgentsDisabled
+    IndexUnavailable
+    AuthRequired
+    Unreachable
+    Busy
+    Internal
+    CloneUnavailable
+    Failed
+}
+
+impl Shaped for ErrorCode {
+    fn shape() -> Shape {
+        let of: Vec<str> = []
+        for code in std.Variants.values<ErrorCode>() { of.push(std.Name.name(code)) }
+        .Choice { about: "Why a call failed, for an agent to decide whether to retry, fix its arguments or give up.", of: move of }
+    }
+}
+
+/// A failed call, as `structuredContent.error`.
+@derive(std.Json, Shaped)
+struct ToolError {
+    code: ErrorCode
+    /// What went wrong, as the service said it.
+    message: str
+    retryable: bool
+    @std.Json(omit_empty: true) path: Option<str> = .None
+}
+
+fn ToolError.new(code: ErrorCode, message: str) -> ToolError {
+    ToolError { code, message: message.clone(), retryable: code == .Busy || code == .Unreachable || code == .IndexUnavailable }
+}
+
+/// The error for what a service said, whose words core turns into a code.
+fn ToolError.from_service(message: str) -> ToolError needs { core.Core } fails { core.Failure } {
+    let code: Option<ErrorCode> = std.FromName.from_name(core.error_code(message)?)
+    ToolError.new(code ?? .Internal, message)
+}
+
+/// The reply's text: the message, then the code an agent acts on.
+priv fn ToolError.text(e: ToolError) -> str {
+    "${e.message.trim_end()}\n(error: ${std.Name.name(e.code)}${if e.retryable { ", retryable" } else { "" }})"
+}
+
+/// What the Rust server's errors call the arguments of the tool `name`.
+priv fn type_name(name: str) -> str {
+    std.text.join(name.split("_").map { word => "${std.text.upper(word[..1])}${word[1..]}" }, "")
+}
+
+/// `arguments` as a tool's own type. What doesn't fit is the agent's to fix,
+/// so it's an error it reads, not a protocol error.
+fn arguments_as<T: std.Json + Shaped>(tool: OwnTool, arguments: std.json.Value) -> T fails { ToolError } {
+    if Shaped.shape<T>().misfit(arguments, type_name(std.Name.name(tool))) is .Some(why) { fail ToolError.new(.InvalidArgument, why) }
+    std.json.decode<T>(arguments.encode()) ?? { fail ToolError.new(.InvalidArgument, "The arguments don't fit this tool.") }
+}
+
+@derive(std.Json)
+priv struct TextContent { @std.Json(rename: "type") kind: str = "text", text: str }
+
+@derive(std.Json)
+priv struct ToolResult {
+    content: Vec<TextContent>
+    @std.Json(raw: true, rename: "structuredContent") data: str
+    @std.Json(rename: "isError") failed: bool
+}
+
+@derive(std.Json)
+priv struct FailedData { error: ToolError }
+
+/// A `tools/call` result: the text, the typed data, and whether it failed.
+fn ToolReply.result(reply: ToolReply) -> str {
+    let text = if reply.text == "" { "No results." } else { reply.text.clone() }
+    std.json.encode(ToolResult { content: [TextContent { text }], data: reply.data.clone(), failed: false })
+}
+
+fn ToolError.result(e: ToolError) -> str {
+    std.json.encode(ToolResult { content: [TextContent { text: e.text() }], data: std.json.encode(FailedData { error: e.clone() }), failed: true })
+}

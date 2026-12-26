@@ -25,27 +25,11 @@ mod sharing;
 mod storage;
 mod syntax;
 mod transport;
-use monodrive_core::{mcp, ops};
+use monodrive_core::ops;
 
 #[unsafe(no_mangle)]
 pub extern "C" fn monodrive_owner() -> i32 {
     ops::run_owner()
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn monodrive_mcp(profile: u8) -> i32 {
-    let profile = match profile {
-        0 => None,
-        1 => Some(mcp::Profile::Core),
-        2 => Some(mcp::Profile::All),
-        _ => return 2,
-    };
-    monodrive_core::seed_dev_support();
-    if let Err(error) = mcp::serve_stdio(profile) {
-        eprintln!("monodrive mcp: {error}");
-        return 1;
-    }
-    0
 }
 
 #[unsafe(no_mangle)]

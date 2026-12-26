@@ -19,6 +19,7 @@ pub mod naming;
 pub mod omarchy;
 pub mod ops;
 pub(crate) mod os_ext;
+#[cfg(feature = "rules")]
 pub mod overview;
 pub mod paths;
 pub mod places;

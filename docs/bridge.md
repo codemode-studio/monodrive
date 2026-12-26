@@ -5,8 +5,11 @@ steps. `monodrive-core` reads the disk, runs Git and changes files. Listing,
 search, the sidebar, servers, Overview, Worktrees, Find Duplicates, Organize
 Folder, Batch Rename, Empty Trash, archives, Settings, onboarding, updates, file
 changes, Activity, sharing and Markdown work this way; the rest of
-`crates/monodrive-desktop` moves over one file at a time, and core's own logic
-may later move behind the same calls.
+`crates/monodrive-desktop` moves over one file at a time.
+
+Core's own logic moves behind the same calls, one area at a time. The Overview
+and the MCP server are Blood; GPUI's app, and so Windows, still runs their Rust,
+which core's `rules` feature holds. `monodrive-desktop` builds core without it.
 
 A request goes from the window to a lane, a Blood task of its own, through
 `Lanes.send`. The lane runs `answer`, plain code that may block, and posts
@@ -33,6 +36,13 @@ thread waits, decodes or shapes what grows with the user's files.
   a `core.Pair`. In core, give a variant with an unnamed value `wire::unnamed`,
   and a path that may not be UTF-8 `wire::path`; Blood leaves out what
   `core.whole` says it can't act on.
+- **Reading the disk for a rule.** `core_disk.blood` answers for many paths at a
+  time, so a rule asks a few times however much it looks at. A file several
+  processes change goes through `change_shared`: core holds the file's lock only
+  while one write replaces the one it was made from, and `change` runs again on
+  what another process wrote first. Nothing in Blood holds a lock.
+- **Changing files by a rule.** The rule's check and its request are in one
+  function, `core.clean`'s way, with nothing read earlier passed in.
 - **Testing.** Logic that only shapes takes core's types and is tested without
   the bridge. Anything with steps runs `answer` over core itself with a layer
   that makes up the home folder, as `ScratchCore` does. Never point one at the
@@ -42,3 +52,19 @@ To move a page: add its asks to `core_<area>.blood` and `bridge/<area>.rs`,
 write its logic beside its view, route its tasks in `lane.blood`, and delete
 the Rust. A new lane is another channel and `fork` in `run_window`, and one
 more in `THREADS`: a call into core keeps its thread from Blood's pool.
+
+## MCP
+
+`monodrive mcp` runs `serve_mcp` over a desk with no window. Blood speaks the
+protocol and decides what a session offers. `Session` in core answers the tools
+that haven't moved, and keeps what they share: the index, connections and the
+plans of dry runs. Blood asks it for what a moved tool needs of that, as the
+Overview asks which servers are open.
+
+To move a tool: write its arguments and reply as structs that derive `Shaped`,
+which gives their schemas and says what's wrong with an argument in serde's
+words; add a variant to `OwnTool`, which the compiler then wants an entry and a
+`run` for; and put the Rust behind `rules`. `mcp_parity_tests.blood` sends the
+same requests to the Rust server, over the same made-up home, and compares what
+the two say and save: add the tool's requests there. Its contract test holds
+`tools/list` to `contract/v1.json`.

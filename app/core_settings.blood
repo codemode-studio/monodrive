@@ -16,7 +16,6 @@ pub enum SettingsAsk {
     FloatWindows { class: str, float: bool }
     ImportBackground { source: str, dir: str }
     AgentEnv
-    McpTools
     Agents { home: Option<str>, exe: str }
     ConfigureAgent { name: str, add: bool, home: str, exe: str }
     NewUsageId
@@ -49,16 +48,6 @@ pub struct BuildInfo {
 pub struct AgentEnv {
     home: Option<str> = .None
     exe: str
-}
-
-@derive(std.Json, Copy, Eq)
-pub enum McpProfile { Core, All }
-
-@derive(std.Json)
-pub struct McpToolInfo {
-    name: str
-    description: str
-    profile: McpProfile
 }
 
 @derive(std.Json)
@@ -187,10 +176,6 @@ pub fn import_background(source: str, dir: str) -> str needs { Core } fails { Fa
 
 pub fn agent_env() -> AgentEnv needs { Core } fails { Failure } {
     read(.Settings { ask: .AgentEnv })?
-}
-
-pub fn mcp_tools() -> Vec<McpToolInfo> needs { Core } fails { Failure } {
-    read(.Settings { ask: .McpTools })?
 }
 
 pub fn agents(home: Option<str>, exe: str) -> Vec<HarnessInfo> needs { Core } fails { Failure } {

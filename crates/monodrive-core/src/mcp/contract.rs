@@ -16,6 +16,7 @@ use std::time::SystemTime;
 
 /// What `initialize` reports as `monodrive/contract`. It counts breaking
 /// changes, apart from the app's version.
+#[cfg(feature = "rules")]
 pub const VERSION: u32 = 1;
 
 /// Which tools `tools/list` offers.
@@ -215,6 +216,11 @@ impl From<String> for ToolError {
         };
         Self::new(code, message)
     }
+}
+
+/// The code a service's message has.
+pub fn code_of(message: &str) -> String {
+    ToolError::from(message).code.name()
 }
 
 impl From<&str> for ToolError {

@@ -26,7 +26,7 @@ use crate::paths;
 use crate::places;
 use crate::places::Source;
 use crate::servers;
-use crate::storage::{self, Report, Stop, Usage};
+use crate::storage::{self, Report, Stop, Taken};
 use crate::volumes::{self, Volume, VolumeId, holding};
 use crate::worktrees::{self, Git};
 use layout::{
@@ -35,8 +35,6 @@ use layout::{
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
-#[cfg(unix)]
-use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -48,8 +46,6 @@ const MAX_SUGGESTIONS: usize = 3;
 const REMEASURE: u64 = 60 * 60;
 /// A total this old says how old it is.
 const CURRENT: u64 = 5 * 60;
-/// What a drive's scan keeps: its largest folders, and the rest as one number.
-const SCAN_ROWS: usize = 12;
 /// How many of what the index finds for a name one look goes through, and how
 /// many new repositories it adds.
 const MAX_SEARCHED: usize = 500;
@@ -58,7 +54,7 @@ const MAX_FOUND: usize = 200;
 const CACHE_TAG: &[u8] = b"Signature: 8a477f597d28d172789f06886806bc55";
 
 /// Where the Overview reads and saves.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug)]
 pub struct Env {
     pub home: PathBuf,
     /// Where the startup disk's own folders, such as Applications, are:
@@ -107,15 +103,6 @@ pub struct Measured {
 }
 
 impl Measured {
-    fn of(usage: Usage, complete: bool, at: u64) -> Self {
-        Self {
-            on_disk: usage.on_disk,
-            unshared: usage.unshared,
-            at,
-            complete,
-        }
-    }
-
     /// How old it is, when it isn't current: "3 days ago".
     pub fn age(&self, now: u64) -> Option<String> {
         age(self.at, now)
@@ -139,7 +126,7 @@ pub fn age(at: u64, now: u64) -> Option<String> {
 }
 
 /// The startup disk, which the page's headline is about.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Headline {
     pub name: String,
     pub total: u64,
@@ -160,7 +147,7 @@ impl Headline {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Evidence {
     /// A build's output folder, tagged as a cache, beside its manifest.
     BuildOutput { project: String },
@@ -170,18 +157,16 @@ pub enum Evidence {
     /// across every repository, and those repositories' names. Plan 22's
     /// Worktrees page removes them, one at a time, under its own review.
     Worktrees {
-        #[serde(serialize_with = "crate::wire::paths")]
         worktrees: Vec<PathBuf>,
         repositories: Vec<String>,
     },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Suggestion {
     pub evidence: Evidence,
     /// What it frees, folder by folder, as measured: the one folder it moves
     /// to the Trash, or each clean worktree measured so far.
-    #[serde(serialize_with = "crate::wire::measured_paths")]
     pub folders: Vec<(PathBuf, Measured)>,
     /// All of `folders` together. Incomplete while a worktree isn't measured.
     pub size: Measured,
@@ -270,7 +255,7 @@ pub struct CleanWorktree {
 
 /// What fills the startup disk, by the kind of thing: a group's part of the
 /// disk's bar.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Kind {
     /// Desktop, Documents, Downloads, and the other folders in Home.
     Documents,
@@ -306,9 +291,9 @@ impl Kind {
 }
 
 /// A part of the startup disk's used space.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Part {
-    Kind(#[serde(serialize_with = "crate::wire::unnamed")] Kind),
+    Kind(Kind),
     /// What the suggestions and the Trash would give back.
     Freeable,
     /// Used, and in none of the above or not measured yet.
@@ -326,11 +311,10 @@ impl Part {
 }
 
 /// Where a group has things.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Spot {
     /// The location's name.
     pub location: String,
-    #[serde(serialize_with = "crate::wire::path")]
     pub path: PathBuf,
     pub size: Option<Measured>,
     /// Its location is mounted, so the path can be opened.
@@ -341,7 +325,7 @@ pub struct Spot {
 /// project with the same remote in several, each of them. A group of the rest
 /// of the disk, such as App data, has a spot for each folder it measures,
 /// largest first.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Group {
     pub name: String,
     pub kind: Kind,
@@ -359,7 +343,7 @@ impl Group {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LocationKind {
     Drive,
     /// `address` is saved, without any password.
@@ -412,12 +396,11 @@ pub struct Scan {
     pub rows: Vec<ScanRow>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Location {
     pub name: String,
     pub kind: LocationKind,
     /// Where it's mounted. `None` means there's nothing to open or scan.
-    #[serde(serialize_with = "crate::wire::some_path")]
     pub mount: Option<PathBuf>,
     /// Total and free. Each location's stands alone: free space on a backup
     /// doesn't help a full startup disk, so it's never added up.
@@ -430,7 +413,7 @@ pub struct Location {
 }
 
 /// What the page and the `overview` tool show.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Overview {
     pub headline: Option<Headline>,
     pub suggestions: Vec<Suggestion>,
@@ -439,7 +422,6 @@ pub struct Overview {
     /// Every location but the startup disk.
     pub locations: Vec<Location>,
     /// Folders to measure now, because no total is saved or it's old.
-    #[serde(serialize_with = "crate::wire::paths")]
     pub due: Vec<PathBuf>,
 }
 
@@ -560,13 +542,7 @@ impl Saved {
     /// The window and each agent's server change the file, so the lock covers
     /// the read as well as the write, and goes with the file it's held on.
     fn change(path: &Path, change: impl FnOnce(&mut Self)) -> Result<(), String> {
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        }
-        let lock = path.with_extension("lock");
-        let _held = std::fs::File::create(&lock)
-            .and_then(|file| file.lock().map(|()| file))
-            .map_err(|e| format!("{}: {e}", lock.display()))?;
+        let _held = disk::lock_shared(path)?;
         let mut saved = Self::read(path);
         change(&mut saved);
         saved.write(path)
@@ -644,40 +620,14 @@ fn evidence(env: &Env, dir: &Path) -> Option<Evidence> {
 }
 
 /// Whether Cargo holds a lock in a profile of the output folder `target`,
-/// `target/debug` or `target/<triple>/debug`. Tries for a shared lock on each
-/// `.cargo-lock` without waiting, and lets it go at once.
+/// `target/debug` or `target/<triple>/debug`.
 fn cargo_building(target: &Path) -> bool {
-    let locked = |lock: PathBuf| {
-        std::fs::File::open(lock).is_ok_and(|file| {
-            #[cfg(unix)]
-            {
-                // SAFETY: the descriptor is open for this call, and closing the
-                // file releases what it took.
-                let taken = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) };
-                taken != 0
-                    && std::io::Error::last_os_error().raw_os_error() == Some(libc::EWOULDBLOCK)
-            }
-            #[cfg(windows)]
-            matches!(
-                file.try_lock_shared(),
-                Err(std::fs::TryLockError::WouldBlock)
-            )
-        })
-    };
-    let folders = |dir: &Path| -> Vec<PathBuf> {
-        std::fs::read_dir(dir)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
-            .map(|entry| entry.path())
-            .collect()
-    };
-    folders(target).iter().any(|profile| {
-        locked(profile.join(".cargo-lock"))
-            || folders(profile)
-                .into_iter()
-                .any(|nested| locked(nested.join(".cargo-lock")))
+    let locked = |profile: &Path| disk::is_locked(&profile.join(".cargo-lock"));
+    disk::folders_in(target).iter().any(|profile| {
+        locked(profile)
+            || disk::folders_in(profile)
+                .iter()
+                .any(|nested| locked(nested))
     })
 }
 
@@ -856,7 +806,7 @@ pub fn read(
         .chain(KNOWN_FOLDERS.iter().map(|name| env.home.join(name)))
         .collect();
     let untaken = |dir: &Path| -> Vec<PathBuf> {
-        folders_in(dir)
+        disk::folders_in(dir)
             .into_iter()
             .filter(|path| !taken.contains(path))
             .collect()
@@ -1108,19 +1058,6 @@ fn worktrees_suggestion(
     })
 }
 
-/// The folders directly in `dir`, without following links, by name.
-fn folders_in(dir: &Path) -> Vec<PathBuf> {
-    let mut folders: Vec<PathBuf> = std::fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
-        .map(|entry| entry.path())
-        .collect();
-    folders.sort();
-    folders
-}
-
 impl Overview {
     /// What the startup disk's used space is made of: each kind, largest
     /// first, then what can be freed, then the rest. Nothing counts twice: a
@@ -1256,11 +1193,12 @@ pub fn measure(
     if total.stopped == Some(Stop::Cancelled) {
         return None;
     }
-    let size = Measured::of(
-        total.usage,
-        total.stopped.is_none() && !total.unreadable,
-        now,
-    );
+    let size = Measured {
+        on_disk: total.usage.on_disk,
+        unshared: total.usage.unshared,
+        at: now,
+        complete: total.stopped.is_none() && !total.unreadable,
+    };
     let _ = Saved::change(&env.saved(), |saved| saved.measured(folder, size));
     Some(size)
 }
@@ -1294,25 +1232,27 @@ pub fn volume_at<'a>(volumes: &'a [Volume], folder: &Path) -> Option<&'a Volume>
 }
 
 fn scan_of(volume: &Volume, report: &Report, now: u64) -> Scan {
-    let root = report.root();
-    let row = |at: &usize| {
-        let folder = &report.folders[*at];
-        ScanRow {
-            name: crate::paths::name(&folder.path),
-            path: folder.path.clone(),
-            size: Measured::of(folder.usage, !folder.unreadable, now),
-            remote: remote_of(&folder.path),
-        }
+    let summary = report.summary();
+    let measured = |taken: &Taken| Measured {
+        on_disk: taken.on_disk,
+        unshared: taken.unshared,
+        at: now,
+        complete: taken.complete,
     };
     Scan {
         volume: VolumeKey::of(volume),
         name: volume.name.clone(),
-        total: Measured::of(
-            root.usage,
-            report.stopped.is_none() && !root.unreadable,
-            now,
-        ),
-        rows: root.children.iter().take(SCAN_ROWS).map(row).collect(),
+        total: measured(&summary.total),
+        rows: summary
+            .folders
+            .iter()
+            .map(|folder| ScanRow {
+                name: crate::paths::name(&folder.path),
+                size: measured(folder),
+                remote: remote_of(&folder.path),
+                path: folder.path.clone(),
+            })
+            .collect(),
     }
 }
 

@@ -13,7 +13,6 @@ pub extern service Native {
     fn detach() = "monodrive_detach"
     fn send(bytes: [u8]) -> u8 = "monodrive_send"
     fn receive(mut bytes: [u8], wait: u8, window: u64) -> u64 = "monodrive_receive"
-    fn mcp(profile: u8) -> i32 = "monodrive_mcp"
     fn owner() -> i32 = "monodrive_owner"
     fn version() = "monodrive_version"
     fn set_font(bytes: [u8]) = "monodrive_set_font"
@@ -23,7 +22,7 @@ pub extern service Native {
 enum Launch {
     Window(str)
     Chooser
-    Mcp(u8)
+    Mcp(Option<core.McpProfile>)
     Owner
     Version
     Usage
@@ -36,11 +35,11 @@ fn launch(args: Vec<str>) -> Launch {
         "ops" => .Owner
         "--file-chooser" => if std.os.target() is .Linux { .Chooser } else { .Usage }
         "mcp" => {
-            if args.len() == 1 { return .Mcp(0) }
+            if args.len() == 1 { return .Mcp(.None) }
             if args.len() != 3 || args[1] != "--profile" { return .Usage }
             match args[2] {
-                "core" => .Mcp(1)
-                "all" => .Mcp(2)
+                "core" => .Mcp(.Some(.Core))
+                "all" => .Mcp(.Some(.All))
                 _ => .Usage
             }
         }
@@ -51,7 +50,7 @@ fn launch(args: Vec<str>) -> Launch {
 pub fn main() -> u8 {
     provide { std.sys.Host, std.tasks.PoolTasks, Native, core.Calls, ui.WindowHost } {
         match launch(std.os.args()) {
-            .Mcp(profile) => Native.mcp(profile).to_u8()
+            .Mcp(profile) => run_mcp(profile)
             .Owner => Native.owner().to_u8()
             .Version => { Native.version(); 0 }
             .Usage => {

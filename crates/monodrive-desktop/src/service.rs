@@ -441,7 +441,7 @@ impl Worker {
 
     pub(crate) fn run(&mut self, task: Task, tx: &Sender) -> Result<Event, String> {
         let result = match task {
-            Task::Notify { task } => notify::run(task, &self.shared.gate)?,
+            Task::Notify { task } => notify::run(task)?,
             Task::Finder { task } => finder::run(task),
             Task::Feedback { task } => {
                 feedback::run(task);

@@ -55,6 +55,10 @@ if-addrs = "0.15"
 quick-xml = { version = "0.42", default-features = false }
 
 [features]
+default = ["rules"]
+# The rules and MCP tools the Blood desktop answers in Blood. GPUI's app, and
+# so Windows, runs them from here; `monodrive-desktop` leaves them out.
+rules = []
 # Trashes what a dependent's tests make in the temp folder into a test Trash
 # of its own, never the user's. Only dev-dependencies turn it on.
 test-support = []
@@ -69,6 +73,10 @@ proptest = { version = "1", default-features = false, features = ["std"] }
 # A loopback LocalSend receiver for the send tests.
 tokio = { version = "1", features = ["io-util", "net"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+
+[[example]]
+name = "mcp_over"
+required-features = ["rules", "test-support"]
 
 [target.'cfg(windows)'.dependencies]
 # Decodes pictures for thumbnails and previews.

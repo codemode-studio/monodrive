@@ -6,9 +6,7 @@ use crate::{
 };
 use monodrive_core::{
     agents::{self, Action, Harness, Setup},
-    apps, index,
-    mcp::{Profile, TOOLS},
-    support_dir,
+    apps, index, support_dir,
     updates::{self, Channel, Release},
     usage,
 };
@@ -68,7 +66,6 @@ pub(super) enum Ask {
         dir: PathBuf,
     },
     AgentEnv,
-    McpTools,
     Agents {
         home: Option<PathBuf>,
         exe: String,
@@ -118,13 +115,6 @@ struct BuildInfo {
 struct AgentEnv {
     home: Option<String>,
     exe: String,
-}
-
-#[derive(Serialize)]
-struct McpToolInfo {
-    name: &'static str,
-    description: &'static str,
-    profile: Profile,
 }
 
 #[derive(Serialize)]
@@ -215,18 +205,6 @@ impl Ask {
                 home: agents::home().map(|p| p.to_string_lossy().into_owned()),
                 exe: agents::exe(),
             }),
-            Self::McpTools => {
-                let tools: Vec<McpToolInfo> = TOOLS
-                    .iter()
-                    .filter(|tool| tool.is_here())
-                    .map(|tool| McpToolInfo {
-                        name: tool.name,
-                        description: tool.description,
-                        profile: tool.profile,
-                    })
-                    .collect();
-                json(&tools)
-            }
             Self::Agents { home, exe } => {
                 let items: Vec<HarnessInfo> = Harness::ALL
                     .into_iter()

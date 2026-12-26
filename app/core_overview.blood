@@ -5,13 +5,10 @@ pub enum OverviewAsk {
     Env
     Volumes
     CloudFolders
-    Read { env: Env, volumes: Vec<Volume>, cloud: Vec<CloudFolder>, now: u64 }
-    Measurable { due: Vec<str>, volumes: Vec<Volume> }
-    Measure { env: Env, folder: str, now: u64 }
-    Scan { env: Env, mount: str, now: u64 }
+    Unmounted { store: Store, volumes: Vec<Volume> }
+    Total { folder: str, within: Option<u64> }
+    ScanDrive { mount: str }
     AgentChanges { since: u64, limit: u64 }
-    Clean { env: Env, path: str }
-    Forget { env: Env, path: str, scanned: bool }
 }
 
 @derive(std.Json)
@@ -39,128 +36,787 @@ pub struct Volume {
 @derive(std.Json)
 pub struct CloudFolder { name: str, path: str }
 
-@derive(std.Json, Copy)
-pub struct Measured { on_disk: u64, unshared: u64, at: u64, complete: bool }
-
 @derive(std.Json)
-pub struct Headline {
-    name: str
-    total: u64
-    free: u64
-    trash: Option<Measured> = .None
-    system: Option<u64> = .None
-    low: bool = false
-}
+priv struct Taken { path: str, on_disk: u64, unshared: u64, complete: bool }
 
+/// What core keeps of a drive's scan: its total and its largest folders.
 @derive(std.Json)
-pub enum Evidence {
-    BuildOutput { project: str }
-    ToolCache { tool: str }
-    Worktrees { worktrees: Vec<str>, repositories: Vec<str> }
-}
-
-@derive(std.Json)
-pub struct Suggestion {
-    evidence: Evidence
-    folders: Vec<Pair<str, Measured>>
-    size: Measured
-}
-
-@derive(std.Json, Copy, Eq)
-pub enum Kind { Documents, Projects, Pictures, Media, Cloud, Apps, Developer, System }
-
-@derive(std.Json, Copy, Eq)
-pub enum Part { Kind(Kind), Freeable, Other }
-
-@derive(std.Json)
-pub struct Spot { location: str, path: str, size: Option<Measured> = .None, reachable: bool = true }
-
-@derive(std.Json)
-pub struct Group { name: str, kind: Kind, spots: Vec<Spot> }
-
-@derive(std.Json)
-pub enum LocationKind {
-    Drive
-    Share { address: Option<str> }
-    Sftp { id: str }
-    Disconnected
-}
-
-@derive(std.Json)
-pub struct ScanRow { name: str, path: str, size: Measured }
-
-@derive(std.Json)
-pub struct Scan { total: Measured, rows: Vec<ScanRow> }
-
-@derive(std.Json)
-pub struct Location {
-    name: str
-    kind: LocationKind
-    mount: Option<str> = .None
-    capacity: Option<Pair<u64, u64>> = .None
-    connected: bool = false
-    scan: Option<Scan> = .None
-    takes_trash: bool = false
-}
-
-@derive(std.Json)
-pub struct Overview {
-    headline: Option<Headline> = .None
-    suggestions: Vec<Suggestion> = []
-    stuff: Vec<Group> = []
-    locations: Vec<Location> = []
-    due: Vec<str> = []
-}
-
-/// What the page and the `overview` tool both say about a suggestion.
-@derive(std.Json)
-pub struct Suggested { title: str, why: str }
-
-@derive(std.Json)
-pub struct OverviewRead {
-    about: Overview
-    parts: Vec<Pair<Part, u64>> = []
-    suggested: Vec<Suggested> = []
-}
+pub struct ScanSummary { total: Taken, folders: Vec<Taken> }
 
 @derive(std.Json)
 pub struct AgentChange { client: Option<str> = .None, title: str, items: u64, at: u64 }
 
-pub fn env() -> Env needs { Core } fails { Failure } { read(.Overview { ask: .Env })? }
+/// Suggestions appear only for a location with less than this share free.
+priv const LOW_FREE: f64 = 0.2
+priv const MAX_SUGGESTIONS: u64 = 3
+/// A total this old is measured again when the page opens.
+priv const REMEASURE: u64 = 3600
+/// A total this old says how old it is.
+priv const CURRENT: u64 = 300
+/// How many of what the index finds for a name one look goes through, and how
+/// many new repositories it adds.
+priv const MAX_SEARCHED: u64 = 500
+priv const MAX_FOUND: u64 = 200
+/// How every cache directory tag starts, by the Cache Directory Tagging spec.
+priv const CACHE_TAG: str = "Signature: 8a477f597d28d172789f06886806bc55"
 
-pub fn volumes() -> Vec<Volume> needs { Core } fails { Failure } { read(.Overview { ask: .Volumes })? }
-
-pub fn cloud_folders() -> Vec<CloudFolder> needs { Core } fails { Failure } { read(.Overview { ask: .CloudFolders })? }
-
-pub fn overview(env: Env, volumes: Vec<Volume>, cloud: Vec<CloudFolder>, now: u64) -> OverviewRead needs { Core } fails { Failure } {
-    read(.Overview { ask: .Read { env: env.clone(), volumes: volumes.clone(), cloud: cloud.clone(), now } })?
+/// What a folder took up when it was measured, `at` in seconds since 1970.
+@derive(std.Json, Copy)
+pub struct Measured {
+    on_disk: u64
+    /// The part of `on_disk` no clone or snapshot shares: what trashing it
+    /// frees once the Trash is emptied.
+    unshared: u64
+    at: u64
+    /// False when part of it couldn't be read or the walk stopped early, so
+    /// the totals are what it got to.
+    complete: bool
 }
 
-/// Those of `due` that may be measured without asking the user, each once.
-pub fn measurable(due: Vec<str>, volumes: Vec<Volume>) -> Vec<str> needs { Core } fails { Failure } {
-    read(.Overview { ask: .Measurable { due: due.clone(), volumes: volumes.clone() } })?
+/// The startup disk, which the page's headline is about.
+pub struct Headline {
+    name: str
+    total: u64
+    free: u64
+    /// What Empty Trash would free, once measured.
+    trash: Option<Measured> = .None
+    /// What macOS's own volumes take.
+    system: Option<u64> = .None
+    /// Under the share where suggestions appear.
+    low: bool = false
 }
 
-/// Measures and saves one folder's total.
-pub fn measure(env: Env, folder: str, now: u64) -> Option<Measured> needs { Core } fails { Failure } {
-    read(.Overview { ask: .Measure { env: env.clone(), folder: folder.clone(), now } })?
+@derive(Eq)
+pub enum Evidence {
+    /// A build's output folder, tagged as a cache, beside its manifest.
+    BuildOutput { project: str }
+    /// A tool's download cache, at the path that tool uses.
+    ToolCache { tool: str }
+    /// Linked worktrees that Git says hold nothing their repositories don't,
+    /// and those repositories' names. The Worktrees page removes them, one at
+    /// a time, under its own review.
+    Worktrees { worktrees: Vec<str>, repositories: Vec<str> }
 }
 
-/// Scans the volume at `mount` and saves its totals for `overview`.
-pub fn scan_volume(env: Env, mount: str, now: u64) -> Option<Scan> needs { Core } fails { Failure } {
-    read(.Overview { ask: .Scan { env: env.clone(), mount: mount.clone(), now } })?
+pub struct Suggestion {
+    evidence: Evidence
+    /// What it frees, folder by folder, as measured.
+    folders: Vec<(str, Measured)>
+    /// All of `folders` together. Incomplete while a worktree isn't measured.
+    size: Measured
 }
+
+/// What fills the startup disk, by the kind of thing.
+@derive(Copy, Eq, Ord)
+pub enum Kind {
+    Documents
+    Projects
+    Pictures
+    /// Movies and Music.
+    Media
+    Cloud
+    /// Applications and what apps keep in Library.
+    Apps
+    /// Developer tools, and the hidden folders in Home, which are mostly theirs.
+    Developer
+    /// macOS's own volumes and the system's folders.
+    System
+}
+
+@derive(Copy, Eq)
+pub enum Part {
+    Kind(Kind)
+    /// What the suggestions and the Trash would give back.
+    Freeable
+    /// Used, and in none of the above or not measured yet.
+    Other
+}
+
+/// Where a group has things.
+pub struct Spot {
+    location: str
+    path: str
+    size: Option<Measured> = .None
+    /// Its location is mounted, so the path can be opened.
+    reachable: bool = true
+}
+
+/// A kind of thing or a project, in one place or, for a project with the same
+/// remote in several, each of them.
+pub struct Group { name: str, kind: Kind, spots: Vec<Spot> }
+
+pub enum LocationKind {
+    Drive
+    /// `address` is saved, without any password.
+    Share { address: Option<str> }
+    Sftp { id: str }
+    /// A drive that isn't mounted, known by its last scan.
+    Disconnected
+}
+
+pub struct Location {
+    name: str
+    kind: LocationKind
+    /// Where it's mounted. `None` means there's nothing to open or scan.
+    mount: Option<str> = .None
+    /// Total and free, never added up: free space on a backup doesn't help a
+    /// full startup disk.
+    capacity: Option<(u64, u64)> = .None
+    connected: bool = false
+    /// `None` until someone asks for a scan.
+    scan: Option<Scan> = .None
+    /// Items here can go to its Trash: a local drive that can be written to.
+    takes_trash: bool = false
+}
+
+/// What the page and the `overview` tool show.
+pub struct Overview {
+    headline: Option<Headline> = .None
+    suggestions: Vec<Suggestion> = []
+    /// Largest first; what hasn't been measured comes last.
+    stuff: Vec<Group> = []
+    /// Every location but the startup disk.
+    locations: Vec<Location> = []
+    /// Folders to measure now, because no total is saved or it's old.
+    due: Vec<str> = []
+}
+
+priv fn overview_ask<T: std.Json>(move ask: OverviewAsk) -> T needs { Core } fails { Failure } { read(.Overview { ask: move ask })? }
+
+pub fn env() -> Env needs { Core } fails { Failure } { overview_ask(.Env)? }
+
+pub fn volumes() -> Vec<Volume> needs { Core } fails { Failure } { overview_ask(.Volumes)? }
+
+pub fn cloud_folders() -> Vec<CloudFolder> needs { Core } fails { Failure } { overview_ask(.CloudFolders)? }
 
 pub fn agent_changes(since: u64, limit: u64) -> Vec<AgentChange> needs { Core } fails { Failure } {
-    read(.Overview { ask: .AgentChanges { since, limit } })?
+    overview_ask(.AgentChanges { since, limit })?
 }
 
-/// Moves a suggested folder to the Trash, if it's still safe to.
-pub fn clean(env: Env, path: str) -> Outcome needs { Core } fails { Failure } {
-    read(.Overview { ask: .Clean { env: env.clone(), path: path.clone() } })?
+/// What an ask answered, or `None` when core said why it couldn't. Only a
+/// dismissal ends the work.
+pub fn said<T>(move answer: Result<T, Failure>) -> Option<T> fails { Failure } {
+    if answer is .Err(.Cancelled) { fail Failure.Cancelled }
+    Result.ok(move answer)
 }
 
-/// Leaves what's gone out of the saved totals. `scanned` for a row of a scanned drive.
+/// How long ago `at` was, when that's long enough to say.
+pub fn age(at: u64, now: u64) -> Option<str> {
+    let ago = now.saturating_sub(at)
+    if ago < CURRENT { return .None }
+    let (n, unit) = if ago < 3600 { (ago / 60, "minute") }
+        else if ago < 86_400 { (ago / 3600, "hour") }
+        else { (ago / 86_400, "day") }
+    .Some("$n $unit${if n == 1 { "" } else { "s" }} ago")
+}
+
+/// The volume `path` is on: the one mounted deepest above it.
+priv fn holding(volumes: Vec<Volume>, path: str) -> Option<Volume> {
+    let deepest: Option<u64> = .None
+    for i in 0..volumes.len() {
+        if !within(path, volumes[i].mount) { continue }
+        if deepest is .Some(at) && volumes[at].mount.len() > volumes[i].mount.len() { continue }
+        deepest = .Some(i)
+    }
+    if deepest is .Some(at) { .Some(volumes[at].clone()) } else { .None }
+}
+
+/// Elsewhere, a folder is measured only by a scan someone asks for, and
+/// cleaning it wouldn't free space on the startup disk.
+priv fn on_startup(volumes: Vec<Volume>, path: str) -> bool {
+    if holding(volumes, path) is .Some(volume) { volume.startup } else { true }
+}
+
+/// If `folder` is where a volume other than the startup disk is mounted, that volume.
+pub fn volume_at(volumes: Vec<Volume>, folder: str) -> Option<Volume> {
+    for volume in volumes { if !volume.startup && volume.mount == folder { return .Some(volume.clone()) } }
+    .None
+}
+
+/// `url` as the same text for every way of writing one remote:
+/// `git@github.com:a/b.git` and `https://github.com/a/b` are both
+/// `github.com/a/b`.
+priv fn normalized_remote(written: str) -> Option<str> {
+    let url = written.trim()
+    let scheme = url.find("://") ?? url.len()
+    let rest = if scheme < url.len() { url[scheme + 3..].clone() } else { url.clone() }
+    // scp's form, which a local path can't be mistaken for: it has a colon
+    // before any slash.
+    let ends = rest.find(if scheme < url.len() { "/" } else { ":" }) ?? { return .None }
+    let host = rest[..ends].clone()
+    let path = rest[ends + 1..].clone()
+    if host.contains("/") { return .None }
+    let parts = host.split("@")
+    host = std.text.lower(parts[parts.len() - 1])
+    while path.starts_with("/") { path = path[1..].clone() }
+    while path.ends_with("/") { path = path[..path.len() - 1].clone() }
+    if path.ends_with(".git") { path = path[..path.len() - 4].clone() }
+    if host == "" || path == "" { .None } else { .Some("$host/$path") }
+}
+
+/// The normalized `origin` in what a repository's `.git/config` says.
+priv fn origin_in(config: str) -> Option<str> {
+    let in_origin = false
+    for raw in config.lines() {
+        let line = raw.trim()
+        if line.starts_with("[") { in_origin = line == "[remote \"origin\"]"; continue }
+        if !in_origin { continue }
+        let equals = line.find("=") ?? { continue }
+        if line[..equals].trim() == "url" { return normalized_remote(line[equals + 1..].clone()) }
+    }
+    .None
+}
+
+/// The normalized `origin` of the repository at each of `dirs`. Reads their
+/// local config and nothing else, so it needs no network and no Git.
+priv fn remotes_of(dirs: Vec<str>) -> Vec<Option<str>> needs { Core } fails { Failure } {
+    let remotes: Vec<Option<str>> = []
+    for config in texts(dirs.map { dir => std.path.join(dir, ".git/config") })? {
+        remotes.push(if config is .Some(said) { origin_in(said) } else { .None })
+    }
+    remotes
+}
+
+/// The proof each of `dirs` can go to the Trash, as it stands now: a tool's
+/// cache where that tool keeps it, or a folder named `target`, tagged as a
+/// cache, with the manifest that makes it beside it.
+priv fn proofs(env: Env, dirs: Vec<str>) -> Vec<Option<Evidence>> needs { Core } fails { Failure } {
+    let caches = layout_on(std.os.target()).caches
+    let there = kinds(dirs)?
+    let tagged = start_with(dirs.map { dir => std.path.join(dir, "CACHEDIR.TAG") }, CACHE_TAG)?
+    let manifests = kinds(dirs.map { dir => std.path.join(std.path.parent(dir) ?? dir, "Cargo.toml") })?
+    let found: Vec<Option<Evidence>> = []
+    for i in 0..dirs.len() {
+        let dir = dirs[i]
+        let cache: Option<str> = for (tool, at) in caches { if std.path.join(env.home, at) == dir { break .Some(tool.clone()) } } else { .None }
+        found.push(if cache is .Some(tool) && there[i] == .Some(.Folder) { .Some(.ToolCache { tool }) }
+            else if monodrive.path_name(dir) == "target" && tagged[i] && manifests[i] == .Some(.File) {
+                .Some(.BuildOutput { project: monodrive.path_name(std.path.parent(dir) ?? dir) })
+            } else { .None })
+    }
+    found
+}
+
+/// Whether Cargo holds a lock in a profile of the output folder `target`,
+/// `target/debug` or `target/<triple>/debug`.
+priv fn cargo_building(target: str) -> bool needs { Core } fails { Failure } {
+    let profiles = folders_in([target.clone()])?[0].clone()
+    for nested in folders_in(profiles)? { profiles.append_cloned(nested) }
+    locked(profiles.map { profile => std.path.join(profile, ".cargo-lock") })?.contains(true)
+}
+
+/// Fails with why `dir` can't go to the Trash now, if it can't: its proof is
+/// gone, or moving it would break a build underway.
+pub fn check_clean(env: Env, dir: str) needs { Core } fails { Failure } {
+    let proof = proofs(env, [dir.clone()])?[0].clone()
+    if proof.is_none() { fail .Said("$dir is no longer safe to clean up.") }
+    if proof is .Some(.BuildOutput { project }) && cargo_building(dir)? {
+        fail .Said("Cargo is building in $project. Try again when it finishes.")
+    }
+}
+
+/// Checks a suggestion again and moves its folder to the Trash through the
+/// owner, so it can be undone.
+pub fn clean(env: Env, dir: str) -> Outcome needs { Core } fails { Failure } {
+    if !dir.starts_with("/") { fail .Said("$dir: paths must be absolute.") }
+    check_clean(env, dir)?
+    submit_change(.Trash { paths: [dir.clone()] })?
+}
+
+pub fn Suggestion.title(s: Suggestion) -> str {
+    match s.evidence {
+        .BuildOutput { project } => "Clean $project's build"
+        .ToolCache { tool } => "Clear $tool's cache"
+        .Worktrees { worktrees, .. } => if worktrees.len() == 1 { "Remove 1 clean worktree" } else { "Remove ${worktrees.len()} clean worktrees" }
+    }
+}
+
+/// Why it's safe, and for worktrees, which repositories hold them.
+pub fn Suggestion.why(s: Suggestion) -> str {
+    match s.evidence {
+        .BuildOutput { .. } => "Tagged as a cache. The next build makes it again."
+        .ToolCache { tool } => "$tool downloads it again when it needs it."
+        .Worktrees { worktrees, repositories } => {
+            let measuring = if s.folders.len() < worktrees.len() { "Measured ${s.folders.len()} of ${worktrees.len()}. " } else { "" }
+            "${measuring}No changes or commits only they hold. In ${listed_names(repositories)}."
+        }
+    }
+}
+
+/// The clean worktrees it's about, measured or not. Empty for the rest.
+pub fn Suggestion.worktrees(s: Suggestion) -> Vec<str> {
+    if s.evidence is .Worktrees { worktrees, .. } { worktrees.clone() } else { [] }
+}
+
+/// The one folder its button moves to the Trash. `None` for worktrees, which
+/// go through the Worktrees page's review instead.
+pub fn Suggestion.trash(s: Suggestion) -> Option<str> {
+    if s.evidence is .Worktrees { .. } || s.folders.is_empty() { .None } else { .Some(s.folders[0].0.clone()) }
+}
+
+/// Names as a sentence lists them, the first three and how many more.
+priv fn listed_names(names: Vec<str>) -> str {
+    match names.len() {
+        0 => ""
+        1 => names[0].clone()
+        2 => "${names[0]} and ${names[1]}"
+        3 => "${names[0]}, ${names[1]} and ${names[2]}"
+        n => "${names[0]}, ${names[1]} and ${n - 2} more"
+    }
+}
+
+/// All it takes up, across the places it's in, which ranks it. `None` until
+/// one of them is measured.
+priv fn Group.on_disk(group: Group) -> Option<u64> {
+    let all: Option<u64> = .None
+    for spot in group.spots { if spot.size is .Some(size) { all = .Some((all ?? 0) + size.on_disk) } }
+    all
+}
+
+/// What one read of the Overview goes by, and what it finds to measure.
+priv struct Reading { saved: Saved, now: u64, location: str, due: Vec<str> = [] }
+
+/// `path`'s saved total. One that's missing or old is due.
+priv fn Reading.size(mut r: Reading, path: str) -> Option<Measured> {
+    let size = r.saved.totals.lookup(path)
+    r.wants(path, size)
+    size
+}
+
+priv fn Reading.wants(mut r: Reading, path: str, size: Option<Measured>) {
+    if !(size is .Some(known) && r.now.saturating_sub(known.at) < REMEASURE) { r.due.push(path.clone()) }
+}
+
+priv fn Reading.spot(mut r: Reading, path: str) -> Spot { Spot { location: r.location.clone(), path: path.clone(), size: r.size(path) } }
+
+/// The Overview as it stands, from `volumes` and what's saved. Walks nothing
+/// and connects to nothing: `connected` are the SFTP sources already open.
+pub fn overview(env: Env, volumes: Vec<Volume>, cloud: Vec<CloudFolder>, connected: Vec<str>, now: u64) -> Overview needs { Core } fails { Failure } {
+    let layout = layout_on(std.os.target())
+    let startup: Option<Volume> = for volume in volumes { if volume.startup { break .Some(volume.clone()) } } else { .None }
+    let r = Reading {
+        saved: saved(env)?, now
+        location: if startup is .Some(disk) { disk.name.clone() } else if std.os.target() is .MacOs { "This Mac" } else { "This computer" }
+    }
+
+    let stuff: Vec<Group> = []
+    for path in only_folders(env.places(layout.known))? {
+        let name = monodrive.path_name(path)
+        let kind: Kind = match name { "Pictures" => .Pictures, "Movies" | "Videos" | "Music" => .Media, _ => .Documents }
+        stuff.push(Group { name, kind, spots: [r.spot(path)] })
+    }
+    // Placeholders take no blocks, so a cloud folder's total is its downloads.
+    for folder in cloud { stuff.push(Group { name: folder.name.clone(), kind: .Cloud, spots: [r.spot(folder.path)] }) }
+
+    let projects = read_projects(env, layout, volumes, r.saved)?
+    // A project's remote is what says two copies are one project.
+    let by_remote: Map<str, u64> = Map.new()
+    let remotes = remotes_of(projects)?
+    for i in 0..projects.len() {
+        let spot = r.spot(projects[i])
+        if remotes[i] is .Some(remote) {
+            if by_remote.lookup(remote) is .Some(at) { stuff[at].spots.push(move spot); continue }
+            by_remote.insert(remote.clone(), stuff.len())
+        }
+        stuff.push(Group { name: monodrive.path_name(projects[i]), kind: .Projects, spots: [move spot] })
+    }
+
+    // Where the rest of the disk goes, each folder once: a project or a known
+    // folder is measured as that.
+    let tools = only_folders(env.places(layout.tools))?
+    let applications = only_folders(env.places(layout.applications))?
+    let taken = env.set_apart(layout)
+    for group in stuff { for spot in group.spots { let _ = taken.insert(spot.path.clone()) } }
+    let hidden: Vec<str> = []
+    let visible: Vec<str> = []
+    for path in folders_in([env.home.clone()])?[0] {
+        if taken.contains(path) { continue }
+        if monodrive.path_name(path).starts_with(".") { hidden.push(path.clone()) } else { visible.push(path.clone()) }
+    }
+    let data: Vec<str> = []
+    for folders in folders_in(env.places(layout.app_data))? { for path in folders { if !taken.contains(path) { data.push(path.clone()) } } }
+    let rest: Vec<(str, Kind, Vec<str>)> = [
+        ("Applications", .Apps, move applications)
+        ("App data", .Apps, move data)
+        ("Developer tools", .Developer, move tools)
+        ("Hidden folders", .Developer, move hidden)
+        ("System files", .System, only_folders(env.places(layout.system))?)
+    ]
+    for path in visible { rest.push((monodrive.path_name(path), .Documents, [path.clone()])) }
+    for (name, kind, paths) in rest {
+        let spots: Vec<Spot> = []
+        for path in paths { if on_startup(volumes, path) { spots.push(r.spot(path)) } }
+        if spots.is_empty() { continue }
+        spots.sort_by { a, b => on_disk_of(b).cmp(on_disk_of(a)) }
+        stuff.push(Group { name: name.clone(), kind, spots: move spots })
+    }
+
+    // The Trash changes whenever anything goes in or comes out, so a total from
+    // before that says nothing.
+    let trash = r.saved.totals.lookup(env.trash)
+    if trash is .Some(size) && modified(env.trash)? is .Some(changed) && changed > size.at { trash = .None }
+    let headline: Option<Headline> = if startup is .Some(disk) {
+        .Some(Headline {
+            name: disk.name.clone(), total: disk.total, free: disk.free, trash, system: disk.system
+            low: disk.free.to_f64() < disk.total.to_f64() * LOW_FREE
+        })
+    } else { .None }
+    r.wants(env.trash, trash)
+
+    // Worth measuring only when suggestions would show.
+    let suggestions = if headline is .Some(disk) && disk.low { r.suggest(env, layout, volumes, projects)? } else { [] }
+    let locations = read_locations(env, volumes, r.saved, connected)?
+
+    // A project on a scanned drive joins its copy here, and is one row.
+    for place in mut locations {
+        let .Some(scan) = place.scan.clone() else { continue }
+        let rows: Vec<ScanRow> = []
+        for row in scan.rows {
+            let at: Option<u64> = if row.remote is .Some(remote) { by_remote.lookup(remote) } else { .None }
+            if at is .Some(at) {
+                stuff[at].spots.push(Spot { location: place.name.clone(), path: row.path.clone(), size: .Some(row.size), reachable: place.mount.is_some() })
+            } else { rows.push(row.clone()) }
+        }
+        place.scan = .Some(Scan { rows: move rows, ..scan })
+    }
+
+    stuff.sort_by { a, b => b.on_disk().cmp(a.on_disk()).then(a.name.cmp(b.name)) }
+    // What was never measured first, then the oldest.
+    let due = r.due.clone()
+    due.sort_by { a, b => measured_at(r.saved, a).cmp(measured_at(r.saved, b)) }
+    Overview { headline: move headline, suggestions: move suggestions, stuff: move stuff, locations: move locations, due: move due }
+}
+
+priv fn on_disk_of(spot: Spot) -> Option<u64> { if spot.size is .Some(size) { .Some(size.on_disk) } else { .None } }
+
+priv fn measured_at(saved: Saved, path: str) -> Option<u64> { if saved.totals.lookup(path) is .Some(size) { .Some(size.at) } else { .None } }
+
+/// The user's repositories on the startup disk that are still there: those
+/// registered, then those the index found. Homebrew is a repository, but it's
+/// a tool, not the user's project.
+priv fn read_projects(env: Env, layout: Layout, volumes: Vec<Volume>, saved: Saved) -> Vec<str> needs { Core } fails { Failure } {
+    let tooling = env.places(layout.tools)
+    tooling.append_cloned(env.places(layout.applications))
+    tooling.append_cloned(env.places(layout.system))
+    let listed: Vec<str> = []
+    for repo in said(try registered(env.store))? ?? [] { listed.push(repo.path.clone()) }
+    listed.append_cloned(saved.projects)
+    let seen = Set.new<str>()
+    let here: Vec<str> = []
+    for path in listed {
+        let tool = for folder in tooling { if within(path, folder) { break true } } else { false }
+        if !tool && on_startup(volumes, path) && seen.insert(path.clone()) { here.push(path.clone()) }
+    }
+    let repositories = kinds(here.map { path => std.path.join(path, ".git") })?
+    let projects: Vec<str> = []
+    for i in 0..here.len() { if repositories[i].is_some() { projects.push(here[i].clone()) } }
+    projects
+}
+
+/// What could free space, by what each frees.
+priv fn Reading.suggest(mut r: Reading, env: Env, layout: Layout, volumes: Vec<Volume>, projects: Vec<str>) -> Vec<Suggestion> needs { Core } fails { Failure } {
+    let clean = clean_now(r.saved, volumes)?
+    let listed: Vec<str> = []
+    for (_, at) in layout.caches { listed.push(std.path.join(env.home, at)) }
+    for project in projects { listed.push(std.path.join(project, "target")) }
+    listed.append_cloned(r.saved.tagged)
+    let seen = Set.new<str>()
+    let dirs: Vec<str> = []
+    for dir in listed {
+        // Removing a worktree frees its build too.
+        let in_clean = for worktree in clean { if within(dir, worktree.path) { break true } } else { false }
+        if on_startup(volumes, dir) && !in_clean && seen.insert(dir.clone()) { dirs.push(dir.clone()) }
+    }
+    let suggestions: Vec<Suggestion> = []
+    let found = proofs(env, dirs)?
+    for i in 0..dirs.len() {
+        let .Some(evidence) = found[i].clone() else { continue }
+        if r.size(dirs[i]) is .Some(size) && size.unshared > 0 {
+            suggestions.push(Suggestion { evidence: move evidence, folders: [(dirs[i].clone(), size)], size })
+        }
+    }
+    if r.suggest_worktrees(clean) is .Some(worktrees) { suggestions.push(worktrees.clone()) }
+    suggestions.sort_by { a, b => b.size.unshared.cmp(a.size.unshared).then_with(|| path_order(a.folders[0].0, b.folders[0].0)) }
+    suggestions.truncate(MAX_SUGGESTIONS)
+    suggestions
+}
+
+/// The clean worktrees last found that are still there, on the startup disk.
+priv fn clean_now(saved: Saved, volumes: Vec<Volume>) -> Vec<CleanWorktree> needs { Core } fails { Failure } {
+    let there = kinds(saved.worktrees.map { worktree => worktree.path.clone() })?
+    let clean: Vec<CleanWorktree> = []
+    for i in 0..saved.worktrees.len() {
+        let worktree = saved.worktrees[i]
+        if there[i] == .Some(.Folder) && on_startup(volumes, worktree.path) { clean.push(worktree.clone()) }
+    }
+    clean
+}
+
+/// Every clean worktree as one suggestion, ranked by what they free together,
+/// once any of them is measured. Until all are, it says how far it got and
+/// counts what it has as "at least".
+priv fn Reading.suggest_worktrees(mut r: Reading, clean: Vec<CleanWorktree>) -> Option<Suggestion> {
+    let folders: Vec<(str, Measured)> = []
+    let repositories: Vec<str> = []
+    // The oldest date, so the age it shows is never better than the truth.
+    let all = Measured { on_disk: 0, unshared: 0, at: r.now, complete: true }
+    for worktree in clean {
+        if !repositories.contains(worktree.repository) { repositories.push(worktree.repository.clone()) }
+        let .Some(size) = r.size(worktree.path) else { all.complete = false; continue }
+        folders.push((worktree.path.clone(), size))
+        all = Measured {
+            on_disk: all.on_disk + size.on_disk, unshared: all.unshared + size.unshared
+            at: std.num.min(all.at, size.at), complete: all.complete && size.complete
+        }
+    }
+    if all.unshared == 0 { return .None }
+    let evidence: Evidence = .Worktrees { worktrees: clean.map { worktree => worktree.path.clone() }, repositories: move repositories }
+    .Some(Suggestion { evidence: move evidence, folders: move folders, size: all })
+}
+
+/// Everything mounted, then what's only saved, then what could be connected.
+priv fn read_locations(env: Env, volumes: Vec<Volume>, saved: Saved, connected: Vec<str>) -> Vec<Location> needs { Core } fails { Failure } {
+    let locations: Vec<Location> = []
+    let matched: Vec<VolumeKey> = []
+    for volume in volumes {
+        if volume.startup { continue }
+        let key = volume_key(volume)
+        let scan = Saved.scan_at(saved, key, volume.mount)
+        if scan.is_some() { matched.push(move key) }
+        locations.push(Location {
+            name: volume.name.clone(), kind: if volume.network { .Share { address: .None } } else { .Drive }
+            mount: .Some(volume.mount.clone()), capacity: .Some((volume.total, volume.free)), connected: true
+            scan: move scan, takes_trash: !volume.network && !volume.read_only
+        })
+    }
+    for scan in saved.scans {
+        if !matched.contains(scan.volume) { locations.push(Location { name: scan.name.clone(), kind: .Disconnected, scan: .Some(scan.clone()) }) }
+    }
+    let shares: Vec<str> = said(try overview_ask<Vec<str>>(.Unmounted { store: env.store.clone(), volumes: volumes.clone() }))? ?? []
+    for address in shares { locations.push(Location { name: address.clone(), kind: .Share { address: .Some(address.clone()) } }) }
+    let sources: Vec<monodrive.RemoteSource> = said(try places<Vec<monodrive.RemoteSource>>(env.store, .Remotes))? ?? []
+    for source in sources {
+        locations.push(Location { name: source.id.clone(), kind: .Sftp { id: source.id.clone() }, connected: connected.contains(source.id) })
+    }
+    locations
+}
+
+/// The clean worktrees `check_worktrees` last found on the startup disk, as
+/// the one suggestion `overview` makes of them, and those to measure again for
+/// it. Unlike `overview`'s, it doesn't wait for the disk to run low.
+pub fn clean_worktrees(env: Env, volumes: Vec<Volume>, now: u64) -> (Option<Suggestion>, Vec<str>) needs { Core } fails { Failure } {
+    let r = Reading { saved: saved(env)?, now, location: "" }
+    let clean = clean_now(r.saved, volumes)?
+    let suggestion = r.suggest_worktrees(clean)
+    (move suggestion, r.due.clone())
+}
+
+/// What the startup disk's used space is made of: each kind, largest first,
+/// then what can be freed, then the rest. Nothing counts twice: a folder
+/// inside another counts as itself and leaves the outer one, and what a
+/// suggestion frees leaves the folder that holds it.
+pub fn Overview.parts(about: Overview) -> Vec<(Part, u64)> {
+    let .Some(disk) = about.headline else { return [] }
+    let spots: Vec<(str, Kind, u64)> = []
+    for group in about.stuff {
+        for spot in group.spots {
+            if spot.location == disk.name && spot.size is .Some(size) { spots.push((spot.path.clone(), group.kind, size.on_disk)) }
+        }
+    }
+    let own = spots.map { spot => spot.2 }
+    for (path, _, bytes) in spots {
+        if innermost(spots, path, false) is .Some(at) { own[at] = own[at].saturating_sub(bytes) }
+    }
+    let freeable = if disk.trash is .Some(trash) { trash.unshared } else { 0 }
+    for suggestion in about.suggestions {
+        freeable += suggestion.size.unshared
+        for (folder, size) in suggestion.folders {
+            if innermost(spots, folder, true) is .Some(at) { own[at] = own[at].saturating_sub(size.unshared) }
+        }
+    }
+    let kinds: Vec<(Kind, u64)> = []
+    for i in 0..spots.len() { count_kind(mut kinds, spots[i].1, own[i]) }
+    if disk.system is .Some(bytes) { count_kind(mut kinds, .System, bytes) }
+    kinds.retain { kind => kind.1 > 0 }
+    kinds.sort_by { a, b => b.1.cmp(a.1).then(a.0.cmp(b.0)) }
+
+    let parts: Vec<(Part, u64)> = []
+    let known = freeable
+    for (kind, bytes) in kinds { parts.push((.Kind(kind), bytes)); known += bytes }
+    if freeable > 0 { parts.push((.Freeable, freeable)) }
+    let other = disk.total.saturating_sub(disk.free).saturating_sub(known)
+    if other > 0 { parts.push((.Other, other)) }
+    parts
+}
+
+priv fn count_kind(mut kinds: Vec<(Kind, u64)>, kind: Kind, bytes: u64) {
+    for entry in mut kinds { if entry.0 == kind { entry.1 += bytes; return } }
+    kinds.push((kind, bytes))
+}
+
+/// The innermost of `spots` that holds `path`: `path` itself only when `whole`.
+priv fn innermost(spots: Vec<(str, Kind, u64)>, path: str, whole: bool) -> Option<u64> {
+    let deepest: Option<u64> = .None
+    for i in 0..spots.len() {
+        let folder = spots[i].0
+        if folder == path { if whole { return .Some(i) } else { continue } }
+        if !within(path, folder) { continue }
+        if deepest is .Some(at) && spots[at].0.len() > folder.len() { continue }
+        deepest = .Some(i)
+    }
+    deepest
+}
+
+/// Those of `due` that may be measured without asking the user, each once: on
+/// the startup disk, downloaded, and in no folder that needs consent. Consent
+/// and the volume are checked before anything touches the folder, so none of
+/// this prompts or waits on a share.
+pub fn measurable(due: Vec<str>, volumes: Vec<Volume>) -> Vec<str> needs { Core } fails { Failure } {
+    let once: Vec<str> = []
+    let seen = Set.new<str>()
+    for folder in due { if whole(folder) && seen.insert(folder.clone()) { once.push(folder.clone()) } }
+    let open = allowed(once, volumes)?
+    let real = resolved(open)?
+    // A link may lead where its own path doesn't say.
+    let wanted: Vec<str> = []
+    let leads: Vec<str> = []
+    for i in 0..open.len() { if real[i] is .Some(path) { wanted.push(open[i].clone()); leads.push(path.clone()) } }
+    let free = Set.new<str>()
+    for path in allowed(leads, volumes)? { let _ = free.insert(path.clone()) }
+    let ready: Vec<str> = []
+    let led: Vec<str> = []
+    for i in 0..wanted.len() { if free.contains(leads[i]) { ready.push(wanted[i].clone()); led.push(leads[i].clone()) } }
+    let folders = local_folders(led)?
+    let measured: Vec<str> = []
+    for i in 0..ready.len() { if folders[i] { measured.push(ready[i].clone()) } }
+    measured
+}
+
+/// Those of `paths` on the startup disk that open without a privacy prompt.
+priv fn allowed(paths: Vec<str>, volumes: Vec<Volume>) -> Vec<str> needs { Core } fails { Failure } {
+    let gated = need_consent(paths)?
+    let open: Vec<str> = []
+    for i in 0..paths.len() {
+        let elsewhere = holding(volumes, paths[i]) is .Some(volume) && (!volume.startup || volume.network)
+        if !gated[i] && !elsewhere { open.push(paths[i].clone()) }
+    }
+    open
+}
+
+priv fn Taken.at(taken: Taken, now: u64) -> Measured {
+    Measured { on_disk: taken.on_disk, unshared: taken.unshared, at: now, complete: taken.complete }
+}
+
+/// Measures `folder` and saves its total, for `within` milliseconds at most.
+/// `None` when it can't be read at all, as the Trash can't without Full Disk
+/// Access.
+pub fn measure(env: Env, folder: str, within: Option<u64>, now: u64) -> Option<Measured> needs { Core } fails { Failure } {
+    let total: Option<Taken> = said(try overview_ask<Option<Taken>>(.Total { folder: folder.clone(), within }))? ?? .None
+    let .Some(taken) = total else { return .None }
+    let size = taken.at(now)
+    if whole(folder) { let _ = said(try change_saved(env) { mut saved => saved.totals.insert(folder.clone(), size) })? }
+    .Some(size)
+}
+
+/// Scans the volume at `mount` and keeps its totals for `overview`.
+pub fn scan_volume(env: Env, mount: str, now: u64) needs { Core } fails { Failure } {
+    let scan: Option<ScanSummary> = overview_ask(.ScanDrive { mount: mount.clone() })?
+    let .Some(summary) = scan else { return }
+    let .Some(volume) = volume_at(volumes()?, mount) else { fail .Said("$mount is no longer mounted.") }
+    keep_scan(env, volume, summary, now)?
+}
+
+/// Keeps what a scan says about `volume`, whole or as far as it got, as that
+/// volume's last. Only a scan someone asked for gets here.
+pub fn keep_scan(env: Env, volume: Volume, summary: ScanSummary, now: u64) needs { Core } fails { Failure } {
+    let remotes = remotes_of(summary.folders.map { folder => folder.path.clone() })?
+    let rows: Vec<ScanRow> = []
+    for i in 0..summary.folders.len() {
+        let folder = summary.folders[i]
+        if whole(folder.path) {
+            rows.push(ScanRow { name: monodrive.path_name(folder.path), path: folder.path.clone(), size: folder.at(now), remote: remotes[i].clone() })
+        }
+    }
+    let scan = Scan { volume: volume_key(volume), name: volume.name.clone(), total: summary.total.at(now), rows: move rows }
+    change_saved(env) { mut saved => Saved.keep_scan(mut saved, scan) }?
+}
+
+/// Leaves what's gone, or just changed, out of the saved totals. `scanned` for
+/// a row of a scanned drive.
 pub fn forget(env: Env, path: str, scanned: bool) needs { Core } fails { Failure } {
-    let _ = Core.ask(.Overview { ask: .Forget { env: env.clone(), path: path.clone(), scanned } })?
+    let _ = said(if scanned {
+        try change_saved(env) { mut saved => Saved.forget_row(mut saved, path) }
+    } else {
+        try change_saved(env) { mut saved => let _ = saved.totals.shift_remove(path) }
+    })?
+}
+
+/// Adds what the agent's index finds to the repositories and tagged folders
+/// saved, each once Git or its tag confirms it. Never starts an index.
+pub fn discover(env: Env) needs { Core } fails { Failure } {
+    let .Some(tags) = indexed("CACHEDIR.TAG")? else { return }
+    let saved = saved(env)?
+    tags.retain { dir => !saved.tagged.contains(dir) }
+    let proof = proofs(env, tags)?
+    let tagged: Vec<str> = []
+    for i in 0..tags.len() { if proof[i] is .Some(.BuildOutput { .. }) { tagged.push(tags[i].clone()) } }
+    let projects: Vec<str> = []
+    for dir in indexed(".git")? ?? [] {
+        if projects.len() == MAX_FOUND { break }
+        if hidden_or_tool_folder(dir) || saved.projects.contains(dir) { continue }
+        if said(try is_main_checkout(dir))? ?? false { projects.push(dir.clone()) }
+    }
+    if projects.is_empty() && tagged.is_empty() { return }
+    change_saved(env) { mut saved =>
+        saved.projects.append_cloned(projects)
+        saved.tagged.append_cloned(tagged)
+    }?
+}
+
+/// The folders the agent's index finds an item called `name` in.
+priv fn indexed(name: str) -> Option<Vec<str>> needs { Core } fails { Failure } {
+    let .Some(paths) = session_find(name, MAX_SEARCHED)? else { return .None }
+    let folders: Vec<str> = []
+    for path in paths { if monodrive.path_name(path) == name { folders.push(std.path.parent(path) ?? "/") } }
+    .Some(move folders)
+}
+
+/// A repository's own checkout: Git knows it, and it isn't a linked worktree.
+priv fn is_main_checkout(dir: str) -> bool needs { Core } fails { Failure } {
+    let common = common_dir(dir)?
+    resolved([dir.clone()])?[0] is .Some(real) && common == std.path.join(real, ".git")
+}
+
+/// Repositories under these belong to tools, not the user's projects.
+priv fn hidden_or_tool_folder(path: str) -> bool {
+    for part in path.split("/") { if part.starts_with(".") || part == "node_modules" || part == "Library" { return true } }
+    false
+}
+
+/// Asks Git which linked worktrees could go to the Trash with nothing lost,
+/// and saves them for `overview`. A worktree is clean when its removal would
+/// ask about nothing: no changes, no commits only it holds, not locked and not
+/// the repository's own checkout. Asks about every worktree a scan finds, and
+/// again about each one that was clean last time, so an index that isn't ready
+/// loses none.
+pub fn check_worktrees(env: Env) needs { Core } fails { Failure } {
+    let candidates: Vec<CleanWorktree> = []
+    for repo in scan_worktrees(env.store, [])?.repositories {
+        let main = for worktree in repo.worktrees { if worktree.main { break worktree.path.clone() } } else { repo.common_dir.clone() }
+        for worktree in repo.worktrees {
+            if worktree.main || worktree.bare || !whole(worktree.path) { continue }
+            candidates.push(CleanWorktree { path: worktree.path.clone(), common_dir: repo.common_dir.clone(), repository: monodrive.path_name(main) })
+        }
+    }
+    for old in saved(env)?.worktrees {
+        let known = for candidate in candidates { if candidate.path == old.path { break true } } else { false }
+        if !known { candidates.push(old.clone()) }
+    }
+    let clean: Vec<CleanWorktree> = []
+    for candidate in candidates {
+        let .Some(removal) = said(try inspect_worktree(candidate.common_dir, candidate.path))? else { continue }
+        if removal.folder.is_some() && removal.risk.paths == 0 && removal.risk.unpushed == 0 { clean.push(candidate.clone()) }
+    }
+    clean.sort_by { a, b => path_order(a.path, b.path) }
+    change_saved(env) { mut saved => saved.worktrees = clean.clone() }?
 }

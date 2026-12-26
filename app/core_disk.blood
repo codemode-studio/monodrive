@@ -1,0 +1,96 @@
+namespace monodrive.core
+
+@derive(std.Json)
+pub enum DiskAsk {
+    Folders { dirs: Vec<str> }
+    Kinds { paths: Vec<str> }
+    Modified { path: str }
+    Texts { paths: Vec<str> }
+    StartWith { paths: Vec<str>, text: str }
+    Locked { paths: Vec<str> }
+    NeedConsent { paths: Vec<str> }
+    Resolve { paths: Vec<str> }
+    LocalFolders { paths: Vec<str> }
+    Shared { path: str }
+    Replace { path: str, @std.Json(raw: true) was: str, text: str }
+}
+
+/// What a path leads to.
+@derive(std.Json, Copy, Eq)
+pub enum FileKind { Folder, File, Other }
+
+@derive(std.Json)
+priv struct SharedFile { text: str, @std.Json(raw: true) written: str }
+
+priv fn disk<T: std.Json>(move ask: DiskAsk) -> T needs { Core } fails { Failure } { read(.Disk { ask: move ask })? }
+
+/// The folders directly in each of `dirs`, by name, without links.
+pub fn folders_in(dirs: Vec<str>) -> Vec<Vec<str>> needs { Core } fails { Failure } { disk(.Folders { dirs: dirs.clone() })? }
+
+/// What's at each path, links followed.
+pub fn kinds(paths: Vec<str>) -> Vec<Option<FileKind>> needs { Core } fails { Failure } { disk(.Kinds { paths: paths.clone() })? }
+
+/// Those of `paths` that are folders, links followed.
+pub fn only_folders(paths: Vec<str>) -> Vec<str> needs { Core } fails { Failure } {
+    let kinds = kinds(paths)?
+    let folders: Vec<str> = []
+    for i in 0..paths.len() { if kinds[i] == .Some(.Folder) { folders.push(paths[i].clone()) } }
+    folders
+}
+
+/// When the item at `path` last changed, in seconds since 1970.
+pub fn modified(path: str) -> Option<u64> needs { Core } fails { Failure } { disk(.Modified { path: path.clone() })? }
+
+/// What each file says, when it's text.
+pub fn texts(paths: Vec<str>) -> Vec<Option<str>> needs { Core } fails { Failure } { disk(.Texts { paths: paths.clone() })? }
+
+pub fn start_with(paths: Vec<str>, text: str) -> Vec<bool> needs { Core } fails { Failure } {
+    disk(.StartWith { paths: paths.clone(), text: text.clone() })?
+}
+
+/// Whether another process holds each file locked, now.
+pub fn locked(paths: Vec<str>) -> Vec<bool> needs { Core } fails { Failure } { disk(.Locked { paths: paths.clone() })? }
+
+/// Whether opening each path could show a privacy prompt. Touches nothing that could.
+pub fn need_consent(paths: Vec<str>) -> Vec<bool> needs { Core } fails { Failure } { disk(.NeedConsent { paths: paths.clone() })? }
+
+/// Each path with its links resolved, when it's downloaded.
+pub fn resolved(paths: Vec<str>) -> Vec<Option<str>> needs { Core } fails { Failure } { disk(.Resolve { paths: paths.clone() })? }
+
+/// Whether each path is itself a folder, and downloaded.
+pub fn local_folders(paths: Vec<str>) -> Vec<bool> needs { Core } fails { Failure } { disk(.LocalFolders { paths: paths.clone() })? }
+
+/// What a file several processes change says, or "" when there's none.
+pub fn shared_text(path: str) -> str needs { Core } fails { Failure } {
+    let now: Option<SharedFile> = disk(.Shared { path: path.clone() })?
+    if now is .Some(file) { file.text.clone() } else { "" }
+}
+
+/// Writes what `change` makes of the file at `path`, and of what another
+/// process writes meanwhile: the file's lock is held only while one write
+/// replaces the one it was made from.
+pub fn change_shared(path: str, change: |str| -> str) needs { Core } fails { Failure } {
+    loop {
+        let now: Option<SharedFile> = disk(.Shared { path: path.clone() })?
+        let (text, was) = if now is .Some(file) { (file.text.clone(), file.written.clone()) } else { ("", "null") }
+        if disk(.Replace { path: path.clone(), was, text: change(text) })? { return }
+    }
+}
+
+/// Whether `path` is `folder` or in it.
+pub fn within(path: str, folder: str) -> bool {
+    path == folder || path.starts_with(if folder.ends_with("/") { folder.clone() } else { "$folder/" })
+}
+
+/// Paths as their parts order them, which comparing the text would not: `/` comes before any other byte.
+pub fn path_order(a: str, b: str) -> std.Ordering {
+    let shared = std.num.min(a.len(), b.len())
+    for i in 0..shared {
+        let (x, y) = (a.byte(i), b.byte(i))
+        if x == y { continue }
+        if x == '/' { return .Less }
+        if y == '/' { return .Greater }
+        return x.cmp(y)
+    }
+    a.len().cmp(b.len())
+}

@@ -5,6 +5,8 @@ pub enum WorktreesAsk {
     Registered { store: Store }
     Scan { store: Store, suggested: Vec<str> }
     Status { path: str }
+    CommonDir { path: str }
+    Inspect { repo: str, path: str }
     Removal { repo: str, path: str }
 }
 
@@ -64,6 +66,15 @@ pub fn scan_worktrees(store: Store, suggested: Vec<str>) -> Found needs { Core }
 
 pub fn worktree_status(path: str) -> Status needs { Core } fails { Failure } {
     read(.Worktrees { ask: .Status { path: path.clone() } })?
+}
+
+/// The common Git folder of the repository `path` is in, the same for each of
+/// its worktrees.
+pub fn common_dir(path: str) -> str needs { Core } fails { Failure } { read(.Worktrees { ask: .CommonDir { path: path.clone() } })? }
+
+/// What removing the worktree would take, with nothing kept to confirm.
+pub fn inspect_worktree(repo: str, path: str) -> Removal needs { Core } fails { Failure } {
+    read(.Worktrees { ask: .Inspect { repo: repo.clone(), path: path.clone() } })?
 }
 
 /// What removing the worktree would do. Core keeps the removal itself, which
