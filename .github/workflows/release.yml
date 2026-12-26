@@ -51,7 +51,7 @@ concurrency:
 jobs:
   prepare:
     name: Prepare
-    runs-on: ubuntu-latest
+    runs-on: nscloud-ubuntu-24.04-amd64-2x4
     outputs:
       channel: ${{ steps.plan.outputs.channel }}
       version: ${{ steps.plan.outputs.version }}
@@ -125,7 +125,7 @@ jobs:
     name: macOS
     needs: prepare
     if: needs.prepare.outputs.due == 'true'
-    runs-on: namespace-profile-donnes
+    runs-on: namespace-profile-mac
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -145,7 +145,7 @@ jobs:
     name: Dependencies and licenses
     needs: prepare
     if: needs.prepare.outputs.due == 'true'
-    runs-on: ubuntu-latest
+    runs-on: nscloud-ubuntu-24.04-amd64-2x4
     steps:
       - uses: actions/checkout@v4
       - uses: EmbarkStudios/cargo-deny-action@v2
@@ -153,7 +153,7 @@ jobs:
   build:
     name: Build
     needs: [prepare, check, deny]
-    runs-on: macos-26
+    runs-on: namespace-profile-mac
     outputs:
       signed: ${{ steps.signing.outputs.signed }}
     steps:
@@ -214,9 +214,9 @@ jobs:
       matrix:
         include:
           - arch: x86_64
-            runner: ubuntu-24.04
+            runner: nscloud-ubuntu-24.04-amd64-8x16
           - arch: arm64
-            runner: ubuntu-24.04-arm
+            runner: nscloud-ubuntu-24.04-arm64-8x16
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
@@ -277,7 +277,7 @@ jobs:
   build-windows:
     name: Build for Windows
     needs: [prepare, check, deny]
-    runs-on: windows-2025
+    runs-on: nscloud-windows-2022-amd64-8x16
     defaults:
       run:
         shell: bash
@@ -312,13 +312,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { image: "fedora:latest", arch: x86_64, runner: ubuntu-24.04 }
-          - { image: "ubuntu:24.04", arch: x86_64, runner: ubuntu-24.04 }
-          - { image: "debian:13", arch: x86_64, runner: ubuntu-24.04 }
-          - { image: "archlinux:latest", arch: x86_64, runner: ubuntu-24.04 }
-          - { image: "fedora:latest", arch: arm64, runner: ubuntu-24.04-arm }
-          - { image: "ubuntu:24.04", arch: arm64, runner: ubuntu-24.04-arm }
-          - { image: "debian:13", arch: arm64, runner: ubuntu-24.04-arm }
+          - { image: "fedora:latest", arch: x86_64, runner: nscloud-ubuntu-24.04-amd64-2x4 }
+          - { image: "ubuntu:24.04", arch: x86_64, runner: nscloud-ubuntu-24.04-amd64-2x4 }
+          - { image: "debian:13", arch: x86_64, runner: nscloud-ubuntu-24.04-amd64-2x4 }
+          - { image: "archlinux:latest", arch: x86_64, runner: nscloud-ubuntu-24.04-amd64-2x4 }
+          - { image: "fedora:latest", arch: arm64, runner: nscloud-ubuntu-24.04-arm64-2x4 }
+          - { image: "ubuntu:24.04", arch: arm64, runner: nscloud-ubuntu-24.04-arm64-2x4 }
+          - { image: "debian:13", arch: arm64, runner: nscloud-ubuntu-24.04-arm64-2x4 }
     runs-on: ${{ matrix.runner }}
     container: ${{ matrix.image }}
     steps:
@@ -341,7 +341,7 @@ jobs:
   publish:
     name: Publish
     needs: [prepare, build, build-linux, build-windows, smoke]
-    runs-on: ubuntu-latest
+    runs-on: nscloud-ubuntu-24.04-amd64-2x4
     permissions:
       contents: write
       actions: write

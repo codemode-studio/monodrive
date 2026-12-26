@@ -15,13 +15,13 @@ pub(super) const KNOWN_FOLDERS: &[&str] = &[
 pub(super) const DEVELOPER_TOOLS: &[&str] = &[".rustup", ".cargo", "AppData/Local/Android"];
 /// Apps the user installed.
 pub(super) const APPLICATIONS: &[&str] = &[
-    "C:/Program Files",
-    "C:/Program Files (x86)",
+    "/Program Files",
+    "/Program Files (x86)",
     "AppData/Local/Programs",
 ];
 /// The folders in the profile whose folders are each an app's data.
 pub(super) const APP_DATA: &[&str] = &["AppData/Roaming", "AppData/Local"];
-pub(super) const SYSTEM_FILES: &[&str] = &["C:/Windows", "C:/ProgramData"];
+pub(super) const SYSTEM_FILES: &[&str] = &["/Windows", "/ProgramData"];
 pub(super) const CLOUD_HOMES: &[&str] = &[];
 /// The Recycle Bin lives at each drive's root, not in the profile.
 pub(super) const TRASH_HOMES: &[&str] = &[];
