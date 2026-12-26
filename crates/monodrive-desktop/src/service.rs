@@ -95,7 +95,6 @@ impl Sender {
 
 pub(crate) enum Pending {
     Operation(ops::Request),
-    Cleanup(PathBuf),
     Fingerprint(monodrive_core::ops::rename::Fingerprint),
 }
 
@@ -220,9 +219,6 @@ pub(crate) enum Task {
     },
     QuickLook {
         task: quick_look::Task,
-    },
-    Cleanup {
-        path: PathBuf,
     },
     ForgetRepo {
         path: PathBuf,
@@ -1072,18 +1068,6 @@ impl Worker {
                 }
                 Event::PickerClosed { picker }
             }
-            Task::Cleanup { path } => {
-                let review = Review {
-                    title: "Move to Trash?".into(),
-                    detail: storage::check_cleanup(&path)?,
-                    confirm: "Move to Trash".into(),
-                    renames: Vec::new(),
-                    items: vec![path.display().to_string()],
-                    folders: Vec::new(),
-                };
-                tx.hold(id, Pending::Cleanup(path));
-                Event::Review { review }
-            }
             Task::ForgetRepo { path } => {
                 store()?.forget_repository(&path)?;
                 Event::Done
@@ -1184,9 +1168,6 @@ impl Worker {
                     Pending::Operation(mut request) => {
                         plans::select_folders(&mut request, &folders)?;
                         changes::submit(self.client()?, request)?
-                    }
-                    Pending::Cleanup(path) => {
-                        changes::outcome(storage::clean(&path, self.client()?)?, true)
                     }
                     Pending::Fingerprint(_) => {
                         return Err("This review has expired.".into());

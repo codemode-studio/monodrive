@@ -272,8 +272,7 @@ impl Desktop {
             Task::Search { .. } | Task::PaletteFiles { .. } | Task::Onboarding { .. } => {
                 &self.search
             }
-            Task::Cleanup { .. }
-            | Task::ForgetRepo { .. }
+            Task::ForgetRepo { .. }
             | Task::Register { .. }
             | Task::Plan { .. }
             | Task::FindDuplicates { .. }

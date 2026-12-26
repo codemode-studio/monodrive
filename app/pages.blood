@@ -598,6 +598,18 @@ fn Browser.rescan_worktrees(mut b: Browser, t: u64, k: u64) {
     b.tabs[t].panes[k].request = b.send(.Pages { task: .WorktreesScan { suggested: move suggested } })
 }
 
+/// Reads again the pages that changed while `Pages` read them.
+priv fn Browser.catch_up(mut b: Browser) {
+    for t in 0..b.tabs.len() {
+        for k in 0..b.tabs[t].panes.len() {
+            if b.tabs[t].panes[k].changed && b.tabs[t].panes[k].request == 0 {
+                b.tabs[t].panes[k].changed = false
+                b.load(t, k)
+            }
+        }
+    }
+}
+
 fn Browser.reply_pages(mut b: Browser, id: u64, move event: PagesEvent) {
     match move event {
         .Overview { data } => {
@@ -618,6 +630,7 @@ fn Browser.reply_pages(mut b: Browser, id: u64, move event: PagesEvent) {
                 let req = b.send(.Pages { task: .Overview { measure: true } })
                 b.measuring = req
             }
+            b.catch_up()
         }
         .Worktrees { data } => {
             for t in 0..b.tabs.len() {
@@ -647,6 +660,7 @@ fn Browser.reply_pages(mut b: Browser, id: u64, move event: PagesEvent) {
                     }
                 }
             }
+            b.catch_up()
         }
         .WorktreeStatus { path, detail, .. } => {
             for tab in mut b.tabs {

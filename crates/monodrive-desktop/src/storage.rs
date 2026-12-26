@@ -5,15 +5,11 @@ use monodrive_core::Origin;
 use monodrive_core::cloud;
 use monodrive_core::disk;
 use monodrive_core::ops;
-use monodrive_core::overview::{self, Env, Evidence};
+use monodrive_core::overview::{self, Env};
 use monodrive_core::paths;
 use monodrive_core::places;
 use monodrive_core::worktrees::{self, Git};
 use std::path::{Path, PathBuf};
-
-pub(crate) fn check_cleanup(path: &Path) -> Result<String, String> {
-    check_cleanup_in(&overview_env()?, path)
-}
 
 pub(crate) fn clean(path: &Path, client: &mut ops::Client) -> Result<ops::Outcome, String> {
     clean_in(&overview_env()?, path, client)
@@ -44,22 +40,6 @@ fn require_absolute(path: &Path) -> Result<(), String> {
         Ok(())
     } else {
         Err(format!("{}: paths must be absolute.", path.display()))
-    }
-}
-
-fn check_cleanup_in(env: &Env, path: &Path) -> Result<String, String> {
-    require_absolute(path)?;
-    match overview::check(env, path)? {
-        Evidence::BuildOutput { project } => Ok(format!(
-            "Move {project}'s build folder to the Trash. Tagged as a cache; the next build makes it again. Undo puts it back."
-        )),
-        Evidence::ToolCache { tool } => Ok(format!(
-            "Move {tool}'s cache to the Trash. {tool} downloads it again when it needs it. Undo puts it back."
-        )),
-        Evidence::Worktrees { .. } => Err(format!(
-            "{} must be removed from Worktrees.",
-            path.display()
-        )),
     }
 }
 
@@ -136,15 +116,13 @@ mod tests {
     }
 
     #[test]
-    fn cleanup_check_and_clean_recheck_proof_and_cargo_lock() {
+    fn cleaning_checks_the_proof_and_cargos_lock_again() {
         let dir = tempfile::tempdir().expect("tempdir");
         let root = paths::canonical(dir.path()).expect("canonical tempdir");
         let env = test_env(&root);
         let project = env.home.join("demo");
         let target = project.join("target");
-        let cargo_cache = env.home.join(".cargo/registry/cache");
         std::fs::create_dir_all(target.join("debug")).expect("target");
-        std::fs::create_dir_all(&cargo_cache).expect("cache");
         std::fs::write(project.join("Cargo.toml"), "[package]\nname = \"demo\"\n").expect("toml");
         std::fs::write(
             target.join("CACHEDIR.TAG"),
@@ -159,30 +137,18 @@ mod tests {
         };
         let mut client = ops::Client::new(scratch_ops, None);
 
-        assert!(check_cleanup(Path::new("relative/target")).is_err());
         assert!(clean(Path::new("relative/target"), &mut client).is_err());
-
-        let build_detail = check_cleanup_in(&env, &target).expect("valid build output");
-        assert!(build_detail.contains("demo"));
-        assert!(build_detail.contains("Trash"));
-
-        let cache_detail = check_cleanup_in(&env, &cargo_cache).expect("valid tool cache");
-        assert!(cache_detail.contains("Cargo"));
-        assert!(cache_detail.contains("Trash"));
 
         let lock_path = target.join("debug/.cargo-lock");
         std::fs::write(&lock_path, "").expect("lock file");
         let held = std::fs::File::open(&lock_path).expect("open lock");
         held.lock().expect("lock");
-        let check_err = check_cleanup_in(&env, &target).unwrap_err();
-        assert!(check_err.contains("Cargo is building"), "{check_err}");
         let clean_err = clean_in(&env, &target, &mut client).unwrap_err();
         assert!(clean_err.contains("Cargo is building"), "{clean_err}");
         // Unlock explicitly before drop so child processes from parallel tests cannot inherit the lock.
         held.unlock().expect("unlock");
         drop(held);
 
-        assert!(check_cleanup_in(&env, &target).is_ok());
         let owner_err = clean_in(&env, &target, &mut client).unwrap_err();
         assert!(
             !owner_err.contains("no longer safe") && !owner_err.contains("Cargo is building"),
@@ -190,8 +156,6 @@ mod tests {
         );
 
         std::fs::rename(target.join("CACHEDIR.TAG"), target.join("TAG.bak")).expect("move tag");
-        let no_tag_check = check_cleanup_in(&env, &target).unwrap_err();
-        assert!(no_tag_check.contains("no longer safe"), "{no_tag_check}");
         let no_tag_clean = clean_in(&env, &target, &mut client).unwrap_err();
         assert!(no_tag_clean.contains("no longer safe"), "{no_tag_clean}");
     }

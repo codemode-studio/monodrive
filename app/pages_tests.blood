@@ -154,6 +154,19 @@ test "archive pane opens subfolders, reports problems and leaves on Back or Up" 
     assert b.tabs[0].panes[0].history.here.path == "/Users/sam/Downloads"
 }
 
+test "what changes while Worktrees or the Overview is read has it read again" {
+    for page in [Page.Worktrees, Page.Overview] {
+        let b = browser(1, "/home/u", "/home/u", Settings {})
+        b.visit(Location { page, path: "/home/u" })
+        let first = b.outbox.pop()?
+        b.reply(0, .JournalChanged)
+        b.outbox.clear()
+        b.reply(first.id, .Pages { event: if page == .Worktrees { .Worktrees { data: sample_worktrees() } } else { .Overview { data: sample_overview(false) } } })
+        let again = for request in b.outbox { if request.task is .Pages { task: .WorktreesScan { .. } | .Overview { measure: false } } { break true } } else { false }
+        assert again
+    }
+}
+
 test "a Batch Rename preview that fails says so and the next one is asked for" {
     let b = browser(1, "/Users/sam/Downloads", "/Users/sam", Settings {})
     b.tabs[0].panes[0].accept(sample_batch_listing())

@@ -42,6 +42,11 @@ test "a real repository crosses from Git to the page and the removal card" {
             let kept = last_answer(.Pages { task: .AskRemoveWorktree { repo: repo.common_dir.clone(), path: main.clone() } })
             assert kept is .Pages { event: .WorktreeAsk { ask } } && ask.refused && ask.title == "\"app\" stays" && !ask.parts[0].text.contains(main)
         }
+        for (id, task) in [(8u64, Task.Confirm { token: 9, folders: [] }), (10u64, Task.Dismiss { token: 7 }), (11u64, Task.Confirm { token: 7, folders: [] })] {
+            assert submit(Request { id, task: task.clone() })
+            assert receive(mut d, true) is .Some(reply) && reply.id == id && (reply.event is .Failed { .. }) == (task is .Confirm { .. })
+        }
+        assert std.sys.Fs.exists("$linked/b.txt")?
     }
 }
 

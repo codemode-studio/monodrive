@@ -88,7 +88,7 @@ impl Ask {
             Self::Measurable { due, volumes } => json(
                 &overview::measurable(&due, &volumes, sizes::needs_consent)
                     .iter()
-                    .map(|folder| folder.to_string_lossy())
+                    .filter_map(|folder| folder.to_str())
                     .collect::<Vec<_>>(),
             ),
             Self::Measure { env, folder, now } => json(&cloud::without_downloads(|| {
