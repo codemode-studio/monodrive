@@ -58,6 +58,7 @@ fn App.add(mut app: App, move here: Location) {
     b.tabs[0].panes[0].history.here = move here
     b.side = app.windows[0].side.clone()
     b.system_light = app.windows[0].system_light
+    b.omarchy = app.windows[0].omarchy.clone()
     b.scale = app.windows[0].scale
     b.motion.reduce_motion = app.windows[0].motion.reduce_motion
     b.clipboard = app.windows[0].clipboard.clone()
@@ -231,10 +232,12 @@ fn App.apply(mut app: App, move reply: Reply) {
                 b.scale = app.windows[0].scale
                 b.motion.reduce_motion = app.windows[0].motion.reduce_motion
                 b.system_light = app.windows[0].system_light
+                b.omarchy = app.windows[0].omarchy.clone()
                 b.init_chooser(move dialog)
                 b.load(0, 0)
                 let _ = b.send(.Sidebar)
                 if app.waiting {
+                    let _ = b.send(.SettingsOp { op: .ReadOmarchy })
                     app.windows[0] = move b
                     app.waiting = false
                 } else { app.windows.push(move b) }
