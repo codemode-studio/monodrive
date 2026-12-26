@@ -345,14 +345,6 @@ pub fn places_list(store: Store, home: str, volumes: Vec<Volume>) -> Vec<Place> 
     resolve_favorites(favs, volumes)?
 }
 
-priv fn is_favorite_at(fav: Favorite, path: str, volumes: Vec<Volume>) -> bool needs { Core } fails { Failure } {
-    if locate_favorite_result(fav, volumes) is .Ok(at) && at == path {
-        let states = folder_states([at])?
-        return states[0] is .Folder
-    }
-    false
-}
-
 /// Pins the folder at `path` at position `at`, or last, and returns where it
 /// really is.
 pub fn pin_place(store: Store, home: str, path: str, at: Option<u64>, volumes: Vec<Volume>) -> str needs { Core } fails { Failure } {
