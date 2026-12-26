@@ -26,6 +26,7 @@ pub(crate) fn unnamed<T: Serialize, S: Serializer>(value: &T, to: S) -> Result<S
     fields.end()
 }
 
+#[cfg(feature = "rules")]
 pub(crate) fn display<T: std::fmt::Display, S: Serializer>(
     value: &T,
     to: S,

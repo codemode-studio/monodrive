@@ -65,6 +65,10 @@ fn check_updates(channel: str) -> UpdatesEvent needs { core.Core, std.sys.Clock 
     let ch: core.Channel = if channel == "nightly" { .Nightly } else { .Stable }
     try {
         let found = core.pending_updates(ch)?
+        if !found.is_empty() {
+            let first = found[0]
+            core.remember_update(first.version, first.download, first.size)?
+        }
         let now_ns = std.sys.Clock.wall().ns
         .Checked {
             can_update: true

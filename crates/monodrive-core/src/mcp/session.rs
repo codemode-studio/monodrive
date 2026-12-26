@@ -301,7 +301,7 @@ impl Session {
     }
 
     /// Refuses `what` when agents may not change files.
-    pub(super) fn may(&self, what: &str) -> Result<(), ToolError> {
+    pub fn may(&self, what: &str) -> Result<(), ToolError> {
         if self.ops.agents_change_files() {
             Ok(())
         } else {
@@ -315,9 +315,23 @@ impl Session {
     }
 
     /// Ejects the volume mounted at `mount` for this session's agent.
-    pub(super) fn eject(&mut self, mount: &Path) -> Result<String, ToolError> {
+    pub fn eject(&mut self, mount: &Path) -> Result<String, ToolError> {
         let origin = self.origin();
         Ok(self.ops.eject(mount, &origin)?)
+    }
+
+    /// Connects to an SSH server and saves it if new.
+    pub fn connect_sftp(
+        &self,
+        host: &str,
+        start: Option<&str>,
+    ) -> Result<places::Source, ToolError> {
+        Ok(self.remote.add(host, start, || false)?)
+    }
+
+    /// Ends this session's connection to an SSH server.
+    pub fn disconnect_sftp(&self, id: &str) -> bool {
+        self.remote.disconnect(id)
     }
 
     /// Starts the saved command `name` on `paths` for this session's agent.

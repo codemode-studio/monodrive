@@ -1,6 +1,32 @@
 namespace monodrive
 
 @derive(std.Json, Shaped)
+priv struct SearchSaid {
+    name: str
+    /// In find_files syntax.
+    query: str
+    /// The folder it searches, when it searches one.
+    @std.Json(omit_empty: true) path: Option<str> = .None
+}
+
+priv fn SearchSaid.of(search: core.SavedSearch) -> SearchSaid {
+    SearchSaid { name: search.name.clone(), query: search.query.clone(), path: search.folder.clone() }
+}
+
+priv fn SearchSaid.line(s: SearchSaid) -> str {
+    match s.path {
+        .None => "${s.name}: ${s.query}\n"
+        .Some(folder) => "${s.name}: ${s.query} (in $folder)\n"
+    }
+}
+
+@derive(std.Json, Shaped, Copy)
+priv struct ListSearchesArgs {}
+
+@derive(std.Json, Shaped)
+priv struct SearchesSaid { searches: Vec<SearchSaid> }
+
+@derive(std.Json, Shaped)
 priv struct SaveSearchArgs {
     name: str
     query: str
@@ -11,12 +37,20 @@ priv struct SaveSearchArgs {
 }
 
 @derive(std.Json, Shaped)
-priv struct SearchSaid {
-    name: str
-    /// In find_files syntax.
-    query: str
-    /// The folder it searches, when it searches one.
-    @std.Json(omit_empty: true) path: Option<str>
+priv struct RenameSearchArgs { name: str, to: str }
+
+@derive(std.Json, Shaped)
+priv struct NamedSaid { name: str }
+
+@derive(std.Json, Shaped)
+priv struct RemoveSearchArgs { name: str }
+
+fn list_searches_tool() -> ToolSpec {
+    ToolSpec {
+        after: "forget_server", profile: .All, hints: READS
+        input: Shaped.shape<ListSearchesArgs>(), output: Shaped.shape<SearchesSaid>()
+        description: "The sidebar's saved searches, in order. Runs none of them."
+    }
 }
 
 fn save_search_tool() -> ToolSpec {
@@ -27,16 +61,53 @@ fn save_search_tool() -> ToolSpec {
     }
 }
 
+fn rename_search_tool() -> ToolSpec {
+    ToolSpec {
+        after: "save_search", profile: .All, hints: ToolHints { destructive: true }
+        input: Shaped.shape<RenameSearchArgs>(), output: Shaped.shape<NamedSaid>()
+        description: "Rename a saved search."
+    }
+}
+
+fn remove_search_tool() -> ToolSpec {
+    ToolSpec {
+        after: "rename_search", profile: .All, hints: ToolHints { destructive: true, idempotent: true }
+        input: Shaped.shape<RemoveSearchArgs>(), output: Shaped.shape<NamedSaid>()
+        description: "Remove a saved search from the sidebar. Changes no files."
+    }
+}
+
+fn run_list_searches(_: ListSearchesArgs) -> ToolReply needs { core.Core } fails { core.Failure } {
+    let env = core.env()?
+    let searches = core.saved_searches(env.store)?.map { s => SearchSaid.of(s) }
+    let text = if searches.is_empty() {
+        "No saved searches.\n"
+    } else {
+        let out = ""
+        for s in searches { out.push(s.line()) }
+        move out
+    }
+    ToolReply.new(text, SearchesSaid { searches })
+}
+
 /// Keeps a search by name. Saving one never runs it.
 fn run_save_search(args: SaveSearchArgs) -> ToolReply needs { core.Core } fails { ToolError, core.Failure } {
     let folder: Option<str> = if args.path is .Some(path) { .Some(OwnTool.SaveSearch.local([path.clone()])?[0].clone()) } else { .None }
-    if args.name.trim() == "" { fail ToolError.from_service("Name the search.")? }
-    let query = try { terms_text(parse_terms(args.query)?) } catch { BadSearch { why } => fail ToolError.from_service(why)? }
-    let store = core.env()?.store
-    let kept: core.KeptSearch = try { core.places(store, .SaveSearch { name: args.name.clone(), query, scope: core.search_scope(folder), at: args.at })? } catch {
-        core.Failure.Said(why) => fail ToolError.from_service(why)?
-        core.Failure.Cancelled => fail core.Failure.Cancelled
-    }
-    let place = if folder is .Some(path) { " (in $path)" } else { "" }
-    ToolReply.new("${kept.name}: ${kept.query}$place\n", SearchSaid { name: kept.name.clone(), query: kept.query.clone(), path: move folder })
+    if args.name.trim() == "" { fail core.Failure.Said("Name the search.") }
+    let query = try { terms_text(parse_terms(args.query)?) } catch { BadSearch { why } => fail core.Failure.Said(why) }
+    let saved = SearchSaid.of(core.save_search(core.env()?.store, core.SavedSearch { name: args.name.clone(), query, folder }, args.at)?)
+    ToolReply.new(saved.line(), saved)
+}
+
+fn run_rename_search(args: RenameSearchArgs) -> ToolReply needs { core.Core } fails { core.Failure } {
+    let env = core.env()?
+    core.rename_search(env.store, args.name, args.to)?
+    let to = args.to.trim()
+    ToolReply.new("Renamed ${args.name} to $to.\n", NamedSaid { name: to })
+}
+
+fn run_remove_search(args: RemoveSearchArgs) -> ToolReply needs { core.Core } fails { core.Failure } {
+    let env = core.env()?
+    core.remove_search(env.store, args.name)?
+    ToolReply.new("Removed the saved search ${args.name}.\n", NamedSaid { name: args.name.clone() })
 }

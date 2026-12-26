@@ -13,10 +13,13 @@ mod localsend;
 mod names;
 #[cfg(feature = "rules")]
 mod overview;
+#[cfg(feature = "rules")]
 mod places;
+#[cfg(feature = "rules")]
 mod searches;
 #[cfg(feature = "rules")]
 mod space;
+#[cfg(feature = "rules")]
 mod updates;
 
 use super::contract::{Code, Hints, Profile, Reply, ToolError, input_schema, output_schema};
@@ -527,6 +530,7 @@ pub const TOOLS: &[Tool] = &[
         names rule.",
     ),
     // All: places and servers.
+    #[cfg(feature = "rules")]
     tool::<places::ListPlaces>(
         "list_places",
         All,
@@ -535,6 +539,7 @@ pub const TOOLS: &[Tool] = &[
         with iCloud Drive's free space, and the saved servers: smb:// addresses and SSH servers by \
         id. Reads no contents and connects to no server.",
     ),
+    #[cfg(feature = "rules")]
     tool::<places::Pin>(
         "pin",
         All,
@@ -542,12 +547,14 @@ pub const TOOLS: &[Tool] = &[
         "Add a folder to the sidebar's favorites, or move one there to position at (0 is first). \
         Changes no files.",
     ),
+    #[cfg(feature = "rules")]
     tool::<places::Unpin>(
         "unpin",
         All,
         Hints::CHANGE.idempotent(),
         "Remove a folder from the sidebar's favorites. The folder stays.",
     ),
+    #[cfg(feature = "rules")]
     tool::<places::Eject>(
         "eject",
         All,
@@ -556,6 +563,7 @@ pub const TOOLS: &[Tool] = &[
         internal disk's volume on Linux, one a Monodrive job is using, and one the system says \
         is busy; never forces.",
     ),
+    #[cfg(feature = "rules")]
     tool::<places::Connect>(
         "connect",
         All,
@@ -564,6 +572,7 @@ pub const TOOLS: &[Tool] = &[
         sftp://host/folder address saves an SSH server once it connects, browsed as id:/path. Uses \
         credentials macOS and ssh already have; takes no password.",
     ),
+    #[cfg(feature = "rules")]
     tool::<places::Disconnect>(
         "disconnect",
         All,
@@ -571,6 +580,7 @@ pub const TOOLS: &[Tool] = &[
         "Unmount an smb:// share, or end this session's connection to an SSH server by id. Never \
         forces.",
     ),
+    #[cfg(feature = "rules")]
     tool::<places::AddServer>(
         "add_server",
         All,
@@ -578,6 +588,7 @@ pub const TOOLS: &[Tool] = &[
         "Save an SSH server to browse as id:/path: a host, user@host or an alias in the user's ssh \
         config. Doesn't connect. A server that needs a password reports auth_required.",
     ),
+    #[cfg(feature = "rules")]
     tool::<places::ForgetServer>(
         "forget_server",
         All,
@@ -586,6 +597,7 @@ pub const TOOLS: &[Tool] = &[
         the server changes.",
     ),
     // All: saved searches.
+    #[cfg(feature = "rules")]
     tool::<searches::ListSearches>(
         "list_searches",
         All,
@@ -600,12 +612,14 @@ pub const TOOLS: &[Tool] = &[
         "Save a search in find_files syntax to the sidebar without running it. A taken name is \
         replaced; at moves it (0 is first).",
     ),
+    #[cfg(feature = "rules")]
     tool::<searches::RenameSearch>(
         "rename_search",
         All,
         Hints::CHANGE,
         "Rename a saved search.",
     ),
+    #[cfg(feature = "rules")]
     tool::<searches::RemoveSearch>(
         "remove_search",
         All,
@@ -693,6 +707,7 @@ pub const TOOLS: &[Tool] = &[
         5 minutes. LocalSend can take files from its favorites \
         without asking anyone, so send only what the user asked to, to the device they named.",
     ),
+    #[cfg(feature = "rules")]
     tool::<updates::CheckUpdates>(
         "check_updates",
         All,
@@ -703,6 +718,7 @@ pub const TOOLS: &[Tool] = &[
 ];
 
 /// A size in a disk's terms, as the space tools report it.
+#[cfg(feature = "rules")]
 pub(super) fn bytes(n: u64) -> String {
     let n = n as f64;
     match n {

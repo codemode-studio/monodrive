@@ -104,7 +104,7 @@ fn derive_shaped(s: std.meta.Schema) -> std.meta.DerivePlan {
 /// instead of quietly doing the default.
 fn input_schema(shape: Shape) -> str {
     let w = std.json.Writer.new()
-    write_schema(mut w, shape, "", "", true, true)
+    write_schema(mut w, shape, "", "", true, true, false)
     std.json.Writer.finish(move w)
 }
 
@@ -118,7 +118,7 @@ fn output_schema(shape: Shape) -> str {
         whole = .Record { about: about.clone(), fields: move all }
     }
     let w = std.json.Writer.new()
-    write_schema(mut w, whole, "", "", true, false)
+    write_schema(mut w, whole, "", "", true, false, false)
     std.json.Writer.finish(move w)
 }
 
@@ -150,7 +150,7 @@ priv fn write_schema(mut w: std.json.Writer, shape: Shape, about: str, default: 
             let required: Vec<str> = []
             for field in fields {
                 w.key(field.name)
-                write_schema(mut w, field.shape, field.about, if input { field.default.clone() } else { "" }, false, input)
+                write_schema(mut w, field.shape, field.about, if input { field.default.clone() } else { "" }, false, input, false)
                 if field.needed(input) { required.push(field.name.clone()) }
             }
             w.end_object()

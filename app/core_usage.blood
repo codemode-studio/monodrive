@@ -1,0 +1,56 @@
+namespace monodrive.core
+
+@derive(std.Json)
+priv struct UsageProperties {
+    @std.Json(rename: r#"$process_person_profile"#) person_profile: bool = false
+    @std.Json(rename: r#"$geoip_disable"#) geoip_disable: bool = true
+    @std.Json(rename: r#"$app_version"#) app_version: str
+    @std.Json(rename: r#"$os"#) os: str
+    @std.Json(rename: r#"$os_version"#) os_version: str
+}
+
+@derive(std.Json)
+priv struct UsageCapture {
+    api_key: str
+    event: str
+    distinct_id: str
+    properties: UsageProperties
+}
+
+pub struct UsageEvent {
+    pub key: str
+    pub id: str
+    pub event: str
+    pub version: str
+    pub os: str
+    pub os_version: str
+}
+
+/// Builds the anonymous PostHog event payload: no person profile, no geoip,
+/// only random id and app/OS versions.
+pub fn usage_body(u: UsageEvent) -> str {
+    std.json.encode(UsageCapture {
+        api_key: u.key.clone()
+        event: u.event.clone()
+        distinct_id: u.id.clone()
+        properties: UsageProperties {
+            person_profile: false
+            geoip_disable: true
+            app_version: u.version.clone()
+            os: u.os.clone()
+            os_version: u.os_version.clone()
+        }
+    })
+}
+
+/// Sends an anonymous usage event if this build has a PostHog key and `id` is set.
+pub fn send_usage(id: str, event: str) needs { Core } fails { Failure } {
+    if id == "" { return }
+    let .Some(cfg) = usage_config()? else { return }
+    let info = build_info()?
+    let body = usage_body(UsageEvent {
+        key: cfg.key, id: id.clone(), event: event.clone()
+        version: info.version, os: cfg.os, os_version: cfg.os_version
+    })
+    post_usage("${cfg.host}/i/v0/e/", body)?
+}

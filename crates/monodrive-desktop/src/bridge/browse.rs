@@ -7,7 +7,7 @@ use monodrive_core::{
     entries::{self, Entry, Kind, Sort, groups::GroupBy},
     index::{Caps, LineMatch, Wanted},
     ops,
-    places::{Favorite, RecentSearch, SavedSearch, Scope, Store},
+    places::Store,
     remote::{
         self, Connection, Connections, Preview, Previews, RemoteEntry, RemoteError, RemotePath,
     },
@@ -43,7 +43,7 @@ pub(super) enum Ask {
         group: Option<GroupBy>,
     },
     Recents {
-        store: Store,
+        paths: Vec<PathBuf>,
         group: Option<GroupBy>,
     },
     /// Where the index is, starting it if it may start.
@@ -73,83 +73,16 @@ pub(super) enum Ask {
     CloudSpace {
         folder: CloudFolder,
     },
-    /// The server typed in Connect to Server.
-    Typed {
-        address: String,
-    },
     Open {
         path: PathBuf,
     },
-    Mount {
-        store: Store,
+    MountShare {
         address: String,
-    },
-    Places {
-        store: Store,
-        ask: PlacesAsk,
+        prompt: bool,
     },
     Server {
         store: Store,
         ask: ServerAsk,
-    },
-}
-
-/// What reads or changes the user's own lists.
-#[derive(Deserialize)]
-pub(super) enum PlacesAsk {
-    Favorites {
-        volumes: Vec<Volume>,
-    },
-    Pin {
-        path: PathBuf,
-        at: Option<usize>,
-        volumes: Vec<Volume>,
-    },
-    PinBefore {
-        paths: Vec<PathBuf>,
-        at: usize,
-        volumes: Vec<Volume>,
-    },
-    MoveFavorite {
-        favorite: Favorite,
-        at: usize,
-    },
-    Unpin {
-        path: PathBuf,
-        volumes: Vec<Volume>,
-    },
-    Searches,
-    RecentSearches,
-    /// `query` as a kept search is written.
-    SaveSearch {
-        name: String,
-        query: String,
-        scope: Scope,
-        at: Option<usize>,
-    },
-    RenameSearch {
-        name: String,
-        to: String,
-    },
-    RemoveSearch {
-        name: String,
-    },
-    Searched {
-        query: String,
-        scope: Scope,
-    },
-    ClearSearches,
-    ClearRecents,
-    Remotes,
-    Shares,
-    AddRemote {
-        host: String,
-    },
-    ForgetRemote {
-        id: String,
-    },
-    ForgetShare {
-        address: String,
     },
 }
 
@@ -419,8 +352,8 @@ impl Ask {
                 let (head, found) = listed(found, group);
                 pack(&head, found.iter().map(|entry| row(entry, false)))
             }
-            Self::Recents { store, group } => {
-                let (head, found) = listed(existing(store.recents()?.into_iter()), group);
+            Self::Recents { paths, group } => {
+                let (head, found) = listed(existing(paths.into_iter()), group);
                 pack(&head, found.iter().map(|entry| row(entry, false)))
             }
             Self::Indexing => json(&desk.gate.for_search()?.status()),
@@ -469,49 +402,16 @@ impl Ask {
             Self::Ejects { volume } => json(&volume.ejects()),
             Self::ReportsSpace { folder } => json(&folder.reports_free_space()),
             Self::CloudSpace { folder } => json(&cloud::free_space(&folder)),
-            Self::Typed { address } => json(&servers::server(&address)?),
             Self::Open { path } => json(&platform::open(&path)?),
-            Self::Mount { store, address } => {
-                let mount =
-                    |address: &str| servers::mount(address, servers::Prompt::Allow, &run.mount);
-                json(&servers::connect(&store, &address, &run.mount, mount)?.1)
+            Self::MountShare { address, prompt } => {
+                let how = if prompt {
+                    servers::Prompt::Allow
+                } else {
+                    servers::Prompt::Never
+                };
+                json(&servers::mount(&address, how, &run.mount)?)
             }
-            Self::Places { store, ask } => ask.answer(&store),
             Self::Server { store, ask } => ask.answer(store, run),
-        }
-    }
-}
-
-impl PlacesAsk {
-    fn answer(self, store: &Store) -> Answer {
-        match self {
-            Self::Favorites { volumes } => json(&store.places(&volumes)?),
-            Self::Pin { path, at, volumes } => json(&store.pin(&path, at, &volumes)?),
-            Self::PinBefore { paths, at, volumes } => {
-                json(&store.pin_before(&paths, at, &volumes)?)
-            }
-            Self::MoveFavorite { favorite, at } => json(&store.move_favorite(&favorite, at)?),
-            Self::Unpin { path, volumes } => json(&store.unpin(&path, &volumes)?),
-            Self::Searches => json(&store.searches()?),
-            Self::RecentSearches => json(&store.recent_searches()?),
-            Self::SaveSearch {
-                name,
-                query,
-                scope,
-                at,
-            } => json(&store.keep_search(SavedSearch { name, query, scope }, at)?),
-            Self::RenameSearch { name, to } => json(&store.rename_search(&name, &to)?),
-            Self::RemoveSearch { name } => json(&store.remove_search(&name)?),
-            Self::Searched { query, scope } => {
-                json(&store.searched(RecentSearch { query, scope })?)
-            }
-            Self::ClearSearches => json(&store.clear_recent_searches()?),
-            Self::ClearRecents => json(&store.clear_recents()?),
-            Self::Remotes => json(&store.remotes()?),
-            Self::Shares => json(&store.servers()?),
-            Self::AddRemote { host } => json(&store.add_remote(&host, None, None)?),
-            Self::ForgetRemote { id } => json(&store.forget_remote(&id)?),
-            Self::ForgetShare { address } => json(&store.forget_server(&address)?),
         }
     }
 }

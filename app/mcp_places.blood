@@ -1,0 +1,368 @@
+namespace monodrive
+
+@derive(std.Json, Shaped, Copy)
+priv struct ListPlacesArgs {}
+
+@derive(std.Json, Shaped)
+priv struct FavoriteSaid {
+    path: str
+    /// Why it can't be opened: its volume isn't connected, or it's gone.
+    @std.Json(omit_empty: true) unavailable: Option<str> = .None
+}
+
+@derive(std.Json, Shaped)
+priv struct VolumeSaid {
+    path: str
+    name: str
+    free: u64
+    total: u64
+    startup: bool
+    read_only: bool
+    network: bool
+    removable: bool
+    /// Its UUID, or a share's address.
+    @std.Json(omit_empty: true) id: Option<str> = .None
+}
+
+@derive(std.Json, Shaped)
+priv struct CloudFolderSaid {
+    path: str
+    name: str
+    /// Bytes left in the account, when its provider says. Only iCloud Drive
+    /// does, and never the account's total.
+    @std.Json(omit_empty: true) free: Option<u64> = .None
+}
+
+@derive(std.Json, Shaped)
+priv struct SavedSaid {
+    /// An smb:// address, or an SSH server's id.
+    name: str
+    /// smb or ssh.
+    kind: str
+    /// An SSH server's host.
+    @std.Json(omit_empty: true) host: Option<str> = .None
+    /// Where a share is mounted, or where an SSH server's browsing starts.
+    @std.Json(omit_empty: true) at: Option<str> = .None
+    /// Mounted, or connected in this session.
+    connected: bool
+}
+
+@derive(std.Json, Shaped)
+priv struct PlacesSaid {
+    favorites: Vec<FavoriteSaid>
+    volumes: Vec<VolumeSaid>
+    cloud: Vec<CloudFolderSaid>
+    servers: Vec<SavedSaid>
+}
+
+@derive(std.Json, Shaped)
+priv struct PinArgs {
+    path: str
+    /// Its position; 0 is first.
+    @Shaped(is: "usize") at: Option<u64> = .None
+}
+
+/// The place or server a tool acted on.
+@derive(std.Json, Shaped)
+priv struct DoneSaid { name: str }
+
+@derive(std.Json, Shaped)
+priv struct UnpinArgs { path: str }
+
+@derive(std.Json, Shaped)
+priv struct EjectArgs {
+    /// Where the volume is mounted.
+    path: str
+}
+
+@derive(std.Json, Shaped)
+priv struct ConnectArgs {
+    /// smb://host/share or sftp://host/folder, with no password.
+    address: str
+}
+
+@derive(std.Json, Shaped)
+priv struct ConnectedSaid {
+    /// The smb:// address, or the SSH server's id.
+    name: str
+    /// Where a share is mounted.
+    @std.Json(omit_empty: true) mount: Option<str> = .None
+}
+
+@derive(std.Json, Shaped)
+priv struct DisconnectArgs {
+    /// An smb:// address, or an SSH server's id.
+    server: str
+}
+
+@derive(std.Json, Shaped)
+priv struct AddServerArgs {
+    /// A host, user@host or an alias in the user's ssh config.
+    host: str
+    /// What its paths start with; made from the host when left out.
+    id: Option<str> = .None
+    /// Where browsing starts; the server's default folder when left out.
+    path: Option<str> = .None
+}
+
+@derive(std.Json, Shaped)
+priv struct AddedSaid {
+    id: str
+    host: str
+    @std.Json(omit_empty: true) start: Option<str> = .None
+}
+
+@derive(std.Json, Shaped)
+priv struct ForgetServerArgs {
+    /// An smb:// address, or an SSH server's id.
+    server: str
+}
+
+fn list_places_tool() -> ToolSpec {
+    ToolSpec {
+        after: "suggest_names", profile: .All, hints: READS
+        input: Shaped.shape<ListPlacesArgs>(), output: Shaped.shape<PlacesSaid>()
+        description: "The sidebar's favorite folders, the mounted volumes with free space, the cloud folders with iCloud Drive's free space, and the saved servers: smb:// addresses and SSH servers by id. Reads no contents and connects to no server."
+    }
+}
+
+fn pin_tool() -> ToolSpec {
+    ToolSpec {
+        after: "list_places", profile: .All, hints: ToolHints { idempotent: true }
+        input: Shaped.shape<PinArgs>(), output: Shaped.shape<DoneSaid>()
+        description: "Add a folder to the sidebar's favorites, or move one there to position at (0 is first). Changes no files."
+    }
+}
+
+fn unpin_tool() -> ToolSpec {
+    ToolSpec {
+        after: "pin", profile: .All, hints: ToolHints { destructive: true, idempotent: true }
+        input: Shaped.shape<UnpinArgs>(), output: Shaped.shape<DoneSaid>()
+        description: "Remove a folder from the sidebar's favorites. The folder stays."
+    }
+}
+
+fn eject_tool() -> ToolSpec {
+    ToolSpec {
+        after: "unpin", profile: .All, hints: ToolHints { destructive: true, idempotent: true }
+        input: Shaped.shape<EjectArgs>(), output: Shaped.shape<DoneSaid>()
+        description: "Eject or unmount the volume at path, as Finder does. Refuses the startup disk, an internal disk's volume on Linux, one a Monodrive job is using, and one the system says is busy; never forces."
+    }
+}
+
+fn connect_tool() -> ToolSpec {
+    ToolSpec {
+        after: "eject", profile: .All, hints: ToolHints { idempotent: true, open_world: true }
+        input: Shaped.shape<ConnectArgs>(), output: Shaped.shape<ConnectedSaid>()
+        description: "Mount an smb:// share, or say where it's mounted, and save its address. An sftp://host/folder address saves an SSH server once it connects, browsed as id:/path. Uses credentials macOS and ssh already have; takes no password."
+    }
+}
+
+fn disconnect_tool() -> ToolSpec {
+    ToolSpec {
+        after: "connect", profile: .All, hints: ToolHints { destructive: true, idempotent: true, open_world: true }
+        input: Shaped.shape<DisconnectArgs>(), output: Shaped.shape<DoneSaid>()
+        description: "Unmount an smb:// share, or end this session's connection to an SSH server by id. Never forces."
+    }
+}
+
+fn add_server_tool() -> ToolSpec {
+    ToolSpec {
+        after: "disconnect", profile: .All, hints: ToolHints {}
+        input: Shaped.shape<AddServerArgs>(), output: Shaped.shape<AddedSaid>()
+        description: "Save an SSH server to browse as id:/path: a host, user@host or an alias in the user's ssh config. Doesn't connect. A server that needs a password reports auth_required."
+    }
+}
+
+fn forget_server_tool() -> ToolSpec {
+    ToolSpec {
+        after: "add_server", profile: .All, hints: ToolHints { destructive: true, idempotent: true }
+        input: Shaped.shape<ForgetServerArgs>(), output: Shaped.shape<DoneSaid>()
+        description: "Forget a saved smb:// address or SSH server id. A mounted share stays mounted; nothing on the server changes."
+    }
+}
+
+priv fn volume_id_str(raw: str) -> Option<str> {
+    let parsed = std.json.decode<Option<core.VolumeId>>(raw) ?? .None
+    match parsed {
+        .Some(core.VolumeId { uuid: .Some(u), .. }) => .Some(u)
+        .Some(core.VolumeId { url: .Some(u), .. }) => .Some(u)
+        _ => .None
+    }
+}
+
+fn run_list_places(_: ListPlacesArgs) -> ToolReply needs { core.Core } fails { core.Failure } {
+    let env = core.env()?
+    let mounted = core.volumes()?
+    let favorites: Vec<FavoriteSaid> = []
+    for place in core.places_list(env.store, env.home, mounted)? {
+        match place.availability {
+            .Available(path) => favorites.push(FavoriteSaid { path: path.clone() })
+            .Unavailable(why) => favorites.push(FavoriteSaid { path: place.favorite.path.clone(), unavailable: .Some(why.clone()) })
+        }
+    }
+    let volumes: Vec<VolumeSaid> = []
+    for volume in mounted {
+        volumes.push(VolumeSaid {
+            path: volume.mount.clone(), name: volume.name.clone()
+            free: volume.free, total: volume.total
+            startup: volume.startup, read_only: volume.read_only
+            network: volume.network, removable: volume.ejectable || volume.removable
+            id: volume_id_str(volume.id)
+        })
+    }
+    let cloud: Vec<CloudFolderSaid> = []
+    for folder in core.cloud_folders()? {
+        let free: Option<u64> = match core.cloud_space(folder)? {
+            .Some(.Free(bytes)) => .Some(bytes)
+            _ => .None
+        }
+        cloud.push(CloudFolderSaid { path: folder.path.clone(), name: folder.name.clone(), free })
+    }
+    let servers: Vec<SavedSaid> = []
+    for address in core.saved_servers(env.store)? {
+        let at: Option<str> = if core.mounted_share(address, mounted) is .Some(v) { .Some(v.mount.clone()) } else { .None }
+        servers.push(SavedSaid {
+            name: address.clone(), kind: "smb", host: .None, connected: at.is_some(), at: move at
+        })
+    }
+    let remotes = core.remotes(env.store)?
+    let connected = core.session_connected(remotes.map { r => r.id.clone() })?
+    for source in remotes {
+        servers.push(SavedSaid {
+            name: source.id.clone(), kind: "ssh", host: .Some(source.host.clone())
+            at: source.start.clone(), connected: connected.contains(source.id)
+        })
+    }
+    let text = places_text(favorites, volumes, cloud, servers)
+    ToolReply.new(text, PlacesSaid { favorites, volumes, cloud, servers })
+}
+
+priv fn places_text(favorites: Vec<FavoriteSaid>, volumes: Vec<VolumeSaid>, cloud: Vec<CloudFolderSaid>, servers: Vec<SavedSaid>) -> str {
+    let out = "Favorites\n"
+    for fav in favorites {
+        match fav.unavailable {
+            .None => out.push("${fav.path}\n")
+            .Some(why) => out.push("${fav.path} (unavailable: $why)\n")
+        }
+    }
+    out.push("Volumes\n")
+    for vol in volumes {
+        let about: Vec<str> = [vol.name.clone(), "${disk_size(vol.free)} free of ${disk_size(vol.total)}"]
+        if vol.startup { about.push("startup disk") }
+        if vol.read_only { about.push("read-only") }
+        if vol.network { about.push("network") }
+        if vol.removable { about.push("removable") }
+        if vol.id is .Some(id) { about.push(id.clone()) }
+        out.push("${vol.path} (${std.text.join(about, ", ")})\n")
+    }
+    out.push("Cloud\n")
+    for folder in cloud {
+        match folder.free {
+            .Some(free) => out.push("${folder.path} (${folder.name}, ${disk_size(free)} free)\n")
+            .None => out.push("${folder.path} (${folder.name})\n")
+        }
+    }
+    out.push("Servers\n")
+    for server in servers {
+        match (server.host, server.at) {
+            (.Some(host), start) => {
+                let starts = start ?? "its default folder"
+                let state = if server.connected { "connected" } else { "not connected" }
+                out.push("${server.name}: (ssh $host, starts at $starts, $state)\n")
+            }
+            (.None, .Some(at)) => out.push("${server.name} (connected at $at)\n")
+            (.None, .None) => out.push("${server.name}\n")
+        }
+    }
+    move out
+}
+
+fn run_pin(args: PinArgs) -> ToolReply needs { core.Core } fails { ToolError, core.Failure } {
+    let env = core.env()?
+    let path = OwnTool.Pin.local([args.path.clone()])?[0].clone()
+    let pinned = core.pin_place(env.store, env.home, path, args.at, core.volumes()?)?
+    ToolReply.new("$pinned\n", DoneSaid { name: pinned })
+}
+
+fn run_unpin(args: UnpinArgs) -> ToolReply needs { core.Core } fails { ToolError, core.Failure } {
+    let env = core.env()?
+    let path = OwnTool.Unpin.local([args.path.clone()])?[0].clone()
+    core.unpin_place(env.store, env.home, path, core.volumes()?)?
+    ToolReply.new("Unpinned $path; the folder is untouched.\n", DoneSaid { name: path })
+}
+
+fn run_eject(args: EjectArgs) -> ToolReply needs { core.Core } fails { ToolError, core.Failure } {
+    let path = OwnTool.Eject.local([args.path.clone()])?[0].clone()
+    let done = core.settled(core.session_eject(path)?)?
+    ToolReply.new("$done\n", DoneSaid { name: path })
+}
+
+priv fn check_may(what: str) needs { core.Core } fails { ToolError, core.Failure } {
+    let _ = core.settled(core.session_may(what)?)?
+}
+
+fn run_connect(args: ConnectArgs) -> ToolReply needs { core.Core } fails { ToolError, core.Failure } {
+    let typed = core.parse_server(args.address)?
+    check_may("connect to servers")?
+    let env = core.env()?
+    match typed {
+        .Smb(address) => {
+            let (saved, at) = core.connect_smb(env.store, address, false)?
+            ToolReply.new("$saved is at $at\n", ConnectedSaid { name: saved, mount: .Some(at) })
+        }
+        .Sftp { host, start } => {
+            let source = core.settled(core.session_connect_sftp(host, start)?)?
+            let starts = source.start ?? "its default folder"
+            ToolReply.new(
+                "${source.id}: ${source.host}, starts at $starts; browse it as ${source.id}:/path\n"
+                ConnectedSaid { name: source.id, mount: .None }
+            )
+        }
+    }
+}
+
+priv fn is_ssh_server(store: core.Store, name: str) -> bool needs { core.Core } fails { core.Failure } {
+    for source in core.remotes(store)? { if source.id == name { return true } }
+    false
+}
+
+fn run_disconnect(args: DisconnectArgs) -> ToolReply needs { core.Core } fails { ToolError, core.Failure } {
+    let env = core.env()?
+    if is_ssh_server(env.store, args.server)? {
+        let text = if core.session_disconnect_sftp(args.server)? {
+            "Disconnected from ${args.server}. Its jobs on the owner keep their own connection.\n"
+        } else {
+            "${args.server} wasn't connected.\n"
+        }
+        return ToolReply.new(text, DoneSaid { name: args.server.clone() })
+    }
+    let address = core.parse_smb_address(args.server)?
+    let volumes = core.volumes()?
+    let .Some(volume) = core.mounted_share(address, volumes) else {
+        fail ToolError.new(.NotFound, "$address isn't connected.")
+    }
+    let done = core.settled(core.session_eject(volume.mount)?)?
+    ToolReply.new("$done\n", DoneSaid { name: address })
+}
+
+fn run_add_server(args: AddServerArgs) -> ToolReply needs { core.Core } fails { ToolError, core.Failure } {
+    check_may("change files")?
+    let env = core.env()?
+    let source = core.add_remote(env.store, args.host, args.id, args.path)?
+    let start = source.start ?? "the server's default folder"
+    let text = "${source.id}: ${source.host}, starts at $start; browse it as ${source.id}:/path\n"
+    ToolReply.new(text, AddedSaid { id: source.id, host: source.host, start: source.start })
+}
+
+fn run_forget_server(args: ForgetServerArgs) -> ToolReply needs { core.Core } fails { core.Failure } {
+    let env = core.env()?
+    if is_ssh_server(env.store, args.server)? {
+        let source = core.forget_remote(env.store, args.server)?
+        let _ = core.session_disconnect_sftp(source.id)?
+        return ToolReply.new("Forgot ${source.id}; nothing on the server changed.\n", DoneSaid { name: source.id })
+    }
+    let address = core.parse_smb_address(args.server)?
+    core.forget_server(env.store, address)?
+    ToolReply.new("Forgot $address; a share it mounted stays mounted.\n", DoneSaid { name: address })
+}

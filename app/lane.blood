@@ -201,22 +201,23 @@ fn answer(task: Task, say: |move Event| -> ()) -> Event needs { core.Core, std.s
             .EditSidebar { edit } => { edit_sidebar(edit)?; .PlacesChanged }
             .Pin { path, add } => { pin_folder(path, add)?; .PlacesChanged }
             .PinAt { paths, at } => {
-                core.change_places(core.env()?.store, .PinBefore { paths: paths.clone(), at, volumes: core.volumes()? })?
+                let env = core.env()?
+                core.pin_before(env.store, env.home, paths, at, core.volumes()?)?
                 .PlacesChanged
             }
             .SearchHistory { edit } => edit_searches(edit)?
             .SaveSearch { name, query } => {
                 let kept = runnable(query)?.kept
-                core.change_places(core.env()?.store, .SaveSearch { name: name.clone(), query: move kept, scope: core.search_scope(query.folder), at: .None })?
+                let _ = core.save_search(core.env()?.store, core.SavedSearch { name: name.clone(), query: move kept, folder: query.folder.clone() }, .None)?
                 .PlacesChanged
             }
-            .ForgetSearch { name } => { core.change_places(core.env()?.store, .RemoveSearch { name: name.clone() })?; .PlacesChanged }
+            .ForgetSearch { name } => { core.remove_search(core.env()?.store, name)?; .PlacesChanged }
             .ClearRecents => {
-                core.change_places(core.env()?.store, .ClearRecents)?
+                core.clear_recents(core.env()?.store)?
                 .Changed { changed: Changed { title: "Cleared Recents", paths: [], error: "", job: false } }
             }
             .AddRemote { host } => {
-                let source: RemoteSource = core.places(core.env()?.store, .AddRemote { host: host.clone() })?
+                let source = core.add_remote(core.env()?.store, host, .None, .None)?
                 say(.PlacesChanged)
                 .RemoteAdded { source }
             }

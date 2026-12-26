@@ -73,7 +73,7 @@ fn overview_tool() -> ToolSpec {
 
 fn run_overview(args: OverviewArgs) -> ToolReply needs { core.Core, std.sys.Clock } fails { core.Failure } {
     let (env, volumes, cloud) = (core.env()?, core.volumes()?, core.cloud_folders()?)
-    let sources: Vec<RemoteSource> = core.said(try core.places<Vec<RemoteSource>>(env.store, .Remotes))? ?? []
+    let sources = core.said(try core.remotes(env.store))? ?? []
     let connected = core.session_connected(sources.map { source => source.id.clone() })?
     let started = std.sys.Clock.now()
 
@@ -143,7 +143,7 @@ priv fn location_kind(kind: core.LocationKind) -> str {
 }
 
 /// A size in a disk's terms, as the space tools report it.
-priv fn disk_size(n: u64) -> str {
+fn disk_size(n: u64) -> str {
     let bytes = n.to_f64()
     if bytes < 1e9 { "${std.text.fmt_f64_fixed_ties_even(bytes / 1e6, 0)} MB" }
         else if bytes < 1e12 { "${std.text.fmt_f64_fixed_ties_even(bytes / 1e9, 1)} GB" }

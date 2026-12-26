@@ -31,17 +31,7 @@ fn remember_session(session: str) needs { core.Core } fails { core.Failure } {
     core.remember(core.support_dir()?, session)?
 }
 
-fn shell_quote(text: str) -> str {
-    if text == "" { return "''" }
-    let raw = std.bytes.of_str(text)
-    let plain = for ch in raw.view_of() {
-        let ok = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9')
-            || ch == '/' || ch == '.' || ch == '_' || ch == '-' || ch == '+' || ch == '='
-            || ch == ':' || ch == '@' || ch == ',' || ch == '%'
-        if !ok { break false }
-    } else { true }
-    if plain { text.clone() } else { "'${std.text.replace(text, "'", "'\\''")}'" }
-}
+fn shell_quote(text: str) -> str { core.shell_quote(text) }
 
 fn mcp_command_for(exe: str) -> str {
     "${shell_quote(exe)} mcp"
@@ -127,14 +117,14 @@ fn format_agents(harnesses: Vec<core.HarnessInfo>) -> Vec<Agent> {
 
 fn list_agents() -> Vec<Agent> needs { core.Core } fails { core.Failure } {
     let env = core.agent_env()?
-    format_agents(core.agents(env.home, env.exe)?)
+    format_agents(core.list_harnesses(env.home, env.exe)?)
 }
 
 fn configure_agent(name: str, add: bool) -> Vec<Agent> needs { core.Core } fails { core.Failure } {
     let env = core.agent_env()?
     let home = env.home ?? { fail core.Failure.Said("HOME isn't set.") }
-    core.configure_agent(name, add, home, env.exe)?
-    format_agents(core.agents(.Some(home), env.exe)?)
+    core.configure_harness(name, add, home, env.exe)?
+    format_agents(core.list_harnesses(.Some(home), env.exe)?)
 }
 
 @derive(std.Json)

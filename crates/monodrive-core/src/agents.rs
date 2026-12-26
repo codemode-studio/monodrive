@@ -1,8 +1,11 @@
 //! The coding agents Settings connects to `monodrive mcp`: how to add the
 //! server to each one, by hand or for the user, and whether it's there.
 
+#[cfg(feature = "rules")]
 use serde_json::{Value, json};
-use std::path::{Path, PathBuf};
+#[cfg(feature = "rules")]
+use std::path::Path;
+use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 
 /// The name agents know the server by.
@@ -14,6 +17,7 @@ const NAME: &str = if crate::DEV {
     "monodrive"
 };
 
+#[cfg(feature = "rules")]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Harness {
     ClaudeCode,
@@ -27,6 +31,7 @@ pub enum Harness {
     Antigravity,
 }
 
+#[cfg(feature = "rules")]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Action {
     Add,
@@ -34,6 +39,7 @@ pub enum Action {
 }
 
 /// How a person adds the server by hand.
+#[cfg(feature = "rules")]
 #[derive(serde::Serialize)]
 pub enum Setup {
     /// A command to run in a terminal.
@@ -43,6 +49,7 @@ pub enum Setup {
 }
 
 /// Where a harness keeps its servers, as a path under the home folder.
+#[cfg(feature = "rules")]
 enum Registry {
     /// An object of servers under `key` in a JSON file. Monodrive edits it
     /// itself, unless `cli` owns the file: Claude Code rewrites
@@ -59,6 +66,7 @@ enum Registry {
     },
 }
 
+#[cfg(feature = "rules")]
 impl Harness {
     pub const ALL: [Harness; 9] = [
         Harness::ClaudeCode,
@@ -270,18 +278,12 @@ impl Harness {
                 .is_some_and(|config| config.get(key).and_then(|s| s.get(NAME)).is_some()),
             Registry::Toml { file, .. } => std::fs::read_to_string(home.join(file))
                 .ok()
-                .and_then(|text| toml::from_str::<toml::Table>(&text).ok())
-                .is_some_and(|config| {
-                    config
-                        .get("mcp_servers")
-                        .and_then(|s| s.get(NAME))
-                        .is_some()
-                }),
+                .is_some_and(|text| toml_has(&text, "mcp_servers", NAME)),
         }
     }
 }
 
-fn run(cli: &str, args: &[String]) -> Result<(), String> {
+pub fn run(cli: &str, args: &[String]) -> Result<(), String> {
     let Some(out) = output(cli, args).map_err(|e| format!("Couldn't run {cli}: {e}"))? else {
         return Err(format!(
             "{cli} isn't installed, or isn't on your shell's PATH."
@@ -346,6 +348,7 @@ fn output(cli: &str, args: &[String]) -> std::io::Result<Option<Output>> {
 /// Puts `entry` under `key.monodrive` in the JSON config at `path`, or takes
 /// it out when there's none, keeping the rest of the file. A file Monodrive
 /// can't parse, such as JSON with comments, is left alone.
+#[cfg(feature = "rules")]
 fn edit_json(path: &Path, key: &str, entry: Option<Value>) -> Result<(), String> {
     let shown = path.display();
     let text = match std::fs::read_to_string(path) {
@@ -387,6 +390,7 @@ fn edit_json(path: &Path, key: &str, entry: Option<Value>) -> Result<(), String>
 }
 
 /// The harnesses whose user config has the server. Reads the disk.
+#[cfg(feature = "rules")]
 pub fn added() -> Vec<Harness> {
     let Some(home) = home() else {
         return Vec::new();
@@ -398,6 +402,7 @@ pub fn added() -> Vec<Harness> {
 }
 
 /// The harnesses that look installed. Reads the disk.
+#[cfg(feature = "rules")]
 pub fn detected() -> Vec<Harness> {
     let Some(home) = home() else {
         return Vec::new();
@@ -406,6 +411,12 @@ pub fn detected() -> Vec<Harness> {
         .into_iter()
         .filter(|harness| harness.present_in(&home))
         .collect()
+}
+
+/// Whether a TOML text has `key` in `table`. One that doesn't read has nothing.
+pub fn toml_has(text: &str, table: &str, key: &str) -> bool {
+    toml::from_str::<toml::Table>(text)
+        .is_ok_and(|config| config.get(table).and_then(|t| t.get(key)).is_some())
 }
 
 pub fn home() -> Option<PathBuf> {
@@ -428,7 +439,7 @@ pub fn shell_quote(text: &str) -> String {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "rules"))]
 mod tests {
     use super::*;
 

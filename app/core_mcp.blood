@@ -14,6 +14,10 @@ pub enum McpAsk {
     Find { name: str, limit: u64 }
     Code { message: str }
     Misread { line: str }
+    May { what: str }
+    Eject { path: str }
+    ConnectSftp { host: str, start: Option<str> = .None }
+    DisconnectSftp { id: str }
 }
 
 /// Where a session keeps things, and what to run as the operation owner.
@@ -98,3 +102,23 @@ pub fn error_code(message: str) -> str needs { Core } fails { Failure } { mcp(.C
 
 /// Why `line` isn't JSON.
 pub fn misread(line: str) -> Option<str> needs { Core } fails { Failure } { mcp(.Misread { line: line.clone() })? }
+
+/// Checks whether agents may perform `what` in this session.
+pub fn session_may(what: str) -> Tried<Option<bool>> needs { Core } fails { Failure } {
+    mcp(.May { what: what.clone() })?
+}
+
+/// Ejects the volume mounted at `path` for this session's agent.
+pub fn session_eject(path: str) -> Tried<str> needs { Core } fails { Failure } {
+    mcp(.Eject { path: path.clone() })?
+}
+
+/// Connects to an SSH server and saves it if new.
+pub fn session_connect_sftp(host: str, start: Option<str>) -> Tried<monodrive.RemoteSource> needs { Core } fails { Failure } {
+    mcp(.ConnectSftp { host: host.clone(), start: start.clone() })?
+}
+
+/// Ends this session's connection to an SSH server.
+pub fn session_disconnect_sftp(id: str) -> bool needs { Core } fails { Failure } {
+    mcp(.DisconnectSftp { id: id.clone() })?
+}

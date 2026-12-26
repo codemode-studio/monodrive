@@ -6,6 +6,7 @@ pub enum Channel { Stable, Nightly }
 
 @derive(std.Json)
 pub enum SettingsAsk {
+    TomlHave { texts: Vec<str>, table: str, key: str }
     BuildInfo
     SupportDir
     Saved { support: str }
@@ -16,12 +17,13 @@ pub enum SettingsAsk {
     FloatWindows { class: str, float: bool }
     ImportBackground { source: str, dir: str }
     AgentEnv
-    Agents { home: Option<str>, exe: str }
-    ConfigureAgent { name: str, add: bool, home: str, exe: str }
+    RunAgentCli { cli: str, args: Vec<str> }
     NewUsageId
-    SendUsage { id: str, event: str }
+    UsageConfig
+    PostUsage { url: str, body: str }
     InstalledApp
-    PendingUpdates { channel: Channel }
+    FetchUrl { url: str, head: bool, accept: Option<str> = .None }
+    RememberUpdate { version: str, download: str, size: u64 }
     InstallUpdate
     RelaunchUpdate
     OpenUrl { url: str }
@@ -42,6 +44,15 @@ pub struct BuildInfo {
     version: str
     dev: bool
     usage_available: bool
+    arch: str = "x86_64"
+}
+
+@derive(std.Json)
+pub struct UsageConfig {
+    key: str
+    host: str
+    os: str
+    os_version: str
 }
 
 @derive(std.Json)
@@ -199,28 +210,32 @@ pub fn agent_env() -> AgentEnv needs { Core } fails { Failure } {
     read(.Settings { ask: .AgentEnv })?
 }
 
-pub fn agents(home: Option<str>, exe: str) -> Vec<HarnessInfo> needs { Core } fails { Failure } {
-    read(.Settings { ask: .Agents { home: home.clone(), exe: exe.clone() } })?
-}
-
-pub fn configure_agent(name: str, add: bool, home: str, exe: str) needs { Core } fails { Failure } {
-    let _: bool = read(.Settings { ask: .ConfigureAgent { name: name.clone(), add, home: home.clone(), exe: exe.clone() } })?
+pub fn run_agent_cli(cli: str, args: Vec<str>) needs { Core } fails { Failure } {
+    let _: bool = read(.Settings { ask: .RunAgentCli { cli: cli.clone(), args: args.clone() } })?
 }
 
 pub fn new_usage_id() -> str needs { Core } fails { Failure } {
     read(.Settings { ask: .NewUsageId })?
 }
 
-pub fn send_usage(id: str, event: str) needs { Core } fails { Failure } {
-    let _: bool = read(.Settings { ask: .SendUsage { id: id.clone(), event: event.clone() } })?
+pub fn usage_config() -> Option<UsageConfig> needs { Core } fails { Failure } {
+    read(.Settings { ask: .UsageConfig })?
+}
+
+pub fn post_usage(url: str, body: str) needs { Core } fails { Failure } {
+    let _: bool = read(.Settings { ask: .PostUsage { url: url.clone(), body: body.clone() } })?
 }
 
 pub fn installed_app() -> bool needs { Core } fails { Failure } {
     read(.Settings { ask: .InstalledApp })?
 }
 
-pub fn pending_updates(channel: Channel) -> Vec<UpdateRelease> needs { Core } fails { Failure } {
-    read(.Settings { ask: .PendingUpdates { channel } })?
+pub fn fetch_url(url: str, head: bool, accept: Option<str>) -> str needs { Core } fails { Failure } {
+    read(.Settings { ask: .FetchUrl { url: url.clone(), head, accept: accept.clone() } })?
+}
+
+pub fn remember_update(version: str, download: str, size: u64) needs { Core } fails { Failure } {
+    let _: bool = read(.Settings { ask: .RememberUpdate { version: version.clone(), download: download.clone(), size } })?
 }
 
 pub fn install_update() -> bool needs { Core } fails { Failure } {
@@ -274,4 +289,9 @@ pub fn omarchy_corners() -> Option<u32> needs { Core } fails { Failure } {
 
 pub fn omarchy_font() -> Option<str> needs { Core } fails { Failure } {
     read(.Settings { ask: .OmarchyFont })?
+}
+
+/// Whether each TOML text has `key` in `table`. One that doesn't read has nothing.
+pub fn toml_have(texts: Vec<str>, table: str, key: str) -> Vec<bool> needs { Core } fails { Failure } {
+    read(.Settings { ask: .TomlHave { texts: texts.clone(), table: table.clone(), key: key.clone() } })?
 }

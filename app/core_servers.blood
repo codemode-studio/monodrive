@@ -1,0 +1,170 @@
+namespace monodrive.core
+
+/// What Connect to Server was given: a share to mount, or an SSH server to
+/// browse over SFTP.
+@derive(std.Json, Eq)
+pub enum Server {
+    Smb(str)
+    Sftp { host: str, start: Option<str> = .None }
+}
+
+/// Lowercases ASCII bytes only, leaving all other bytes untouched.
+pub fn ascii_lower(text: str) -> str {
+    let bytes = std.bytes.of_str(text)
+    let out = Vec.with_capacity<u8>(bytes.len())
+    for b in bytes.view_of() {
+        out.push(if b >= 'A' && b <= 'Z' { b + 32u8 } else { b })
+    }
+    std.text.from_utf8(out) ?? text.clone()
+}
+
+/// Complete Unicode White_Space check on a decoded scalar.
+pub fn is_unicode_whitespace(c: u32) -> bool {
+    c == 0x20u32 || (c >= 0x09u32 && c <= 0x0du32) || c == 0x85u32 || c == 0xa0u32
+        || c == 0x1680u32 || (c >= 0x2000u32 && c <= 0x200au32) || c == 0x2028u32
+        || c == 0x2029u32 || c == 0x202fu32 || c == 0x205fu32 || c == 0x3000u32
+}
+
+priv fn split_once(text: str, sep: str) -> Option<(str, str)> {
+    let idx = text.find(sep) ?? { return .None }
+    .Some((text[..idx].clone(), text[idx + sep.len()..].clone()))
+}
+
+priv fn trim_end_slashes(text: str) -> str {
+    let end = text.len()
+    while end > 0 && text.byte(end - 1) == '/' { end -= 1 }
+    text[..end].clone()
+}
+
+priv fn has_whitespace(text: str) -> bool {
+    let pos = 0u64
+    while pos < text.len() {
+        let dec = std.text.decode_char(text, pos)
+        if dec.len == 0 { break }
+        if is_unicode_whitespace(dec.c) { return true }
+        pos += dec.len
+    }
+    false
+}
+
+priv fn has_control(text: str) -> bool {
+    let pos = 0u64
+    while pos < text.len() {
+        let dec = std.text.decode_char(text, pos)
+        if dec.len == 0 { break }
+        let c = dec.c
+        if c < 0x20u32 || (c >= 0x7fu32 && c <= 0x9fu32) { return true }
+        pos += dec.len
+    }
+    false
+}
+
+priv fn all_ascii_digits(text: str) -> bool {
+    let bytes = std.bytes.of_str(text)
+    for b in bytes.view_of() {
+        if !(b >= '0' && b <= '9') { return false }
+    }
+    true
+}
+
+priv fn hides_colon(text: str) -> bool { ascii_lower(text).contains("%3a") }
+
+/// The address to mount for what was typed: `smb://` is assumed, a password
+/// is refused and a trailing `/` goes. Refusals never repeat what was typed,
+/// which may hold a password this didn't recognize as one.
+pub fn parse_smb_address(typed: str) -> str fails { Failure } {
+    let trimmed = typed.trim()
+    if trimmed == "" { fail .Said("Type a server address, such as smb://nas.local/media.") }
+    let rest = if split_once(trimmed, "://") is .Some((scheme, after)) {
+        if ascii_lower(scheme) == "smb" { after }
+        else { fail .Said("Monodrive connects to smb:// servers.") }
+    } else { trimmed.clone() }
+    let (authority, share) = split_once(rest, "/") ?? (rest.clone(), "")
+    let (user, host): (Option<str>, str) = if rfind_byte(authority, '@') is .Some(ix) {
+        (.Some(authority[..ix].clone()), authority[ix + 1..].clone())
+    } else { (.None, authority.clone()) }
+    if user is .Some(u) && (u.contains(":") || hides_colon(u)) {
+        fail .Said("Leave the password out of the address. macOS asks for it and keeps it in the Keychain.")
+    }
+    if host == "" { fail .Said("That address doesn't name a server.") }
+    // A port is digits, so `me:pass/word@nas` isn't a host and a port.
+    let bad_port = !host.starts_with("[") && if rfind_byte(host, ':') is .Some(ix) {
+        !all_ascii_digits(host[ix + 1..])
+    } else { false }
+    if bad_port
+        || ((authority.contains(":") || hides_colon(authority)) && share.contains("@"))
+        || has_whitespace(authority)
+        || trimmed.contains("?")
+        || trimmed.contains("#")
+        || has_control(trimmed)
+    {
+        fail .Said("That isn't a server address.")
+    }
+    let clean_share = trim_end_slashes(share).replace(" ", "%20")
+    if clean_share == "" { "smb://$authority" } else { "smb://$authority/$clean_share" }
+}
+
+/// The server for what was typed. `sftp://` or `ssh://` names an SSH host,
+/// `user@host` or alias, with an optional folder to start in; anything else
+/// is an smb:// address. Refusals never repeat what was typed.
+pub fn parse_server(typed: str) -> Server fails { Failure } {
+    let trimmed = typed.trim()
+    let ssh: Option<str> = if split_once(trimmed, "://") is .Some((scheme, after)) {
+        let low = ascii_lower(scheme)
+        if low == "sftp" || low == "ssh" { .Some(after) } else { .None }
+    } else { .None }
+    let .Some(rest) = ssh else { return .Smb(parse_smb_address(trimmed)?) }
+    let (authority, path) = if (try rest.find("/")) is .Ok(ix) {
+        (rest[..ix].clone(), rest[ix..].clone())
+    } else { (rest.clone(), "") }
+    let (user, host): (Option<str>, str) = if rfind_byte(authority, '@') is .Some(ix) {
+        (.Some(authority[..ix].clone()), authority[ix + 1..].clone())
+    } else { (.None, authority.clone()) }
+    if user is .Some(u) && u.contains(":") {
+        fail .Said("Leave the password out of the address. Monodrive uses your ssh keys and ssh-agent.")
+    }
+    if host == "" { fail .Said("That address doesn't name a server.") }
+    if host.contains(":") { fail .Said("ssh takes no port in an address. Give the host a Port in ~/.ssh/config.") }
+    let clean_path = trim_end_slashes(path).replace("%20", " ")
+    .Sftp { host: authority, start: if clean_path == "" { .None } else { .Some(clean_path) } }
+}
+
+priv fn plain_share(address: str) -> str {
+    let rest = std.text.strip_prefix(address, "smb://") ?? address.clone()
+    let (authority, share) = split_once(rest, "/") ?? (rest.clone(), "")
+    let host = if rfind_byte(authority, '@') is .Some(ix) { authority[ix + 1..].clone() } else { authority }
+    std.text.lower("$host/${trim_end_slashes(share)}")
+}
+
+/// The mounted volume that's the share at `address`.
+pub fn mounted_share(address: str, volumes: Vec<Volume>) -> Option<Volume> {
+    let wanted = plain_share(address)
+    for volume in volumes {
+        let id = std.json.decode<Option<VolumeId>>(volume.id) ?? .None
+        if id is .Some(VolumeId { url: .Some(url), .. }) && plain_share(url) == wanted {
+            return .Some(volume.clone())
+        }
+    }
+    .None
+}
+
+/// `url` without any password, as macOS's remount address could hold one.
+pub fn without_password(url: str) -> str {
+    let .Some((scheme, rest)) = split_once(url, "://") else { return url.clone() }
+    let (authority, path) = if (try rest.find("/")) is .Ok(ix) {
+        (rest[..ix].clone(), rest[ix..].clone())
+    } else { (rest.clone(), "") }
+    let .Some(ix) = rfind_byte(authority, '@') else { return url.clone() }
+    let user_part = authority[..ix].clone()
+    let host = authority[ix + 1..].clone()
+    let user = if split_once(user_part, ":") is .Some((u, _)) { u } else { user_part.clone() }
+    "$scheme://$user@$host$path"
+}
+
+/// Mounts an SMB share, then saves the address only if it connected and wasn't cancelled.
+pub fn connect_smb(store: Store, typed: str, allow_prompt: bool) -> (str, str) needs { Core } fails { Failure } {
+    let address = parse_smb_address(typed)?
+    let at = mount_share(address, allow_prompt)?
+    save_server(store, address)?
+    (address, at)
+}

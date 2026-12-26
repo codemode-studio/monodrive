@@ -1,0 +1,319 @@
+namespace monodrive.core
+
+priv const RELEASES_URL: str = "https://github.com/codemode-studio/monodrive/releases"
+/// Has the notes and sizes, but answers only 60 anonymous requests an hour.
+priv const RELEASES_API: str = "https://api.github.com/repos/codemode-studio/monodrive/releases?per_page=100"
+
+/// A parsed SemVer 2.0.0 version (ignoring build metadata in comparisons).
+@derive(Eq)
+pub struct SemVer {
+    major: u64
+    minor: u64
+    patch: u64
+    pre: str = ""
+    raw: str
+}
+
+priv fn parse_u64_strict(s: str) -> Option<u64> {
+    if s == "" { return .None }
+    if s.len() > 1 && s.byte(0) == '0' { return .None }
+    let n = 0u64
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b < '0' || b > '9' { return .None }
+        let d = (b - '0').to_u64()
+        if n > (18446744073709551615u64 - d) / 10u64 { return .None }
+        n = n * 10u64 + d
+    }
+    .Some(n)
+}
+
+priv fn is_ident_char(b: u8) -> bool {
+    (b >= '0' && b <= '9') || (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || b == '-'
+}
+
+priv fn is_all_digits(s: str) -> bool {
+    if s == "" { return false }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b < '0' || b > '9' { return false }
+    }
+    true
+}
+
+priv fn valid_pre(pre: str) -> bool {
+    if pre == "" { return false }
+    for part in pre.split(".") {
+        if part == "" { return false }
+        for i in 0..part.len() { if !is_ident_char(part.byte(i)) { return false } }
+        if is_all_digits(part) && part.len() > 1 && part.byte(0) == '0' { return false }
+    }
+    true
+}
+
+priv fn valid_build(build: str) -> bool {
+    if build == "" { return false }
+    for part in build.split(".") {
+        if part == "" { return false }
+        for i in 0..part.len() { if !is_ident_char(part.byte(i)) { return false } }
+    }
+    true
+}
+
+pub fn parse_semver(text: str) -> Option<SemVer> {
+    let without_build = if (try text.find("+")) is .Ok(plus) {
+        if !valid_build(text[plus + 1..]) { return .None }
+        text[..plus].clone()
+    } else { text.clone() }
+    let (core, pre) = if (try without_build.find("-")) is .Ok(dash) {
+        let p = without_build[dash + 1..].clone()
+        if !valid_pre(p) { return .None }
+        (without_build[..dash].clone(), move p)
+    } else { (without_build, "") }
+    let parts = core.split(".")
+    if parts.len() != 3 { return .None }
+    let major = parse_u64_strict(parts[0])?
+    let minor = parse_u64_strict(parts[1])?
+    let patch = parse_u64_strict(parts[2])?
+    .Some(SemVer { major, minor, patch, pre, raw: text.clone() })
+}
+
+priv fn cmp_numeric_str(a: str, b: str) -> std.Ordering {
+    if a.len() != b.len() { return a.len().cmp(b.len()) }
+    a.cmp(b)
+}
+
+pub fn cmp_semver(a: SemVer, b: SemVer) -> std.Ordering {
+    let c = a.major.cmp(b.major).then(a.minor.cmp(b.minor)).then(a.patch.cmp(b.patch))
+    if c != .Equal { return c }
+    if a.pre == "" && b.pre == "" { return .Equal }
+    if a.pre == "" { return .Greater }
+    if b.pre == "" { return .Less }
+    let pa = a.pre.split(".")
+    let pb = b.pre.split(".")
+    let n = std.num.min(pa.len(), pb.len())
+    for i in 0..n {
+        let (x, y) = (pa[i].clone(), pb[i].clone())
+        if x == y { continue }
+        let (xn, yn) = (is_all_digits(x), is_all_digits(y))
+        if xn && yn { return cmp_numeric_str(x, y) }
+        if xn { return .Less }
+        if yn { return .Greater }
+        return x.cmp(y)
+    }
+    pa.len().cmp(pb.len())
+}
+
+pub fn is_blood_version(ver: SemVer) -> bool { ver.pre.starts_with("blood") }
+
+/// The channel this build came from.
+pub fn default_channel(version: str) -> Channel {
+    if version.contains("-nightly") { .Nightly } else { .Stable }
+}
+
+@derive(std.Json, Copy)
+priv struct UpdateChannelSetting {
+    update_channel: Option<Channel> = .None
+}
+
+/// The channel Settings saved. A missing or unreadable file means the default.
+pub fn saved_update_channel(settings_path: str, version: str) -> Channel needs { Core } fails { Failure } {
+    let text = texts([settings_path.clone()])?[0] ?? ""
+    if text != "" {
+        if (try std.json.decode<UpdateChannelSetting>(text)) is .Ok(s) && s.update_channel is .Some(ch) {
+            return ch
+        }
+    }
+    default_channel(version)
+}
+
+/// This platform's release asset filename for `ver`.
+pub fn release_asset_name(ver: SemVer, os: std.os.Os, arch: str) -> str {
+    let prefix = if is_blood_version(ver) { "Monodrive-Blood" } else { "Monodrive" }
+    match os {
+        .MacOs => "$prefix-${ver.raw}-arm64.dmg"
+        .Linux => "$prefix-${ver.raw}-$arch-linux.tar.gz"
+        .Windows => "Monodrive-${ver.raw}-windows-$arch.exe"
+        _ => "$prefix-${ver.raw}-$arch-linux.tar.gz"
+    }
+}
+
+/// A release as GitHub's JSON API lists it.
+@derive(std.Json)
+pub struct GitHubRelease {
+    tag_name: str
+    draft: bool = false
+    prerelease: bool = false
+    body: Option<str> = .None
+    html_url: str = ""
+    published_at: Option<str> = .None
+    assets: Vec<GitHubAsset> = []
+}
+
+@derive(std.Json)
+pub struct GitHubAsset {
+    name: str
+    browser_download_url: str
+    size: u64 = 0
+}
+
+priv fn tag_end(text: str) -> u64 {
+    let pos = 0u64
+    while pos < text.len() {
+        let dec = std.text.decode_char(text, pos)
+        if dec.len == 0 { break }
+        let c = dec.c
+        if is_unicode_whitespace(c) || c == 34u32 || c == 38u32 || c == 60u32 { break }
+        pos += dec.len
+    }
+    pos
+}
+
+/// The releases whose pages `text` links to, without their notes and sizes.
+pub fn parse_announced_releases(text: str, os: std.os.Os, arch: str) -> Vec<GitHubRelease> {
+    let parts = text.split("/monodrive/releases/tag/")
+    let found: Vec<GitHubRelease> = []
+    for i in 1..parts.len() {
+        let link = parts[i]
+        let tag = link[..tag_end(link)]
+        let .Ok(vstr) = try std.text.strip_prefix(tag, "v") else { continue }
+        let .Some(ver) = parse_semver(vstr) else { continue }
+        let seen = for r in found { if r.tag_name == tag { break true } } else { false }
+        if seen { continue }
+        let name = release_asset_name(ver, os, arch)
+        found.push(GitHubRelease {
+            tag_name: tag.clone()
+            draft: false
+            prerelease: ver.pre != ""
+            body: .None
+            html_url: "$RELEASES_URL/tag/$tag"
+            published_at: .None
+            assets: [GitHubAsset {
+                name: name.clone()
+                browser_download_url: "$RELEASES_URL/download/$tag/$name"
+                size: 0
+            }]
+        })
+    }
+    move found
+}
+
+priv struct RankedRelease { ver: SemVer, release: UpdateRelease }
+
+/// Releases in `listed` newer than `current` on `channel`, newest first.
+pub fn newer_releases(listed: Vec<GitHubRelease>, channel: Channel, current: SemVer, os: std.os.Os, arch: str) -> Vec<UpdateRelease> {
+    let blood = is_blood_version(current)
+    let ranked: Vec<RankedRelease> = []
+    for item in listed {
+        if item.draft { continue }
+        if !blood && channel == .Stable && item.prerelease { continue }
+        let .Ok(vstr) = try std.text.strip_prefix(item.tag_name, "v") else { continue }
+        let .Some(ver) = parse_semver(vstr) else { continue }
+        if blood != is_blood_version(ver) { continue }
+        if cmp_semver(ver, current) != .Greater { continue }
+        let wanted = release_asset_name(ver, os, arch)
+        let asset: Option<GitHubAsset> = for a in item.assets { if a.name == wanted { break .Some(a.clone()) } } else { .None }
+        let .Some(found_asset) = asset else { continue }
+        ranked.push(RankedRelease {
+            ver: ver.clone()
+            release: UpdateRelease {
+                version: ver.raw.clone()
+                published: item.published_at.clone() ?? ""
+                notes: parse_release_notes(item.body ?? "")
+                page: item.html_url.clone()
+                download: found_asset.browser_download_url.clone()
+                size: found_asset.size
+            }
+        })
+    }
+    ranked.sort_by { a, b => cmp_semver(b.ver, a.ver) }
+    ranked.map { r => r.release.clone() }
+}
+
+/// Reads a release's body: `scripts/release-notes`' header and list, or the
+/// highlights and fixes it wrote before, or GitHub's generated list.
+pub fn parse_release_notes(body: str) -> UpdateNotes {
+    let summary = if (try body.find("<details>")) is .Ok(ix) { body[..ix].clone() } else { body.clone() }
+    let notes = UpdateNotes {}
+    let highlights: Vec<str> = []
+    for raw in summary.lines() {
+        let line = raw.trim()
+        if line.starts_with("## New Contributors") { break }
+        if line.starts_with("**v") {
+            if (try line.find(" · ")) is .Ok(ix) {
+                notes.stats = .Some(line[ix + " · ".len()..].clone())
+            }
+        } else if (try std.text.strip_prefix(line, "**Plus ")) is .Ok(rest) && (try std.text.strip_suffix(rest, "**")) is .Ok(more) {
+            notes.more = .Some("Plus $more")
+        } else {
+            let bullet: Option<str> = if (try std.text.strip_prefix(line, "- ")) is .Ok(b) { .Some(b) }
+                else if (try std.text.strip_prefix(line, "* ")) is .Ok(b) { .Some(b) }
+                else { .None }
+            if bullet is .Some(b) {
+                let clean = if (try b.find(" by @")) is .Ok(ix) { b[..ix].clone() } else { b.clone() }
+                notes.changes.push(parse_change_bullet(strip_pr_suffix(clean)))
+            } else if line != "" && !line.starts_with("#") && !line.starts_with("**") {
+                highlights.push(line.clone())
+            }
+        }
+    }
+    if !highlights.is_empty() { notes.highlights = .Some(std.text.join(highlights, " ")) }
+    move notes
+}
+
+priv fn parse_change_bullet(line: str) -> UpdateChange {
+    if (try std.text.strip_prefix(line, "**")) is .Ok(rest) {
+        if (try rest.find("**")) is .Ok(ix) {
+            let title = rest[..ix].clone()
+            let text = rest[ix + 2..].trim_start().clone()
+            return UpdateChange { title: .Some(title), text }
+        }
+    }
+    UpdateChange { title: .None, text: line.clone() }
+}
+
+priv fn strip_pr_suffix(line: str) -> str {
+    let marker = " (#"
+    let found: Option<u64> = .None
+    if line.len() >= marker.len() {
+        for i in 0..(line.len() - marker.len() + 1) {
+            if line[i..i + marker.len()] == marker { found = .Some(i) }
+        }
+    }
+    let .Some(ix) = found else { return line.clone() }
+    let tail = line[ix + marker.len()..]
+    if (try std.text.strip_suffix(tail, ")")) is .Ok(digits) {
+        let ok = for i in 0..digits.len() {
+            let b = digits.byte(i)
+            if b < '0' || b > '9' { break false }
+        } else { true }
+        if ok { return line[..ix].clone() }
+    }
+    line.clone()
+}
+
+/// The releases on `channel` newer than this build, newest first.
+pub fn pending_updates(channel: Channel) -> Vec<UpdateRelease> needs { Core } fails { Failure } {
+    let info = build_info()?
+    let os = std.os.target()
+    let current = parse_semver(info.version) ?? { fail .Said("invalid version: ${info.version}") }
+    if is_blood_version(current) {
+        let raw = fetch_url(RELEASES_API, false, .Some("application/vnd.github+json"))?
+        let listed = try { std.json.decode<Vec<GitHubRelease>>(raw)? } catch { std.json.Bad { .. } => fail .Said("Couldn't read GitHub releases.") }
+        return newer_releases(listed, channel, current, os, info.arch)
+    }
+    let page = match channel {
+        .Stable => fetch_url("$RELEASES_URL/latest", true, .None)?
+        .Nightly => fetch_url("$RELEASES_URL.atom", false, .None)?
+    }
+    let announced = newer_releases(parse_announced_releases(page, os, info.arch), channel, current, os, info.arch)
+    if announced.is_empty() { return announced }
+    try {
+        let raw = fetch_url(RELEASES_API, false, .Some("application/vnd.github+json"))?
+        let listed = try { std.json.decode<Vec<GitHubRelease>>(raw)? } catch { std.json.Bad { .. } => return announced }
+        newer_releases(listed, channel, current, os, info.arch)
+    } catch {
+        Failure.Said(_) => announced
+        Failure.Cancelled => fail Failure.Cancelled
+    }
+}

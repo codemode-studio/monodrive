@@ -5,7 +5,6 @@ pub enum OverviewAsk {
     Env
     Volumes
     CloudFolders
-    Unmounted { store: Store, volumes: Vec<Volume> }
     Total { folder: str, within: Option<u64> }
     ScanDrive { mount: str }
     AgentChanges { since: u64, limit: u64 }
@@ -592,9 +591,13 @@ priv fn read_locations(env: Env, volumes: Vec<Volume>, saved: Saved, connected: 
     for scan in saved.scans {
         if !matched.contains(scan.volume) { locations.push(Location { name: scan.name.clone(), kind: .Disconnected, scan: .Some(scan.clone()) }) }
     }
-    let shares: Vec<str> = said(try overview_ask<Vec<str>>(.Unmounted { store: env.store.clone(), volumes: volumes.clone() }))? ?? []
-    for address in shares { locations.push(Location { name: address.clone(), kind: .Share { address: .Some(address.clone()) } }) }
-    let sources: Vec<monodrive.RemoteSource> = said(try places<Vec<monodrive.RemoteSource>>(env.store, .Remotes))? ?? []
+    for address in said(try saved_servers(env.store))? ?? [] {
+        if mounted_share(address, volumes).is_none() {
+            let clean = without_password(address)
+            locations.push(Location { name: clean.clone(), kind: .Share { address: .Some(clean) } })
+        }
+    }
+    let sources = said(try remotes(env.store))? ?? []
     for source in sources {
         locations.push(Location { name: source.id.clone(), kind: .Sftp { id: source.id.clone() }, connected: connected.contains(source.id) })
     }

@@ -1,0 +1,817 @@
+namespace monodrive.core
+
+/// How many recent searches are kept.
+pub const RECENT_SEARCHES: u64 = 10
+
+/// The volume a favorite was pinned on, so it's found again by identity
+/// wherever that volume mounts, and never on another of the same name.
+@derive(std.Json, Eq)
+pub struct Pinned {
+    id: VolumeId
+    name: str
+    mount: str
+}
+
+/// A pinned folder.
+@derive(std.Json, Eq)
+pub struct Favorite {
+    path: str
+    @std.Json(omit_empty: true) volume: Option<Pinned> = .None
+}
+
+@derive(std.Json, Eq)
+pub enum Reach {
+    Available(str)
+    Unavailable(str)
+}
+
+@derive(std.Json, Eq)
+pub struct Place {
+    favorite: Favorite
+    availability: Reach
+}
+
+/// A search kept by name. Saving one never runs it.
+@derive(Eq)
+pub struct SavedSearch {
+    name: str
+    query: str
+    /// `None` means everywhere; `Some(folder)` searches inside `folder`.
+    folder: Option<str> = .None
+}
+
+/// A search the window ran and showed results for.
+@derive(Eq)
+pub struct RecentSearch {
+    query: str
+    folder: Option<str> = .None
+}
+
+/// The volume `path` is on: the one mounted deepest above it.
+pub fn holding_volume(volumes: Vec<Volume>, path: str) -> Option<Volume> {
+    let best: Option<Volume> = .None
+    let best_depth = 0u64
+    for volume in volumes {
+        if !within(path, volume.mount) { continue }
+        let depth = path_depth(volume.mount)
+        if best.is_none() || depth >= best_depth {
+            best = .Some(volume.clone())
+            best_depth = depth
+        }
+    }
+    move best
+}
+
+priv fn path_depth(path: str) -> u64 {
+    let depth = if path.starts_with("/") { 1u64 } else { 0u64 }
+    for part in path.split("/") {
+        if part != "" && part != "." { depth += 1 }
+    }
+    depth
+}
+
+priv fn volume_id_of(volume: Volume) -> Option<VolumeId> {
+    std.json.decode<Option<VolumeId>>(volume.id) ?? .None
+}
+
+/// The folder at `path` as it's on `volumes` now.
+pub fn favorite_of(path: str, volumes: Vec<Volume>) -> Favorite {
+    let pinned: Option<Pinned> = if holding_volume(volumes, path) is .Some(volume) && !volume.startup {
+        if volume_id_of(volume) is .Some(id) {
+            .Some(Pinned { id: move id, name: volume.name.clone(), mount: volume.mount.clone() })
+        } else { .None }
+    } else { .None }
+    Favorite { path: path.clone(), volume: move pinned }
+}
+
+/// Where `favorite` is on `volumes` now, by volume identity, or why it can't
+/// be told. Touches no disk.
+pub fn locate_favorite(favorite: Favorite, volumes: Vec<Volume>) -> Option<str> {
+    match locate_favorite_result(favorite, volumes) {
+        .Ok(path) => .Some(move path)
+        .Err(_) => .None
+    }
+}
+
+priv enum Located { Ok(str), Err(str) }
+
+priv fn locate_favorite_result(favorite: Favorite, volumes: Vec<Volume>) -> Located {
+    let .Some(pinned) = favorite.volume else { return .Ok(favorite.path.clone()) }
+    let found: Option<Volume> = for volume in volumes {
+        if volume_id_of(volume) == .Some(pinned.id.clone()) { break .Some(volume.clone()) }
+    } else { .None }
+    let .Some(volume) = found else { return .Err("${pinned.name} isn't connected.") }
+    if favorite.path == pinned.mount { return .Ok(volume.mount.clone()) }
+    let prefix = if pinned.mount.ends_with("/") { pinned.mount.clone() } else { "${pinned.mount}/" }
+    if favorite.path.starts_with(prefix) {
+        let inside = favorite.path[prefix.len()..].clone()
+        if inside == "" { return .Ok(volume.mount.clone()) }
+        return .Ok(std.path.join(volume.mount, inside))
+    }
+    .Err("${favorite.path} isn't on ${pinned.name}.")
+}
+
+/// Resolves every favorite in `favorites` against `volumes` with a single batched disk check.
+pub fn resolve_favorites(favorites: Vec<Favorite>, volumes: Vec<Volume>) -> Vec<Place> needs { Core } fails { Failure } {
+    let located: Vec<Located> = []
+    let check_paths: Vec<str> = []
+    for fav in favorites {
+        let loc = locate_favorite_result(fav, volumes)
+        if loc is .Ok(path) { check_paths.push(path.clone()) }
+        located.push(move loc)
+    }
+    let states = if check_paths.is_empty() { [] } else { folder_states(check_paths)? }
+    let places: Vec<Place> = []
+    let idx = 0u64
+    for i in 0..favorites.len() {
+        let availability: Reach = match located[i] {
+            .Err(why) => .Unavailable(why.clone())
+            .Ok(path) => {
+                let st = states[idx]
+                idx += 1
+                match st {
+                    .Folder => .Available(path.clone())
+                    .NotFolder => .Unavailable("$path isn't a folder.")
+                    .NotFound => .Unavailable("$path no longer exists.")
+                    .Error { message } => .Unavailable("$path: $message")
+                }
+            }
+        }
+        places.push(Place { favorite: favorites[i].clone(), availability })
+    }
+    move places
+}
+
+/// Default favorites when `places.json` has no `favorites` key yet.
+pub fn default_favorites(home: str) -> Vec<Favorite> needs { Core } fails { Failure } {
+    let mac = std.os.target() is .MacOs
+    let win = std.os.target() is .Windows
+    let out: Vec<Favorite> = []
+    if home != "" {
+        out.push(Favorite { path: home.clone() })
+        let names: Vec<str> = if mac {
+            ["Desktop", "Documents", "Downloads"]
+        } else if win {
+            ["Desktop", "Documents", "Downloads", "Pictures", "Music", "Videos"]
+        } else {
+            ["Documents", "Downloads", "Pictures", "Videos"]
+        }
+        let candidates = names.map { name => std.path.join(home, name) }
+        if mac {
+            for path in candidates { out.push(Favorite { path: path.clone() }) }
+        } else {
+            let ks = kinds(candidates)?
+            for i in 0..candidates.len() {
+                if ks[i] == .Some(.Folder) { out.push(Favorite { path: candidates[i].clone() }) }
+            }
+        }
+    }
+    if mac { out.push(Favorite { path: "/Applications" }) }
+    move out
+}
+
+// --- JSON object helpers for places.json (preserving unknown keys & order) ---
+
+/// Parses a JSON object, treating `None` as `{}`. Returns `None` on invalid JSON or non-object.
+pub fn parse_json_object(text: Option<str>) -> Option<std.json.Value> {
+    let .Some(raw) = text else {
+        let empty = std.json.Value.parse("{}") ?? { return .None }
+        return .Some(move empty)
+    }
+    let parsed = std.json.Value.parse(raw) ?? { return .None }
+    if parsed.is_object() { .Some(move parsed) } else { .None }
+}
+
+/// Rewrites `root` (a JSON object) setting `key` to `raw_value` (or removing it
+/// when `None`), preserving every other key and its order, pretty-printed.
+pub fn write_object_with(root: std.json.Value, key: str, raw_value: Option<str>) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    let written = false
+    if root is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if keys[i] == key {
+                if raw_value is .Some(raw) {
+                    w.key(key)
+                    w.raw(raw) ?? w.null()
+                }
+                written = true
+            } else {
+                w.key(keys[i])
+                w.raw(values[i].encode()) ?? w.null()
+            }
+        }
+    }
+    if !written && raw_value is .Some(raw) {
+        w.key(key)
+        w.raw(raw) ?? w.null()
+    }
+    w.end_object()
+    let compact = std.json.Writer.finish(move w)
+    std.json.format_pretty(compact) ?? compact
+}
+
+priv fn read_places_root(store: Store) -> std.json.Value needs { Core } fails { Failure } {
+    let text = shared_strict(store.places)?
+    parse_json_object(text) ?? { fail .Said("${store.places}: invalid JSON") }
+}
+
+priv fn decode_favorites(root: std.json.Value, home: str) -> Option<Vec<Favorite>> needs { Core } fails { Failure } {
+    if root.get_view("favorites") is .Some(val) {
+        if val.is_null() { return .Some(default_favorites(home)?) }
+        return try { .Some(std.json.decode<Vec<Favorite>>(val.encode())?) } catch { std.json.Bad { .. } => .None }
+    }
+    .Some(default_favorites(home)?)
+}
+
+priv fn decode_favorites_or_none(root: std.json.Value) -> Option<Option<Vec<Favorite>>> {
+    if root.get_view("favorites") is .Some(val) {
+        if val.is_null() { return .Some(.None) }
+        return try { .Some(.Some(std.json.decode<Vec<Favorite>>(val.encode())?)) } catch { std.json.Bad { .. } => .None }
+    }
+    .Some(.None)
+}
+
+priv fn write_scope(mut w: std.json.Writer, folder: Option<str>) {
+    match folder {
+        .None => w.str("everywhere")
+        .Some(path) => {
+            w.begin_object()
+            w.field_str("folder", path)
+            w.end_object()
+        }
+    }
+}
+
+priv fn decode_scope(val: std.json.Value) -> Option<Option<str>> {
+    if val.as_str() == .Some("everywhere") { return .Some(.None) }
+    if val.get_view("folder") is .Some(f) && f.as_str() is .Some(path) { return .Some(.Some(path.clone())) }
+    .None
+}
+
+priv fn decode_saved_searches(root: std.json.Value) -> Option<Vec<SavedSearch>> {
+    let .Some(val) = root.get_view("searches") else { return .Some([]) }
+    if !val.is_array() { return .None }
+    let out: Vec<SavedSearch> = []
+    for i in 0..val.len() {
+        let .Some(item) = val.at_view(i) else { return .None }
+        let .Some(name_v) = item.get_view("name") else { return .None }
+        let .Some(name) = name_v.as_str() else { return .None }
+        let .Some(query_v) = item.get_view("query") else { return .None }
+        let .Some(query) = query_v.as_str() else { return .None }
+        let folder: Option<str> = if item.get_view("scope") is .Some(sv) {
+            decode_scope(sv.to_owned()) ?? { return .None }
+        } else { .None }
+        out.push(SavedSearch { name: name.clone(), query: query.clone(), folder })
+    }
+    .Some(move out)
+}
+
+priv fn encode_saved_searches(searches: Vec<SavedSearch>) -> str {
+    let w = std.json.Writer.new()
+    w.begin_array()
+    for s in searches {
+        w.begin_object()
+        w.field_str("name", s.name)
+        w.field_str("query", s.query)
+        w.key("scope")
+        write_scope(mut w, s.folder)
+        w.end_object()
+    }
+    w.end_array()
+    std.json.Writer.finish(move w)
+}
+
+priv fn decode_recent_searches(root: std.json.Value) -> Option<Vec<RecentSearch>> {
+    let .Some(val) = root.get_view("recent_searches") else { return .Some([]) }
+    if !val.is_array() { return .None }
+    let out: Vec<RecentSearch> = []
+    for i in 0..val.len() {
+        let .Some(item) = val.at_view(i) else { return .None }
+        let .Some(query_v) = item.get_view("query") else { return .None }
+        let .Some(query) = query_v.as_str() else { return .None }
+        let folder: Option<str> = if item.get_view("scope") is .Some(sv) {
+            decode_scope(sv.to_owned()) ?? { return .None }
+        } else { .None }
+        out.push(RecentSearch { query: query.clone(), folder })
+    }
+    .Some(move out)
+}
+
+priv fn encode_recent_searches(searches: Vec<RecentSearch>) -> str {
+    let w = std.json.Writer.new()
+    w.begin_array()
+    for s in searches {
+        w.begin_object()
+        w.field_str("query", s.query)
+        w.key("scope")
+        write_scope(mut w, s.folder)
+        w.end_object()
+    }
+    w.end_array()
+    std.json.Writer.finish(move w)
+}
+
+priv fn decode_str_list(root: std.json.Value, key: str) -> Option<Vec<str>> {
+    let .Some(val) = root.get_view(key) else { return .Some([]) }
+    try { .Some(std.json.decode<Vec<str>>(val.encode())?) } catch { std.json.Bad { .. } => .None }
+}
+
+priv fn decode_remotes(root: std.json.Value) -> Option<Vec<monodrive.RemoteSource>> {
+    let .Some(val) = root.get_view("remotes") else { return .Some([]) }
+    try { .Some(std.json.decode<Vec<monodrive.RemoteSource>>(val.encode())?) } catch { std.json.Bad { .. } => .None }
+}
+
+priv fn encode_remotes(remotes: Vec<monodrive.RemoteSource>) -> str {
+    let w = std.json.Writer.new()
+    w.begin_array()
+    for r in remotes {
+        w.begin_object()
+        w.field_str("id", r.id)
+        w.field_str("host", r.host)
+        if r.start is .Some(start) { w.field_str("start", start) }
+        w.end_object()
+    }
+    w.end_array()
+    std.json.Writer.finish(move w)
+}
+
+// --- Public Places Store Operations ---
+
+/// The favorites in order, each with where it is now or why it can't be opened.
+pub fn places_list(store: Store, home: str, volumes: Vec<Volume>) -> Vec<Place> needs { Core } fails { Failure } {
+    let root = read_places_root(store)?
+    let favs = decode_favorites(root, home)? ?? { fail .Said("${store.places}: invalid favorites") }
+    resolve_favorites(favs, volumes)?
+}
+
+priv fn is_favorite_at(fav: Favorite, path: str, volumes: Vec<Volume>) -> bool needs { Core } fails { Failure } {
+    if locate_favorite_result(fav, volumes) is .Ok(at) && at == path {
+        let states = folder_states([at])?
+        return states[0] is .Folder
+    }
+    false
+}
+
+/// Pins the folder at `path` at position `at`, or last, and returns where it
+/// really is.
+pub fn pin_place(store: Store, home: str, path: str, at: Option<u64>, volumes: Vec<Volume>) -> str needs { Core } fails { Failure } {
+    if !path.starts_with("/") { fail .Said("$path: give an absolute path.") }
+    if at is .Some(pos) {
+        let ks = kinds([path.clone()])?
+        if ks[0] != .Some(.Folder) {
+            let root = read_places_root(store)?
+            let favs = decode_favorites(root, home)? ?? { fail .Said("${store.places}: invalid favorites") }
+            let saved: Option<Favorite> = for f in favs { if f.path == path { break .Some(f.clone()) } } else { .None }
+            if saved is .Some(f) {
+                move_favorite(store, home, f, pos)?
+                return path.clone()
+            }
+        }
+    }
+    let real = match canonical([path.clone()])?[0] {
+        .Ok { path: p } => p.clone()
+        .Err { message } => fail .Said(message.clone())
+    }
+    if kinds([real.clone()])?[0] != .Some(.Folder) { fail .Said("$real isn't a folder.") }
+    let defaults = default_favorites(home)?
+    // Pre-check whether `real` is a folder (it is), so inside the retry loop we
+    // only need pure volume location matching against `real`.
+    change_shared_strict<str>(store.places) { text =>
+        let .Some(root) = parse_json_object(text) else {
+            return .Fail { why: "${store.places}: invalid JSON" }
+        }
+        let .Some(maybe_favs) = decode_favorites_or_none(root) else {
+            return .Fail { why: "${store.places}: invalid favorites" }
+        }
+        let favs = maybe_favs ?? defaults.clone()
+        let existing: Option<u64> = for i in 0..favs.len() {
+            if locate_favorite_result(favs[i], volumes) is .Ok(loc) && loc == real { break .Some(i) }
+        } else { .None }
+        if existing is .Some(_) && at.is_none() { return .Keep { result: real.clone() } }
+        let fav = if existing is .Some(ix) {
+            let removed = favs[ix].clone()
+            let next: Vec<Favorite> = []
+            for i in 0..favs.len() { if i != ix { next.push(favs[i].clone()) } }
+            favs = move next
+            move removed
+        } else {
+            favorite_of(real, volumes)
+        }
+        let pos = std.num.min(at ?? favs.len(), favs.len())
+        favs.insert(pos, move fav) ?? {}
+        .Save { text: write_object_with(root, "favorites", .Some(std.json.encode(favs))), result: real.clone() }
+    }?
+}
+
+/// Pins the folders at `paths`, in order, before position `at`. All or none.
+pub fn pin_before(store: Store, home: str, paths: Vec<str>, at: u64, volumes: Vec<Volume>) needs { Core } fails { Failure } {
+    let reals: Vec<str> = []
+    if !paths.is_empty() {
+        let cans = canonical(paths)?
+        for c in cans {
+            match c {
+                .Ok { path } => reals.push(path.clone())
+                .Err { message } => fail .Said(message.clone())
+            }
+        }
+        let ks = kinds(reals)?
+        for i in 0..reals.len() {
+            if ks[i] != .Some(.Folder) { fail .Said("${reals[i]} isn't a folder.") }
+        }
+    }
+    let defaults = default_favorites(home)?
+    let _: bool = change_shared_strict<bool>(store.places) { text =>
+        let .Some(root) = parse_json_object(text) else {
+            return .Fail { why: "${store.places}: invalid JSON" }
+        }
+        let .Some(maybe_favs) = decode_favorites_or_none(root) else {
+            return .Fail { why: "${store.places}: invalid favorites" }
+        }
+        let favs = maybe_favs ?? defaults.clone()
+        let pos = std.num.min(at, favs.len())
+        let pinned: Vec<Favorite> = []
+        for folder in reals {
+            let existing: Option<u64> = for i in 0..favs.len() {
+                if locate_favorite_result(favs[i], volumes) is .Ok(loc) && loc == folder { break .Some(i) }
+            } else { .None }
+            if existing is .Some(ix) {
+                if ix < pos { pos -= 1 }
+                pinned.push(favs[ix].clone())
+                let next: Vec<Favorite> = []
+                for i in 0..favs.len() { if i != ix { next.push(favs[i].clone()) } }
+                favs = move next
+            } else {
+                pinned.push(favorite_of(folder, volumes))
+            }
+        }
+        let merged: Vec<Favorite> = []
+        for i in 0..pos { merged.push(favs[i].clone()) }
+        for f in pinned { merged.push(f.clone()) }
+        for i in pos..favs.len() { merged.push(favs[i].clone()) }
+        .Save { text: write_object_with(root, "favorites", .Some(std.json.encode(merged))), result: true }
+    }?
+}
+
+/// Moves `favorite` to position `at`, whether it's available or not.
+pub fn move_favorite(store: Store, home: str, favorite: Favorite, at: u64) needs { Core } fails { Failure } {
+    let defaults = default_favorites(home)?
+    let _: bool = change_shared_strict<bool>(store.places) { text =>
+        let .Some(root) = parse_json_object(text) else {
+            return .Fail { why: "${store.places}: invalid JSON" }
+        }
+        let .Some(maybe_favs) = decode_favorites_or_none(root) else {
+            return .Fail { why: "${store.places}: invalid favorites" }
+        }
+        let favs = maybe_favs ?? defaults.clone()
+        let found: Option<u64> = for i in 0..favs.len() { if favs[i] == favorite { break .Some(i) } } else { .None }
+        let .Some(ix) = found else { return .Fail { why: "${favorite.path} isn't in Favorites." } }
+        let item = favs[ix].clone()
+        let rest: Vec<Favorite> = []
+        for i in 0..favs.len() { if i != ix { rest.push(favs[i].clone()) } }
+        let pos = std.num.min(at, rest.len())
+        rest.insert(pos, move item) ?? {}
+        .Save { text: write_object_with(root, "favorites", .Some(std.json.encode(rest))), result: true }
+    }?
+}
+
+/// Forgets the favorite that's the folder at `path` now, or else one saved at `path`.
+pub fn unpin_place(store: Store, home: str, path: str, volumes: Vec<Volume>) needs { Core } fails { Failure } {
+    let real = match canonical([path.clone()])?[0] {
+        .Ok { path: p } => p
+        .Err { .. } => path.clone()
+    }
+    let real_is_folder = kinds([real.clone()])?[0] == .Some(.Folder)
+    let defaults = default_favorites(home)?
+    let _: bool = change_shared_strict<bool>(store.places) { text =>
+        let .Some(root) = parse_json_object(text) else {
+            return .Fail { why: "${store.places}: invalid JSON" }
+        }
+        let .Some(maybe_favs) = decode_favorites_or_none(root) else {
+            return .Fail { why: "${store.places}: invalid favorites" }
+        }
+        let favs = maybe_favs ?? defaults.clone()
+        let found: Option<u64> = if real_is_folder {
+            for i in 0..favs.len() {
+                if locate_favorite_result(favs[i], volumes) is .Ok(loc) && loc == real { break .Some(i) }
+            } else { .None }
+        } else { .None }
+        let ix = found ?? {
+            let by_saved: Option<u64> = for i in 0..favs.len() { if favs[i].path == path { break .Some(i) } } else { .None }
+            let .Some(i) = by_saved else { return .Fail { why: "$path isn't in Favorites." } }
+            i
+        }
+        let rest: Vec<Favorite> = []
+        for i in 0..favs.len() { if i != ix { rest.push(favs[i].clone()) } }
+        .Save { text: write_object_with(root, "favorites", .Some(std.json.encode(rest))), result: true }
+    }?
+}
+
+// --- Saved & recent searches ---
+
+priv fn named_search(name: str) -> str fails { Failure } {
+    let trimmed = name.trim()
+    if trimmed == "" { fail .Said("Name the search.") }
+    trimmed.clone()
+}
+
+pub fn saved_searches(store: Store) -> Vec<SavedSearch> needs { Core } fails { Failure } {
+    let root = read_places_root(store)?
+    decode_saved_searches(root) ?? { fail .Said("${store.places}: invalid searches") }
+}
+
+/// Keeps `search`, its query as a kept one is written.
+pub fn save_search(store: Store, search: SavedSearch, at: Option<u64>) -> SavedSearch needs { Core } fails { Failure } {
+    let name = named_search(search.name)?
+    let query = search.query.clone()
+    if query == "" { fail .Said("$name: type something to search for.") }
+    if search.folder is .Some(folder) && !folder.starts_with("/") {
+        fail .Said("$folder: give an absolute path.")
+    }
+    let clean = SavedSearch { name, query, folder: search.folder.clone() }
+    change_shared_strict<SavedSearch>(store.places) { text =>
+        let .Some(root) = parse_json_object(text) else {
+            return .Fail { why: "${store.places}: invalid JSON" }
+        }
+        let .Some(searches) = decode_saved_searches(root) else {
+            return .Fail { why: "${store.places}: invalid searches" }
+        }
+        let found: Option<u64> = for i in 0..searches.len() { if searches[i].name == clean.name { break .Some(i) } } else { .None }
+        if found is .Some(ix) && at.is_none() {
+            searches[ix] = clean.clone()
+        } else {
+            if found is .Some(ix) {
+                let rest: Vec<SavedSearch> = []
+                for i in 0..searches.len() { if i != ix { rest.push(searches[i].clone()) } }
+                searches = move rest
+            }
+            let pos = std.num.min(at ?? searches.len(), searches.len())
+            searches.insert(pos, clean.clone()) ?? {}
+        }
+        .Save { text: write_object_with(root, "searches", .Some(encode_saved_searches(searches))), result: clean.clone() }
+    }?
+}
+
+pub fn rename_search(store: Store, name: str, to: str) needs { Core } fails { Failure } {
+    let dest = named_search(to)?
+    let _: bool = change_shared_strict<bool>(store.places) { text =>
+        let .Some(root) = parse_json_object(text) else {
+            return .Fail { why: "${store.places}: invalid JSON" }
+        }
+        let .Some(searches) = decode_saved_searches(root) else {
+            return .Fail { why: "${store.places}: invalid searches" }
+        }
+        if dest != name {
+            for s in searches { if s.name == dest { return .Fail { why: "$dest is already a saved search." } } }
+        }
+        let found: Option<u64> = for i in 0..searches.len() { if searches[i].name == name { break .Some(i) } } else { .None }
+        let .Some(ix) = found else { return .Fail { why: "$name isn't a saved search." } }
+        searches[ix].name = dest.clone()
+        .Save { text: write_object_with(root, "searches", .Some(encode_saved_searches(searches))), result: true }
+    }?
+}
+
+pub fn remove_search(store: Store, name: str) needs { Core } fails { Failure } {
+    let _: bool = change_shared_strict<bool>(store.places) { text =>
+        let .Some(root) = parse_json_object(text) else {
+            return .Fail { why: "${store.places}: invalid JSON" }
+        }
+        let .Some(searches) = decode_saved_searches(root) else {
+            return .Fail { why: "${store.places}: invalid searches" }
+        }
+        let found: Option<u64> = for i in 0..searches.len() { if searches[i].name == name { break .Some(i) } } else { .None }
+        let .Some(ix) = found else { return .Fail { why: "$name isn't a saved search." } }
+        let rest: Vec<SavedSearch> = []
+        for i in 0..searches.len() { if i != ix { rest.push(searches[i].clone()) } }
+        let raw: Option<str> = if rest.is_empty() { .None } else { .Some(encode_saved_searches(rest)) }
+        .Save { text: write_object_with(root, "searches", raw), result: true }
+    }?
+}
+
+pub fn recent_searches(store: Store) -> Vec<RecentSearch> needs { Core } fails { Failure } {
+    let root = read_places_root(store)?
+    decode_recent_searches(root) ?? { fail .Said("${store.places}: invalid recent_searches") }
+}
+
+pub fn record_search(store: Store, search: RecentSearch) needs { Core } fails { Failure } {
+    let _: bool = change_shared_strict<bool>(store.places) { text =>
+        let .Some(root) = parse_json_object(text) else {
+            return .Fail { why: "${store.places}: invalid JSON" }
+        }
+        let .Some(recent) = decode_recent_searches(root) else {
+            return .Fail { why: "${store.places}: invalid recent_searches" }
+        }
+        let next: Vec<RecentSearch> = [search.clone()]
+        for r in recent {
+            if r != search && next.len() < RECENT_SEARCHES { next.push(r.clone()) }
+        }
+        .Save { text: write_object_with(root, "recent_searches", .Some(encode_recent_searches(next))), result: true }
+    }?
+}
+
+pub fn clear_recent_searches(store: Store) needs { Core } fails { Failure } {
+    let _: bool = change_shared_strict<bool>(store.places) { text =>
+        let .Some(root) = parse_json_object(text) else {
+            return .Fail { why: "${store.places}: invalid JSON" }
+        }
+        .Save { text: write_object_with(root, "recent_searches", .None), result: true }
+    }?
+}
+
+// --- Saved SMB servers & SSH remotes ---
+
+pub fn saved_servers(store: Store) -> Vec<str> needs { Core } fails { Failure } {
+    let root = read_places_root(store)?
+    decode_str_list(root, "servers") ?? { fail .Said("${store.places}: invalid servers") }
+}
+
+pub fn save_server(store: Store, address: str) needs { Core } fails { Failure } {
+    let _: bool = change_shared_strict<bool>(store.places) { text =>
+        let .Some(root) = parse_json_object(text) else {
+            return .Fail { why: "${store.places}: invalid JSON" }
+        }
+        let .Some(servers) = decode_str_list(root, "servers") else {
+            return .Fail { why: "${store.places}: invalid servers" }
+        }
+        if servers.contains(address) { return .Keep { result: true } }
+        servers.push(address.clone())
+        .Save { text: write_object_with(root, "servers", .Some(std.json.encode(servers))), result: true }
+    }?
+}
+
+pub fn forget_server(store: Store, address: str) needs { Core } fails { Failure } {
+    let _: bool = change_shared_strict<bool>(store.places) { text =>
+        let .Some(root) = parse_json_object(text) else {
+            return .Fail { why: "${store.places}: invalid JSON" }
+        }
+        let .Some(servers) = decode_str_list(root, "servers") else {
+            return .Fail { why: "${store.places}: invalid servers" }
+        }
+        let found: Option<u64> = for i in 0..servers.len() { if servers[i] == address { break .Some(i) } } else { .None }
+        let .Some(ix) = found else { return .Fail { why: "$address isn't a saved server." } }
+        let rest: Vec<str> = []
+        for i in 0..servers.len() { if i != ix { rest.push(servers[i].clone()) } }
+        let raw: Option<str> = if rest.is_empty() { .None } else { .Some(std.json.encode(rest)) }
+        .Save { text: write_object_with(root, "servers", raw), result: true }
+    }?
+}
+
+pub fn remotes(store: Store) -> Vec<monodrive.RemoteSource> needs { Core } fails { Failure } {
+    let root = read_places_root(store)?
+    decode_remotes(root) ?? { fail .Said("${store.places}: invalid remotes") }
+}
+
+pub fn forget_remote(store: Store, id: str) -> monodrive.RemoteSource needs { Core } fails { Failure } {
+    change_shared_strict<monodrive.RemoteSource>(store.places) { text =>
+        let .Some(root) = parse_json_object(text) else {
+            return .Fail { why: "${store.places}: invalid JSON" }
+        }
+        let .Some(list) = decode_remotes(root) else {
+            return .Fail { why: "${store.places}: invalid remotes" }
+        }
+        let found: Option<u64> = for i in 0..list.len() { if list[i].id == id { break .Some(i) } } else { .None }
+        let .Some(ix) = found else { return .Fail { why: "$id isn't a saved remote source." } }
+        let removed = list[ix].clone()
+        let rest: Vec<monodrive.RemoteSource> = []
+        for i in 0..list.len() { if i != ix { rest.push(list[i].clone()) } }
+        let raw: Option<str> = if rest.is_empty() { .None } else { .Some(encode_remotes(rest)) }
+        .Save { text: write_object_with(root, "remotes", raw), result: move removed }
+    }?
+}
+
+priv fn is_id_byte(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '_' || b == '.'
+}
+
+priv fn check_remote_id(id: str) fails { Failure } {
+    let bytes = std.bytes.of_str(id)
+    let ok = id.len() > 0 && id.len() <= 64 && for b in bytes.view_of() { if !is_id_byte(b) { break false } } else { true }
+    if !ok { fail .Said("$id: a source's id takes letters, digits, -, _ and . only.") }
+    if std.os.target() is .Windows && id.len() == 1 {
+        fail .Said("$id: on Windows, $id: is a drive. Give the source a longer id.")
+    }
+}
+
+priv fn check_remote_host(host: str) fails { Failure } {
+    if host.len() == 0 || host.len() > 255 || host.starts_with("-") {
+        fail .Said("$host: give a host, user@host or an ssh alias.")
+    }
+    let pos = 0u64
+    while pos < host.len() {
+        let dec = std.text.decode_char(host, pos)
+        if dec.len == 0 { fail .Said("$host: give a host, user@host or an ssh alias.") }
+        let c = dec.c
+        let punct = c == 45u32 || c == 95u32 || c == 46u32 || c == 64u32 || c == 58u32 || c == 37u32
+        let ascii_alnum = (c >= 48u32 && c <= 57u32) || (c >= 65u32 && c <= 90u32) || (c >= 97u32 && c <= 122u32)
+        if !(ascii_alnum || punct || (c >= 128u32 && !is_unicode_whitespace(c) && !(c >= 0x7fu32 && c <= 0x9fu32))) {
+            fail .Said("$host: give a host, user@host or an ssh alias.")
+        }
+        pos += dec.len
+    }
+}
+
+priv fn clean_remote_start(source: str, path: str) -> str fails { Failure } {
+    check_remote_id(source)?
+    if !path.starts_with("/") { fail .Said("$source:$path: remote paths must be absolute.") }
+    if path.contains("\0") { fail .Said("$source:$path: a path can't hold a NUL.") }
+    let clean = ""
+    for part in path.split("/") {
+        if part == "" || part == "." { continue }
+        if part == ".." { fail .Said("$source:$path: a remote path can't go up with ..") }
+        clean.push("/$part")
+    }
+    if clean == "" { "/" } else { move clean }
+}
+
+priv fn new_remote_source(id: str, host: str, start: Option<str>) -> monodrive.RemoteSource fails { Failure } {
+    check_remote_id(id)?
+    check_remote_host(host)?
+    let clean_start: Option<str> = if start is .Some(s) && s != "" { .Some(clean_remote_start(id, s)?) } else { .None }
+    monodrive.RemoteSource { id: id.clone(), host: host.clone(), start: move clean_start }
+}
+
+priv fn id_for_host(host: str) -> str {
+    let at = rfind_byte(host, '@')
+    let name = if at is .Some(ix) { host[ix + 1..].clone() } else { host.clone() }
+    let out = ""
+    let pos = 0u64
+    let count = 0u64
+    while pos < name.len() && count < 60 {
+        let dec = std.text.decode_char(name, pos)
+        if dec.len == 0 { break }
+        let c = dec.c
+        if c < 128u32 && is_id_byte(c.to_u8()) {
+            let b = c.to_u8()
+            let lower = if b >= 'A' && b <= 'Z' { b + 32u8 } else { b }
+            std.text.push_scalar(mut out, lower.to_u32())
+        } else {
+            out.push("-")
+        }
+        pos += dec.len
+        count += 1
+    }
+    if out.len() == 0 { "remote" }
+    else if out.len() == 1 && std.os.target() is .Windows { "$out-remote" }
+    else { move out }
+}
+
+/// Saves an SSH source for `host` without connecting.
+pub fn add_remote(store: Store, host: str, id: Option<str>, start: Option<str>) -> monodrive.RemoteSource needs { Core } fails { Failure } {
+    let checked = new_remote_source("new", host, start)?
+    change_shared_strict<monodrive.RemoteSource>(store.places) { text =>
+        let .Some(root) = parse_json_object(text) else {
+            return .Fail { why: "${store.places}: invalid JSON" }
+        }
+        let .Some(list) = decode_remotes(root) else {
+            return .Fail { why: "${store.places}: invalid remotes" }
+        }
+        for known in list {
+            if known.host == checked.host && known.start == checked.start {
+                if id.is_none() || id == .Some(known.id.clone()) {
+                    return .Keep { result: known.clone() }
+                }
+            }
+        }
+        let chosen = if id is .Some(wanted) {
+            for r in list { if r.id == wanted { return .Fail { why: "$wanted is already a remote source." } } }
+            wanted.clone()
+        } else {
+            let base = id_for_host(host)
+            let taken = for r in list { if r.id == base { break true } } else { false }
+            if !taken { base } else {
+                let n = 2u64
+                loop {
+                    let cand = "$base-$n"
+                    let used = for r in list { if r.id == cand { break true } } else { false }
+                    if !used { break cand }
+                    n += 1
+                }
+            }
+        }
+        let source = try { new_remote_source(chosen, host, start)? } catch { Failure.Said(why) => return .Fail { why }, Failure.Cancelled => return .Fail { why: "Cancelled." } }
+        list.push(source.clone())
+        .Save { text: write_object_with(root, "remotes", .Some(encode_remotes(list))), result: move source }
+    }?
+}
+
+// --- Recents ---
+
+/// Files opened through Monodrive, newest first.
+pub fn recents_list(store: Store) -> Vec<str> needs { Core } fails { Failure } {
+    let .Some(raw) = shared_strict(store.recents)? else { return [] }
+    try { std.json.decode<Vec<str>>(raw)? } catch { std.json.Bad { .. } => fail .Said("${store.recents}: invalid JSON") }
+}
+
+/// Empties `recents.json`, even if it didn't read.
+pub fn clear_recents(store: Store) needs { Core } fails { Failure } {
+    overwrite_shared(store.recents, "[]")?
+}
+
+/// Last index of ASCII byte `needle` in `text`.
+pub fn rfind_byte(text: str, needle: u8) -> Option<u64> {
+    let found: Option<u64> = .None
+    for i in 0..text.len() {
+        if text.byte(i) == needle { found = .Some(i) }
+    }
+    found
+}

@@ -137,9 +137,7 @@ pub(crate) fn bundled_icon() -> Option<&'static str> {
         Some("blood")
     } else if monodrive_core::DEV {
         None
-    } else if monodrive_core::updates::Channel::default()
-        == monodrive_core::updates::Channel::Nightly
-    {
+    } else if monodrive_core::VERSION.contains("-nightly") {
         Some("nightly")
     } else {
         Some("classic")
@@ -539,9 +537,18 @@ mod tests {
 
     #[test]
     fn renders_all_agent_icons_as_straight_rgba() {
-        for harness in monodrive_core::agents::Harness::ALL {
-            let pic = render_agent_icon(harness.icon(), 0xffffff, 28)
-                .unwrap_or_else(|| panic!("{}", harness.icon()));
+        for icon in [
+            "agent-claude",
+            "agent-codex",
+            "agent-cursor",
+            "agent-opencode",
+            "agent-amp",
+            "agent-pi",
+            "agent-gemini",
+            "agent-grok",
+            "agent-antigravity",
+        ] {
+            let pic = render_agent_icon(icon, 0xffffff, 28).unwrap_or_else(|| panic!("{icon}"));
             assert_eq!((pic.width, pic.height), (28, 28));
             assert_eq!(pic.rgba.len(), 28 * 28 * 4);
             assert!(pic.rgba.as_chunks::<4>().0.iter().any(|px| px[3] > 0));

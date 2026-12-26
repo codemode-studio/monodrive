@@ -4,6 +4,7 @@
 //! makes no person profile and skips its location lookup for them.
 
 use crate::os_ext::CommandExt as _;
+#[cfg(feature = "rules")]
 use serde::Serialize;
 use std::process::Command;
 
@@ -21,6 +22,11 @@ const HOST: &str = match option_env!("MONODRIVE_POSTHOG_HOST") {
 
 /// Whether this build can send events at all.
 pub const AVAILABLE: bool = KEY.is_some();
+
+/// PostHog key and host for this build, if available.
+pub fn endpoint() -> Option<(&'static str, &'static str)> {
+    KEY.map(|key| (key, HOST))
+}
 
 /// A new random ID for this Mac, as 32 hex digits.
 pub fn new_id() -> String {
@@ -47,6 +53,7 @@ pub fn new_id() -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
+#[cfg(feature = "rules")]
 #[derive(Serialize)]
 struct Capture<'a> {
     api_key: &'a str,
@@ -55,6 +62,7 @@ struct Capture<'a> {
     properties: Properties,
 }
 
+#[cfg(feature = "rules")]
 #[derive(Serialize)]
 struct Properties {
     #[serde(rename = "$process_person_profile")]
@@ -70,7 +78,7 @@ struct Properties {
 }
 
 #[cfg(target_os = "macos")]
-fn os() -> (&'static str, String) {
+pub fn os() -> (&'static str, String) {
     let version = objc2_foundation::NSProcessInfo::processInfo().operatingSystemVersion();
     let version = format!(
         "{}.{}.{}",
@@ -81,17 +89,18 @@ fn os() -> (&'static str, String) {
 
 /// The kernel's release, since distributions version themselves apart.
 #[cfg(target_os = "linux")]
-fn os() -> (&'static str, String) {
+pub fn os() -> (&'static str, String) {
     let release = std::fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default();
     ("Linux", release.trim().to_owned())
 }
 
 /// Windows' version isn't read yet.
 #[cfg(windows)]
-fn os() -> (&'static str, String) {
+pub fn os() -> (&'static str, String) {
     ("Windows", String::new())
 }
 
+#[cfg(feature = "rules")]
 fn body(key: &str, id: &str, event: &str) -> Result<String, String> {
     let (os, os_version) = os();
     serde_json::to_string(&Capture {
@@ -109,11 +118,8 @@ fn body(key: &str, id: &str, event: &str) -> Result<String, String> {
     .map_err(|e| e.to_string())
 }
 
-/// Sends `event` as the Mac with `id`. Blocks on the network, so call it off
-/// the UI thread.
-pub fn send(id: &str, event: &str) -> Result<(), String> {
-    let Some(key) = KEY else { return Ok(()) };
-    let body = body(key, id, event)?;
+/// Posts a JSON usage payload to `url` via curl.
+pub fn post(url: &str, body: &str) -> Result<(), String> {
     let output = Command::new(crate::updates::CURL)
         .args([
             // Ignores ~/.curlrc, which could add headers or send it elsewhere.
@@ -130,7 +136,7 @@ pub fn send(id: &str, event: &str) -> Result<(), String> {
             "--data-binary",
         ])
         .arg(body)
-        .arg(format!("{HOST}/i/v0/e/"))
+        .arg(url)
         .windowless()
         .output()
         .map_err(|e| e.to_string())?;
@@ -140,7 +146,16 @@ pub fn send(id: &str, event: &str) -> Result<(), String> {
     Err(String::from_utf8_lossy(&output.stderr).trim().to_string())
 }
 
-#[cfg(test)]
+/// Sends `event` as the Mac with `id`. Blocks on the network, so call it off
+/// the UI thread.
+#[cfg(feature = "rules")]
+pub fn send(id: &str, event: &str) -> Result<(), String> {
+    let Some(key) = KEY else { return Ok(()) };
+    let body = body(key, id, event)?;
+    post(&format!("{HOST}/i/v0/e/"), &body)
+}
+
+#[cfg(all(test, feature = "rules"))]
 mod tests {
     use super::*;
 

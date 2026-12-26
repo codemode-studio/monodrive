@@ -1,0 +1,422 @@
+namespace monodrive
+
+priv fn vol(name: str, mount: str, uuid: Option<str>, startup: bool) -> core.Volume {
+    let id = if uuid is .Some(u) { "{\"uuid\":\"$u\"}" } else { "null" }
+    core.Volume { name: name.clone(), mount: mount.clone(), id, total: 0, free: 0, startup, ejectable: !startup }
+}
+
+priv fn share_vol(url: str, mount: str) -> core.Volume {
+    core.Volume { name: "media", mount: mount.clone(), id: "{\"url\":\"$url\"}", total: 0, free: 0, network: true }
+}
+
+/// Core over a scratch dir where a second process writes `places.json` right before our replace.
+priv layer RacedPlacesCore(desk: u64, run: u64, m: MadeUp, theirs: std.sync.Channel<str>): core.Core needs { core.Calls } {
+    fn ask(ask: core.Ask) -> Vec<u8> fails { core.Failure } {
+        provide { MadeUpCore(desk, run, m) } {
+            if ask is .Disk { ask: .Replace { path, .. } } && theirs.try_recv() is .Ok(text) {
+                core.overwrite_shared(path, text)?
+            }
+            core.Core.ask(ask)?
+        }
+    }
+}
+
+/// Core where SMB mount succeeds or fails without calling the OS.
+priv layer FakeMountCore(desk: u64, run: u64, m: MadeUp, mount_res: Option<str>, cancel_mount: bool): core.Core needs { core.Calls } {
+    fn ask(ask: core.Ask) -> Vec<u8> fails { core.Failure } {
+        match ask {
+            .Browse { ask: .MountShare { address, .. } } => {
+                if cancel_mount { fail .Cancelled }
+                match mount_res {
+                    .Some(at) => std.bytes.of_str(std.json.encode(at))
+                    .None => fail .Said("$address: no.")
+                }
+            }
+            _ => provide { MadeUpCore(desk, run, m) } { core.Core.ask(ask)? }
+        }
+    }
+}
+
+priv fn tail_paths(places: Vec<core.Place>, start: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in start..places.len() { out.push(places[i].favorite.path.clone()) }
+    move out
+}
+
+test "favorites follow volume identity, pin_before adjusts offsets, and corrupt places.json is never overwritten" {
+    provide { std.sys.Host, core.Calls } {
+        let tmp = std.r#test.TempDir.with_prefix("monodrive-places-")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let dir = std.sys.Fs.resolve(tmp.path())?
+        let m = MadeUp.under(dir)?
+        let desk = core.Calls.open()
+        core.Calls.begin(desk, 1)
+        defer core.Calls.close(desk)
+
+        let first = "$dir/Drive"
+        let second = "$dir/Drive 1"
+        for mount in [first.clone(), second.clone()] { std.sys.Fs.make_dir_all("$mount/Photos")? }
+        let root = vol("Macintosh HD", "/", .Some("R"), true)
+        let mounted: Vec<core.Volume> = [root.clone(), vol("Backup", first, .Some("U1"), false)]
+        let remounted: Vec<core.Volume> = [root.clone(), vol("Backup", second, .Some("U1"), false)]
+        let missing: Vec<core.Volume> = [root.clone()]
+        let impostor: Vec<core.Volume> = [root.clone(), vol("Backup", first, .Some("U2"), false)]
+
+        provide { MadeUpCore(desk, 1, m) } {
+            let store = m.store.clone()
+            let home = m.home.clone()
+
+            // Symlink pins the canonical folder on its volume.
+            let link = "$dir/Photos link"
+            std.sys.Fs.symlink("$first/Photos", link)?
+            let pinned = core.pin_place(store, home, link, .Some(0), mounted)?
+            assert pinned == "$first/Photos"
+
+            // Follows volume by UUID, not by name or mount path.
+            assert core.places_list(store, home, mounted)?[0].availability == .Available("$first/Photos")
+            assert core.places_list(store, home, remounted)?[0].availability == .Available("$second/Photos")
+            assert core.places_list(store, home, missing)?[0].availability == .Unavailable("Backup isn't connected.")
+            assert core.places_list(store, home, impostor)?[0].availability == .Unavailable("Backup isn't connected.")
+
+            // Another drive mounted at the missing drive's path pins its own folder.
+            let _ = core.pin_place(store, home, "$first/Photos", .Some(0), impostor)?
+            let both = core.places_list(store, home, impostor)?
+            assert both[0].availability == .Available("$first/Photos")
+            assert both[1].availability is .Unavailable(_)
+            // Unpinning takes the available folder first, then the missing one by saved path.
+            core.unpin_place(store, home, "$first/Photos", impostor)?
+            assert core.places_list(store, home, impostor)?[0].availability is .Unavailable(_)
+            core.unpin_place(store, home, "$first/Photos", impostor)?
+
+            // Non-folder and relative path are refused.
+            let note = "$dir/notes.md"
+            std.sys.write_text(note, "hi")?
+            assert (try core.pin_place(store, home, note, .None, [root.clone()])) is .Err(_)
+            assert (try core.pin_place(store, home, "Work", .None, [root.clone()])) is .Err(_)
+
+            // pin_before adjusts for removals above `at` and is all-or-none.
+            let (a, b, c, d, e) = ("$dir/a", "$dir/b", "$dir/c", "$dir/d", "$dir/e")
+            for p in [a.clone(), b.clone(), c.clone(), d.clone(), e.clone()] { std.sys.Fs.make_dir_all(p)? }
+            for p in [a.clone(), b.clone(), c.clone(), d.clone()] { let _ = core.pin_place(store, home, p, .Some(99), [])? }
+            let start = core.places_list(store, home, [])?.len() - 4
+            core.pin_before(store, home, [a.clone()], start + 3, [])?
+            assert tail_paths(core.places_list(store, home, [])?, start) == [b.clone(), c.clone(), a.clone(), d.clone()]
+            core.pin_before(store, home, [c.clone()], start + 2, [])?
+            assert tail_paths(core.places_list(store, home, [])?, start) == [b.clone(), c.clone(), a.clone(), d.clone()]
+            core.pin_before(store, home, [d.clone()], start, [])?
+            assert tail_paths(core.places_list(store, home, [])?, start) == [d.clone(), b.clone(), c.clone(), a.clone()]
+            core.pin_before(store, home, [a.clone(), e.clone(), d.clone()], start + 2, [])?
+            let after_multi = tail_paths(core.places_list(store, home, [])?, start)
+            assert after_multi == [b.clone(), a.clone(), e.clone(), d.clone(), c.clone()]
+            // One bad path leaves favorites unchanged.
+            assert (try core.pin_before(store, home, [a.clone(), note.clone()], 0, [])) is .Err(_)
+            assert tail_paths(core.places_list(store, home, [])?, start) == after_multi
+
+            // Unknown keys in places.json survive edits.
+            std.sys.write_text(store.places, r#"{"future":{"x":[1,2]},"servers":["smb://nas/a"]}"#)?
+            core.save_server(store, "smb://nas/b")?
+            let kept = std.sys.Fs.read_text(store.places)?
+            assert kept.contains("\"future\"") && kept.contains("smb://nas/a") && kept.contains("smb://nas/b")
+
+            // Corrupt places.json is never overwritten.
+            std.sys.write_text(store.places, "{")?
+            assert (try core.places_list(store, home, [root.clone()])) is .Err(_)
+            assert (try core.pin_place(store, home, a, .None, [root.clone()])) is .Err(_)
+            assert (try core.remove_search(store, "X")) is .Err(_)
+            assert std.sys.Fs.read_text(store.places)? == "{"
+
+            // Corrupt recents.json refuses reads, but clear_recents still clears it.
+            std.sys.write_text(store.recents, "[")?
+            assert (try core.recents_list(store)) is .Err(_)
+            assert std.sys.Fs.read_text(store.recents)? == "["
+            core.clear_recents(store)?
+            assert core.recents_list(store)?.is_empty()
+        }
+    }
+}
+
+test "concurrent places.json writes keep both processes' edits and recent searches cap at 10" {
+    provide { std.sys.Host, core.Calls } {
+        let tmp = std.r#test.TempDir.with_prefix("monodrive-race-")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let dir = std.sys.Fs.resolve(tmp.path())?
+        let m = MadeUp.under(dir)?
+        let work = "$dir/Work"
+        std.sys.Fs.make_dir_all(work)?
+        let desk = core.Calls.open()
+        core.Calls.begin(desk, 1)
+        defer core.Calls.close(desk)
+
+        let theirs = std.sync.Channel.unbounded<str>()
+        defer std.sync.Channel.release(move theirs)
+        let _ = theirs.try_send(r#"{"servers":["smb://other/share"]}"#)
+        provide { RacedPlacesCore(desk, 1, m, theirs) } {
+            let _ = core.pin_place(m.store, m.home, work, .Some(0), [])?
+        }
+        let disk = std.sys.Fs.read_text(m.store.places)?
+        assert disk.contains("smb://other/share") && disk.contains(work)
+
+        provide { MadeUpCore(desk, 1, m) } {
+            for n in 0u64..(core.RECENT_SEARCHES + 2) {
+                core.record_search(m.store, core.RecentSearch { query: "q$n" })?
+            }
+            core.record_search(m.store, core.RecentSearch { query: "q5" })?
+            let recents = core.recent_searches(m.store)?
+            assert recents.len() == core.RECENT_SEARCHES
+            assert recents[0].query == "q5" && recents[1].query == "q11"
+            let count5 = for r in recents { if r.query == "q5" { break true } } else { false }
+            assert count5
+            // Same query in a folder is distinct.
+            core.record_search(m.store, core.RecentSearch { query: "q5", folder: .Some("/tmp") })?
+            let recents2 = core.recent_searches(m.store)?
+            assert recents2[0].folder == .Some("/tmp") && recents2[1].folder.is_none()
+        }
+    }
+}
+
+priv fn refused_smb(typed: str) -> str {
+    try { let _ = core.parse_smb_address(typed)?; "" } catch { core.Failure.Said(why) => why, core.Failure.Cancelled => "cancelled" }
+}
+
+priv fn refused_srv(typed: str) -> str {
+    try { let _ = core.parse_server(typed)?; "" } catch { core.Failure.Said(why) => why, core.Failure.Cancelled => "cancelled" }
+}
+
+test "server addresses assume smb, strip passwords, match shares case-insensitively and save only on connect" {
+    assert core.parse_smb_address(" nas.local/media/ ")? == "smb://nas.local/media"
+    assert core.parse_smb_address("SMB://nas.local")? == "smb://nas.local"
+    assert core.parse_smb_address("smb://donald@nas:445/My Share")? == "smb://donald@nas:445/My%20Share"
+
+    assert refused_smb("").starts_with("Type a server address")
+    assert refused_smb("smb://donald:hunter2@nas/media").starts_with("Leave the password out")
+    assert refused_smb("afp://nas/media").starts_with("Monodrive connects to smb://")
+    assert refused_smb("smb:///media").contains("doesn't name a server")
+    assert refused_smb("smb://nas local/media").contains("isn't a server address")
+    assert refused_smb("smb://nas/media?x=1").contains("isn't a server address")
+    for hidden in [
+        "smb://me:secret@nas/media", "me:secret@nas/media", "smb://me%3Asecret@nas/media"
+        "smb://me%3asecret@nas/media", "smb://me:secret/word@nas/media", "smb://me:123/secret@nas/media"
+        "afp://me:secret@nas/media", "me:secret://nas/media", "smb://me:secret@/media"
+        "smb://me:secret@nas local/media"
+    ] {
+        let why = refused_smb(hidden)
+        assert why != "" && !why.contains("secret")
+    }
+
+    assert core.parse_server("sftp://box")? == .Sftp { host: "box", start: .None }
+    assert core.parse_server(" SSH://me@box.lan/srv/My%20Site/ ")? == .Sftp { host: "me@box.lan", start: .Some("/srv/My Site") }
+    assert core.parse_server("nas.local/media")? == .Smb("smb://nas.local/media")
+    assert refused_srv("sftp://me:secret@box").starts_with("Leave the password out")
+    assert !refused_srv("sftp://me:secret@box").contains("secret")
+    assert refused_srv("sftp://box:2222/srv").contains("Port")
+    assert refused_srv("sftp:///srv").contains("doesn't name a server")
+
+    let volumes: Vec<core.Volume> = [share_vol("smb://Donald@NAS.local/Media/", "/Volumes/media")]
+    assert core.mounted_share("smb://nas.local/media", volumes).is_some()
+    assert core.mounted_share("smb://nas.local/photos", volumes).is_none()
+    assert core.mounted_share("smb://other.local/media", volumes).is_none()
+
+    assert core.without_password("smb://me:secret@nas.local/media/") == "smb://me@nas.local/media/"
+    assert core.without_password("smb://me@nas.local/media") == "smb://me@nas.local/media"
+    assert core.without_password("smb://nas/a@b") == "smb://nas/a@b"
+
+    provide { std.sys.Host, core.Calls } {
+        let tmp = std.r#test.TempDir.with_prefix("monodrive-srv-")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let m = MadeUp.under(std.sys.Fs.resolve(tmp.path())?)?
+        let desk = core.Calls.open()
+        core.Calls.begin(desk, 1)
+        defer core.Calls.close(desk)
+
+        // Failed mount saves nothing.
+        provide { FakeMountCore(desk, 1, m, .None, false) } {
+            assert (try core.connect_smb(m.store, "nas.local/media", false)) is .Err(_)
+            assert core.saved_servers(m.store)?.is_empty()
+        }
+        // Cancelled mount saves nothing.
+        provide { FakeMountCore(desk, 1, m, .Some("/Volumes/media"), true) } {
+            assert (try core.connect_smb(m.store, "nas.local/media", false)) is .Err(_)
+            assert core.saved_servers(m.store)?.is_empty()
+        }
+        // Successful mount saves once.
+        provide { FakeMountCore(desk, 1, m, .Some("/Volumes/media"), false) } {
+            assert core.connect_smb(m.store, "nas.local/media", false)? == ("smb://nas.local/media", "/Volumes/media")
+            let _ = core.connect_smb(m.store, "smb://nas.local/media/", false)?
+            assert core.saved_servers(m.store)? == ["smb://nas.local/media"]
+        }
+    }
+}
+
+priv fn gh_release(tag: str, prerelease: bool, os: std.os.Os, arch: str) -> core.GitHubRelease {
+    let vstr = std.text.strip_prefix(tag, "v") ?? tag.clone()
+    let ver = core.parse_semver(vstr) ?? core.SemVer { major: 0, minor: 0, patch: 0, raw: "0.0.0" }
+    core.GitHubRelease {
+        tag_name: tag.clone()
+        prerelease
+        assets: [core.GitHubAsset {
+            name: core.release_asset_name(ver, os, arch)
+            browser_download_url: "https://example.com/$vstr"
+        }]
+    }
+}
+
+test "update version ordering, channel filtering, feed parsing and release notes match Rust rules" {
+    let os = std.os.target()
+    let arch = "x86_64"
+    let list: Vec<core.GitHubRelease> = [
+        gh_release("v0.1.0-nightly.20261031.9", true, os, arch)
+        gh_release("v0.1.0", false, os, arch)
+        gh_release("v0.1.1-nightly.20261101.10", true, os, arch)
+        gh_release("v0.1.1-nightly.20261102.11", true, os, arch)
+        gh_release("not-a-version", false, os, arch)
+    ]
+    let cur010 = core.parse_semver("0.1.0").get()?
+    let cur_pre = core.parse_semver("0.1.0-nightly.20261031.9").get()?
+    assert core.newer_releases(list, .Stable, cur010, os, arch).is_empty()
+    assert core.newer_releases(list, .Stable, cur_pre, os, arch).map { r => r.version.clone() } == ["0.1.0"]
+    assert core.newer_releases(list, .Nightly, cur010, os, arch).map { r => r.version.clone() } == ["0.1.1-nightly.20261102.11", "0.1.1-nightly.20261101.10"]
+
+    // Blood prereleases are isolated from Stable/Nightly and vice versa.
+    let mixed: Vec<core.GitHubRelease> = [
+        gh_release("v0.2.1-blood.2", true, os, arch)
+        gh_release("v0.2.1-blood.10", true, os, arch)
+        gh_release("v0.2.1-blood.9", true, os, arch)
+        gh_release("v0.2.1-nightly.20261224.1", true, os, arch)
+        gh_release("v0.3.0", false, os, arch)
+    ]
+    let cur020 = core.parse_semver("0.2.0").get()?
+    assert core.newer_releases(mixed, .Stable, cur020, os, arch).map { r => r.version.clone() } == ["0.3.0"]
+    assert core.newer_releases(mixed, .Nightly, cur020, os, arch).map { r => r.version.clone() } == ["0.3.0", "0.2.1-nightly.20261224.1"]
+    let cur_blood = core.parse_semver("0.2.1-blood.2").get()?
+    for ch in [core.Channel.Stable, core.Channel.Nightly] {
+        assert core.newer_releases(mixed, ch, cur_blood, os, arch).map { r => r.version.clone() } == ["0.2.1-blood.10", "0.2.1-blood.9"]
+    }
+
+    // Nightlies compare numerically, not textually.
+    let num: Vec<core.GitHubRelease> = [gh_release("v0.1.1-nightly.20261102.9", true, os, arch), gh_release("v0.1.1-nightly.20261102.10", true, os, arch)]
+    let cur9 = core.parse_semver("0.1.1-nightly.20261102.9").get()?
+    assert core.newer_releases(num, .Nightly, cur9, os, arch).map { r => r.version.clone() } == ["0.1.1-nightly.20261102.10"]
+
+    // Drafts and missing platform assets are excluded.
+    let bare = core.GitHubRelease { tag_name: "v9.0.0" }
+    let draft = core.GitHubRelease { draft: true, ..gh_release("v9.0.1", false, os, arch) }
+    assert core.newer_releases([bare, draft], .Stable, cur010, os, arch).is_empty()
+
+    // Atom feed, latest redirect headers, and transferred repositories.
+    let feed = "<link href=\"https://github.com/new-owner/monodrive/releases/tag/v0.2.1-blood.2\"/><link href=\"https://github.com/new-owner/monodrive/releases/tag/v0.2.1-nightly.20261224.330\"/><link href=\"https://github.com/other/tool/releases/tag/v9.0.0\"/><link href=\"https://github.com/new-owner/monodrive/releases/tag/v0.2.0\"/>"
+    assert core.newer_releases(core.parse_announced_releases(feed, os, arch), .Nightly, cur010, os, arch).map { r => r.version.clone() } == ["0.2.1-nightly.20261224.330", "0.2.0"]
+    let headers = "HTTP/2 302\r\nlocation: https://github.com/new-owner/monodrive/releases/tag/v0.2.0\r\n"
+    let stable = core.newer_releases(core.parse_announced_releases(headers, os, arch), .Stable, cur010, os, arch)
+    assert stable.len() == 1 && stable[0].version == "0.2.0"
+
+    // Release notes parsing.
+    let body = "**v0.2.0** · 12 changes from 2 contributors\n\n- **Tabs.** Open folders side by side.\n- **Eject.** Works again (#12)\n- Sizes add up\n\n**Plus 3 more bug fixes and improvements.**\n\n<details>\n- feat: hidden\n</details>\n"
+    let notes = core.parse_release_notes(body)
+    assert notes.highlights.is_none()
+    assert notes.stats == .Some("12 changes from 2 contributors")
+    assert notes.more == .Some("Plus 3 more bug fixes and improvements.")
+    assert notes.changes.len() == 3
+    assert notes.changes[0].title == .Some("Tabs.") && notes.changes[0].text == "Open folders side by side."
+    assert notes.changes[1].title == .Some("Eject.") && notes.changes[1].text == "Works again"
+    assert notes.changes[2].title.is_none() && notes.changes[2].text == "Sizes add up"
+
+    let generated = "## What's Changed\n* feat: a thing by @me in https://x/1\n* fix: another\n\n## New Contributors\n* @me made their first contribution\n"
+    let gen_notes = core.parse_release_notes(generated)
+    assert gen_notes.changes.len() == 2 && gen_notes.changes[0].text == "feat: a thing" && gen_notes.changes[1].text == "fix: another"
+
+    let highlights = "## Highlights\nSearch got faster.\nTabs arrived.\n\n## Fixes\n- Eject works again\n"
+    let hl_notes = core.parse_release_notes(highlights)
+    assert hl_notes.highlights == .Some("Search got faster. Tabs arrived.") && hl_notes.changes.len() == 1
+}
+
+priv fn run_cmd(program: str, args: Vec<str>) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let cmd = std.sys.command(program)
+    for a in args { std.sys.arg(mut cmd, a) }
+    std.sys.Process.run(cmd)?.stdout
+}
+
+test "agents detect JSON/TOML, preserve key order/symlinks/permissions, and refuse comments or bad files" {
+    provide { std.sys.Host, core.Calls } {
+        let tmp = std.r#test.TempDir.with_prefix("monodrive-agent-rules-")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let dir = std.sys.Fs.resolve(tmp.path())?
+        let home = "$dir/home"
+        std.sys.Fs.make_dir_all(home)?
+        let desk = core.Calls.open()
+        core.Calls.begin(desk, 1)
+        defer core.Calls.close(desk)
+
+        provide { core.Native(desk, 1) } {
+            // TOML detection rules.
+            assert core.toml_have(["[mcp_servers.monodrive_old]\n\n  [mcp_servers.monodrive]\ncommand = \"m\"\n"], "mcp_servers", "monodrive")?[0]
+            assert core.toml_have(["# [mcp_servers.monodrive]\n[mcp_servers.\"monodrive\"] # added\n"], "mcp_servers", "monodrive")?[0]
+            assert !core.toml_have(["# [mcp_servers.monodrive]\n[mcp_servers.monodrive_old]\n"], "mcp_servers", "monodrive")?[0]
+            assert !core.toml_have(["note = \"\"\"\n[mcp_servers.monodrive]\n\"\"\"\n"], "mcp_servers", "monodrive")?[0]
+            assert core.toml_have(["[mcp_servers]\nmonodrive = { command = \"m\" }\n"], "mcp_servers", "monodrive")?[0]
+
+            let name = core.agent_server_name(core.build_info()?.dev)
+
+            // Symlink and permissions preservation.
+            let target = "$dir/dotfiles-mcp.json"
+            std.sys.write_text(target, "{\"z\": true, \"mcpServers\": {\"monodrive\": {\"command\": \"z\"}}, \"a\": 2}\n")?
+            let _ = run_cmd("chmod", ["600", target.clone()])?
+            std.sys.Fs.make_dir_all("$home/.cursor")?
+            let link = "$home/.cursor/mcp.json"
+            std.sys.Fs.symlink(target, link)?
+
+            core.configure_harness("Cursor", true, home, "/bin/monodrive")?
+            let after_add = std.sys.Fs.read_text(target)?
+            assert after_add.contains("\"$name\"")
+            // Key order preserved: "z" before "mcpServers" before "a".
+            let pos_z = try after_add.find("\"z\"")
+            let pos_m = try after_add.find("\"mcpServers\"")
+            let pos_a = try after_add.find("\"a\"")
+            assert pos_z is .Ok(z) && pos_m is .Ok(m_ix) && pos_a is .Ok(a) && z < m_ix && m_ix < a
+            // Symlink is still a symlink, and permissions stayed 0600.
+            assert std.sys.Fs.read_link(link)? == target
+            assert run_cmd("ls", ["-l", target.clone()])?.starts_with("-rw-------")
+
+            // Remove restores original keys without disturbing installed "monodrive".
+            core.configure_harness("Cursor", false, home, "/bin/monodrive")?
+            let after_rm = std.sys.Fs.read_text(target)?
+            assert !after_rm.contains("\"$name\"") && after_rm.contains("\"monodrive\"") && after_rm.contains("\"z\"") && after_rm.contains("\"a\"")
+
+            // Comments and bad shapes are refused and left untouched.
+            std.sys.Fs.make_dir_all("$home/.gemini")?
+            let commented = "{\n  // mine\n  \"mcpServers\": {}\n}\n"
+            std.sys.write_text("$home/.gemini/settings.json", commented)?
+            let err = try { core.configure_harness("Gemini CLI", true, home, "/bin/monodrive")?; "" } catch { core.Failure.Said(why) => why, core.Failure.Cancelled => "cancelled" }
+            assert err.contains("isn't plain JSON")
+            assert std.sys.Fs.read_text("$home/.gemini/settings.json")? == commented
+
+            // Unreadable config file is refused and left untouched.
+            let locked_cfg = "$home/.pi/agent/mcp.json"
+            std.sys.Fs.make_dir_all("$home/.pi/agent")?
+            std.sys.write_text(locked_cfg, "{\"keep\":1}\n")?
+            let _ = run_cmd("chmod", ["000", locked_cfg.clone()])?
+            let read_err = try { core.configure_harness("Pi", true, home, "/bin/monodrive")?; "" } catch { core.Failure.Said(why) => why, core.Failure.Cancelled => "cancelled" }
+            let _ = run_cmd("chmod", ["600", locked_cfg.clone()])?
+            assert read_err.contains("Couldn't read")
+            assert std.sys.Fs.read_text(locked_cfg)? == "{\"keep\":1}\n"
+
+            // Remove on missing or unrelated config leaves disk untouched.
+            core.configure_harness("Amp", false, home, "/bin/monodrive")?
+            assert !(std.sys.Fs.exists("$home/.config/amp/settings.json")?)
+        }
+    }
+}
+
+test "usage payload carries only versions and disables person profiles and geoip" {
+    let raw = core.usage_body(core.UsageEvent { key: "key", id: "abc", event: "app_opened", version: "0.2.0", os: "Linux", os_version: "6.12" })
+    let parsed = std.json.Value.parse(raw)?
+    assert member(parsed, "distinct_id").as_str() == .Some("abc")
+    assert member(parsed, "api_key").as_str() == .Some("key")
+    assert member(parsed, "event").as_str() == .Some("app_opened")
+    let props = member(parsed, "properties")
+    assert member(props, r#"$process_person_profile"#).as_bool() == .Some(false)
+    assert member(props, r#"$geoip_disable"#).as_bool() == .Some(true)
+    assert member(props, r#"$app_version"#).as_str() == .Some("0.2.0")
+    assert member(props, r#"$os"#).as_str() == .Some("Linux")
+    assert member(props, r#"$os_version"#).as_str() == .Some("6.12")
+    if props is .Object { keys, .. } { assert keys.len() == 5 } else { assert false }
+}

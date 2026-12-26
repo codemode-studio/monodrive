@@ -1,0 +1,50 @@
+namespace monodrive
+
+impl Shaped for core.Channel {
+    fn shape() -> Shape {
+        .Choice { about: "", of: ["stable", "nightly"] }
+    }
+}
+
+@derive(std.Json, Shaped, Copy)
+priv struct CheckUpdatesArgs {
+    channel: Option<core.Channel> = .None
+}
+
+@derive(std.Json, Shaped)
+priv struct ReleaseSaid {
+    version: str
+    /// Its page on GitHub.
+    page: str
+}
+
+@derive(std.Json, Shaped)
+priv struct ReleasesSaid {
+    /// This Monodrive's version.
+    current: str
+    /// Newer releases, newest first.
+    releases: Vec<ReleaseSaid>
+}
+
+fn check_updates_tool() -> ToolSpec {
+    ToolSpec {
+        after: "localsend_send", profile: .All, hints: ToolHints { read_only: true, idempotent: true, open_world: true }
+        input: Shaped.shape<CheckUpdatesArgs>(), output: Shaped.shape<ReleasesSaid>()
+        description: "Releases newer than this Monodrive, newest first. channel is stable or nightly, and defaults to the one in Settings. Installs nothing."
+    }
+}
+
+fn run_check_updates(args: CheckUpdatesArgs) -> ToolReply needs { core.Core } fails { core.Failure } {
+    let info = core.build_info()?
+    let channel = args.channel ?? core.saved_update_channel(core.mcp_paths()?.settings, info.version)?
+    let pending = core.pending_updates(channel)?
+    let releases = pending.map { r => ReleaseSaid { version: r.version.clone(), page: r.page.clone() } }
+    let text = if releases.is_empty() {
+        "Monodrive ${info.version} is up to date.\n"
+    } else {
+        let out = ""
+        for r in releases { out.push("${r.version} ${r.page}\n") }
+        move out
+    }
+    ToolReply.new(text, ReleasesSaid { current: info.version, releases })
+}

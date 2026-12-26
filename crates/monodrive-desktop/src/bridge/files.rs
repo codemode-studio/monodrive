@@ -3,13 +3,13 @@
 
 use super::{
     Answer, Run, json,
-    mcp::{self, Tried},
+    mcp::{self, Tried, tried},
 };
 use monodrive_core::{
     entries::{Kind, Sort},
     index::{Caps, GrepMode, Wanted},
     info,
-    mcp::{Page, ToolError},
+    mcp::Page,
     thumbnails,
 };
 use serde::{Deserialize, Serialize};
@@ -55,10 +55,6 @@ pub(super) enum Ask {
         path: PathBuf,
         side: u32,
     },
-}
-
-fn tried<T: Serialize>(done: Result<T, ToolError>) -> Answer {
-    json(&Tried::from(done))
 }
 
 #[derive(Serialize)]

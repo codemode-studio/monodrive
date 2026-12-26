@@ -4,8 +4,13 @@ namespace monodrive.core
 pub enum DiskAsk {
     Folders { dirs: Vec<str> }
     Kinds { paths: Vec<str> }
+    SymlinkKinds { paths: Vec<str> }
+    FolderStates { paths: Vec<str> }
+    Canonical { paths: Vec<str> }
     Modified { path: str }
     Texts { paths: Vec<str> }
+    ReadStrict { path: str }
+    WriteInPlace { path: str, text: str }
     StartWith { paths: Vec<str>, text: str }
     Locked { paths: Vec<str> }
     NeedConsent { paths: Vec<str> }
@@ -15,12 +20,37 @@ pub enum DiskAsk {
     Items { paths: Vec<str> }
     NameProblems { names: Vec<str> }
     Shared { path: str }
+    SharedStrict { path: str }
     Replace { path: str, @std.Json(raw: true) was: str, text: str }
+    OverwriteShared { path: str, text: str }
 }
 
 /// What a path leads to.
 @derive(std.Json, Copy, Eq)
 pub enum FileKind { Folder, File, Other }
+
+/// Whether a path is a folder, another item, missing, or failed to stat.
+@derive(std.Json)
+pub enum FolderState {
+    Folder
+    NotFolder
+    NotFound
+    Error { message: str }
+}
+
+/// A canonicalized path or why canonicalizing failed.
+@derive(std.Json)
+pub enum Canonical {
+    Ok { path: str }
+    Err { message: str }
+}
+
+/// What a strict shared-file edit decides to do.
+pub enum SharedEdit<R> {
+    Save { text: str, result: R }
+    Keep { result: R }
+    Fail { why: str }
+}
 
 @derive(std.Json)
 priv struct SharedFile { text: str, @std.Json(raw: true) written: str }
@@ -32,6 +62,15 @@ pub fn folders_in(dirs: Vec<str>) -> Vec<Vec<str>> needs { Core } fails { Failur
 
 /// What's at each path, links followed.
 pub fn kinds(paths: Vec<str>) -> Vec<Option<FileKind>> needs { Core } fails { Failure } { disk(.Kinds { paths: paths.clone() })? }
+
+/// What's at each path, without following links.
+pub fn symlink_kinds(paths: Vec<str>) -> Vec<Option<FileKind>> needs { Core } fails { Failure } { disk(.SymlinkKinds { paths: paths.clone() })? }
+
+/// Whether each path is a folder, another item, missing, or failed to stat.
+pub fn folder_states(paths: Vec<str>) -> Vec<FolderState> needs { Core } fails { Failure } { disk(.FolderStates { paths: paths.clone() })? }
+
+/// Each path canonicalized, or why it couldn't be.
+pub fn canonical(paths: Vec<str>) -> Vec<Canonical> needs { Core } fails { Failure } { disk(.Canonical { paths: paths.clone() })? }
 
 /// Those of `paths` that are folders, links followed.
 pub fn only_folders(paths: Vec<str>) -> Vec<str> needs { Core } fails { Failure } {
@@ -46,6 +85,14 @@ pub fn modified(path: str) -> Option<u64> needs { Core } fails { Failure } { dis
 
 /// What each file says, when it's text.
 pub fn texts(paths: Vec<str>) -> Vec<Option<str>> needs { Core } fails { Failure } { disk(.Texts { paths: paths.clone() })? }
+
+/// Reads one file strictly: `None` only when missing; fails on I/O or non-UTF-8.
+pub fn read_strict(path: str) -> Option<str> needs { Core } fails { Failure } { disk(.ReadStrict { path: path.clone() })? }
+
+/// Writes `text` in place, preserving symlinks and existing file permissions.
+pub fn write_in_place(path: str, text: str) needs { Core } fails { Failure } {
+    let _: bool = disk(.WriteInPlace { path: path.clone(), text: text.clone() })?
+}
 
 pub fn start_with(paths: Vec<str>, text: str) -> Vec<bool> needs { Core } fails { Failure } {
     disk(.StartWith { paths: paths.clone(), text: text.clone() })?
@@ -82,6 +129,12 @@ pub fn shared_text(path: str) -> str needs { Core } fails { Failure } {
     if now is .Some(file) { file.text.clone() } else { "" }
 }
 
+/// Like `shared_text`, but returns `None` only when missing and fails on I/O or non-UTF-8.
+pub fn shared_strict(path: str) -> Option<str> needs { Core } fails { Failure } {
+    let now: Option<SharedFile> = disk(.SharedStrict { path: path.clone() })?
+    if now is .Some(file) { .Some(file.text.clone()) } else { .None }
+}
+
 /// Writes what `change` makes of the file at `path`, and of what another
 /// process writes meanwhile: the file's lock is held only while one write
 /// replaces the one it was made from.
@@ -91,6 +144,28 @@ pub fn change_shared(path: str, change: |str| -> str) needs { Core } fails { Fai
         let (text, was) = if now is .Some(file) { (file.text.clone(), file.written.clone()) } else { ("", "null") }
         if disk(.Replace { path: path.clone(), was, text: change(text) })? { return }
     }
+}
+
+/// Like `change_shared`, but fails if the file can't be read, skips writing on
+/// `Keep`, and aborts without writing on `Fail`.
+pub fn change_shared_strict<R>(path: str, change: |Option<str>| -> SharedEdit<R>) -> R needs { Core } fails { Failure } {
+    loop {
+        let now: Option<SharedFile> = disk(.SharedStrict { path: path.clone() })?
+        let text: Option<str> = if now is .Some(file) { .Some(file.text.clone()) } else { .None }
+        let was = if now is .Some(file) { file.written.clone() } else { "null" }
+        match change(text) {
+            .Fail { why } => fail .Said(move why)
+            .Keep { result } => return move result
+            .Save { text: next, result } => {
+                if disk(.Replace { path: path.clone(), was, text: move next })? { return move result }
+            }
+        }
+    }
+}
+
+/// Replaces `path` under its shared lock even when the existing file doesn't read.
+pub fn overwrite_shared(path: str, text: str) needs { Core } fails { Failure } {
+    let _: bool = disk(.OverwriteShared { path: path.clone(), text: text.clone() })?
 }
 
 /// Whether `path` is `folder` or in it.

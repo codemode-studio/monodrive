@@ -3,6 +3,7 @@
 //! Apple's notary and this team's signature both vouch for it.
 
 use super::{Release, clear, download, run};
+#[cfg(feature = "rules")]
 use semver::Version;
 use std::ffi::{CString, OsStr};
 use std::os::unix::ffi::OsStrExt;
@@ -14,6 +15,7 @@ const SIGNED_BY_US: &str =
     "=anchor apple generic and certificate leaf[subject.OU] = \"YNNZS92R87\"";
 
 /// The release's disk image.
+#[cfg(feature = "rules")]
 pub(super) fn asset(version: &Version) -> String {
     let prefix = if version.pre.as_str().starts_with("blood") {
         "Monodrive-Blood"

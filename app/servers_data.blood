@@ -31,8 +31,11 @@ fn open_from_server(source: str, path: str, purpose: Purpose) -> Opened needs { 
 
 fn connect_server(typed: str) -> Connected needs { core.Core } fails { core.Failure } {
     let store = core.env()?.store
-    match core.typed_server(typed)? {
-        .Smb(address) => .Smb { mount: core.mount(store, address)? }
+    match core.parse_server(typed)? {
+        .Smb(address) => {
+            let (_, mount) = core.connect_smb(store, address, true)?
+            .Smb { mount }
+        }
         .Sftp { host, start } => {
             let source: RemoteSource = core.server(store, .Connect { host: host.clone(), start: start.clone() })?
             .Sftp { source: source.id }
@@ -48,10 +51,10 @@ fn disconnect_server(source: str, say: |move Event| -> ()) needs { core.Core } f
 fn forget_server(target: str, say: |move Event| -> ()) needs { core.Core } fails { core.Failure } {
     let store = core.env()?.store
     if target.starts_with("smb://") {
-        core.change_places(store, .ForgetShare { address: target.clone() })?
+        core.forget_server(store, target)?
         say(.Disconnected { source: target.clone() })
     } else {
-        core.change_places(store, .ForgetRemote { id: target.clone() })?
+        let _ = core.forget_remote(store, target)?
         disconnect_server(target, say)?
     }
 }

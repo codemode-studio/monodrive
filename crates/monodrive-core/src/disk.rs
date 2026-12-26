@@ -412,17 +412,30 @@ pub struct Written {
 
 /// A file several processes change with `replace_shared`, as one write left it.
 pub fn read_shared(path: &Path) -> Option<(Vec<u8>, Written)> {
+    read_shared_strict(path).ok().flatten()
+}
+
+/// Like `read_shared`, but distinguishes missing (`Ok(None)`) from unreadable
+/// (`Err`), so lists that must never be overwritten on a read error refuse.
+pub fn read_shared_strict(path: &Path) -> Result<Option<(Vec<u8>, Written)>, String> {
     use std::io::Read as _;
-    let mut file = File::open(path).ok()?;
-    let meta = file.metadata().ok()?;
+    let mut file = match File::open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
+    let meta = file
+        .metadata()
+        .map_err(|e| format!("{}: {e}", path.display()))?;
     let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes).ok()?;
+    file.read_to_end(&mut bytes)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
     let written = Written {
         id: FileId::of(&meta),
         size: meta.len(),
         modified: (meta.mtime(), meta.mtime_nsec()),
     };
-    Some((bytes, written))
+    Ok(Some((bytes, written)))
 }
 
 /// Holds the lock that covers changing the file at `path`, which every
@@ -447,6 +460,12 @@ pub fn replace_shared(path: &Path, was: Option<Written>, bytes: &[u8]) -> Result
     replace_file(path, bytes)
         .map(|()| true)
         .map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Replaces `path` with `bytes` under the file's lock, even if it didn't read.
+pub fn overwrite_shared(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let _held = lock_shared(path)?;
+    replace_file(path, bytes).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// Whether someone holds the file at `path` locked, as Cargo does its

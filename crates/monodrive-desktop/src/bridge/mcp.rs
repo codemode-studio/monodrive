@@ -43,6 +43,14 @@ pub(super) enum Ask {
     Code { message: String },
     /// Why `line` isn't JSON.
     Misread { line: String },
+    /// Checks whether agents may perform `what`.
+    May { what: String },
+    /// Ejects the volume mounted at `path` for this session's agent.
+    Eject { path: PathBuf },
+    /// Connects to an SSH server and saves it if new.
+    ConnectSftp { host: String, start: Option<String> },
+    /// Ends this session's connection to an SSH server.
+    DisconnectSftp { id: String },
 }
 
 #[derive(Deserialize, Serialize)]
@@ -108,6 +116,10 @@ impl<T> From<Result<T, ToolError>> for Tried<T> {
     }
 }
 
+pub(super) fn tried<T: Serialize>(done: Result<T, ToolError>) -> Answer {
+    json(&Tried::from(done))
+}
+
 #[derive(Serialize)]
 struct Ran {
     text: String,
@@ -148,7 +160,7 @@ impl Ask {
             Self::Call { name, arguments } => {
                 with(run, |session| json(&session.call(&name, arguments)))
             }
-            Self::Local { paths, tool } => json(&Tried::from(local(&paths, &tool))),
+            Self::Local { paths, tool } => tried(local(&paths, &tool)),
             Self::Keep { tool } => {
                 let Some(Pending::Operation(request)) = run.desk.replies.take(run.id) else {
                     return Err("There's no plan to keep.".into());
@@ -180,6 +192,12 @@ impl Ask {
                 let read = serde_json::from_str::<Value>(&line);
                 json(&read.err().map(|e| e.to_string()))
             }
+            Self::May { what } => with(run, |session| tried(session.may(&what))),
+            Self::Eject { path } => with(run, |session| tried(session.eject(&path))),
+            Self::ConnectSftp { host, start } => with(run, |session| {
+                tried(session.connect_sftp(&host, start.as_deref()))
+            }),
+            Self::DisconnectSftp { id } => with(run, |session| json(&session.disconnect_sftp(&id))),
         }
     }
 }

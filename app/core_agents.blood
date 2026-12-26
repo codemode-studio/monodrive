@@ -1,0 +1,294 @@
+namespace monodrive.core
+
+@derive(Copy, Eq, std.Variants)
+pub enum AgentHarness {
+    ClaudeCode
+    Codex
+    Cursor
+    OpenCode
+    Amp
+    Pi
+    Gemini
+    Grok
+    Antigravity
+}
+
+pub fn agent_server_name(dev: bool) -> str {
+    if dev { "monodrive-dev" } else { "monodrive" }
+}
+
+pub fn shell_quote(text: str) -> str {
+    if text == "" { return "''" }
+    let raw = std.bytes.of_str(text)
+    let plain = for ch in raw.view_of() {
+        let ok = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9')
+            || ch == '/' || ch == '.' || ch == '_' || ch == '-' || ch == '+' || ch == '='
+            || ch == ':' || ch == '@' || ch == ',' || ch == '%'
+        if !ok { break false }
+    } else { true }
+    if plain { text.clone() } else { "'${std.text.replace(text, "'", "'\\''")}'" }
+}
+
+pub fn AgentHarness.name(h: AgentHarness) -> str {
+    match h {
+        .ClaudeCode => "Claude Code"
+        .Codex => "Codex"
+        .Cursor => "Cursor"
+        .OpenCode => "OpenCode"
+        .Amp => "Amp"
+        .Pi => "Pi"
+        .Gemini => "Gemini CLI"
+        .Grok => "Grok"
+        .Antigravity => "Antigravity"
+    }
+}
+
+pub fn AgentHarness.icon(h: AgentHarness) -> str {
+    match h {
+        .ClaudeCode => "agent-claude"
+        .Codex => "agent-codex"
+        .Cursor => "agent-cursor"
+        .OpenCode => "agent-opencode"
+        .Amp => "agent-amp"
+        .Pi => "agent-pi"
+        .Gemini => "agent-gemini"
+        .Grok => "agent-grok"
+        .Antigravity => "agent-antigravity"
+    }
+}
+
+pub fn AgentHarness.file(h: AgentHarness) -> str {
+    match h {
+        .ClaudeCode => ".claude.json"
+        .Codex => ".codex/config.toml"
+        .Cursor => ".cursor/mcp.json"
+        .OpenCode => ".config/opencode/opencode.json"
+        .Amp => ".config/amp/settings.json"
+        .Pi => ".pi/agent/mcp.json"
+        .Gemini => ".gemini/settings.json"
+        .Grok => ".grok/config.toml"
+        .Antigravity => ".gemini/config/mcp_config.json"
+    }
+}
+
+/// JSON key holding MCP servers, or `None` for TOML configs.
+pub fn AgentHarness.json_key(h: AgentHarness) -> Option<str> {
+    match h {
+        .ClaudeCode | .Cursor | .Pi | .Gemini | .Antigravity => .Some("mcpServers")
+        .OpenCode => .Some("mcp")
+        .Amp => .Some("amp.mcpServers")
+        .Codex | .Grok => .None
+    }
+}
+
+/// CLI binary that owns editing the config, when Monodrive shouldn't edit directly.
+pub fn AgentHarness.cli(h: AgentHarness) -> Option<str> {
+    match h {
+        .ClaudeCode => .Some("claude")
+        .Codex => .Some("codex")
+        .Grok => .Some("grok")
+        _ => .None
+    }
+}
+
+priv fn AgentHarness.cli_args(h: AgentHarness, add: bool, exe: str, dev: bool) -> Vec<str> {
+    let args: Vec<str> = ["mcp", if add { "add" } else { "remove" }]
+    if h == .ClaudeCode { args.push("--scope"); args.push("user") }
+    args.push(agent_server_name(dev))
+    if add {
+        args.push("--")
+        args.push(exe.clone())
+        args.push("mcp")
+    }
+    move args
+}
+
+priv fn AgentHarness.entry_json(h: AgentHarness, exe: str) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    match h {
+        .OpenCode => {
+            w.field_str("type", "local")
+            w.key("command")
+            w.begin_array()
+            w.str(exe)
+            w.str("mcp")
+            w.end_array()
+        }
+        _ => {
+            w.field_str("command", exe)
+            w.key("args")
+            w.begin_array()
+            w.str("mcp")
+            w.end_array()
+        }
+    }
+    w.end_object()
+    std.json.Writer.finish(move w)
+}
+
+pub fn AgentHarness.setup(h: AgentHarness, exe: str, dev: bool) -> AgentSetup {
+    let name = agent_server_name(dev)
+    let q = shell_quote(exe)
+    match h {
+        .ClaudeCode | .Codex | .Grok => {
+            let cli = h.cli() ?? ""
+            let words: Vec<str> = [shell_quote(cli)]
+            for arg in h.cli_args(true, exe, dev) { words.push(shell_quote(arg)) }
+            .Command(std.text.join(words, " "))
+        }
+        .Cursor => .Config {
+            file: "~/.cursor/mcp.json"
+            json: "{\n  \"mcpServers\": {\n    \"$name\": ${h.entry_json(exe)}\n  }\n}"
+        }
+        .OpenCode => .Command("opencode mcp add --global $name -- $q mcp")
+        .Amp => .Command("amp mcp add $name -- $q mcp")
+        .Pi => .Config {
+            file: "~/.pi/agent/mcp.json"
+            json: "{\n  \"mcpServers\": {\n    \"$name\": ${h.entry_json(exe)}\n  }\n}"
+        }
+        .Gemini => .Command("gemini mcp add --scope user $name $q mcp")
+        .Antigravity => .Config {
+            file: "~/.gemini/config/mcp_config.json"
+            json: "{\n  \"mcpServers\": {\n    \"$name\": ${h.entry_json(exe)}\n  }\n}"
+        }
+    }
+}
+
+pub fn AgentHarness.adds(h: AgentHarness) -> str {
+    if h.cli() is .Some(cli) {
+        "Runs $cli mcp add for you. Remove takes it out again."
+    } else {
+        "Adds monodrive to ~/${h.file()} for you. Remove takes it out again."
+    }
+}
+
+pub fn AgentHarness.then(h: AgentHarness) -> str {
+    match h {
+        .ClaudeCode => "Run /mcp in Claude Code to check that monodrive is connected."
+        .Codex => "Start a new Codex session. /mcp lists monodrive and its tools."
+        .Cursor => "Restart Cursor, then check that monodrive is on in its MCP settings."
+        .OpenCode => "Run opencode mcp list to check that monodrive connects."
+        .Amp => "Start a new Amp thread to load monodrive."
+        .Pi => "Needs Pi 0.99 or later. Run /reload in Pi to load monodrive."
+        .Gemini => "Run /mcp in Gemini CLI to check that monodrive is connected."
+        .Grok => "Run grok mcp doctor monodrive to check that it connects."
+        .Antigravity => "Check that monodrive is listed under Manage MCP Servers in the agent panel."
+    }
+}
+
+pub fn harness_by_name(name: str) -> Option<AgentHarness> {
+    for h in std.Variants.values<AgentHarness>() {
+        if h.name() == name { return .Some(h) }
+    }
+    .None
+}
+
+/// Whether `text` (a JSON config) defines `config[key][server]`.
+pub fn json_has_mcp_server(text: str, key: str, server: str) -> bool {
+    let .Ok(parsed) = try std.json.Value.parse(text) else { return false }
+    if parsed.get_view(key) is .Some(table) && table.get_view(server).is_some() { true } else { false }
+}
+
+/// Strict JSON check: rejects comments, trailing commas, trailing garbage, and non-objects.
+priv fn edit_agent_json(path: str, key: str, server: str, entry_raw: Option<str>) needs { Core } fails { Failure } {
+    let refuse = "$path isn't plain JSON, so Monodrive left it alone."
+    let existing = read_strict(path)?
+    let text = existing ?? ""
+    let root = if text.trim() == "" {
+        if entry_raw.is_none() { return }
+        std.json.Value.parse("{}") ?? { fail .Said(refuse) }
+    } else {
+        let parsed = std.json.Value.parse(text) ?? { fail .Said(refuse) }
+        if !parsed.is_object() { fail .Said(refuse) }
+        move parsed
+    }
+    let table: std.json.Value = if root.get_view(key) is .Some(found) {
+        if !found.is_object() { fail .Said(refuse) }
+        found.to_owned()
+    } else {
+        if entry_raw.is_none() { return }
+        std.json.Value.parse("{}") ?? { fail .Said(refuse) }
+    }
+    if entry_raw.is_none() && table.get_view(server).is_none() { return }
+    let next_table = write_object_with(table, server, entry_raw)
+    let pretty = "${write_object_with(root, key, .Some(next_table))}\n"
+    write_in_place(path, pretty)?
+}
+
+/// Lists all 9 coding agents with detection, installation state and setup snippets.
+pub fn list_harnesses(home: Option<str>, exe: str) -> Vec<HarnessInfo> needs { Core } fails { Failure } {
+    let dev = build_info()?.dev
+    let server = agent_server_name(dev)
+    let all = std.Variants.values<AgentHarness>()
+    let detected: Vec<bool> = []
+    let added: Vec<bool> = []
+    if home is .Some(dir) {
+        let config_paths: Vec<str> = []
+        let check_paths: Vec<str> = []
+        let parent_indices: Vec<Option<u64>> = []
+        for h in all {
+            let cfg = std.path.join(dir, h.file())
+            config_paths.push(cfg.clone())
+            check_paths.push(cfg.clone())
+            let parent = try std.path.parent(cfg)
+            if parent is .Ok(p) && p != dir {
+                parent_indices.push(.Some(check_paths.len()))
+                check_paths.push(p.clone())
+            } else {
+                parent_indices.push(.None)
+            }
+        }
+        let ks = kinds(check_paths)?
+        let raw_texts = texts(config_paths)?
+        let in_toml = toml_have(raw_texts.map { text => text.clone() ?? "" }, "mcp_servers", server)?
+        let cfg_pos = 0u64
+        for i in 0..all.len() {
+            let cfg_exists = ks[cfg_pos].is_some()
+            let parent_exists = if parent_indices[i] is .Some(pix) {
+                cfg_pos = pix + 1
+                ks[pix].is_some()
+            } else {
+                cfg_pos += 1
+                false
+            }
+            detected.push(cfg_exists || parent_exists)
+            let is_added = if raw_texts[i] is .Some(text) {
+                if all[i].json_key() is .Some(key) { json_has_mcp_server(text, key, server) }
+                else { in_toml[i] }
+            } else { false }
+            added.push(is_added)
+        }
+    } else {
+        for _ in all { detected.push(false); added.push(false) }
+    }
+    let out: Vec<HarnessInfo> = []
+    for i in 0..all.len() {
+        let h = all[i]
+        out.push(HarnessInfo {
+            name: h.name()
+            icon: h.icon()
+            detected: detected[i]
+            added: added[i]
+            adds: h.adds()
+            then: h.then()
+            setup: h.setup(exe, dev)
+        })
+    }
+    move out
+}
+
+/// Adds or removes Monodrive's MCP server from the named agent's user config.
+pub fn configure_harness(name: str, add: bool, home: str, exe: str) needs { Core } fails { Failure } {
+    let .Some(h) = harness_by_name(name) else { fail .Said("Unknown agent: $name") }
+    if !home.starts_with("/") { fail .Said("$home: paths must be absolute.") }
+    let dev = build_info()?.dev
+    if h.cli() is .Some(cli) {
+        run_agent_cli(cli, h.cli_args(add, exe, dev))?
+        return
+    }
+    let key = h.json_key() ?? "mcpServers"
+    let path = std.path.join(home, h.file())
+    let entry: Option<str> = if add { .Some(h.entry_json(exe)) } else { .None }
+    edit_agent_json(path, key, agent_server_name(dev), entry)?
+}

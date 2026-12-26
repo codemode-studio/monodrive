@@ -129,16 +129,11 @@ fn dismissing_a_request_stops_the_mount_it_waits_for() {
 }
 
 #[test]
-fn a_quota_and_a_server_cross_as_blood_reads_a_variants_value() {
+fn a_quota_crosses_as_blood_reads_a_variants_value() {
     let quota = Some(monodrive_core::cloud::Quota::Free(5));
     assert_eq!(
         serde_json::to_string(&quota).unwrap(),
         r#"{"Free":{"0":5}}"#
-    );
-    let server = monodrive_core::servers::server("smb://nas/media").unwrap();
-    assert_eq!(
-        serde_json::to_string(&server).unwrap(),
-        r#"{"Smb":{"0":"smb://nas/media"}}"#
     );
 }
 

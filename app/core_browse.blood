@@ -6,7 +6,7 @@ pub enum BrowseAsk {
     Free { path: str }
     Folder { path: str, hidden: bool, sort: monodrive.Order, group: Option<str>, takes: Option<Vec<str>> }
     Trash { trash: str, volumes: Vec<Volume>, sort: monodrive.Order, group: Option<str> }
-    Recents { store: Store, group: Option<str> }
+    Recents { paths: Vec<str>, group: Option<str> }
     Indexing
     Search { text: Option<str>, wanted: Wanted, limit: u64, caps: Caps }
     Find { wanted: Wanted, limit: u64 }
@@ -14,33 +14,9 @@ pub enum BrowseAsk {
     Ejects { volume: Volume }
     ReportsSpace { folder: CloudFolder }
     CloudSpace { folder: CloudFolder }
-    Typed { address: str }
     Open { path: str }
-    Mount { store: Store, address: str }
-    Places { store: Store, ask: PlacesAsk }
+    MountShare { address: str, prompt: bool }
     Server { store: Store, ask: ServerAsk }
-}
-
-@derive(std.Json)
-pub enum PlacesAsk {
-    Favorites { volumes: Vec<Volume> }
-    Pin { path: str, at: Option<u64>, volumes: Vec<Volume> }
-    PinBefore { paths: Vec<str>, at: u64, volumes: Vec<Volume> }
-    MoveFavorite { favorite: Favorite, at: u64 }
-    Unpin { path: str, volumes: Vec<Volume> }
-    Searches
-    RecentSearches
-    SaveSearch { name: str, query: str, @std.Json(raw: true) scope: str, at: Option<u64> }
-    RenameSearch { name: str, to: str }
-    RemoveSearch { name: str }
-    Searched { query: str, @std.Json(raw: true) scope: str }
-    ClearSearches
-    ClearRecents
-    Remotes
-    Shares
-    AddRemote { host: str }
-    ForgetRemote { id: str }
-    ForgetShare { address: str }
 }
 
 @derive(std.Json)
@@ -79,18 +55,6 @@ pub struct Wanted {
 pub struct Caps { files: u64 = 50, per_file: u64 = 5, lines: u64 = 250 }
 
 /// A search as places.json keeps it, a recent one without a name.
-@derive(std.Json)
-pub struct KeptSearch { name: str = "", query: str, @std.Json(raw: true) scope: str = "\"everywhere\"" }
-
-@derive(std.Json)
-priv struct FolderScope { folder: Option<str> = .None }
-
-/// The folder it searches, when it searches one.
-pub fn KeptSearch.folder(kept: KeptSearch) -> Option<str> { (std.json.decode<FolderScope>(kept.scope) ?? FolderScope {}).folder.clone() }
-
-/// `folder` as places.json writes where a search looks.
-pub fn search_scope(folder: Option<str>) -> str { if folder.is_some() { std.json.encode(FolderScope { folder: folder.clone() }) } else { "\"everywhere\"" } }
-
 /// A listing as core packed it: `base` is where the table of rows starts in
 /// `block`. `Listing` reads the rows.
 pub struct Packed { head: Head, block: Vec<u8>, base: u64, count: u64 }
@@ -107,23 +71,8 @@ pub struct Head {
     refused: Option<Pair<str, str>> = .None
 }
 
-@derive(std.Json)
-pub struct Favorite { path: str, @std.Json(raw: true) volume: str = "null" }
-
-@derive(std.Json)
-pub enum Reach { Available(str), Unavailable(str) }
-
-@derive(std.Json)
-pub struct Place { favorite: Favorite, availability: Reach }
-
 @derive(std.Json, Copy)
 pub enum Quota { Free(u64), Failed }
-
-@derive(std.Json)
-pub enum Server {
-    Smb(str)
-    Sftp { host: str, start: Option<str> = .None }
-}
 
 /// The settings Locations is made from, as they're written.
 @derive(std.Json)
@@ -163,7 +112,7 @@ pub fn trash(env: Env, volumes: Vec<Volume>, sort: monodrive.Order, group: Optio
 }
 
 pub fn recents(store: Store, group: Option<str>) -> Packed needs { Core } fails { Failure } {
-    packed(.Recents { store: store.clone(), group: group.clone() })?
+    packed(.Recents { paths: recents_list(store)?, group: group.clone() })?
 }
 
 /// Where the index is. Starts it.
@@ -192,29 +141,12 @@ pub fn sidebar_preferences() -> SidebarPreferences needs { Core } fails { Failur
 /// Saves what `preferences` has and leaves the rest of the settings alone.
 pub fn prefer(move preferences: SidebarPreferences) needs { Core } fails { Failure } { save_settings(support_dir()?, std.json.encode(preferences))? }
 
-pub fn favorites(store: Store, volumes: Vec<Volume>) -> Vec<Place> needs { Core } fails { Failure } {
-    places(store, .Favorites { volumes: volumes.clone() })?
-}
-
-/// Changes one of the user's own lists.
-pub fn change_places(store: Store, move ask: PlacesAsk) needs { Core } fails { Failure } {
-    tell(.Places { store: store.clone(), ask: move ask })?
-}
-
-/// Reads one of the user's own lists.
-pub fn places<T: std.Json>(store: Store, move ask: PlacesAsk) -> T needs { Core } fails { Failure } {
-    browse(.Places { store: store.clone(), ask: move ask })?
-}
-
-/// The server typed in Connect to Server.
-pub fn typed_server(address: str) -> Server needs { Core } fails { Failure } { browse(.Typed { address: address.clone() })? }
-
 /// Opens `path` in the app it opens in.
 pub fn open_file(path: str) needs { Core } fails { Failure } { tell(.Open { path: path.clone() })? }
 
-/// Where `address` is mounted now.
-pub fn mount(store: Store, address: str) -> str needs { Core } fails { Failure } {
-    browse(.Mount { store: store.clone(), address: address.clone() })?
+/// Mounts an SMB share through the OS (`servers::mount`), without saving it.
+pub fn mount_share(address: str, prompt: bool) -> str needs { Core } fails { Failure } {
+    browse(.MountShare { address: address.clone(), prompt })?
 }
 
 /// Asks a saved server for something, connecting to it if need be.

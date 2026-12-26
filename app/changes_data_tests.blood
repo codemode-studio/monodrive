@@ -143,9 +143,9 @@ priv layer FakeChangesCore(sent: std.sync.Channel<str>, chosen: Option<Vec<str>>
             .Overview { ask: .Env } => std.bytes.of_str(std.json.encode(core.Env {
                 home: "/home/u", root: "/", trash: "/trash", store: core.Store { places: "/home/u/places.json", recents: "/home/u/recents.json" }
             }))
-            .Browse { ask: .Places { ask: .ClearRecents, .. } } => {
+            .Disk { ask: .OverwriteShared { .. } } => {
                 let _ = sent.try_send("clear_recents")
-                std.bytes.of_str("null")
+                std.bytes.of_str("true")
             }
             .Changes { ask: .Origins { paths } } => {
                 let res: Vec<Option<str>> = []

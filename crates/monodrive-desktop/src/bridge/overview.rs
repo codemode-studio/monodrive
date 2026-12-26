@@ -2,10 +2,8 @@ use super::{Answer, Run, absolute, json};
 use crate::storage;
 use monodrive_core::{
     cloud, ops,
-    places::Store,
-    servers,
     storage::{self as scans, Stop, Taken},
-    volumes::{self, Volume},
+    volumes,
 };
 use serde::Deserialize;
 use std::{
@@ -18,11 +16,6 @@ pub(super) enum Ask {
     Env,
     Volumes,
     CloudFolders,
-    /// Saved shares that aren't mounted, their addresses without passwords.
-    Unmounted {
-        store: Store,
-        volumes: Vec<Volume>,
-    },
     /// Adds up `folder`, for `within` milliseconds at most. `None` when it
     /// was cancelled or can't be read at all.
     Total {
@@ -48,14 +41,6 @@ impl Ask {
             Self::CloudFolders => {
                 json(&storage::home_dir().map_or_else(Vec::new, |home| cloud::folders(&home)))
             }
-            Self::Unmounted { store, volumes } => json(
-                &store
-                    .servers()?
-                    .iter()
-                    .filter(|address| servers::mounted(address, &volumes).is_none())
-                    .map(|address| volumes::without_password(address))
-                    .collect::<Vec<_>>(),
-            ),
             Self::Total { folder, within } => {
                 let folder = absolute(&folder)?;
                 let end =

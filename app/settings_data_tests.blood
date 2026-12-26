@@ -193,31 +193,31 @@ layer FakeUpdatesCore(installed: bool, fail_msg: Option<str>): core.Core {
     fn ask(ask: core.Ask) -> Vec<u8> fails { core.Failure } {
         match ask {
             .Settings { ask: .BuildInfo } => std.bytes.of_str(std.json.encode(core.BuildInfo {
-                version: "0.2.1-blood.2", dev: false, usage_available: false
+                version: "0.2.1-blood.2", dev: false, usage_available: false, arch: "x86_64"
             }))
             .Settings { ask: .InstalledApp } => std.bytes.of_str(if installed { "true" } else { "false" })
-            .Settings { ask: .PendingUpdates { .. } } => {
+            .Settings { ask: .FetchUrl { .. } } => {
                 if fail_msg is .Some(err) { fail .Said(err.clone()) }
-                let list: Vec<core.UpdateRelease> = []
+                let list: Vec<core.GitHubRelease> = []
                 for i in 0u64..7 {
-                    let changes: Vec<core.UpdateChange> = []
-                    for j in 0u64..10 {
-                        changes.push(core.UpdateChange { title: .Some("Item $j."), text: "Detail $j." })
-                    }
-                    list.push(core.UpdateRelease {
-                        version: "0.2.1-blood.${10 - i}"
-                        published: "2026-12-24T10:00:00Z"
-                        notes: core.UpdateNotes {
-                            highlights: .Some("Highlights")
-                            changes: move changes
-                            more: .Some("Plus 3 more.")
-                            stats: .Some("10 changes")
-                        }
-                        page: "https://github.com/donnes/monodrive/releases/tag/v0.2.1-blood.${10 - i}"
+                    let ver = "0.2.1-blood.${10 - i}"
+                    let body = "**v$ver** · 10 changes\n\nHighlights\n"
+                    for j in 0u64..10 { body.push("- **Item $j.** Detail $j.\n") }
+                    body.push("\n**Plus 3 more.**\n")
+                    let asset = if std.os.target() is .MacOs { "Monodrive-Blood-$ver-arm64.dmg" } else { "Monodrive-Blood-$ver-x86_64-linux.tar.gz" }
+                    list.push(core.GitHubRelease {
+                        tag_name: "v$ver"
+                        draft: false
+                        prerelease: true
+                        body: .Some(body)
+                        html_url: "https://github.com/donnes/monodrive/releases/tag/v$ver"
+                        published_at: .Some("2026-12-24T10:00:00Z")
+                        assets: [core.GitHubAsset { name: asset.clone(), browser_download_url: "https://example.com/$asset", size: 100 }]
                     })
                 }
-                std.bytes.of_str(std.json.encode(list))
+                std.bytes.of_str(std.json.encode(std.json.encode(list)))
             }
+            .Settings { ask: .RememberUpdate { .. } } => std.bytes.of_str("true")
             .Settings { ask: .InstallUpdate } => std.bytes.of_str("false")
             _ => fail .Said("unexpected ask")
         }

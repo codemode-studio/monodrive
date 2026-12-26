@@ -5,9 +5,8 @@ use crate::{
     settings::{self, Settings},
 };
 use monodrive_core::{
-    agents::{self, Action, Harness, Setup},
-    apps, support_dir,
-    updates::{self, Channel, Release},
+    agents, apps, support_dir,
+    updates::{self, Release},
     usage,
 };
 use serde::{Deserialize, Serialize};
@@ -40,6 +39,12 @@ impl State {
 
 #[derive(Deserialize)]
 pub(super) enum Ask {
+    /// Whether each TOML text has `key` in `table`.
+    TomlHave {
+        texts: Vec<String>,
+        table: String,
+        key: String,
+    },
     BuildInfo,
     SupportDir,
     Saved {
@@ -66,24 +71,26 @@ pub(super) enum Ask {
         dir: PathBuf,
     },
     AgentEnv,
-    Agents {
-        home: Option<PathBuf>,
-        exe: String,
-    },
-    ConfigureAgent {
-        name: String,
-        add: bool,
-        home: PathBuf,
-        exe: String,
+    RunAgentCli {
+        cli: String,
+        args: Vec<String>,
     },
     NewUsageId,
-    SendUsage {
-        id: String,
-        event: String,
+    UsageConfig,
+    PostUsage {
+        url: String,
+        body: String,
     },
     InstalledApp,
-    PendingUpdates {
-        channel: Channel,
+    FetchUrl {
+        url: String,
+        head: bool,
+        accept: Option<String>,
+    },
+    RememberUpdate {
+        version: String,
+        download: String,
+        size: u64,
     },
     InstallUpdate,
     RelaunchUpdate,
@@ -109,6 +116,7 @@ struct BuildInfo {
     version: &'static str,
     dev: bool,
     usage_available: bool,
+    arch: &'static str,
 }
 
 #[derive(Serialize)]
@@ -118,23 +126,27 @@ struct AgentEnv {
 }
 
 #[derive(Serialize)]
-struct HarnessInfo {
-    name: &'static str,
-    icon: &'static str,
-    detected: bool,
-    added: bool,
-    adds: String,
-    then: &'static str,
-    setup: Setup,
+struct UsageConfig {
+    key: &'static str,
+    host: &'static str,
+    os: &'static str,
+    os_version: String,
 }
 
 impl Ask {
     pub(super) fn answer(self, run: &Run) -> Answer {
         match self {
+            Self::TomlHave { texts, table, key } => json(
+                &texts
+                    .iter()
+                    .map(|text| agents::toml_has(text, &table, &key))
+                    .collect::<Vec<_>>(),
+            ),
             Self::BuildInfo => json(&BuildInfo {
                 version: monodrive_core::VERSION,
                 dev: monodrive_core::DEV,
                 usage_available: usage::AVAILABLE,
+                arch: std::env::consts::ARCH,
             }),
             Self::SupportDir => json(
                 &support_dir()
@@ -198,41 +210,27 @@ impl Ask {
                 home: agents::home().map(|p| p.to_string_lossy().into_owned()),
                 exe: agents::exe(),
             }),
-            Self::Agents { home, exe } => {
-                let items: Vec<HarnessInfo> = Harness::ALL
-                    .into_iter()
-                    .map(|harness| HarnessInfo {
-                        name: harness.name(),
-                        icon: harness.icon(),
-                        detected: home.as_deref().is_some_and(|dir| harness.present_in(dir)),
-                        added: home.as_deref().is_some_and(|dir| harness.added_in(dir)),
-                        adds: harness.adds(),
-                        then: harness.then(),
-                        setup: harness.setup(&exe),
-                    })
-                    .collect();
-                json(&items)
-            }
-            Self::ConfigureAgent {
-                name,
-                add,
-                home,
-                exe,
-            } => {
-                let harness =
-                    Harness::by_name(&name).ok_or_else(|| format!("Unknown agent: {name}"))?;
-                let action = if add { Action::Add } else { Action::Remove };
-                harness.apply(action, &exe, absolute(&home)?)?;
+            Self::RunAgentCli { cli, args } => {
+                agents::run(&cli, &args)?;
                 json(&true)
             }
             Self::NewUsageId => json(&usage::new_id()),
-            Self::SendUsage { id, event } => {
-                if usage::AVAILABLE
-                    && !id.is_empty()
-                    && !run.desk.settings.usage_sent.swap(true, Ordering::AcqRel)
-                {
+            Self::UsageConfig => {
+                let cfg = usage::endpoint().map(|(key, host)| {
+                    let (os, os_version) = usage::os();
+                    UsageConfig {
+                        key,
+                        host,
+                        os,
+                        os_version,
+                    }
+                });
+                json(&cfg)
+            }
+            Self::PostUsage { url, body } => {
+                if !run.desk.settings.usage_sent.swap(true, Ordering::AcqRel) {
                     std::thread::spawn(move || {
-                        let _ = usage::send(&id, &event);
+                        let _ = usage::post(&url, &body);
                     });
                 }
                 json(&true)
@@ -249,10 +247,17 @@ impl Ask {
                 };
                 json(&app.is_some())
             }
-            Self::PendingUpdates { channel } => {
-                let found = updates::pending(channel)?;
-                run.desk.settings.updates().pending = found.first().cloned();
-                json(&found)
+            Self::FetchUrl { url, head, accept } => {
+                json(&updates::fetch_url(&url, head, accept.as_deref())?)
+            }
+            Self::RememberUpdate {
+                version,
+                download,
+                size,
+            } => {
+                run.desk.settings.updates().pending =
+                    Some(Release::for_download(&version, download, size)?);
+                json(&true)
             }
             Self::InstallUpdate => {
                 let (release, app) = {

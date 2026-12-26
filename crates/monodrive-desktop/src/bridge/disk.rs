@@ -14,10 +14,20 @@ pub(super) enum Ask {
     Folders { dirs: Vec<PathBuf> },
     /// What's at each path, links followed.
     Kinds { paths: Vec<PathBuf> },
+    /// What's at each path, without following links.
+    SymlinkKinds { paths: Vec<PathBuf> },
+    /// Whether each path is a folder, another item, missing, or failed to stat.
+    FolderStates { paths: Vec<PathBuf> },
+    /// Canonical path for each path, or the error string.
+    Canonical { paths: Vec<PathBuf> },
     /// When the item at `path` last changed, in seconds since 1970.
     Modified { path: PathBuf },
     /// What each file says, when it's text.
     Texts { paths: Vec<PathBuf> },
+    /// Reads one file strictly: `None` only when missing, `Err` on I/O or non-UTF-8.
+    ReadStrict { path: PathBuf },
+    /// Writes `text` in place (keeping symlinks and existing file permissions).
+    WriteInPlace { path: PathBuf, text: String },
     /// Whether each file starts with `text`.
     StartWith { paths: Vec<PathBuf>, text: String },
     /// Whether another process holds each file locked.
@@ -37,6 +47,8 @@ pub(super) enum Ask {
     NameProblems { names: Vec<String> },
     /// A file several processes change, and which write of it this is.
     Shared { path: PathBuf },
+    /// Like `Shared`, but distinguishes missing from unreadable.
+    SharedStrict { path: PathBuf },
     /// Writes `text` over the write `was`, under the file's lock. False when
     /// another process has written since.
     Replace {
@@ -44,6 +56,8 @@ pub(super) enum Ask {
         was: Option<disk::Written>,
         text: String,
     },
+    /// Replaces `path` with `text` under the file's lock, even if it didn't read.
+    OverwriteShared { path: PathBuf, text: String },
 }
 
 #[derive(Serialize)]
@@ -51,6 +65,20 @@ enum Kind {
     Folder,
     File,
     Other,
+}
+
+#[derive(Serialize)]
+enum FolderState {
+    Folder,
+    NotFolder,
+    NotFound,
+    Error { message: String },
+}
+
+#[derive(Serialize)]
+enum Canonical {
+    Ok { path: String },
+    Err { message: String },
 }
 
 #[derive(Serialize)]
@@ -81,15 +109,62 @@ fn item(path: &Path) -> Result<Item, String> {
     })
 }
 
-fn kind(path: &Path) -> Option<Kind> {
-    let meta = std::fs::metadata(path).ok()?;
-    Some(if meta.is_dir() {
+fn kind_of(meta: std::fs::Metadata) -> Kind {
+    if meta.is_dir() {
         Kind::Folder
     } else if meta.is_file() {
         Kind::File
     } else {
         Kind::Other
-    })
+    }
+}
+
+fn kind(path: &Path) -> Option<Kind> {
+    std::fs::metadata(path).ok().map(kind_of)
+}
+
+fn symlink_kind(path: &Path) -> Option<Kind> {
+    std::fs::symlink_metadata(path).ok().map(kind_of)
+}
+
+fn folder_state(path: &Path) -> FolderState {
+    match std::fs::metadata(path) {
+        Ok(meta) if meta.is_dir() => FolderState::Folder,
+        Ok(_) => FolderState::NotFolder,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => FolderState::NotFound,
+        Err(e) => FolderState::Error {
+            message: e.to_string(),
+        },
+    }
+}
+
+fn canonical(path: &Path) -> Canonical {
+    match paths::canonical(path) {
+        Ok(real) => Canonical::Ok {
+            path: real.to_string_lossy().into_owned(),
+        },
+        Err(e) => Canonical::Err {
+            message: format!("{}: {e}", path.display()),
+        },
+    }
+}
+
+fn read_strict(path: &Path) -> Result<Option<String>, String> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Ok(Some(text)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("Couldn't read {}: {e}", path.display())),
+    }
+}
+
+fn write_in_place(path: &Path, text: &str) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("Couldn't create {}: {e}", path.display()))?;
+    }
+    // Written in place rather than renamed over, so a config that links into
+    // a dotfiles repo stays a link and keeps its permissions.
+    std::fs::write(path, text).map_err(|e| format!("Couldn't write {}: {e}", path.display()))
 }
 
 fn modified(path: &Path) -> Option<u64> {
@@ -129,8 +204,16 @@ impl Ask {
                     .collect::<Vec<_>>()
             }),
             Self::Kinds { paths } => each(&paths, kind),
+            Self::SymlinkKinds { paths } => each(&paths, symlink_kind),
+            Self::FolderStates { paths } => each(&paths, folder_state),
+            Self::Canonical { paths } => each(&paths, canonical),
             Self::Modified { path } => json(&modified(&path)),
             Self::Texts { paths } => each(&paths, |path| std::fs::read_to_string(path).ok()),
+            Self::ReadStrict { path } => json(&read_strict(&path)?),
+            Self::WriteInPlace { path, text } => {
+                write_in_place(&path, &text)?;
+                json(&true)
+            }
             Self::StartWith { paths, text } => each(&paths, |path| starts_with(path, &text)),
             Self::Locked { paths } => each(&paths, disk::is_locked),
             Self::NeedConsent { paths } => each(&paths, sizes::needs_consent),
@@ -155,8 +238,24 @@ impl Ask {
                     written,
                 }))
             }
+            Self::SharedStrict { path } => {
+                let found = disk::read_shared_strict(&path)?;
+                let shared = match found {
+                    None => None,
+                    Some((bytes, written)) => {
+                        let text = String::from_utf8(bytes)
+                            .map_err(|e| format!("{}: {e}", path.display()))?;
+                        Some(Shared { text, written })
+                    }
+                };
+                json(&shared)
+            }
             Self::Replace { path, was, text } => {
                 json(&disk::replace_shared(&path, was, text.as_bytes())?)
+            }
+            Self::OverwriteShared { path, text } => {
+                disk::overwrite_shared(&path, text.as_bytes())?;
+                json(&true)
             }
         }
     }

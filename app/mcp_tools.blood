@@ -6,7 +6,8 @@ namespace monodrive
 enum OwnTool {
     FindFiles, Grep, ListDir, Stat, ReadFile, Thumbnail, IndexStatus
     FolderSize, Overview, StorageScan, Duplicates, CleanupDuplicates, Organize, SuggestNames
-    SaveSearch
+    ListPlaces, Pin, Unpin, Eject, Connect, Disconnect, AddServer, ForgetServer
+    ListSearches, SaveSearch, RenameSearch, RemoveSearch, CheckUpdates
 }
 
 fn OwnTool.spec(tool: OwnTool) -> ToolSpec {
@@ -26,6 +27,18 @@ fn OwnTool.spec(tool: OwnTool) -> ToolSpec {
         .CleanupDuplicates => cleanup_duplicates_tool()
         .Organize => organize_tool()
         .SuggestNames => suggest_names_tool()
+        .ListPlaces => list_places_tool()
+        .Pin => pin_tool()
+        .Unpin => unpin_tool()
+        .Eject => eject_tool()
+        .Connect => connect_tool()
+        .Disconnect => disconnect_tool()
+        .AddServer => add_server_tool()
+        .ForgetServer => forget_server_tool()
+        .ListSearches => list_searches_tool()
+        .RenameSearch => rename_search_tool()
+        .RemoveSearch => remove_search_tool()
+        .CheckUpdates => check_updates_tool()
     }
 }
 
@@ -49,6 +62,18 @@ fn OwnTool.run(tool: OwnTool, arguments: std.json.Value) -> ToolReply needs { co
         .CleanupDuplicates => run_cleanup_duplicates(arguments_as(tool, arguments)?)?
         .Organize => run_organize(arguments_as(tool, arguments)?)?
         .SuggestNames => run_suggest_names(arguments_as(tool, arguments)?)?
+        .ListPlaces => run_list_places(arguments_as(tool, arguments)?)?
+        .Pin => run_pin(arguments_as(tool, arguments)?)?
+        .Unpin => run_unpin(arguments_as(tool, arguments)?)?
+        .Eject => run_eject(arguments_as(tool, arguments)?)?
+        .Connect => run_connect(arguments_as(tool, arguments)?)?
+        .Disconnect => run_disconnect(arguments_as(tool, arguments)?)?
+        .AddServer => run_add_server(arguments_as(tool, arguments)?)?
+        .ForgetServer => run_forget_server(arguments_as(tool, arguments)?)?
+        .ListSearches => run_list_searches(arguments_as(tool, arguments)?)?
+        .RenameSearch => run_rename_search(arguments_as(tool, arguments)?)?
+        .RemoveSearch => run_remove_search(arguments_as(tool, arguments)?)?
+        .CheckUpdates => run_check_updates(arguments_as(tool, arguments)?)?
     }
 }
 
@@ -157,6 +182,10 @@ struct ToolError {
 
 fn ToolError.new(code: ErrorCode, message: str) -> ToolError {
     ToolError { code, message: message.clone(), retryable: code == .Busy || code == .Unreachable || code == .IndexUnavailable }
+}
+
+fn ToolError.at(e: ToolError, path: str) -> ToolError {
+    ToolError { path: .Some(path.clone()), ..e.clone() }
 }
 
 /// The error for what a service said, whose words core turns into a code.

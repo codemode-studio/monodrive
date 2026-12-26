@@ -60,11 +60,20 @@ layer MadeUpCore(desk: u64, run: u64, m: MadeUp): core.Core needs { core.Calls }
 
 /// What the Rust server says to `lines`, sent on its stdin.
 fn rust_says(m: MadeUp, profile: str, lines: str) -> Vec<str> needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    rust_says_env(m, profile, lines, false)?
+}
+
+priv fn rust_says_env(m: MadeUp, profile: str, lines: str, isolate: bool) -> Vec<str> needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
     std.sys.write_text("${m.dir}/setup.json", std.json.encode(m))?
     std.sys.write_text("${m.dir}/requests", lines)?
     let sh = std.sys.command("sh")
     let server = std.sys.Env.var("MONODRIVE_MCP_OVER") ?? "mcp_over"
-    for arg in ["-c", "\"$$0\" \"$$1\" \"$$2\" < \"$$3\"", server, "${m.dir}/setup.json", profile.clone(), "${m.dir}/requests"] { std.sys.arg(mut sh, arg) }
+    if isolate {
+        let cmd = "HOME=\"$$4\" XDG_DATA_HOME=\"$$5/xdg_data\" XDG_CONFIG_HOME=\"$$5/xdg_config\" XDG_STATE_HOME=\"$$5/xdg_state\" \"$$0\" \"$$1\" \"$$2\" < \"$$3\""
+        for arg in ["-c", cmd, server, "${m.dir}/setup.json", profile.clone(), "${m.dir}/requests", m.home.clone(), m.dir.clone()] { std.sys.arg(mut sh, arg) }
+    } else {
+        for arg in ["-c", "\"$$0\" \"$$1\" \"$$2\" < \"$$3\"", server, "${m.dir}/setup.json", profile.clone(), "${m.dir}/requests"] { std.sys.arg(mut sh, arg) }
+    }
     replies(std.sys.Process.run(sh)?.stdout)
 }
 
@@ -170,32 +179,42 @@ struct Compared { differ: str, said: Vec<str> }
 /// Runs `lines` on both servers, each over `m` as it is now, and compares what
 /// they say and what they save.
 fn MadeUp.compare(m: MadeUp, profile: str, lines: Vec<str>) -> Compared needs { core.Calls, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { std.sys.IoError, std.sys.Nonzero, std.Malformed } {
+    m.compare_env(profile, lines, false)?
+}
+
+fn MadeUp.compare_isolated(m: MadeUp, profile: str, lines: Vec<str>) -> Compared needs { core.Calls, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { std.sys.IoError, std.sys.Nonzero, std.Malformed } {
+    m.compare_env(profile, lines, true)?
+}
+
+priv fn MadeUp.compare_env(m: MadeUp, profile: str, lines: Vec<str>, isolate: bool) -> Compared needs { core.Calls, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { std.sys.IoError, std.sys.Nonzero, std.Malformed } {
     let sent = "${std.text.join(lines, "\n")}\n"
-    let saved = "${m.dir}/support/overview.json"
-    let places = "${m.dir}/support/places.json"
-    let (kept, kept_places) = (saved_file(saved)?, saved_file(places)?)
-    let rust = rust_says(m, profile, sent)?
-    let (rust_saved, rust_places) = (saved_file(saved)? ?? "", saved_file(places)?)
-    put_back_file(saved, kept)?
-    put_back_file(places, kept_places)?
+    let watched: Vec<str> = ["${m.dir}/support/overview.json", "${m.dir}/support/places.json"]
+    let before_exists: Vec<bool> = []
+    let before_text: Vec<str> = []
+    for p in watched {
+        let ex = std.sys.Fs.exists(p)?
+        before_exists.push(ex)
+        before_text.push(if ex { std.sys.Fs.read_text(p)? } else { "" })
+    }
+    let rust = rust_says_env(m, profile, sent, isolate)?
+    let rust_saved: Vec<str> = []
+    for p in watched { rust_saved.push(if std.sys.Fs.exists(p)? { std.sys.Fs.read_text(p)? } else { "" }) }
+    for i in 0..watched.len() {
+        if before_exists[i] { std.sys.write_text(watched[i], before_text[i])? }
+        else if std.sys.Fs.exists(watched[i])? { std.sys.Fs.remove(watched[i])? }
+    }
     let blood = blood_says(m, profile, sent)?
-    let (blood_saved, blood_places) = (saved_file(saved)? ?? "", saved_file(places)?)
+    let blood_saved: Vec<str> = []
+    for p in watched { blood_saved.push(if std.sys.Fs.exists(p)? { std.sys.Fs.read_text(p)? } else { "" }) }
     let differ = compared(rust, blood)
-    if differ == "" && rust_places != blood_places { differ = "places.json:\n  Rust:  ${rust_places ?? "none"}\n  Blood: ${blood_places ?? "none"}" }
     if differ == "" {
-        let (theirs, ours) = (undated(rust_saved), undated(blood_saved))
-        for line in theirs { if !ours.contains(line) { differ = "only Rust saved $line" } }
-        for line in ours { if !theirs.contains(line) { differ = "only Blood saved $line" } }
+        for i in 0..watched.len() {
+            let (theirs, ours) = (undated(rust_saved[i]), undated(blood_saved[i]))
+            for line in theirs { if !ours.contains(line) { differ = "${watched[i]}: only Rust saved $line" } }
+            for line in ours { if !theirs.contains(line) { differ = "${watched[i]}: only Blood saved $line" } }
+        }
     }
     Compared { differ, said: move blood }
-}
-
-priv fn saved_file(path: str) -> Option<str> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
-    if std.sys.Fs.exists(path)? { .Some(std.sys.Fs.read_text(path)?) } else { .None }
-}
-
-priv fn put_back_file(path: str, text: Option<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
-    if text is .Some(was) { std.sys.write_text(path, was)? } else if std.sys.Fs.exists(path)? { std.sys.Fs.remove(path)? }
 }
 
 /// What a saved file says, sorted, but for when each total was measured.
@@ -370,6 +389,118 @@ test "Blood's server and Rust's keep the same searches" {
         let kept = m.compare("all", calls)?
         assert kept.differ == ""
         assert kept.said[0].contains("Big: kind:document size:>1.5mb") && kept.said[4].contains("First: a (in ")
+    }
+}
+
+test "Blood's server and Rust's say the same about places, servers, saved searches and check_updates" {
+    provide { std.sys.Host, core.Calls } {
+        let tmp = std.r#test.TempDir.with_prefix("monodrive-places-parity-")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let dir = std.sys.Fs.resolve(tmp.path())?
+        let m = MadeUp.under(dir)?
+        for folder in ["home/Documents", "home/Pictures", "home/Work", "backup/Photos"] { std.sys.Fs.make_dir_all("$dir/$folder")? }
+        m.file("home/note.txt", "hi")?
+        m.file("home/pack.zip", "not really zip")?
+        m.file("support/places.json", "{\"servers\":[\"smb://nas.invalid/media\"]}")?
+
+        let calls: Vec<str> = [
+            // list_places & favorites (pin, move, volume pin, unpin, refusals)
+            call_line("list_places", "{}")
+            call_line("pin", "{\"path\":\"${m.home}/Work\"}")
+            call_line("pin", "{\"path\":\"${m.home}/Work\",\"at\":0}")
+            call_line("pin", "{\"path\":\"${m.dir}/backup/Photos\",\"at\":1}")
+            call_line("pin", "{\"path\":\"${m.home}/Documents\"}")
+            call_line("pin", "{\"path\":\"relative\"}")
+            call_line("pin", "{\"path\":\"${m.home}/note.txt\"}")
+            call_line("pin", "{\"path\":\"${m.home}/missing\"}")
+            call_line("pin", "{\"path\":\"box:/srv\"}")
+            call_line("pin", "{\"path\":\"${m.home}/pack.zip/inside\"}")
+            call_line("list_places", "{}")
+            call_line("unpin", "{\"path\":\"${m.home}/Work\"}")
+            call_line("unpin", "{\"path\":\"${m.home}/Work\"}")
+            call_line("unpin", "{\"path\":\"box:/srv\"}")
+            call_line("unpin", "{\"path\":\"${m.home}/pack.zip/inside\"}")
+            // eject refusals
+            call_line("eject", "{\"path\":\"/\"}")
+            call_line("eject", "{\"path\":\"${m.home}/Work\"}")
+            call_line("eject", "{\"path\":\"box:/srv\"}")
+            call_line("eject", "{\"path\":\"${m.home}/pack.zip/inside\"}")
+            // servers: add_server, list_places, disconnect, forget_server, connect refusals
+            call_line("add_server", "{\"host\":\"-oProxyCommand=x\"}")
+            call_line("add_server", "{\"host\":\"me@box\",\"id\":\"bad:id\"}")
+            call_line("add_server", "{\"host\":\"me@box\",\"path\":\"rel\"}")
+            call_line("add_server", "{\"host\":\"me@box\",\"path\":\"/a/../b\"}")
+            call_line("add_server", "{\"host\":\"me@box\",\"id\":\"box\",\"path\":\"/srv/app/\"}")
+            call_line("add_server", "{\"host\":\"me@box\",\"id\":\"box\",\"path\":\"/srv/app\"}")
+            call_line("add_server", "{\"host\":\"other\",\"id\":\"box\"}")
+            call_line("add_server", "{\"host\":\"me@NAS.local\"}")
+            call_line("add_server", "{\"host\":\"them@NAS.local\"}")
+            call_line("list_places", "{}")
+            call_line("disconnect", "{\"server\":\"box\"}")
+            call_line("disconnect", "{\"server\":\"smb://nas.invalid/media\"}")
+            call_line("disconnect", "{\"server\":\"afp://nas/media\"}")
+            call_line("disconnect", "{\"server\":\"smb://me:secret@nas/media\"}")
+            call_line("connect", "{\"address\":\"\"}")
+            call_line("connect", "{\"address\":\"afp://nas/media\"}")
+            call_line("connect", "{\"address\":\"smb://me:secret@nas/media\"}")
+            call_line("connect", "{\"address\":\"sftp://me:secret@box\"}")
+            call_line("connect", "{\"address\":\"sftp://box:2222/srv\"}")
+            call_line("forget_server", "{\"server\":\"box\"}")
+            call_line("forget_server", "{\"server\":\"smb://nas.invalid/other\"}")
+            call_line("forget_server", "{\"server\":\"smb://me:secret@nas/media\"}")
+            call_line("forget_server", "{\"server\":\"nas.invalid/media\"}")
+            // saved searches
+            call_line("list_searches", "{}")
+            call_line("save_search", "{\"name\":\"Photos\",\"query\":\"kind:image  size:>1MB\",\"path\":\"${m.home}/Pictures\"}")
+            call_line("save_search", "{\"name\":\"Recent\",\"query\":\"modified:<7d\",\"at\":0}")
+            call_line("save_search", "{\"name\":\"Photos\",\"query\":\"kind:image size:>5mb\"}")
+            call_line("save_search", "{\"name\":\"  \",\"query\":\"a\"}")
+            call_line("save_search", "{\"name\":\"Empty\",\"query\":\"   \"}")
+            call_line("save_search", "{\"name\":\"Bad\",\"query\":\"size:big\"}")
+            call_line("save_search", "{\"name\":\"Rel\",\"query\":\"a\",\"path\":\"rel\"}")
+            call_line("save_search", "{\"name\":\"Rem\",\"query\":\"a\",\"path\":\"box:/srv\"}")
+            call_line("save_search", "{\"name\":\"Arc\",\"query\":\"a\",\"path\":\"${m.home}/pack.zip/inside\"}")
+            call_line("rename_search", "{\"name\":\"Recent\",\"to\":\"This week\"}")
+            call_line("rename_search", "{\"name\":\"This week\",\"to\":\"Photos\"}")
+            call_line("rename_search", "{\"name\":\"Missing\",\"to\":\"Other\"}")
+            call_line("rename_search", "{\"name\":\"This week\",\"to\":\"  \"}")
+            call_line("list_searches", "{}")
+            call_line("remove_search", "{\"name\":\"Photos\"}")
+            call_line("remove_search", "{\"name\":\"Photos\"}")
+            // bad arguments across all 13 tools
+            call_line("list_places", "{\"extra\":1}")
+            call_line("pin", "{}")
+            call_line("pin", "{\"path\":\"/tmp\",\"at\":-1}")
+            call_line("unpin", "{\"path\":1}")
+            call_line("eject", "{}")
+            call_line("connect", "{\"url\":\"smb://a\"}")
+            call_line("disconnect", "{}")
+            call_line("add_server", "{}")
+            call_line("forget_server", "{\"server\":false}")
+            call_line("list_searches", "{\"limit\":5}")
+            call_line("save_search", "{\"name\":\"A\"}")
+            call_line("save_search", "{\"name\":\"A\",\"query\":\"a\",\"at\":-1}")
+            call_line("rename_search", "{\"name\":\"A\"}")
+            call_line("remove_search", "{}")
+            call_line("check_updates", "{\"channel\":\"beta\"}")
+            call_line("check_updates", "{\"channel\":7}")
+            call_line("check_updates", "{\"extra\":true}")
+        ]
+        let got = m.compare_isolated("all", calls)?
+        assert got.differ == ""
+
+        // Agents disabled refuses eject, connect, and add_server — while still refusing passwords without leaking them.
+        m.file("support/settings.json", "{\"agents_change_files\":false}")?
+        let disabled: Vec<str> = [
+            call_line("eject", "{\"path\":\"/\"}")
+            call_line("connect", "{\"address\":\"smb://nas/media\"}")
+            call_line("connect", "{\"address\":\"smb://me:secret@nas/media\"}")
+            call_line("add_server", "{\"host\":\"other\"}")
+        ]
+        let off = m.compare_isolated("all", disabled)?
+        assert off.differ == ""
+        assert off.said[0].contains("agents_disabled") && off.said[1].contains("agents_disabled") && off.said[3].contains("agents_disabled")
+        assert !off.said[2].contains("secret") && off.said[2].contains("Leave the password out")
     }
 }
 
