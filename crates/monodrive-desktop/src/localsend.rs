@@ -316,6 +316,8 @@ struct Inner {
 
 pub(crate) struct Service {
     inner: Mutex<Inner>,
+    /// Held while the messages change on disk and here, so the last change is the one shown.
+    changing: Mutex<()>,
     load_identity: IdentityLoader,
     messages_store: MessagesStore,
 }
@@ -351,6 +353,7 @@ impl Service {
                 messages_read: false,
                 picture: None,
             }),
+            changing: Mutex::default(),
             load_identity,
             messages_store,
         }
@@ -1043,12 +1046,18 @@ impl Service {
             return;
         };
         let service = Arc::clone(self);
-        std::thread::spawn(move || match change(&messages) {
-            Ok(list) => {
-                service.lock().messages = list;
-                service.post_state(&tx);
+        std::thread::spawn(move || {
+            let _changing = service
+                .changing
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            match change(&messages) {
+                Ok(list) => {
+                    service.lock().messages = list;
+                    service.post_state(&tx);
+                }
+                Err(why) => service.say(why, true, None, &tx),
             }
-            Err(why) => service.say(why, true, None, &tx),
         });
     }
 }
@@ -1252,7 +1261,7 @@ mod tests {
                 let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
                 let mut buf = vec![0u8; 8192];
                 let mut read = 0usize;
-                let mut content_len = 0usize;
+                let mut content_len = Some(0usize);
                 let mut header_end = None;
                 while let Ok(n) = stream.read(&mut buf[read..]) {
                     if n == 0 {
@@ -1269,12 +1278,18 @@ mod tests {
                             if let Some((k, v)) = line.split_once(':')
                                 && k.eq_ignore_ascii_case("content-length")
                             {
-                                content_len = v.trim().parse().unwrap_or(0);
+                                content_len = v.trim().parse().ok();
+                            }
+                            if line.eq_ignore_ascii_case("transfer-encoding: chunked") {
+                                content_len = None;
                             }
                         }
                     }
                     if let Some(end) = header_end
-                        && read >= end + content_len
+                        && content_len.map_or_else(
+                            || buf[end..read].ends_with(b"0\r\n\r\n"),
+                            |len| read >= end + len,
+                        )
                     {
                         break;
                     }
