@@ -107,7 +107,7 @@ jobs:
     name: Windows
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
-    runs-on: nscloud-windows-2022-amd64-8x16
+    runs-on: namespace-profile-win
     defaults:
       run:
         shell: bash
