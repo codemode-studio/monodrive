@@ -10,7 +10,7 @@ mod compare;
 #[cfg(feature = "rules")]
 mod duplicates;
 
-pub use compare::{Candidate, Compare, Looked, Read};
+pub use compare::{Candidate, Compare, Looked, Read, Verified};
 #[cfg(feature = "rules")]
 pub use duplicates::{Cleanup, Duplicates, Group, Match, Member};
 

@@ -13,10 +13,10 @@ use crate::{
 };
 use monodrive_core::{
     archives, cloud, disk, info,
-    ops::{self, Seen, organize},
+    ops::{self, organize},
     paths,
     reveal::{self, Asker},
-    storage::Compare,
+    storage::{Compare, Verified},
     volumes,
 };
 use serde::{Deserialize, Serialize};
@@ -101,7 +101,7 @@ pub(crate) enum Pending {
     /// A folder's files, being looked through for copies.
     Compare(Arc<Compare>),
     /// The files a cleanup can be made of, by their places in the scan.
-    Verified(HashMap<usize, Seen>),
+    Verified(HashMap<usize, Verified>),
     /// What Organize found in the folder.
     Loose(PathBuf, Vec<Option<organize::Member>>),
 }

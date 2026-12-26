@@ -4,9 +4,9 @@
 use super::{Answer, Run, json};
 use crate::service::Pending;
 use monodrive_core::{
-    ops::{Copies, Request, Seen},
+    ops::{Copies, Request},
     sizes,
-    storage::{self, Compare, MAX_ITEMS, Report, Stop, Summary, Usage},
+    storage::{self, Compare, MAX_ITEMS, Report, Stop, Summary, Usage, Verified},
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -274,19 +274,32 @@ impl Ask {
     }
 }
 
-/// Only what was read whole, as it was then, can be in a cleanup.
-fn cleanup(seen: &HashMap<usize, Seen>, groups: &[Chosen]) -> Result<Request, String> {
-    let named = |files: &[usize]| {
-        files
-            .iter()
-            .map(|file| seen.get(file).cloned())
-            .collect::<Option<Vec<_>>>()
-            .ok_or("That copy wasn't read whole, so it stays.")
-    };
+/// Only what was read whole, as it was then, can be in a cleanup, and only
+/// beside a copy with the same contents that stays.
+fn cleanup(read: &HashMap<usize, Verified>, groups: &[Chosen]) -> Result<Request, String> {
     let copies = |chosen: &Chosen| {
+        let named = |files: &[usize]| {
+            files
+                .iter()
+                .map(|file| read.get(file))
+                .collect::<Option<Vec<_>>>()
+                .ok_or("That copy wasn't read whole, so it stays.")
+        };
+        let (keep, trash) = (named(&chosen.keep)?, named(&chosen.trash)?);
+        let stays = keep.first().ok_or("One copy has to stay.")?;
+        if keep
+            .iter()
+            .chain(&trash)
+            .any(|file| file.contents != stays.contents)
+            || chosen.trash.iter().any(|file| chosen.keep.contains(file))
+        {
+            return Err("Those files aren't copies of each other, so they stay.".to_string());
+        }
+        let seen =
+            |files: Vec<&Verified>| files.into_iter().map(|file| file.seen.clone()).collect();
         Ok(Copies {
-            keep: named(&chosen.keep)?,
-            trash: named(&chosen.trash)?,
+            keep: seen(keep),
+            trash: seen(trash),
         })
     };
     Ok(Request::TrashDuplicates {
@@ -382,7 +395,7 @@ mod tests {
         said(&desk, 7, json!({ "Keep": { "files": files } }));
         let hold = |run: u64, trash: u64| {
             begin(&desk, run);
-            let groups = json!([{ "keep": [a_at], "trash": [trash] }]);
+            let groups = json!([{ "keep": if trash == a_at { vec![] } else { vec![a_at] }, "trash": [trash] }]);
             ask(
                 &desk,
                 run,
@@ -392,6 +405,7 @@ mod tests {
         let why = hold(8, solo_at).unwrap_err();
         assert!(why.contains("wasn't read whole"), "{why}");
         assert!(desk.replies.take(8).is_none());
+        assert_eq!(hold(12, a_at).unwrap_err(), "One copy has to stay.");
         // A scan stays there to plan from again.
         for run in [9, 10] {
             hold(run, b_at).unwrap();
@@ -408,6 +422,55 @@ mod tests {
         }
         said(&desk, 7, json!("Forget"));
         assert_eq!(hold(11, b_at).unwrap_err(), EXPIRED);
+    }
+
+    #[test]
+    fn a_file_with_other_contents_is_never_a_copy_whatever_blood_says() {
+        let (_dir, root) = folder();
+        for (name, text) in [
+            ("a", "same bytes"),
+            ("b", "same bytes"),
+            ("c", "other data"),
+        ] {
+            fs::write(root.join(name), text).unwrap();
+        }
+        let desk = desk();
+        meet(&desk, 7, &root);
+        let files: Vec<u64> = same_size(&desk, 7, 1)
+            .iter()
+            .map(|(file, _)| *file)
+            .collect();
+        let read = said(
+            &desk,
+            7,
+            json!({ "Read": { "files": files, "whole": true } }),
+        );
+        let odd = (0..3)
+            .find(|&n| {
+                (0..3)
+                    .filter(|&m| read["same"][m] == read["same"][n])
+                    .count()
+                    == 1
+            })
+            .unwrap();
+        let twins: Vec<u64> = files
+            .iter()
+            .copied()
+            .filter(|&file| file != files[odd])
+            .collect();
+        said(&desk, 7, json!({ "Keep": { "files": files } }));
+        for (run, keep, trash) in [
+            (8, vec![twins[0]], vec![files[odd]]),
+            (9, vec![files[odd]], vec![twins[0]]),
+            (10, vec![twins[0], files[odd]], vec![twins[1]]),
+            (11, vec![twins[0]], vec![twins[0]]),
+        ] {
+            begin(&desk, run);
+            let hold = json!({ "HoldCleanup": { "scan": 7, "groups": [{ "keep": keep, "trash": trash }] } });
+            let why = ask(&desk, run, hold).unwrap_err();
+            assert!(why.contains("aren't copies"), "{why}");
+            assert!(desk.replies.take(run).is_none());
+        }
     }
 
     #[test]

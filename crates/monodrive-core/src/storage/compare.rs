@@ -16,8 +16,21 @@ use std::time::Instant;
 pub struct Compare {
     pub report: Report,
     deadline: Option<Instant>,
-    /// Each file read whole, as it was before that.
-    whole: Mutex<HashMap<usize, (FileId, Stamp)>>,
+    /// Each file read whole: its contents, and what it was before that.
+    whole: Mutex<HashMap<usize, Whole>>,
+}
+
+#[derive(Clone, Copy)]
+struct Whole {
+    contents: blake3::Hash,
+    found: (FileId, Stamp),
+}
+
+/// A file read whole, as it was just before.
+pub struct Verified {
+    pub seen: Seen,
+    /// The same for the same contents.
+    pub contents: blake3::Hash,
 }
 
 /// A file as large as another in its scan.
@@ -91,8 +104,9 @@ impl Compare {
                     let next = numbers.len();
                     let same = *numbers.entry(read.hash).or_insert(next);
                     said.insert(file, (same, read.stamp.is_some()));
-                    if let Some(stamp) = read.stamp {
-                        stamps.insert(file, stamp);
+                    if let Some(found) = read.stamp {
+                        let contents = read.hash;
+                        stamps.insert(file, Whole { contents, found });
                     }
                 }
                 Err(why) => failed.push((file, why)),
@@ -127,14 +141,15 @@ impl Compare {
 
     /// Those of `files` read whole, as they were just before, which is all a
     /// cleanup can be made of.
-    pub fn verified(&self, files: &[usize]) -> HashMap<usize, Seen> {
+    pub fn verified(&self, files: &[usize]) -> HashMap<usize, Verified> {
         let whole = self.whole.lock().unwrap_or_else(PoisonError::into_inner);
         files
             .iter()
             .filter_map(|&file| {
-                let found = *whole.get(&file)?;
+                let Whole { contents, found } = *whole.get(&file)?;
                 let path = self.report.path(&self.report.files[file]);
-                Some((file, Seen { path, found }))
+                let seen = Seen { path, found };
+                Some((file, Verified { seen, contents }))
             })
             .collect()
     }
