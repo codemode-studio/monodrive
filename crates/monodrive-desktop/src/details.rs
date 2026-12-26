@@ -1,7 +1,5 @@
 use crate::{
-    browse, edits,
-    markdown::{self, MdBlock},
-    media,
+    browse, edits, media,
     syntax::{self, MAX_LINE_CHARS, MAX_LINES, StyledLine},
 };
 use monodrive_core::{
@@ -74,7 +72,6 @@ pub(crate) enum PreviewBody {
         cut_label: String,
     },
     Rich {
-        blocks: Vec<MdBlock>,
         source: Vec<StyledLine>,
         is_html: bool,
         cut: bool,
@@ -357,13 +354,10 @@ pub(crate) fn read(path: &Path, mode: DetailMode, sizes: &Sizes) -> Result<Detai
         },
         Kind::Markdown => match preview::read_text(path) {
             Ok(file) => {
-                let folder = path.parent().unwrap_or(path);
-                let blocks = markdown::parse_markdown(&file.text, folder);
                 let (source, lines_cut) = syntax::file(&file.text, path);
                 let cut = file.cut || lines_cut;
                 details.cut = cut;
                 details.body = PreviewBody::Rich {
-                    blocks,
                     source,
                     is_html: false,
                     cut,
@@ -373,13 +367,10 @@ pub(crate) fn read(path: &Path, mode: DetailMode, sizes: &Sizes) -> Result<Detai
         },
         Kind::Html => match preview::read_text(path) {
             Ok(file) => {
-                let folder = path.parent().unwrap_or(path);
-                let blocks = markdown::parse_html(&file.text, folder);
                 let (source, lines_cut) = syntax::file(&file.text, path);
                 let cut = file.cut || lines_cut;
                 details.cut = cut;
                 details.body = PreviewBody::Rich {
-                    blocks,
                     source,
                     is_html: true,
                     cut,
@@ -823,16 +814,12 @@ mod tests {
         std::fs::write(&md, "# Hello\n\nBody with `code`.\n").unwrap();
         let md_details = read(&md, DetailMode::Preview, &sizes).unwrap();
         let PreviewBody::Rich {
-            blocks,
-            source,
-            is_html,
-            ..
+            source, is_html, ..
         } = &md_details.body
         else {
             panic!("expected Rich");
         };
         assert!(!is_html);
-        assert_eq!(blocks.len(), 2);
         assert!(!source.is_empty());
 
         let html = dir.path().join("page.html");

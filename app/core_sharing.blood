@@ -1,0 +1,42 @@
+namespace monodrive.core
+
+@derive(std.Json)
+pub enum SharingAsk {
+    ReadAirDrop
+    OpenAirDropSettings
+    SendAirDrop { paths: Vec<str> }
+    ChoosePaths { files: bool, directories: bool, multiple: bool, prompt: str }
+    ShareMenu { paths: Vec<str>, x: f32, y: f32, localsend: bool }
+}
+
+pub fn read_airdrop() -> Pair<str, Option<monodrive.Discoverable>> needs { Core } fails { Failure } {
+    read(.Sharing { ask: .ReadAirDrop })?
+}
+
+pub fn open_airdrop_settings() needs { Core } fails { Failure } {
+    let _ = Core.ask(.Sharing { ask: .OpenAirDropSettings })?
+}
+
+pub fn send_airdrop(paths: Vec<str>) needs { Core } fails { Failure } {
+    let _ = Core.ask(.Sharing { ask: .SendAirDrop { paths: paths.clone() } })?
+}
+
+pub struct ChooseOptions {
+    files: bool
+    directories: bool
+    multiple: bool
+    prompt: str
+}
+
+pub fn choose_paths(options: ChooseOptions) -> Option<Vec<str>> needs { Core } fails { Failure } {
+    read(.Sharing { ask: .ChoosePaths {
+        files: options.files
+        directories: options.directories
+        multiple: options.multiple
+        prompt: options.prompt.clone()
+    } })?
+}
+
+pub fn share_menu(paths: Vec<str>, x: f32, y: f32, localsend: bool) needs { Core } fails { Failure } {
+    let _ = Core.ask(.Sharing { ask: .ShareMenu { paths: paths.clone(), x, y, localsend } })?
+}

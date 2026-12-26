@@ -326,3 +326,28 @@ fn overview_data(read: core.OverviewRead, changes: Vec<core.AgentChange>, measur
     }
     data
 }
+
+fn clean_suggestion(path: str) -> Changed needs { core.Core } fails { core.Failure } {
+    let env = core.env()?
+    let done = core.clean(env, path)?
+    if succeeded(done) { core.forget(env, path, false)? }
+    outcome_changed(done, true)
+}
+
+fn trash_scanned(path: str) -> Changed needs { core.Core } fails { core.Failure } {
+    let done = core.submit_change(.Trash { paths: [path.clone()] })?
+    if succeeded(done) { core.forget(core.env()?, path, true)? }
+    outcome_changed(done, true)
+}
+
+fn remove_download(path: str) -> Event needs { core.Core } fails { core.Failure } {
+    let _ = core.cloud_remove(path)?
+    core.forget(core.env()?, path, false)?
+    .Notice { message: "Removing the download of ${quoted_path(path)}" }
+}
+
+/// Whether nothing in it failed.
+priv fn succeeded(done: core.Outcome) -> bool {
+    for item in done.items { if item.result is .Err { .. } { return false } }
+    true
+}

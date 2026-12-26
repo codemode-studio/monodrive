@@ -27,9 +27,12 @@ pub shareable service Core {
 pub enum Ask {
     Archives { ask: ArchivesAsk }
     Browse { ask: BrowseAsk }
+    Changes { ask: ChangesAsk }
+    Markdown { ask: MarkdownAsk }
     Overview { ask: OverviewAsk }
     Plans { ask: PlansAsk }
     Settings { ask: SettingsAsk }
+    Sharing { ask: SharingAsk }
     Worktrees { ask: WorktreesAsk }
 }
 

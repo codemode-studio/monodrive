@@ -1,0 +1,71 @@
+namespace monodrive
+
+test "Markdown and HTML cross the real bridge into styled blocks with syntax highlighting" {
+    provide { std.sys.Host, Native, core.Calls } {
+        let tmp = std.r#test.TempDir.with_prefix("monodrive-md-")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let dir = tmp.path()
+        let img = "$dir/pic.png"
+        std.sys.write_text(img, "not-even-decoded-for-classify")?
+        let md = "$dir/README.md"
+        std.sys.write_text(md, "# Title\n\nSome **bold**, *italic*, `code` and [a link](https://x.y).\n\n- [x] done\n- [ ] todo\n\n1. first\n   - nested\n2. second\n\n```rust\nfn a() {}\n```\n\n> said\n\n![local](pic.png?v=1)\n\n![remote](https://x.y/a.png)\n\n---\n")?
+        let html = "$dir/page.html"
+        std.sys.write_text(html, "<html><head><style>body{color:red}</style><script>alert(1)</script><svg><path/></svg></head><body><!-- hidden --><h1>Hello &amp; &#x57;elcome</h1><p>Read <a href=\"https://example.com\">docs</a>, <a href=\"javascript:evil()\">no</a>, <b>bold</b> and <code>run</code>.</p><ul><li>First</li><li>Second</li></ul><blockquote>Quote</blockquote><pre>line1\nline2\n</pre><img src=\"pic.png#top\"><img src=\"https://x.y/b.png\"><hr></body></html>")?
+
+        let d = Desktop.open()
+        defer d.close()
+        core.Calls.begin(d.desk, 21)
+        provide { core.Native(d.desk, 21) } {
+            let md_ev = last_answer(.Details { path: md.clone(), mode: .Preview })
+            let .Details { details: md_det } = md_ev else { assert false; return }
+            let .Rich { blocks, source, is_html: false, .. } = md_det.body else { assert false; return }
+            assert !source.is_empty()
+            assert blocks[0] is .Heading { level: 1, inline } && inline.text == "Title"
+            let .Paragraph { inline: para } = blocks[1] else { assert false; return }
+            assert para.text == "Some bold, italic, code and a link."
+            assert para.text[para.bold[0].start..para.bold[0].end] == "bold"
+            assert para.text[para.italic[0].start..para.italic[0].end] == "italic"
+            assert para.text[para.code[0].start..para.code[0].end] == "code"
+            assert para.links.len() == 1 && para.links[0].url == "https://x.y"
+            assert blocks[2] is .Item { marker: "•", depth: 0, inline } && inline.text == "☑ done"
+            assert blocks[3] is .Item { marker: "•", depth: 0, inline } && inline.text == "☐ todo"
+            assert blocks[4] is .Item { marker: "1.", depth: 0, inline } && inline.text == "first"
+            assert blocks[5] is .Item { marker: "•", depth: 1, inline } && inline.text == "nested"
+            assert blocks[6] is .Item { marker: "2.", depth: 0, inline } && inline.text == "second"
+            assert blocks[7] is .Code { text: "fn a() {}", spans } && !spans.is_empty() && spans[0].kind == 0
+            assert blocks[8] is .Quote { inline } && inline.text == "said"
+            assert blocks[9] is .Image { path } && path == img
+            assert blocks[10] is .Rule
+
+            let html_ev = last_answer(.Details { path: html.clone(), mode: .Preview })
+            let .Details { details: html_det } = html_ev else { assert false; return }
+            let .Rich { blocks: hblocks, is_html: true, .. } = html_det.body else { assert false; return }
+            assert hblocks[0] is .Heading { level: 1, inline } && inline.text == "Hello & Welcome"
+            let .Paragraph { inline: hp } = hblocks[1] else { assert false; return }
+            assert hp.text == "Read docs, no, bold and run."
+            assert hp.links.len() == 1 && hp.links[0].url == "https://example.com"
+            assert hp.bold.len() == 1 && hp.text[hp.bold[0].start..hp.bold[0].end] == "bold"
+            assert hp.code.len() == 1 && hp.text[hp.code[0].start..hp.code[0].end] == "run"
+            assert hblocks[2] is .Item { marker: "•", depth: 0, inline } && inline.text == "First"
+            assert hblocks[3] is .Item { marker: "•", depth: 0, inline } && inline.text == "Second"
+            assert hblocks[4] is .Quote { inline } && inline.text == "Quote"
+            assert hblocks[5] is .Code { text: "line1\nline2", .. }
+            assert hblocks[6] is .Image { path } && path == img
+            assert hblocks[7] is .Rule
+        }
+        core.Calls.end(d.desk, 21)
+    }
+}
+
+test "HTML entity decoding handles named, decimal, hex and invalid entities safely" {
+    assert decode_html_entities("a &amp; b &lt;c&gt; &quot;d&quot; &#39;e&#39; &nbsp;f") == "a & b <c> \"d\" 'e'  f"
+    assert decode_html_entities("&#65;&#x42;&#X43;") == "ABC"
+    assert decode_html_entities("&unknown; &amp &; &#99999999;") == "&unknown; &amp &; &#99999999;"
+}
+
+test "attributes with letters that change size in lowercase still read as they're written" {
+    let blocks = parse_html("<p><a title=\"İİİİ\" href=\"https://é.example/ü\">İzmir</a></p><img alt=İİ src=\"ü.png\">", "/docs", |_| true)
+    assert blocks.len() == 2
+    assert blocks[0] is .Paragraph { inline } && inline.text == "İzmir" && inline.links[0].url == "https://é.example/ü"
+    assert blocks[1] is .Image { path } && path == "/docs/ü.png"
+}

@@ -1,0 +1,271 @@
+namespace monodrive
+
+priv fn core_task(source: str, done: Option<core.JobDone> = .None, name: Option<str> = .None) -> core.JobTask {
+    core.JobTask { source: source.clone(), done: done.clone(), name: name.clone() }
+}
+
+test "outcome wording keeps at most three errors, drops non-UTF-8 paths and guards undo" {
+    let ok_outcome = core.Outcome {
+        op: 11, title: "Rename"
+        items: [
+            core.OutcomeItem { path: "/d/a", result: .Ok { path: "/d/b" } }
+            core.OutcomeItem { path: "/d/bad", result: .Ok { path: "/d/\u{FFFD}" } }
+            core.OutcomeItem { path: "/d/e1", result: .Err { error: "err 1" } }
+            core.OutcomeItem { path: "/d/e2", result: .Err { error: "err 2" } }
+            core.OutcomeItem { path: "/d/e3", result: .Err { error: "err 3" } }
+            core.OutcomeItem { path: "/d/e4", result: .Err { error: "err 4" } }
+        ]
+    }
+    let ch = outcome_changed(ok_outcome, true)
+    assert ch.undo == .Some(11)
+    assert ch.title == "Rename"
+    assert ch.paths == ["/d/b"]
+    assert ch.error == "err 1\nerr 2\nerr 3"
+    assert !ch.job && ch.job_id.is_none()
+
+    let undone = outcome_changed(ok_outcome, false)
+    assert undone.undo.is_none()
+
+    let queued = outcome_changed(core.Outcome { op: 22, title: "Copy", job: true }, true)
+    assert queued.undo.is_none() && queued.job && queued.job_id == .Some(22)
+
+    assert change_reversible(.Trash { paths: ["/a"] })
+    assert !change_reversible(.Undo)
+    assert !change_reversible(.UndoOf { op: 1 })
+    assert !change_reversible(.Redo)
+    assert !change_reversible(.Cancel { job: 1 })
+    assert !change_reversible(.Continue { job: 1, resolution: .Retry })
+}
+
+test "activity names the conflicting destination not the next source" {
+    let job = job_summary(core.Job {
+        id: 1, run: 1, origin: .Window, started: 0, undoable: false, kind: .Copy
+        title: "Copy", into: "/to", state: .Waiting, bytes: 0, total_bytes: 42
+        tasks: [
+            core_task("/from/one", .Some(.Skipped { reason: "skipped" }))
+            core_task("/from/two", .Some(.Failed { reason: "already exists" }))
+            core_task("/from/three")
+        ]
+    }, "/home/u")
+    assert job.waiting == .Some("/to/two")
+    assert job.error == "already exists"
+    assert job.detail == "\"two\" is already in to"
+    assert !job.detail_danger
+    assert job.title == "Copying 3 items to to"
+    assert job.tasks.len() == 3
+    assert job.tasks[0].status == "skipped"
+    assert job.tasks[1].status == "failed"
+    assert job.tasks[2].status == "waiting"
+}
+
+test "running job reports current item, agent origin and erase counts" {
+    let job = job_summary(core.Job {
+        id: 7, run: 7, origin: .Agent { client: .Some("claude-code") }, started: 150, undoable: false
+        kind: .Erase, title: "Empty Trash", into: "/Users/me/.Trash", state: .Running
+        bytes: 0, total_bytes: 0
+        tasks: [
+            core_task("/Users/me/.Trash/a", .Some(.Erased))
+            core_task("/Users/me/.Trash/b")
+            core_task("/Users/me/.Trash/c")
+        ]
+    }, "/Users/me")
+    assert job.title == "Emptying the Trash"
+    assert job.caption == "1 of 3 items · claude-code"
+    assert job.agent == .Some("claude-code") && !job.origin_window
+    assert job.current_item == .Some("b")
+    assert job.tasks[0].status == "done" && job.tasks[0].note == "Erased"
+    assert job.tasks[1].status == "now" && job.tasks[1].note == "Erasing"
+    assert job.tasks[2].status == "waiting" && job.tasks[2].note == "Waiting"
+}
+
+test "job titles, reports, cloud refusals and short reasons match every kind" {
+    let erase_all = core.Job {
+        id: 2, run: 2, kind: .Erase, title: "Empty Trash", into: "/home/u/.Trash", state: .Completed
+        tasks: [core_task("/home/u/.Trash/a", .Some(.Erased)), core_task("/home/u/.Trash/b", .Some(.Erased))]
+    }
+    assert job_title(erase_all, "/home/u") == "Emptied the Trash"
+    assert job_report(erase_all, "/home/u") == "Erased 2 items for good"
+
+    let erase_partial = core.Job {
+        tasks: [core_task("/home/u/.Trash/a", .Some(.Erased)), core_task("/home/u/.Trash/b", .Some(.Failed { reason: "locked" }))]
+        ..erase_all.clone()
+    }
+    assert job_report(erase_partial, "/home/u") == "Erased 1 item for good. 1 wasn't erased."
+
+    let erase_cancelled = core.Job { state: .Cancelled, ..erase_partial.clone() }
+    assert job_report(erase_cancelled, "/home/u") == "Stopped emptying the Trash. 1 of 2 items erased for good."
+
+    let trash_cancelled = core.Job {
+        id: 3, run: 3, kind: .Trash, title: "Trash", into: "/home/u/.Trash", state: .Cancelled
+        tasks: [
+            core_task("/home/u/a", .Some(.To { path: "/home/u/.Trash/a" }))
+            core_task("/home/u/b")
+        ]
+    }
+    assert job_title(trash_cancelled, "/home/u") == "Stopped moving 2 items to the Trash"
+    assert job_report(trash_cancelled, "/home/u") == "Stopped moving to the Trash. 1 of 2 items moved."
+
+    let upload = core.Job {
+        id: 4, run: 4, kind: .Upload, title: "Upload", into: "nas:/srv/media/", state: .Completed
+        tasks: [core_task("/home/u/clip.mov", .Some(.To { path: "nas:/srv/media/clip.mov" }))]
+    }
+    assert job_title(upload, "/home/u") == "Copied \"clip.mov\" to media on nas"
+    assert job_summary(upload, "/home/u").upload == .Some("nas:/srv/media/")
+
+    let download = core.Job {
+        id: 5, run: 5, kind: .Download, title: "Download", into: "/home/u/Downloads", state: .Running
+        tasks: [core_task("nas:/srv/clip.mov")]
+    }
+    assert job_title(download, "/home/u") == "Copying \"clip.mov\" from nas to Downloads"
+
+    let compress = core.Job {
+        id: 6, run: 6, kind: .Compress, title: "Compress", into: "/home/u/Docs", state: .Completed
+        tasks: [core_task("/home/u/Docs/report.pdf", .Some(.To { path: "/home/u/Docs/report.pdf.zip" }))]
+    }
+    assert job_title(compress, "/home/u") == "Compressed into \"report.pdf.zip\""
+
+    let cloud_fail = job_summary(core.Job {
+        id: 8, run: 8, kind: .Copy, title: "Copy", into: "/home/u/Dest", state: .Failed
+        tasks: [core_task("/home/u/Cloud/pic.png", .Some(.Failed { reason: "/home/u/Cloud/pic.png isn't downloaded. Download it first." }))]
+    }, "/home/u")
+    assert cloud_fail.refused_cloud == .Some("/home/u/Cloud/pic.png")
+    assert cloud_fail.detail == "pic.png isn't downloaded. Download it first."
+    assert cloud_fail.detail_danger
+
+    let shortened = short_reason("/home/u/a/b/file.txt: denied in /home/u/other/x", ["/home/u/a", "/home/u/a/b"], "/home/u")
+    assert shortened == "file.txt: denied in ~/other/x"
+    assert short_reason("/a: denied in /b/c", ["/"], "/home/u") == "/a: denied in /b/c"
+}
+
+priv layer FakeChangesCore(sent: std.sync.Channel<str>, chosen: Option<Vec<str>>): core.Core {
+    fn ask(ask: core.Ask) -> Vec<u8> fails { core.Failure } {
+        match ask {
+            .Overview { ask: .Env } => std.bytes.of_str(std.json.encode(core.Env {
+                home: "/home/u", root: "/", trash: "/trash", store: core.Store { places: "/home/u/places.json", recents: "/home/u/recents.json" }
+            }))
+            .Browse { ask: .Places { ask: .ClearRecents, .. } } => {
+                let _ = sent.try_send("clear_recents")
+                std.bytes.of_str("null")
+            }
+            .Changes { ask: .Origins { paths } } => {
+                let res: Vec<Option<str>> = []
+                for p in paths {
+                    if p.ends_with("known") { res.push(.Some("/home/u/known")) } else { res.push(.None) }
+                }
+                std.bytes.of_str(std.json.encode(res))
+            }
+            .Changes { ask: .CloudDownload { path } } => {
+                if path.ends_with("local") { std.bytes.of_str(std.json.encode(core.CloudAsked.Unneeded)) }
+                else if path.ends_with("bad") { fail .Said("/home/u/Cloud/bad: offline") }
+                else { std.bytes.of_str(std.json.encode(core.CloudAsked.Requested)) }
+            }
+            .Changes { ask: .CloudProgress { paths } } => {
+                let out: Vec<core.CloudProgress> = []
+                for p in paths {
+                    if p.ends_with("done1") || p.ends_with("done2") { out.push(.Done) }
+                    else { out.push(.Failed("/home/u/Cloud/err: lost")) }
+                }
+                std.bytes.of_str(std.json.encode(out))
+            }
+            .Changes { ask: .CloudRemove { .. } } => std.bytes.of_str(std.json.encode(core.CloudAsked.Requested))
+            .Sharing { ask: .ReadAirDrop } => {
+                let pair = core.Pair { a: "Sam Rivera", b: Option.Some(Discoverable.Everyone) }
+                std.bytes.of_str(std.json.encode(pair))
+            }
+            .Sharing { ask: .ChoosePaths { .. } } => std.bytes.of_str(std.json.encode(chosen))
+            .Sharing { ask: .SendAirDrop { paths } } => {
+                let _ = sent.try_send("airdrop:${std.text.join(paths, ",")}")
+                std.bytes.of_str("null")
+            }
+            _ => fail .Said("unexpected ask")
+        }
+    }
+}
+
+test "cloud downloads, recents, restorable and AirDrop sequencing follow core replies" {
+    provide { std.sys.Host } {
+        let sent = std.sync.Channel.unbounded<str>()
+        provide { FakeChangesCore(sent, .Some(["/home/u/a.pdf"])) } {
+            let cleared = last_answer(.ClearRecents)
+            assert cleared is .Changed { changed } && changed.title == "Cleared Recents" && !changed.job
+            assert sent.try_recv() is .Ok("clear_recents")
+
+            let rest = last_answer(.Restorable { paths: ["/trash/known", "/trash/foreign"] })
+            assert rest is .Restorable { paths } && paths == ["/trash/known"]
+
+            let refreshed: Vec<str> = []
+            let dl_done = answer(.Pages { task: .CloudDownload { path: "/home/u/Cloud/local" } }) { move ev =>
+                if ev is .FolderChanged { path } { refreshed.push(path) }
+            }
+            assert dl_done is .Pages { event: .CloudUpdates { updates } } && updates[0].state == "done"
+            assert refreshed == ["/home/u/Cloud"]
+
+            let dl_err = last_answer(.Pages { task: .CloudDownload { path: "/home/u/Cloud/bad" } })
+            assert dl_err is .Pages { event: .CloudUpdates { updates } } && updates[0].state == "failed" && updates[0].error == "bad: offline"
+
+            refreshed.clear()
+            let prog = answer(.Pages { task: .CloudProgress { paths: ["/home/u/Cloud/done1", "/home/u/Cloud/done2", "/home/u/Cloud/err"] } }) { move ev =>
+                if ev is .FolderChanged { path } { refreshed.push(path) }
+            }
+            assert prog is .Pages { event: .CloudUpdates { updates } } && updates.len() == 3 && updates[2].error == "err: lost"
+            assert refreshed == ["/home/u/Cloud"]
+
+            refreshed.clear()
+            let removed = answer(.Pages { task: .CloudRemove { path: "/home/u/Cloud/clip.mov" } }) { move ev =>
+                if ev is .FolderChanged { path } { refreshed.push(path) }
+            }
+            assert removed is .Notice { message } && message == "Removed the download of \"clip.mov\""
+            assert refreshed == ["/home/u/Cloud"]
+
+            let ad = last_answer(.Share { task: .ReadAirDrop })
+            assert ad is .Share { event: .AirDrop { me, discoverable } } && me == "Sam Rivera" && discoverable == .Some(.Everyone)
+
+            let picked = last_answer(.Share { task: .ChooseAirDrop })
+            assert picked is .Done
+            assert sent.try_recv() is .Ok("airdrop:/home/u/a.pdf")
+        }
+        std.sync.Channel.release(move sent)
+
+        // Cancelled picker never invokes SendAirDrop.
+        let sent2 = std.sync.Channel.unbounded<str>()
+        provide { FakeChangesCore(sent2, .None) } {
+            assert last_answer(.Share { task: .ChooseAirDrop }) is .Done
+            assert sent2.try_recv() is .Err(_)
+        }
+        std.sync.Channel.release(move sent2)
+    }
+}
+
+priv layer FakeCleanCore(asked: std.sync.Channel<str>, refused: bool): core.Core {
+    fn ask(ask: core.Ask) -> Vec<u8> fails { core.Failure } {
+        let _ = asked.try_send(std.json.encode(ask))
+        match ask {
+            .Overview { ask: .Env } => std.bytes.of_str(std.json.encode(core.Env {
+                home: "/home/u", root: "/", trash: "/trash", store: core.Store { places: "/p", recents: "/r" }
+            }))
+            .Overview { ask: .Clean { .. } } | .Changes { ask: .Submit { change: .Trash { .. } } } => {
+                let result: core.ItemResult = if refused { .Err { error: "Busy" } } else { .Ok { path: "/trash/x" } }
+                std.bytes.of_str(std.json.encode(core.Outcome { op: 4, title: "Trash", items: [core.OutcomeItem { path: "/x", result }] }))
+            }
+            .Overview { ask: .Forget { .. } } => std.bytes.of_str("null")
+            _ => fail .Said("unexpected ask")
+        }
+    }
+}
+
+test "the Overview forgets what it cleaned, and keeps what wouldn't go" {
+    provide { std.sys.Host } {
+        for refused in [false, true] {
+            let asked = std.sync.Channel.unbounded<str>()
+            provide { FakeCleanCore(asked, refused) } {
+                assert last_answer(.Pages { task: .OverviewClean { path: "/home/u/target" } }) is .Changed { changed } && changed.undo.is_none() == refused
+                assert last_answer(.Pages { task: .OverviewTrashRow { path: "/home/u/old" } }) is .Changed { .. }
+            }
+            let forgot: Vec<str> = []
+            while asked.try_recv() is .Ok(ask) { if ask.contains("Forget") { forgot.push(move ask) } }
+            assert forgot.len() == (if refused { 0u64 } else { 2u64 })
+            assert refused || (forgot[0].contains("target") && forgot[0].contains("\"scanned\":false") && forgot[1].contains("old") && forgot[1].contains("\"scanned\":true"))
+            std.sync.Channel.release(move asked)
+        }
+    }
+}

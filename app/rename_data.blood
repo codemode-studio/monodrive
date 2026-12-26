@@ -3,13 +3,6 @@ namespace monodrive
 /// How many of the files going to a folder Organize names.
 priv const ORGANIZE_SHOWN: u64 = 6
 
-/// `why` without the path of `folder`, which the page already shows, and with
-/// the home folder as `~`.
-fn short_reason(why: str, folder: str, home: str) -> str {
-    let said = why.replace(if folder.ends_with("/") { folder.clone() } else { "$folder/" }, "")
-    if home == "" { said } else { said.replace("$home/", "~/") }
-}
-
 fn preview_names(paths: Vec<str>, rule: core.Rule, folder: str) -> BatchPreviewData needs { core.Core } fails { core.Failure } {
     batch_preview(core.rename_plan(paths, rule)?, folder, core.env()?.home)
 }
@@ -29,7 +22,7 @@ fn batch_preview(plan: core.NamePlan, folder: str, home: str) -> BatchPreviewDat
             .Invalid(why) | .Collision(why) => {
                 preview.problems += 1
                 shown.problem = true
-                shown.note = .Some(short_reason(why, folder, home))
+                shown.note = .Some(short_reason(why, [folder.clone()], home))
             }
         }
         preview.rows.push(move shown)

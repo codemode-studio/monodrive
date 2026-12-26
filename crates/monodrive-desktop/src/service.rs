@@ -1,8 +1,8 @@
 use crate::{
     bridge::plans,
     browse::store,
-    changes::{self, Change, Changed, Job},
-    details::{self, DetailMode, Details, FolderSizeDto},
+    changes::{self, Changed},
+    details::{self, FolderSizeDto},
     drag,
     edits::{self, EditEvent, EditTask},
     feedback, file_icons, finder, localsend,
@@ -102,27 +102,13 @@ pub(crate) enum Pending {
     Duplicates(Arc<Duplicates>),
 }
 
-#[derive(Deserialize)]
-pub(crate) enum PagesTask {
-    OverviewClean { path: PathBuf },
-    OverviewTrashRow { path: PathBuf },
-    OverviewRemoveDownload { path: PathBuf },
-    CloudDownload { path: PathBuf },
-    CloudProgress { paths: Vec<PathBuf> },
-    CloudRemove { path: PathBuf },
-}
-
 #[derive(Serialize)]
 pub(crate) enum PagesEvent {
     DuplicatesProgress { items: u64, read: u64 },
-    CloudUpdates { updates: Vec<changes::CloudUpdate> },
 }
 
 #[derive(Deserialize)]
 pub(crate) enum Task {
-    Pages {
-        task: PagesTask,
-    },
     Notify {
         task: notify::Task,
     },
@@ -212,10 +198,6 @@ pub(crate) enum Task {
         art: file_icons::Art,
         pixels: u32,
     },
-    Details {
-        path: PathBuf,
-        mode: DetailMode,
-    },
     MeasureFolder {
         path: PathBuf,
         #[serde(skip)]
@@ -247,21 +229,11 @@ pub(crate) enum Task {
     SettingsOp {
         op: settings::PictureTask,
     },
-    Change {
-        change: Change,
-    },
     Device {
         paths: Vec<PathBuf>,
     },
-    Restorable {
-        paths: Vec<PathBuf>,
-    },
-    Jobs,
     LocalSend {
         task: localsend::Task,
-    },
-    Share {
-        task: sharing::Task,
     },
 }
 
@@ -352,9 +324,6 @@ pub(crate) enum Event {
     Picture(Option<details::Picture>),
     #[serde(skip)]
     VideoFrame(media::VideoFrame),
-    Details {
-        details: Box<Details>,
-    },
     FolderSize {
         size: FolderSizeDto,
     },
@@ -372,12 +341,6 @@ pub(crate) enum Event {
     },
     Device {
         device: Option<u64>,
-    },
-    Restorable {
-        paths: Vec<PathBuf>,
-    },
-    Jobs {
-        jobs: Vec<Job>,
     },
     FolderChanged {
         path: PathBuf,
@@ -476,74 +439,8 @@ impl Worker {
         self.volumes = volumes::watch(move || volumes.post(0, Event::PlacesChanged)).ok();
     }
 
-    fn run_pages(&mut self, task: PagesTask, tx: &Sender) -> Result<Event, String> {
-        let pages = |event: PagesEvent| Event::Pages { event };
-        let event = match task {
-            PagesTask::OverviewClean { path } => Event::Changed {
-                changed: changes::outcome(storage::clean(&path, self.client()?)?, true),
-            },
-            PagesTask::OverviewTrashRow { path } => Event::Changed {
-                changed: changes::outcome(
-                    storage::trash_overview_scan_row(&path, self.client()?)?,
-                    true,
-                ),
-            },
-            PagesTask::OverviewRemoveDownload { path } => Event::Notice {
-                message: storage::remove_overview_download(&path)?,
-            },
-            PagesTask::CloudDownload { path } => {
-                let update = changes::cloud_download(&path);
-                if update.state == "done"
-                    && let Some(parent) = path.parent()
-                {
-                    tx.post(
-                        0,
-                        Event::FolderChanged {
-                            path: parent.to_path_buf(),
-                        },
-                    );
-                }
-                pages(PagesEvent::CloudUpdates {
-                    updates: vec![update],
-                })
-            }
-            PagesTask::CloudProgress { paths } => {
-                let updates = changes::cloud_progress(&paths);
-                let mut refreshed = std::collections::HashSet::new();
-                for (path, update) in paths.iter().zip(&updates) {
-                    if update.state == "done"
-                        && let Some(parent) = path.parent()
-                        && refreshed.insert(parent.to_path_buf())
-                    {
-                        tx.post(
-                            0,
-                            Event::FolderChanged {
-                                path: parent.to_path_buf(),
-                            },
-                        );
-                    }
-                }
-                pages(PagesEvent::CloudUpdates { updates })
-            }
-            PagesTask::CloudRemove { path } => {
-                let message = changes::cloud_remove(&path)?;
-                if let Some(parent) = path.parent() {
-                    tx.post(
-                        0,
-                        Event::FolderChanged {
-                            path: parent.to_path_buf(),
-                        },
-                    );
-                }
-                Event::Notice { message }
-            }
-        };
-        Ok(event)
-    }
-
     pub(crate) fn run(&mut self, task: Task, tx: &Sender) -> Result<Event, String> {
         let result = match task {
-            Task::Pages { task } => self.run_pages(task, tx)?,
             Task::Notify { task } => notify::run(task, &self.shared.gate)?,
             Task::Finder { task } => finder::run(task),
             Task::Feedback { task } => {
@@ -793,9 +690,6 @@ impl Worker {
                 Event::Picture(details::pdf_page(&path, page + 1, edge))
             }
             Task::Icon { art, pixels } => Event::Picture(file_icons::render(&art, pixels)),
-            Task::Details { path, mode } => Event::Details {
-                details: Box::new(details::read(&path, mode, &self.shared.sizes)?),
-            },
             Task::MeasureFolder { path, cancel } => {
                 if cancel.load(std::sync::atomic::Ordering::Relaxed) {
                     return Ok(Event::Done);
@@ -907,9 +801,6 @@ impl Worker {
                 Event::Notice { message: result? }
             }
             Task::SettingsOp { op } => settings::run_picture(op),
-            Task::Change { change } => Event::Changed {
-                changed: changes::submit(self.client()?, change.request()?)?,
-            },
             Task::Device { paths } => {
                 let device = |path: &PathBuf| {
                     if monodrive_core::sizes::needs_consent(path) {
@@ -924,21 +815,7 @@ impl Worker {
                         .filter(|d| paths.iter().skip(1).all(|path| device(path) == Some(*d))),
                 }
             }
-            Task::Restorable { paths } => {
-                let origins = self.client()?.origins(&paths)?;
-                Event::Restorable {
-                    paths: paths
-                        .into_iter()
-                        .zip(origins)
-                        .filter_map(|(path, origin)| origin.map(|_| path))
-                        .collect(),
-                }
-            }
-            Task::Jobs => Event::Jobs {
-                jobs: changes::jobs(self.client()?)?,
-            },
             Task::LocalSend { task } => self.shared.localsend.run(task, tx)?,
-            Task::Share { task } => sharing::run(task, tx)?,
         };
         Ok(result)
     }

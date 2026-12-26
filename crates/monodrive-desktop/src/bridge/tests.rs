@@ -9,6 +9,7 @@ pub(super) fn desk() -> Desk {
         IndexGate::system(),
         Arc::default(),
         Arc::default(),
+        Arc::default(),
     )
 }
 
@@ -139,4 +140,88 @@ fn a_quota_and_a_server_cross_as_blood_reads_a_variants_value() {
         serde_json::to_string(&server).unwrap(),
         r#"{"Smb":{"0":"smb://nas/media"}}"#
     );
+}
+
+#[test]
+fn change_requests_preserve_conflict_rules_and_name_guards() {
+    use super::changes::{Change, Resolution};
+
+    let dir = tempfile::tempdir().unwrap();
+    let free = Change::New {
+        folder: dir.path().to_path_buf(),
+        name: String::new(),
+        file: true,
+        items: Vec::new(),
+    }
+    .request()
+    .unwrap();
+    assert_eq!(
+        free,
+        ops::Request::NewFile {
+            path: dir.path().join("untitled")
+        }
+    );
+
+    let bad = Change::New {
+        folder: dir.path().to_path_buf(),
+        name: "a/b".into(),
+        file: false,
+        items: Vec::new(),
+    }
+    .request();
+    assert!(bad.is_err());
+
+    let copy = Change::Transfer {
+        paths: vec!["/from/a".into()],
+        into: "/to".into(),
+        cut: false,
+    }
+    .request()
+    .unwrap();
+    assert_eq!(
+        copy,
+        ops::Request::Copy {
+            paths: vec!["/from/a".into()],
+            into: "/to".into(),
+            conflict: ops::Conflict::Stop,
+        }
+    );
+
+    let retry = Change::Continue {
+        job: 4,
+        resolution: Resolution::KeepBoth,
+    }
+    .request()
+    .unwrap();
+    assert_eq!(
+        retry,
+        ops::Request::Retry {
+            job: 4,
+            conflict: Some(ops::Conflict::KeepBoth),
+        }
+    );
+}
+
+#[test]
+fn markdown_bridge_streams_binary_events_and_fences() {
+    let dir = tempfile::tempdir().unwrap();
+    let md = dir.path().join("doc.md");
+    std::fs::write(&md, "# Hi\n\n```rust\nfn x() {}\n```\n").unwrap();
+
+    let desk = desk();
+    begin(&desk, 12);
+    let ask_events = serde_json::to_vec(&serde_json::json!({
+        "Markdown": { "ask": { "MarkdownEvents": { "path": md } } }
+    }))
+    .unwrap();
+    let events = desk.answer(12, &ask_events).unwrap().unwrap();
+    assert!(!events.is_empty());
+
+    let ask_fences = serde_json::to_vec(&serde_json::json!({
+        "Markdown": { "ask": { "HighlightFences": { "blocks": [{ "info": "rust", "text": "fn x() {}" }] } } }
+    }))
+    .unwrap();
+    let fences = desk.answer(12, &ask_fences).unwrap().unwrap();
+    assert_eq!(u32::from_le_bytes(fences[0..4].try_into().unwrap()), 1);
+    assert!(u32::from_le_bytes(fences[4..8].try_into().unwrap()) >= 1);
 }

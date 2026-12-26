@@ -103,9 +103,10 @@ fn apply_placement(placement: str) needs { core.Core } fails { core.Failure } {
 }
 
 fn choose_background() -> Event needs { core.Core } fails { core.Failure } {
-    let source = core.choose_background()? ?? { return .Done }
+    let chosen = core.choose_paths(core.ChooseOptions { files: true, directories: false, multiple: false, prompt: "Choose Background" })? ?? { return .Done }
+    if chosen.is_empty() { return .Done }
     let dir = std.path.join(core.support_dir()?, "backgrounds")
-    let path = core.import_background(source, dir)?
+    let path = core.import_background(chosen[0], dir)?
     .SettingsOp { ev: .BackgroundChosen { path: move path } }
 }
 

@@ -4,18 +4,26 @@
 
 pub(crate) mod archives;
 mod browse;
+mod changes;
+mod markdown;
 mod overview;
 pub(crate) mod plans;
 mod settings;
+mod sharing;
 mod worktrees;
 
 use crate::{
-    localsend,
+    changes as ops_client, localsend,
     onboarding::IndexGate,
     platform,
     service::{Event, PagesEvent, Pending, Sender},
 };
-use monodrive_core::{ops, servers::Cancel, sizes, storage::Progress};
+use monodrive_core::{
+    ops,
+    servers::Cancel,
+    sizes::{self, Sizes},
+    storage::Progress,
+};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashMap},
@@ -31,9 +39,12 @@ use std::{
 enum Ask {
     Archives { ask: archives::Ask },
     Browse { ask: browse::Ask },
+    Changes { ask: changes::Ask },
+    Markdown { ask: markdown::Ask },
     Overview { ask: overview::Ask },
     Plans { ask: plans::Ask },
     Settings { ask: settings::Ask },
+    Sharing { ask: sharing::Ask },
     Worktrees { ask: worktrees::Ask },
 }
 
@@ -66,6 +77,8 @@ pub(crate) struct Desk {
     gate: Arc<IndexGate>,
     localsend: Arc<localsend::Service>,
     settings: settings::State,
+    sizes: Arc<Sizes>,
+    client: Mutex<Option<ops::Client>>,
     window: Arc<AtomicU64>,
     runs: Mutex<HashMap<u64, Stop>>,
     scans: Mutex<HashMap<u64, Arc<Progress>>>,
@@ -119,6 +132,18 @@ impl Run<'_> {
         }
         scan
     }
+
+    fn with_client<T>(
+        &self,
+        run: impl FnOnce(&mut ops::Client) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let mut guard = lock(&self.desk.client);
+        let client = match guard.as_mut() {
+            Some(client) => client,
+            None => guard.insert(ops_client::client()?),
+        };
+        run(client)
+    }
 }
 
 fn lock<T>(shared: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -130,6 +155,7 @@ impl Desk {
         replies: Sender,
         gate: Arc<IndexGate>,
         localsend: Arc<localsend::Service>,
+        sizes: Arc<Sizes>,
         window: Arc<AtomicU64>,
     ) -> Self {
         Self {
@@ -137,6 +163,8 @@ impl Desk {
             gate,
             localsend,
             settings: settings::State::default(),
+            sizes,
+            client: Mutex::default(),
             window,
             runs: Mutex::default(),
             scans: Mutex::default(),
@@ -193,9 +221,12 @@ impl Desk {
             match serde_json::from_slice(ask).map_err(|e| e.to_string())? {
                 Ask::Archives { ask } => ask.answer(&run),
                 Ask::Browse { ask } => ask.answer(&run),
+                Ask::Changes { ask } => ask.answer(&run),
+                Ask::Markdown { ask } => ask.answer(&run),
                 Ask::Overview { ask } => ask.answer(&run),
                 Ask::Plans { ask } => ask.answer(&run),
                 Ask::Settings { ask } => ask.answer(&run),
+                Ask::Sharing { ask } => ask.answer(&run),
                 Ask::Worktrees { ask } => ask.answer(&run),
             }
         }))

@@ -1,6 +1,6 @@
 use crate::bridge::{self, Desk};
 use crate::localsend;
-use crate::service::{Event, PagesTask, Request, Sender, Shared, Task, Worker};
+use crate::service::{Event, Request, Sender, Shared, Task, Worker};
 use serde::Serialize;
 use std::{
     cell::RefCell,
@@ -118,6 +118,7 @@ impl Desktop {
             sender.clone(),
             Arc::clone(&shared.gate),
             Arc::clone(&shared.localsend),
+            Arc::clone(&shared.sizes),
             window.clone(),
         ));
         Ok(Self {
@@ -173,7 +174,6 @@ impl Desktop {
             | Task::OpenUrl { .. }
             | Task::Reveal { .. }
             | Task::Terminal { .. }
-            | Task::Share { .. }
             | Task::Finder { .. }
             | Task::Feedback { .. }
             | Task::QuickLook { .. }
@@ -202,8 +202,7 @@ impl Desktop {
             Task::Icon { .. } => &self.icons,
             Task::Media { .. } => &self.media,
             Task::MeasureFolder { .. } | Task::ForgetSizes => &self.sizes,
-            Task::Details { .. }
-            | Task::Edit {
+            Task::Edit {
                 task: crate::edits::EditTask::Open { .. },
             }
             | Task::Suggest { .. } => &self.preview,
@@ -213,13 +212,6 @@ impl Desktop {
             | Task::Notify {
                 task: crate::notify::Task::CheckStorage,
             } => &self.analysis,
-            Task::Pages {
-                task:
-                    PagesTask::CloudDownload { .. }
-                    | PagesTask::CloudProgress { .. }
-                    | PagesTask::CloudRemove { .. }
-                    | PagesTask::OverviewRemoveDownload { .. },
-            } => &self.launcher,
             _ => &self.operations,
         };
         queue.submit.send(request).is_ok()

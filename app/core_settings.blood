@@ -14,7 +14,6 @@ pub enum SettingsAsk {
     HasApp { bundle_id: str }
     TakesWindowRules
     FloatWindows { class: str, float: bool }
-    ChooseBackground
     ImportBackground { source: str, dir: str }
     AgentEnv
     McpTools
@@ -180,10 +179,6 @@ pub fn takes_window_rules() -> bool needs { Core } fails { Failure } {
 
 pub fn float_windows(class: str, float: bool) needs { Core } fails { Failure } {
     let _: bool = read(.Settings { ask: .FloatWindows { class: class.clone(), float } })?
-}
-
-pub fn choose_background() -> Option<str> needs { Core } fails { Failure } {
-    read(.Settings { ask: .ChooseBackground })?
 }
 
 pub fn import_background(source: str, dir: str) -> str needs { Core } fails { Failure } {

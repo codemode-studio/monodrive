@@ -3,7 +3,6 @@ use crate::{
     platform,
     service::{Event, UpdateProgress},
     settings::{self, Settings},
-    sharing,
 };
 use monodrive_core::{
     agents::{self, Action, Harness, Setup},
@@ -64,7 +63,6 @@ pub(super) enum Ask {
         class: String,
         float: bool,
     },
-    ChooseBackground,
     ImportBackground {
         source: PathBuf,
         dir: PathBuf,
@@ -208,12 +206,6 @@ impl Ask {
                 #[cfg(not(target_os = "linux"))]
                 let _ = (class, float);
                 json(&true)
-            }
-            Self::ChooseBackground => {
-                let path = sharing::choose_paths(true, false, false, "Choose Background")?
-                    .and_then(|paths| paths.into_iter().next())
-                    .map(|p| p.to_string_lossy().into_owned());
-                json(&path)
             }
             Self::ImportBackground { source, dir } => {
                 let path = settings::import_image(absolute(&source)?, absolute(&dir)?)?;

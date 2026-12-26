@@ -5,7 +5,7 @@ priv const DUPLICATES_FLOOR: u64 = 1_000_000
 fn find_duplicates(folder: str, smaller: bool, say: |move Event| -> ()) -> DuplicatePageData needs { core.Core } fails { core.Failure } {
     let home = core.env()?.home
     let met = try { core.meet_files(folder)? } catch {
-        core.Failure.Said(why) => fail core.Failure.Said(short_reason(why, std.path.parent(folder) ?? "/", home))
+        core.Failure.Said(why) => fail core.Failure.Said(short_reason(why, [std.path.parent(folder) ?? "/"], home))
         core.Failure.Cancelled => fail core.Failure.Cancelled
     }
     say(.Pages { event: .DuplicatesReading })

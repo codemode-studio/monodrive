@@ -3,9 +3,10 @@
 Page logic is Blood: view shapes, wording, sorting, grouping and the order of
 steps. `monodrive-core` reads the disk, runs Git and changes files. Listing,
 search, the sidebar, servers, Overview, Worktrees, Find Duplicates, Organize
-Folder, Batch Rename, Empty Trash, archives, Settings, onboarding and updates
-work this way; the rest of `crates/monodrive-desktop` moves over one file at a
-time, and core's own logic may later move behind the same calls.
+Folder, Batch Rename, Empty Trash, archives, Settings, onboarding, updates, file
+changes, Activity, sharing and Markdown work this way; the rest of
+`crates/monodrive-desktop` moves over one file at a time, and core's own logic
+may later move behind the same calls.
 
 A request goes from the window to a lane, a Blood task of its own, through
 `Lanes.send`. The lane runs `answer`, plain code that may block, and posts

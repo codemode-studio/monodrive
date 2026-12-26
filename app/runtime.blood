@@ -979,12 +979,14 @@ fn run_window(move folder: str, chooser: bool) -> u8 needs { Native, core.Calls,
     let for_servers = std.sync.Channel.unbounded<Request>()
     let for_clouds = std.sync.Channel.unbounded<Request>()
     let for_saves = std.sync.Channel.unbounded<Request>()
+    let for_changes = std.sync.Channel.unbounded<Request>()
+    let for_previews = std.sync.Channel.unbounded<Request>()
     let for_updates = std.sync.Channel.unbounded<Request>()
     let for_launcher = std.sync.Channel.unbounded<Request>()
     let lanes = Lanes {
         desk, analysis: for_analysis.sink(), scans: for_scans.sink(), names: for_names.sink(), plans: for_plans.sink(), folders: for_folders.sink()
-        shares: for_shares.sink(), places: for_places.sink(), searches: for_searches.sink(), servers: for_servers.sink()
-        clouds: for_clouds.sink(), saves: for_saves.sink(), updates: for_updates.sink(), launcher: for_launcher.sink()
+        shares: for_shares.sink(), places: for_places.sink(), searches: for_searches.sink(), servers: for_servers.sink(), clouds: for_clouds.sink()
+        saves: for_saves.sink(), changes: for_changes.sink(), previews: for_previews.sink(), updates: for_updates.sink(), launcher: for_launcher.sink()
     }
     scope {
         let analysis = fork { work_lane(desk, for_analysis, replies) }
@@ -998,11 +1000,14 @@ fn run_window(move folder: str, chooser: bool) -> u8 needs { Native, core.Calls,
         let servers = fork { work_lane(desk, for_servers, replies) }
         let clouds = fork { work_lane(desk, for_clouds, replies) }
         let saves = fork { work_lane(desk, for_saves, replies) }
+        let changes = fork { work_lane(desk, for_changes, replies) }
+        let previews = fork { work_lane(desk, for_previews, replies) }
         let updates = fork { work_lane(desk, for_updates, replies) }
         let launcher = fork { work_lane(desk, for_launcher, replies) }
         let status = show_windows(folder, chooser, mut desktop, lanes, replies)
         lanes.close()
         saves.join_ok()
+        changes.join_ok()
         desktop.close()
         // A lane can be waiting for Git, which only the process's end stops.
         std.sys.Process.exit(status)
@@ -1016,6 +1021,7 @@ fn run_window(move folder: str, chooser: bool) -> u8 needs { Native, core.Calls,
         searches.join_ok()
         servers.join_ok()
         clouds.join_ok()
+        previews.join_ok()
         updates.join_ok()
         launcher.join_ok()
     }
@@ -1030,6 +1036,8 @@ fn run_window(move folder: str, chooser: bool) -> u8 needs { Native, core.Calls,
     std.sync.Channel.release(move for_servers)
     std.sync.Channel.release(move for_clouds)
     std.sync.Channel.release(move for_saves)
+    std.sync.Channel.release(move for_changes)
+    std.sync.Channel.release(move for_previews)
     std.sync.Channel.release(move for_updates)
     std.sync.Channel.release(move for_launcher)
     std.sync.Channel.release(move replies)

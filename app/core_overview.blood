@@ -10,6 +10,8 @@ pub enum OverviewAsk {
     Measure { env: Env, folder: str, now: u64 }
     Scan { env: Env, mount: str, now: u64 }
     AgentChanges { since: u64, limit: u64 }
+    Clean { env: Env, path: str }
+    Forget { env: Env, path: str, scanned: bool }
 }
 
 @derive(std.Json)
@@ -151,4 +153,14 @@ pub fn scan_volume(env: Env, mount: str, now: u64) -> Option<Scan> needs { Core 
 
 pub fn agent_changes(since: u64, limit: u64) -> Vec<AgentChange> needs { Core } fails { Failure } {
     read(.Overview { ask: .AgentChanges { since, limit } })?
+}
+
+/// Moves a suggested folder to the Trash, if it's still safe to.
+pub fn clean(env: Env, path: str) -> Outcome needs { Core } fails { Failure } {
+    read(.Overview { ask: .Clean { env: env.clone(), path: path.clone() } })?
+}
+
+/// Leaves what's gone out of the saved totals. `scanned` for a row of a scanned drive.
+pub fn forget(env: Env, path: str, scanned: bool) needs { Core } fails { Failure } {
+    let _ = Core.ask(.Overview { ask: .Forget { env: env.clone(), path: path.clone(), scanned } })?
 }

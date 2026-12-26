@@ -40,3 +40,30 @@ fn Browser.share_at(mut b: Browser, x: f32, y: f32) {
     if paths.is_empty() { return }
     let _ = b.send(.Share { task: .ShareMenu { paths: move paths, x, y, localsend: b.prefs.localsend } })
 }
+
+fn answer_share(task: ShareTask) -> Event needs { core.Core } fails { core.Failure } {
+    match task {
+        .ReadAirDrop => {
+            let info = core.read_airdrop()?
+            .Share { event: .AirDrop { me: info.a, discoverable: info.b } }
+        }
+        .OpenAirDropSettings => {
+            core.open_airdrop_settings()?
+            .Done
+        }
+        .SendAirDrop { paths } => {
+            core.send_airdrop(paths)?
+            .Done
+        }
+        .ChooseAirDrop => {
+            if core.choose_paths(core.ChooseOptions { files: true, directories: true, multiple: true, prompt: "Send" })? is .Some(paths) && !paths.is_empty() {
+                core.send_airdrop(paths)?
+            }
+            .Done
+        }
+        .ShareMenu { paths, x, y, localsend } => {
+            core.share_menu(paths, x, y, localsend)?
+            .Done
+        }
+    }
+}

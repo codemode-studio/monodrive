@@ -14,7 +14,6 @@ mod feedback;
 mod file_icons;
 mod finder;
 mod localsend;
-mod markdown;
 mod media;
 mod notify;
 mod onboarding;

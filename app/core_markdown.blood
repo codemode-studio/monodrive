@@ -1,0 +1,36 @@
+namespace monodrive.core
+
+@derive(std.Json)
+pub struct FenceInput {
+    info: str
+    text: str
+}
+
+@derive(std.Json)
+pub enum MarkdownAsk {
+    Details { path: str, mode: monodrive.DetailMode }
+    MarkdownEvents { path: str }
+    ReadText { path: str }
+    HighlightFences { blocks: Vec<FenceInput> }
+    IsPreviewImages { paths: Vec<str> }
+}
+
+pub fn details(path: str, mode: monodrive.DetailMode) -> monodrive.Details needs { Core } fails { Failure } {
+    read(.Markdown { ask: .Details { path: path.clone(), mode } })?
+}
+
+pub fn markdown_events(path: str) -> Vec<u8> needs { Core } fails { Failure } {
+    Core.ask(.Markdown { ask: .MarkdownEvents { path: path.clone() } })?
+}
+
+pub fn read_text(path: str) -> Vec<u8> needs { Core } fails { Failure } {
+    Core.ask(.Markdown { ask: .ReadText { path: path.clone() } })?
+}
+
+pub fn highlight_fences(blocks: Vec<FenceInput>) -> Vec<u8> needs { Core } fails { Failure } {
+    Core.ask(.Markdown { ask: .HighlightFences { blocks: blocks.clone() } })?
+}
+
+pub fn is_preview_images(paths: Vec<str>) -> Vec<bool> needs { Core } fails { Failure } {
+    read(.Markdown { ask: .IsPreviewImages { paths: paths.clone() } })?
+}

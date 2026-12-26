@@ -271,7 +271,7 @@ enum PreviewBody {
     Notice { message: str }
     NotDownloaded { name: str }
     Text { lines: Vec<StyledLine>, cut: bool, cut_label: str }
-    Rich { blocks: Vec<MdBlock>, source: Vec<StyledLine>, is_html: bool, cut: bool }
+    Rich { blocks: Vec<MdBlock> = [], source: Vec<StyledLine>, is_html: bool, cut: bool }
     Picture { width: u64, height: u64, modified: u64 }
     Pdf { pages: u64, width: u64, height: u64 }
     Media { video: bool, available: bool, modified: u64 }

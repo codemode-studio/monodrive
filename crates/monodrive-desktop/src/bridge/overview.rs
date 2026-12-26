@@ -1,6 +1,7 @@
-use super::{Answer, Run, absolute, json};
+use super::{Answer, Run, absolute, changes::WireOutcome, json};
 use crate::storage;
 use monodrive_core::{
+    Origin,
     cloud::{self, CloudFolder},
     ops,
     overview::{self, Env, Overview, Part},
@@ -39,6 +40,18 @@ pub(super) enum Ask {
     AgentChanges {
         since: u64,
         limit: usize,
+    },
+    /// Moves a suggested folder to the Trash, if it's still safe to.
+    Clean {
+        env: Env,
+        path: PathBuf,
+    },
+    /// Leaves what's gone out of the saved totals.
+    Forget {
+        env: Env,
+        path: PathBuf,
+        /// It's a row of a scanned drive.
+        scanned: bool,
     },
 }
 
@@ -110,6 +123,21 @@ impl Ask {
                 &ops::Paths::user()
                     .map_or_else(Vec::new, |paths| ops::agent_changes(&paths, since, limit)),
             ),
+            Self::Clean { env, path } => {
+                let path = absolute(&path)?;
+                let outcome =
+                    run.with_client(|c| overview::clean(&env, path, Origin::Window, c))?;
+                json(&WireOutcome::from(&outcome))
+            }
+            Self::Forget { env, path, scanned } => {
+                let path = absolute(&path)?;
+                if scanned {
+                    let _ = overview::forget_scan_row(&env, path);
+                } else {
+                    overview::forget(&env, path);
+                }
+                json(&())
+            }
         }
     }
 }

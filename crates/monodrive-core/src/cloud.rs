@@ -165,7 +165,7 @@ pub fn refuse_placeholders(path: &Path) -> Result<(), String> {
 }
 
 /// What asking macOS to download or remove a download came to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum Asked {
     /// macOS took the request and does the work in the background; `info`
     /// shows when it's done and why it failed if it does.
@@ -185,13 +185,13 @@ pub fn needs_download(path: &Path) -> bool {
 }
 
 /// Where a download asked for with `download` stands.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub enum Progress {
     /// On its way, or not started yet.
     Running,
     Done,
     /// The provider's reason, or why `path` can't be read any more.
-    Failed(String),
+    Failed(#[serde(serialize_with = "crate::wire::unnamed")] String),
 }
 
 #[cfg(all(test, target_os = "macos"))]

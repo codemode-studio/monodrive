@@ -1,0 +1,678 @@
+namespace monodrive
+
+const MAX_MD_BLOCKS: u64 = 200_000
+
+priv const OP_START_CODE_BLOCK: u8 = 1u8
+priv const OP_END_CODE_BLOCK: u8 = 2u8
+priv const OP_START_LIST_UNORDERED: u8 = 3u8
+priv const OP_START_LIST_ORDERED: u8 = 4u8
+priv const OP_END_LIST: u8 = 5u8
+priv const OP_START_BLOCK_QUOTE: u8 = 6u8
+priv const OP_END_BLOCK_QUOTE: u8 = 7u8
+priv const OP_START_IMAGE: u8 = 8u8
+priv const OP_END_IMAGE: u8 = 9u8
+priv const OP_START_STRONG: u8 = 10u8
+priv const OP_START_EMPHASIS: u8 = 11u8
+priv const OP_START_LINK: u8 = 12u8
+priv const OP_START_HEADING: u8 = 13u8
+priv const OP_START_PARAGRAPH: u8 = 14u8
+priv const OP_START_ITEM: u8 = 15u8
+priv const OP_START_TABLE_ROW: u8 = 16u8
+priv const OP_START_TABLE_CELL: u8 = 17u8
+priv const OP_START_OTHER: u8 = 18u8
+priv const OP_END_TAG: u8 = 19u8
+priv const OP_TEXT: u8 = 20u8
+priv const OP_CODE: u8 = 21u8
+priv const OP_BREAK: u8 = 22u8
+priv const OP_RULE: u8 = 23u8
+priv const OP_TASK_MARKER: u8 = 24u8
+
+priv enum MdOpenTag {
+    Strong
+    Emphasis
+    Link(str)
+    Heading(u64)
+    Paragraph
+    Item
+    TableRow
+    TableCell
+    Other
+}
+
+priv struct OpenEntry {
+    start: u64
+    tag: MdOpenTag
+}
+
+priv struct PendingFence {
+    block: u64
+    info: str
+    text: str
+}
+
+fn read_details(path: str, mode: DetailMode) -> Details needs { core.Core } fails { core.Failure } {
+    let details = core.details(path, mode)?
+    let body = std.mem.replace(mut details.body, .None)
+    details.body = match move body {
+        .Rich { source, is_html, cut, .. } => {
+            let folder = std.path.parent(path) ?? path.clone()
+            let blocks = if is_html {
+                let raw = core.read_text(path)?
+                let text = std.text.from_utf8(raw) ?? ""
+                parse_html_doc(text, folder)?
+            } else {
+                let events = core.markdown_events(path)?
+                parse_markdown_doc(events.view_of(), folder)?
+            }
+            .Rich { blocks: move blocks, source: move source, is_html, cut }
+        }
+        other => move other
+    }
+    move details
+}
+
+priv fn read_md_str(mut r: std.bytes.Reader) -> str {
+    let n = r.u32_le().unwrap_or(0).to_u64()
+    let slice = r.take(n).get() ?? { return "" }
+    std.text.from_utf8_slice(slice) ?? ""
+}
+
+priv fn skip_md_str(mut r: std.bytes.Reader) {
+    let n = r.u32_le().unwrap_or(0).to_u64()
+    let _ = r.take(n)
+}
+
+priv fn resolve_local_image(dest_url: str, folder: str) -> Option<str> {
+    if dest_url.contains("://") { return .None }
+    let bytes = std.bytes.of_str(dest_url).view_of()
+    let end = bytes.len()
+    for i in 0..bytes.len() {
+        if bytes[i] == 35u8 || bytes[i] == 63u8 { end = i; break }
+    }
+    let dest = dest_url[0..end].clone()
+    if dest.starts_with("/") { .Some(move dest) }
+    else if dest == "" { .Some(folder.clone()) }
+    else { .Some(std.path.join(folder, dest)) }
+}
+
+priv fn trim_end_ws(s: str) -> str {
+    let end = s.len()
+    while end > 0 {
+        let b = s.byte(end - 1)
+        if b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8 || b == 11u8 || b == 12u8 {
+            end -= 1
+        } else { break }
+    }
+    if end == s.len() { s.clone() } else { s[0..end].clone() }
+}
+
+priv fn is_ws_byte(b: u8) -> bool {
+    b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8 || b == 11u8 || b == 12u8
+}
+
+priv fn collect_md_images(events: [u8], folder: str) -> Vec<str> {
+    let r = std.bytes.Reader.new(events)
+    let seen = Set.new<str>()
+    let out: Vec<str> = []
+    while r.remaining() > 0 {
+        let op = r.u8().unwrap_or(0u8)
+        match op {
+            OP_START_CODE_BLOCK | OP_START_LINK | OP_TEXT | OP_CODE => skip_md_str(mut r)
+            OP_START_LIST_ORDERED => { let _ = r.u64_le() }
+            OP_START_HEADING | OP_TASK_MARKER => { let _ = r.u8() }
+            OP_START_IMAGE => {
+                let url = read_md_str(mut r)
+                if resolve_local_image(url, folder) is .Some(resolved) && seen.insert(resolved.clone()) {
+                    out.push(move resolved)
+                }
+            }
+            _ => {}
+        }
+    }
+    move out
+}
+
+priv fn checked_images(candidates: Vec<str>) -> Set<str> needs { core.Core } fails { core.Failure } {
+    let valid = Set.new<str>()
+    if candidates.is_empty() { return move valid }
+    let flags = core.is_preview_images(candidates)?
+    let n = if candidates.len() < flags.len() { candidates.len() } else { flags.len() }
+    for i in 0..n {
+        if flags[i] { let _ = valid.insert(candidates[i].clone()) }
+    }
+    move valid
+}
+
+priv fn apply_fences(mut blocks: Vec<MdBlock>, fences: Vec<PendingFence>, bytes: [u8]) {
+    let r = std.bytes.Reader.new(bytes)
+    let count = r.u32_le().unwrap_or(0).to_u64()
+    let total = if fences.len() < count { fences.len() } else { count }
+    for i in 0..total {
+        let n = r.u32_le().unwrap_or(0).to_u64()
+        let spans = Vec.with_capacity<ColorSpan>(n)
+        for _ in 0..n {
+            let start = r.u32_le().unwrap_or(0).to_u64()
+            let end = r.u32_le().unwrap_or(0).to_u64()
+            let kind = r.u8().unwrap_or(0u8).to_u64()
+            spans.push(ColorSpan { start, end, kind })
+        }
+        let idx = fences[i].block
+        if idx < blocks.len() {
+            let prev = std.mem.replace(mut blocks[idx], .Rule)
+            blocks[idx] = match move prev {
+                .Code { text, .. } => .Code { text: move text, spans: move spans }
+                other => move other
+            }
+        }
+    }
+}
+
+priv fn parse_markdown_doc(events: [u8], folder: str) -> Vec<MdBlock> needs { core.Core } fails { core.Failure } {
+    let valid_images = checked_images(collect_md_images(events, folder))?
+    let (blocks, fences) = parse_markdown_events(events, folder, |p| valid_images.contains(p))
+    if !fences.is_empty() {
+        let inputs = Vec.with_capacity<core.FenceInput>(fences.len())
+        for f in fences { inputs.push(core.FenceInput { info: f.info.clone(), text: f.text.clone() }) }
+        let raw = core.highlight_fences(inputs)?
+        apply_fences(mut blocks, fences, raw.view_of())
+    }
+    move blocks
+}
+
+priv fn end_md_item(mut lists: Vec<Option<u64>>, mut inline: MdInline, mut blocks: Vec<MdBlock>) {
+    if inline.text.is_empty() || blocks.len() >= MAX_MD_BLOCKS {
+        inline.text = ""
+        return
+    }
+    let depth = lists.len().saturating_sub(1)
+    let marker = if !lists.is_empty() && lists[lists.len() - 1] is .Some(n) {
+        lists[lists.len() - 1] = .Some(n + 1)
+        "$n."
+    } else { "•" }
+    blocks.push(.Item { marker, depth, inline: std.mem.replace(mut inline, MdInline {}) })
+}
+
+fn parse_markdown_events(events: [u8], folder: str, is_image: |str| -> bool) -> (Vec<MdBlock>, Vec<PendingFence>) {
+    let blocks: Vec<MdBlock> = []
+    let fences: Vec<PendingFence> = []
+    let inline = MdInline {}
+    let open: Vec<OpenEntry> = []
+    let lists: Vec<Option<u64>> = []
+    let quotes = 0u64
+    let in_code = false
+    let code_info = ""
+    let code_text = ""
+    let images = 0u64
+
+    let r = std.bytes.Reader.new(events)
+    while r.remaining() > 0 && blocks.len() < MAX_MD_BLOCKS {
+        let op = r.u8().unwrap_or(0u8)
+        match op {
+            OP_START_CODE_BLOCK => {
+                in_code = true
+                code_info = read_md_str(mut r)
+                code_text = ""
+            }
+            OP_END_CODE_BLOCK => {
+                if in_code {
+                    in_code = false
+                    let text = trim_end_ws(std.mem.take(mut code_text))
+                    let info = std.mem.take(mut code_info)
+                    let idx = blocks.len()
+                    if info != "" && text != "" {
+                        fences.push(PendingFence { block: idx, info: move info, text: text.clone() })
+                    }
+                    blocks.push(.Code { text: move text, spans: [] })
+                }
+            }
+            OP_START_LIST_UNORDERED => {
+                end_md_item(mut lists, mut inline, mut blocks)
+                lists.push(.None)
+            }
+            OP_START_LIST_ORDERED => {
+                let start = r.u64_le().unwrap_or(1)
+                end_md_item(mut lists, mut inline, mut blocks)
+                lists.push(.Some(start))
+            }
+            OP_END_LIST => { let _ = lists.pop() ?? .None }
+            OP_START_BLOCK_QUOTE => quotes += 1
+            OP_END_BLOCK_QUOTE => quotes = quotes.saturating_sub(1)
+            OP_START_IMAGE => {
+                let dest_url = read_md_str(mut r)
+                images += 1
+                if resolve_local_image(dest_url, folder) is .Some(resolved) && is_image(resolved.clone()) {
+                    blocks.push(.Image { path: move resolved })
+                }
+            }
+            OP_END_IMAGE => images = images.saturating_sub(1)
+            OP_START_STRONG => open.push(OpenEntry { start: inline.text.len(), tag: .Strong })
+            OP_START_EMPHASIS => open.push(OpenEntry { start: inline.text.len(), tag: .Emphasis })
+            OP_START_LINK => {
+                let url = read_md_str(mut r)
+                open.push(OpenEntry { start: inline.text.len(), tag: .Link(move url) })
+            }
+            OP_START_HEADING => {
+                let level = r.u8().unwrap_or(1u8).to_u64()
+                open.push(OpenEntry { start: inline.text.len(), tag: .Heading(level) })
+            }
+            OP_START_PARAGRAPH => open.push(OpenEntry { start: inline.text.len(), tag: .Paragraph })
+            OP_START_ITEM => open.push(OpenEntry { start: inline.text.len(), tag: .Item })
+            OP_START_TABLE_ROW => open.push(OpenEntry { start: inline.text.len(), tag: .TableRow })
+            OP_START_TABLE_CELL => open.push(OpenEntry { start: inline.text.len(), tag: .TableCell })
+            OP_START_OTHER => open.push(OpenEntry { start: inline.text.len(), tag: .Other })
+            OP_END_TAG => {
+                let entry = open.pop() ?? OpenEntry { start: 0, tag: .Paragraph }
+                let range = TextRange { start: entry.start, end: inline.text.len() }
+                match entry.tag {
+                    .Strong => inline.bold.push(range)
+                    .Emphasis => inline.italic.push(range)
+                    .Link(url) => inline.links.push(TextLink { start: range.start, end: range.end, url: move url })
+                    .Heading(level) => blocks.push(.Heading { level, inline: std.mem.replace(mut inline, MdInline {}) })
+                    .Paragraph => {
+                        let in_item = for e in open { if e.tag is .Item { break true } } else { false }
+                        if !in_item && !inline.text.is_empty() {
+                            let taken = std.mem.replace(mut inline, MdInline {})
+                            blocks.push(if quotes > 0 { .Quote { inline: move taken } } else { .Paragraph { inline: move taken } })
+                        }
+                    }
+                    .Item => end_md_item(mut lists, mut inline, mut blocks)
+                    .TableRow => blocks.push(.Paragraph { inline: std.mem.replace(mut inline, MdInline {}) })
+                    .TableCell => inline.text.push("   ")
+                    .Other => {}
+                }
+            }
+            OP_TEXT => {
+                let text = read_md_str(mut r)
+                if images == 0 {
+                    if in_code { code_text.push(text) } else { inline.text.push(text) }
+                }
+            }
+            OP_CODE => {
+                let text = read_md_str(mut r)
+                let start = inline.text.len()
+                inline.text.push(text)
+                inline.code.push(TextRange { start, end: inline.text.len() })
+            }
+            OP_BREAK => inline.text.push(" ")
+            OP_RULE => blocks.push(.Rule)
+            OP_TASK_MARKER => {
+                let done = r.u8().unwrap_or(0u8) != 0u8
+                inline.text.push(if done { "☑ " } else { "☐ " })
+            }
+            _ => {}
+        }
+    }
+    (move blocks, move fences)
+}
+
+priv fn ascii_lower_byte(b: u8) -> u8 {
+    if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
+}
+
+priv fn find_byte_from(bytes: [u8], from: u64, needle: u8) -> Option<u64> {
+    let i = from
+    let n = bytes.len()
+    while i < n {
+        if bytes[i] == needle { return .Some(i) }
+        i += 1
+    }
+    .None
+}
+
+priv fn find_comment_end(bytes: [u8], from: u64) -> Option<u64> {
+    let i = from
+    let n = bytes.len()
+    while i + 2 < n {
+        if bytes[i] == 45u8 && bytes[i + 1] == 45u8 && bytes[i + 2] == 62u8 {
+            return .Some(i)
+        }
+        i += 1
+    }
+    .None
+}
+
+priv fn parse_hex_u32(s: str) -> Option<u32> {
+    if s.is_empty() { return .None }
+    let val = 0u32
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let digit = if b >= 48u8 && b <= 57u8 { (b - 48u8).to_u32() }
+            else if b >= 97u8 && b <= 102u8 { (b - 87u8).to_u32() }
+            else if b >= 65u8 && b <= 70u8 { (b - 55u8).to_u32() }
+            else { return .None }
+        if val > 0x10_FFFFu32 / 16u32 { return .None }
+        val = val * 16u32 + digit
+    }
+    .Some(val)
+}
+
+priv fn parse_dec_u32(s: str) -> Option<u32> {
+    if s.is_empty() { return .None }
+    let val = 0u32
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b < 48u8 || b > 57u8 { return .None }
+        if val > 0x10_FFFFu32 / 10u32 { return .None }
+        val = val * 10u32 + (b - 48u8).to_u32()
+    }
+    .Some(val)
+}
+
+priv fn valid_scalar(code: u32) -> bool {
+    code <= 0x10_FFFFu32 && !(code >= 0xD800u32 && code <= 0xDFFFu32)
+}
+
+fn decode_html_entities(s: str) -> str {
+    let bytes = std.bytes.of_str(s).view_of()
+    let n = bytes.len()
+    if find_byte_from(bytes, 0, 38u8).is_none() { return s.clone() }
+    let out = ""
+    let pos = 0u64
+    while pos < n {
+        let .Some(amp) = find_byte_from(bytes, pos, 38u8) else {
+            out.push(s[pos..n])
+            break
+        }
+        if amp > pos { out.push(s[pos..amp]) }
+        let after = amp + 1
+        let semi: Option<u64> = .None
+        let limit = if after + 11 < n { after + 11 } else { n }
+        let k = after
+        while k < limit {
+            if bytes[k] == 59u8 { semi = .Some(k); break }
+            k += 1
+        }
+        if semi is .Some(end) {
+            let entity = s[after..end]
+            let code: Option<u32> = match entity {
+                "amp" => .Some(38u32)
+                "lt" => .Some(60u32)
+                "gt" => .Some(62u32)
+                "quot" => .Some(34u32)
+                "apos" | "#39" => .Some(39u32)
+                "nbsp" => .Some(32u32)
+                _ => {
+                    if entity.starts_with("#x") || entity.starts_with("#X") {
+                        parse_hex_u32(entity[2..entity.len()])
+                    } else if entity.starts_with("#") {
+                        parse_dec_u32(entity[1..entity.len()])
+                    } else { .None }
+                }
+            }
+            if code is .Some(cp) && valid_scalar(cp) {
+                std.text.push_char(mut out, std.text.Char(cp))
+                pos = end + 1
+                continue
+            }
+        }
+        out.push("&")
+        pos = after
+    }
+    move out
+}
+
+priv fn html_attr(attrs: str, name: str) -> Option<str> {
+    let bytes = std.bytes.of_str(attrs).view_of()
+    let n = bytes.len()
+    let needle = std.bytes.of_str("$name=").view_of()
+    let start = 0u64
+    loop {
+        if start + needle.len() > n { return .None }
+        let same = for i in 0..needle.len() { if ascii_lower_byte(bytes[start + i]) != needle[i] { break false } } else { true }
+        if same { break }
+        start += 1
+    }
+    start += needle.len()
+    while start < n && is_ws_byte(bytes[start]) { start += 1 }
+    if start >= n { return .Some("") }
+    let quote = bytes[start]
+    if quote == 34u8 || quote == 39u8 {
+        let end = find_byte_from(bytes, start + 1, quote).get() ?? { return .None }
+        .Some(decode_html_entities(attrs[start + 1..end].clone()))
+    } else {
+        let end = start
+        while end < n && !is_ws_byte(bytes[end]) && bytes[end] != 62u8 { end += 1 }
+        .Some(decode_html_entities(attrs[start..end].clone()))
+    }
+}
+
+priv fn parse_html_tag(raw: str) -> (bool, str, str) {
+    let bytes = std.bytes.of_str(raw).view_of()
+    let n = bytes.len()
+    let closing = n > 0 && bytes[0] == 47u8
+    let lo = 0u64
+    while lo < n && bytes[lo] == 47u8 { lo += 1 }
+    let hi = n
+    while hi > lo && bytes[hi - 1] == 47u8 { hi -= 1 }
+    while lo < hi && is_ws_byte(bytes[lo]) { lo += 1 }
+    while hi > lo && is_ws_byte(bytes[hi - 1]) { hi -= 1 }
+    let name_end = lo
+    while name_end < hi && !is_ws_byte(bytes[name_end]) && bytes[name_end] != 47u8 { name_end += 1 }
+    let name = std.text.lower(raw[lo..name_end])
+    let a_lo = name_end
+    while a_lo < hi && is_ws_byte(bytes[a_lo]) { a_lo += 1 }
+    let attrs = raw[a_lo..hi].clone()
+    (closing, move name, move attrs)
+}
+
+priv fn flush_html(
+    mut blocks: Vec<MdBlock>, mut inline: MdInline,
+    heading: Option<u64>, in_quote: u64, in_li: bool, list_depth: u64
+) {
+    if inline.text.trim().is_empty() || blocks.len() >= MAX_MD_BLOCKS {
+        inline = MdInline {}
+        return
+    }
+    let taken = std.mem.replace(mut inline, MdInline {})
+    if heading is .Some(level) {
+        blocks.push(.Heading { level, inline: move taken })
+    } else if in_li {
+        blocks.push(.Item { marker: "•", depth: list_depth.saturating_sub(1), inline: move taken })
+    } else if in_quote > 0 {
+        blocks.push(.Quote { inline: move taken })
+    } else {
+        blocks.push(.Paragraph { inline: move taken })
+    }
+}
+
+priv fn collect_html_images(source: str, folder: str) -> Vec<str> {
+    let bytes = std.bytes.of_str(source).view_of()
+    let n = bytes.len()
+    let seen = Set.new<str>()
+    let out: Vec<str> = []
+    let i = 0u64
+    while i < n {
+        let .Some(lt) = find_byte_from(bytes, i, 60u8) else { break }
+        if lt + 4 <= n && bytes[lt + 1] == 33u8 && bytes[lt + 2] == 45u8 && bytes[lt + 3] == 45u8 {
+            let .Some(end) = find_comment_end(bytes, lt + 4) else { break }
+            i = end + 3
+            continue
+        }
+        let .Some(gt) = find_byte_from(bytes, lt + 1, 62u8) else { break }
+        i = gt + 1
+        let p = lt + 1
+        while p < gt && is_ws_byte(bytes[p]) { p += 1 }
+        if p + 3 <= gt
+            && ascii_lower_byte(bytes[p]) == 105u8
+            && ascii_lower_byte(bytes[p + 1]) == 109u8
+            && ascii_lower_byte(bytes[p + 2]) == 103u8
+            && (p + 3 == gt || is_ws_byte(bytes[p + 3]) || bytes[p + 3] == 47u8)
+        {
+            let (_, _, attrs) = parse_html_tag(source[lt + 1..gt].trim())
+            if html_attr(attrs, "src") is .Some(src) && resolve_local_image(src, folder) is .Some(resolved) && seen.insert(resolved.clone()) {
+                out.push(move resolved)
+            }
+        }
+    }
+    move out
+}
+
+priv fn parse_html_doc(source: str, folder: str) -> Vec<MdBlock> needs { core.Core } fails { core.Failure } {
+    let valid_images = checked_images(collect_html_images(source, folder))?
+    parse_html(source, folder, |p| valid_images.contains(p))
+}
+
+priv fn append_collapsed_ws(mut out: str, text: str) {
+    let bytes = std.bytes.of_str(text).view_of()
+    let n = bytes.len()
+    if n == 0 { return }
+    let leading = is_ws_byte(bytes[0])
+    let trailing = is_ws_byte(bytes[n - 1])
+    let i = 0u64
+    let wrote_word = false
+    while i < n {
+        while i < n && is_ws_byte(bytes[i]) { i += 1 }
+        if i >= n { break }
+        let start = i
+        while i < n && !is_ws_byte(bytes[i]) { i += 1 }
+        if !wrote_word {
+            if leading && !out.is_empty() && !out.ends_with(" ") { out.push(" ") }
+            wrote_word = true
+        } else {
+            out.push(" ")
+        }
+        out.push(text[start..i])
+    }
+    if wrote_word {
+        if trailing { out.push(" ") }
+    } else if leading && !out.is_empty() && !out.ends_with(" ") {
+        out.push(" ")
+    }
+}
+
+fn parse_html(source: str, folder: str, is_image: |str| -> bool) -> Vec<MdBlock> {
+    let blocks: Vec<MdBlock> = []
+    let inline = MdInline {}
+    let skip_tag: Option<str> = .None
+    let heading: Option<u64> = .None
+    let in_quote = 0u64
+    let in_pre = false
+    let pre_buf = ""
+    let list_depth = 0u64
+    let in_li = false
+    let bold_start: Option<u64> = .None
+    let italic_start: Option<u64> = .None
+    let code_start: Option<u64> = .None
+    let link_open: Option<(u64, str)> = .None
+
+    let bytes = std.bytes.of_str(source).view_of()
+    let n = bytes.len()
+    let i = 0u64
+    while i < n && blocks.len() < MAX_MD_BLOCKS {
+        if bytes[i] == 60u8 {
+            if i + 4 <= n && bytes[i + 1] == 33u8 && bytes[i + 2] == 45u8 && bytes[i + 3] == 45u8 {
+                let .Some(end) = find_comment_end(bytes, i + 4) else { break }
+                i = end + 3
+                continue
+            }
+            let .Some(gt) = find_byte_from(bytes, i + 1, 62u8) else { break }
+            let raw_tag = source[i + 1..gt].trim()
+            i = gt + 1
+            if raw_tag.is_empty() || raw_tag.starts_with("!") || raw_tag.starts_with("?") {
+                continue
+            }
+            let (closing, name, attrs) = parse_html_tag(raw_tag)
+            if skip_tag is .Some(skipping) {
+                if closing && name == skipping { skip_tag = .None }
+                continue
+            }
+            if !closing && (name == "script" || name == "style" || name == "noscript" || name == "svg") {
+                if !raw_tag.ends_with("/") { skip_tag = .Some(move name) }
+                continue
+            }
+            match name {
+                "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
+                    flush_html(mut blocks, mut inline, heading, in_quote, in_li, list_depth)
+                    heading = if closing { .None } else {
+                        let lv = (name.byte(1) - 48u8).to_u64()
+                        .Some(if lv > 4 { 4u64 } else { lv })
+                    }
+                }
+                "title" => {
+                    flush_html(mut blocks, mut inline, heading, in_quote, in_li, list_depth)
+                    heading = if !closing { .Some(1u64) } else { .None }
+                }
+                "p" | "div" | "section" | "article" | "header" | "footer" | "main" | "tr" => {
+                    flush_html(mut blocks, mut inline, heading, in_quote, in_li, list_depth)
+                }
+                "br" => {
+                    if in_pre { pre_buf.push("\n") }
+                    else if !inline.text.ends_with(" ") && !inline.text.is_empty() { inline.text.push(" ") }
+                }
+                "hr" => {
+                    flush_html(mut blocks, mut inline, heading, in_quote, in_li, list_depth)
+                    blocks.push(.Rule)
+                }
+                "ul" | "ol" => {
+                    flush_html(mut blocks, mut inline, heading, in_quote, in_li, list_depth)
+                    if closing { list_depth = list_depth.saturating_sub(1) } else { list_depth += 1 }
+                }
+                "li" => {
+                    flush_html(mut blocks, mut inline, heading, in_quote, in_li, list_depth)
+                    in_li = !closing
+                }
+                "blockquote" => {
+                    flush_html(mut blocks, mut inline, heading, in_quote, in_li, list_depth)
+                    if closing { in_quote = in_quote.saturating_sub(1) } else { in_quote += 1 }
+                }
+                "pre" => {
+                    flush_html(mut blocks, mut inline, heading, in_quote, in_li, list_depth)
+                    if closing {
+                        in_pre = false
+                        let text = trim_end_ws(std.mem.take(mut pre_buf))
+                        if !text.is_empty() { blocks.push(.Code { text: move text, spans: [] }) }
+                    } else {
+                        in_pre = true
+                        pre_buf = ""
+                    }
+                }
+                "b" | "strong" => {
+                    if !closing { bold_start = .Some(inline.text.len()) }
+                    else if bold_start.take() is .Some(start) && start < inline.text.len() {
+                        inline.bold.push(TextRange { start, end: inline.text.len() })
+                    }
+                }
+                "i" | "em" => {
+                    if !closing { italic_start = .Some(inline.text.len()) }
+                    else if italic_start.take() is .Some(start) && start < inline.text.len() {
+                        inline.italic.push(TextRange { start, end: inline.text.len() })
+                    }
+                }
+                "code" => {
+                    if !in_pre {
+                        if !closing { code_start = .Some(inline.text.len()) }
+                        else if code_start.take() is .Some(start) && start < inline.text.len() {
+                            inline.code.push(TextRange { start, end: inline.text.len() })
+                        }
+                    }
+                }
+                "a" => {
+                    if !closing {
+                        if html_attr(attrs, "href") is .Some(href) && (href.starts_with("https://") || href.starts_with("http://")) {
+                            link_open = .Some((inline.text.len(), move href))
+                        }
+                    } else if link_open.take() is .Some((start, url)) && start < inline.text.len() {
+                        inline.links.push(TextLink { start, end: inline.text.len(), url: move url })
+                    }
+                }
+                "img" => {
+                    if !closing && html_attr(attrs, "src") is .Some(src) && resolve_local_image(src, folder) is .Some(resolved) && is_image(resolved.clone()) {
+                        flush_html(mut blocks, mut inline, heading, in_quote, in_li, list_depth)
+                        blocks.push(.Image { path: move resolved })
+                    }
+                }
+                "td" | "th" => if closing { inline.text.push("   ") }
+                _ => {}
+            }
+        } else {
+            let next = find_byte_from(bytes, i, 60u8) ?? n
+            let raw_text = source[i..next].clone()
+            i = next
+            if skip_tag.is_some() { continue }
+            let decoded = decode_html_entities(raw_text)
+            if in_pre { pre_buf.push(decoded) } else { append_collapsed_ws(mut inline.text, decoded) }
+        }
+    }
+    flush_html(mut blocks, mut inline, heading, in_quote, in_li, list_depth)
+    move blocks
+}
