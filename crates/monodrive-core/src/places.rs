@@ -48,16 +48,16 @@ pub struct Pinned {
     pub mount: PathBuf,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub enum Availability {
     /// Where the folder is now, on a remounted volume maybe not where it
     /// was pinned.
-    Available(PathBuf),
+    Available(#[serde(serialize_with = "crate::wire::unnamed_path")] PathBuf),
     /// Why it can't be opened: its volume isn't connected, or it's gone.
-    Unavailable(String),
+    Unavailable(#[serde(serialize_with = "crate::wire::unnamed")] String),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Place {
     pub favorite: Favorite,
     pub availability: Availability,

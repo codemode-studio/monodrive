@@ -31,6 +31,8 @@ pub(crate) struct Dialog {
     pub(crate) directory: bool,
     pub(crate) name: String,
     pub(crate) filters: Vec<String>,
+    /// The patterns each of `filters` takes.
+    pub(crate) globs: Vec<Vec<String>>,
     pub(crate) filter: u64,
 }
 
@@ -144,29 +146,6 @@ impl Dialogs {
     pub(crate) fn is_pending(&self, id: u64) -> bool {
         let guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         guard.pending.contains_key(&id)
-    }
-
-    /// Whether `name` matches dialog `id`'s `filter` (returns `true` when the
-    /// dialog has no filters or the filter index has no glob rules).
-    pub(crate) fn filter(&self, id: u64, filter: u64) -> Option<Filter> {
-        let guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        guard
-            .pending
-            .get(&id)?
-            .filters
-            .get(usize::try_from(filter).ok()?)
-            .cloned()
-    }
-
-    /// Whether dialog `id` chooses folders (Open folder or SaveFiles).
-    pub(crate) fn is_folders(&self, id: u64) -> bool {
-        let guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        guard.pending.get(&id).is_some_and(|pending| {
-            matches!(
-                pending.mode,
-                Mode::Open { folders: true, .. } | Mode::SaveFiles { .. }
-            )
-        })
     }
 
     /// Expanded destination paths for a `SaveFiles` dialog in `folder`, or
@@ -370,6 +349,7 @@ fn dialog_from_ask(id: u64, ask: &Ask) -> Dialog {
         .to_owned();
     let folder = ask.folder.clone().filter(|path| path.is_absolute());
     let filters: Vec<String> = ask.filters.iter().map(|f| f.name.clone()).collect();
+    let globs = ask.filters.iter().map(|f| f.globs().to_vec()).collect();
     let filter = if filters.is_empty() {
         0
     } else {
@@ -385,6 +365,7 @@ fn dialog_from_ask(id: u64, ask: &Ask) -> Dialog {
         directory,
         name,
         filters,
+        globs,
         filter,
     }
 }
@@ -599,21 +580,7 @@ mod tests {
         assert_eq!(decoded, dialog);
 
         assert!(dialogs.is_pending(dialog.id));
-        assert!(
-            dialogs
-                .filter(dialog.id, 0)
-                .is_some_and(|f| f.takes("readme.md"))
-        );
-        assert!(
-            !dialogs
-                .filter(dialog.id, 0)
-                .is_some_and(|f| f.takes("notes.txt"))
-        );
-        assert!(
-            dialogs
-                .filter(dialog.id, 1)
-                .is_some_and(|f| f.takes("notes.txt"))
-        );
+        assert_eq!(dialog.globs, [["*.md"], ["*.txt"]]);
 
         assert!(dialogs.answer(dialog.id, vec![], 0).is_err());
         assert!(

@@ -3,14 +3,17 @@ namespace monodrive
 @derive(std.Json)
 struct Heading { at: u64, title: str }
 
-@derive(std.Json)
-struct FolderHeader {
-    id: u64
-    folder: str
-    count: u64
-    free: Option<u64>
-    heads: Vec<Heading>
-}
+/// A packed row is its flags, its size and date in eight bytes each, then its
+/// name and, when `HAS_PATH` says so, its path, each after its length.
+const KIND: u8 = 3u8
+const PLACEHOLDER: u8 = 4u8
+/// Its path isn't text, so nothing can act on it.
+const LOST: u8 = 8u8
+const ARCHIVE: u8 = 16u8
+const BUNDLE: u8 = 32u8
+const DIMMED: u8 = 64u8
+const HAS_PATH: u8 = 128u8
+const NAME_AT: u64 = 17
 
 fn Listing.len(listing: Listing) -> u64 {
     if listing.block.is_empty() { listing.rows.len() } else { listing.count }
@@ -44,20 +47,36 @@ priv fn Listing.record(listing: Listing, i: u64) -> u64 {
 
 fn Listing.has_path(listing: Listing, i: u64) -> bool {
     if listing.block.is_empty() { return listing.rows[i].path != "" }
-    listing.block[listing.record(i)] & 8u8 == 0u8
+    listing.block[listing.record(i)] & LOST == 0u8
+}
+
+/// The text whose length is at `at` in the block.
+priv fn Listing.text_at(listing: Listing, at: u64) -> [u8] {
+    listing.block.view_range(at + 4, at + 4 + std.bytes.load_u32_le(listing.block.view_of(), at).to_u64())
+}
+
+/// What tells packed row `i` from the others: its path, or its name in the
+/// listed folder.
+priv fn Listing.key(listing: Listing, i: u64) -> [u8] {
+    let start = listing.record(i)
+    let name = listing.text_at(start + NAME_AT)
+    if listing.block[start] & HAS_PATH == 0u8 { name } else { listing.text_at(start + NAME_AT + 4 + name.len()) }
+}
+
+/// The part of the row at `start` that names it, lengths and all.
+priv fn named_part(block: [u8], start: u64) -> [u8] {
+    let end = start + NAME_AT + 4 + std.bytes.load_u32_le(block, start + NAME_AT).to_u64()
+    if block[start] & HAS_PATH != 0u8 { end += 4 + std.bytes.load_u32_le(block, end).to_u64() }
+    block[start + NAME_AT..end]
 }
 
 fn Listing.same_path(a: Listing, b: Listing, i: u64) -> bool {
     if i >= b.len() { return false }
     if a.block.is_empty() || b.block.is_empty() {
-        return a.row(i).path == b.row(i).path && b.has_path(i)
+        return a.path(i) == b.path(i) && b.has_path(i)
     }
-    let x = a.record(i)
-    let y = b.record(i)
-    if b.block[y] & 8u8 != 0u8 { return false }
-    let len = std.bytes.load_u32_le(a.block.view_of(), x + 17).to_u64()
-    if std.bytes.load_u32_le(b.block.view_of(), y + 17).to_u64() != len { return false }
-    std.bytes.eq(a.block.view_range(x + 21, x + 21 + len), b.block.view_range(y + 21, y + 21 + len))
+    let there = b.record(i)
+    b.block[there] & LOST == 0u8 && std.bytes.eq(named_part(a.block.view_of(), a.record(i)), named_part(b.block.view_of(), there))
 }
 
 /// The path of row `i` under the listed folder: longer than a name inside a
@@ -74,15 +93,9 @@ fn Listing.find_path(listing: Listing, path: str) -> Option<u64> {
         }
         return .None
     }
-    let name = std.bytes.of_str(listing.under(path) ?? { return .None })
-    let block = listing.block.view_of()
+    let key = std.bytes.of_str(if listing.folder == "" { path.clone() } else { listing.under(path) ?? { return .None } })
     for i in 0..listing.count {
-        let start = listing.record(i)
-        if block[start] & 8u8 != 0u8 { continue }
-        let n = std.bytes.load_u32_le(block, start + 17).to_u64()
-        if n == name.len() && std.bytes.eq(block[start + 21..start + 21 + n], name.view_of()) {
-            return .Some(i)
-        }
+        if listing.has_path(i) && std.bytes.eq(listing.key(i), key.view_of()) { return .Some(i) }
     }
     .None
 }
@@ -97,28 +110,66 @@ fn Listing.size_of(listing: Listing, rows: [u64]) -> u64 {
             continue
         }
         let at = listing.record(i)
-        if listing.block[at] & 3u8 == 0u8 { total += std.bytes.load_u64_le(listing.block.view_of(), at + 1) }
+        if listing.block[at] & KIND == 0u8 { total += std.bytes.load_u64_le(listing.block.view_of(), at + 1) }
     }
     total
 }
 
+fn Listing.modified(listing: Listing, i: u64) -> u64 {
+    std.bytes.load_u64_le(listing.block.view_of(), listing.record(i) + 9)
+}
+
+/// Row `i`'s path, or nothing when it isn't text.
+fn Listing.path(listing: Listing, i: u64) -> str {
+    if listing.block.is_empty() { return listing.rows[i].path.clone() }
+    let key = std.text.from_utf8_slice(listing.key(i)) ?? ""
+    if !listing.has_path(i) || key == "" { "" }
+    else if listing.block[listing.record(i)] & HAS_PATH != 0u8 { move key }
+    else { std.path.join(listing.folder, key) }
+}
+
 fn Listing.row(listing: Listing, i: u64) -> Entry {
     if listing.block.is_empty() { return listing.rows[i].clone() }
-    let r = std.bytes.Reader.new(listing.block.view_of())
-    let _ = r.seek(listing.record(i))
-    let flags = r.u8().unwrap_or(8u8)
-    let bytes = r.u64_le().unwrap_or(0)
-    let modified = r.u64_le().unwrap_or(0)
-    let name = read_string(mut r)
-    let kind = match flags & 3u8 { 0u8 => "file", 1u8 => "dir", 2u8 => "link", _ => "other" }
-    let path = if flags & 8u8 == 0u8 && name != "" { std.path.join(listing.folder, name) } else { "" }
+    let start = listing.record(i)
+    let block = listing.block.view_of()
+    let flags = block[start]
+    let label = listing.text_at(start + NAME_AT)
+    let name = std.text.from_utf8_slice(label) ?? ""
+    let kind = match flags & KIND { 0u8 => "file", 1u8 => "dir", 2u8 => "link", _ => "other" }
+    let path = if flags & LOST != 0u8 || name == "" { "" }
+        else if flags & HAS_PATH != 0u8 { std.text.from_utf8_slice(listing.text_at(start + NAME_AT + 4 + label.len())) ?? "" }
+        else { std.path.join(listing.folder, name) }
     let depth = 0u64
-    for b in std.bytes.of_str(name).view_of() { if b == 47u8 { depth += 1 } }
-    if depth != 0 { name = std.path.file_name(name) ?? name.clone() }
+    if flags & HAS_PATH == 0u8 {
+        for b in label { if b == 47u8 { depth += 1 } }
+        if depth != 0 { name = std.path.file_name(name) ?? name.clone() }
+    }
+    let modified = std.bytes.load_u64_le(block, start + 9)
     Entry {
-        path: move path, name: move name, kind: move kind, bytes, modified, depth
-        cloud: (flags & 4u8) != 0u8, archive: (flags & 16u8) != 0u8, bundle: (flags & 32u8) != 0u8
-        dimmed: (flags & 64u8) != 0u8
-        label: read_string(mut r), date: read_string(mut r)
+        label: kind_label(kind, name), date: date_text(modified, listing.offsets[i], listing.today)
+        path: move path, name: move name, kind: move kind, depth, modified
+        bytes: std.bytes.load_u64_le(block, start + 1)
+        cloud: flags & PLACEHOLDER != 0u8, archive: flags & ARCHIVE != 0u8
+        bundle: flags & BUNDLE != 0u8, dimmed: flags & DIMMED != 0u8
+    }
+}
+
+/// The first `most` rows, each read out of the block.
+fn Listing.entries(listing: Listing, most: u64) -> Vec<Entry> {
+    let rows: Vec<Entry> = []
+    for i in 0..std.num.min(most, listing.len()) { rows.push(listing.row(i)) }
+    move rows
+}
+
+/// What an item is, as people say it.
+fn kind_label(kind: str, name: str) -> str {
+    match kind {
+        "dir" => "Folder"
+        "link" => "Alias"
+        "file" => match try std.path.extension(name) {
+            .Ok(ext) => if std.text.is_ascii(ext) { "${std.text.ascii_upper_str(ext)} file" } else { "${std.text.upper(ext)} file" }
+            .Err(_) => "Document"
+        }
+        _ => "--"
     }
 }

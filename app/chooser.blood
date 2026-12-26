@@ -17,6 +17,8 @@ struct Picker {
     directory: bool
     name: str
     filters: Vec<str>
+    /// The patterns each of `filters` takes.
+    globs: Vec<Vec<str>> = []
     filter: u64
 }
 

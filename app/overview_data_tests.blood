@@ -15,6 +15,7 @@ layer ScratchCore(desk: u64, run: u64, dir: str): core.Core needs { core.Calls }
                 std.bytes.of_str(std.json.encode(startup))
             }
             .Overview { ask: .CloudFolders | .AgentChanges { .. } } => std.bytes.of_str("[]")
+            .Settings { ask: .SupportDir } => std.bytes.of_str(std.json.encode("$dir/state"))
             _ => core.native(desk, run, ask)?
         }
     }

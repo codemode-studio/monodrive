@@ -42,9 +42,9 @@ impl CloudFolder {
 
 /// What a folder that [`reports_free_space`](CloudFolder::reports_free_space)
 /// said about its account.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 pub enum Quota {
-    Free(u64),
+    Free(#[serde(serialize_with = "crate::wire::unnamed")] u64),
     Failed,
 }
 

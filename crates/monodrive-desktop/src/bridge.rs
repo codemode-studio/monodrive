@@ -3,6 +3,7 @@
 //! area's asks. Wording, sorting, grouping and sequencing belong to Blood.
 
 pub(crate) mod archives;
+mod browse;
 mod overview;
 pub(crate) mod plans;
 mod settings;
@@ -14,7 +15,7 @@ use crate::{
     platform,
     service::{Event, PagesEvent, Pending, Sender},
 };
-use monodrive_core::{ops, sizes, storage::Progress};
+use monodrive_core::{ops, servers::Cancel, sizes, storage::Progress};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashMap},
@@ -29,6 +30,7 @@ use std::{
 #[derive(Deserialize)]
 enum Ask {
     Archives { ask: archives::Ask },
+    Browse { ask: browse::Ask },
     Overview { ask: overview::Ask },
     Plans { ask: plans::Ask },
     Settings { ask: settings::Ask },
@@ -65,8 +67,23 @@ pub(crate) struct Desk {
     localsend: Arc<localsend::Service>,
     settings: settings::State,
     window: Arc<AtomicU64>,
-    runs: Mutex<HashMap<u64, Arc<Progress>>>,
+    runs: Mutex<HashMap<u64, Stop>>,
     scans: Mutex<HashMap<u64, Arc<Progress>>>,
+    servers: browse::Servers,
+}
+
+/// What a `Dismiss` stops a request's calls with. A mount takes its own.
+#[derive(Clone, Default)]
+struct Stop {
+    progress: Arc<Progress>,
+    mount: Arc<Cancel>,
+}
+
+impl Stop {
+    fn now(&self) {
+        self.progress.cancel();
+        self.mount.cancel();
+    }
 }
 
 /// The window's request a call is part of, by the id it's dismissed with.
@@ -74,6 +91,7 @@ struct Run<'a> {
     id: u64,
     desk: &'a Desk,
     progress: Arc<Progress>,
+    mount: Arc<Cancel>,
 }
 
 impl Run<'_> {
@@ -122,12 +140,13 @@ impl Desk {
             window,
             runs: Mutex::default(),
             scans: Mutex::default(),
+            servers: browse::Servers::default(),
         }
     }
 
     pub(crate) fn cancel(&self, run: u64) {
-        if let Some(progress) = lock(&self.runs).get(&run) {
-            progress.cancel();
+        if let Some(stop) = lock(&self.runs).get(&run) {
+            stop.now();
         }
         if let Some(scan) = lock(&self.scans).get(&run) {
             scan.cancel();
@@ -160,7 +179,7 @@ impl Desk {
 
     /// `None` once the run is cancelled, whatever core answered.
     fn answer(&self, id: u64, ask: &[u8]) -> Option<Answer> {
-        let progress = lock(&self.runs).get(&id)?.clone();
+        let Stop { progress, mount } = lock(&self.runs).get(&id)?.clone();
         if progress.is_cancelled() {
             return None;
         }
@@ -168,10 +187,12 @@ impl Desk {
             id,
             desk: self,
             progress,
+            mount,
         };
         let answer = catch_unwind(AssertUnwindSafe(|| {
             match serde_json::from_slice(ask).map_err(|e| e.to_string())? {
                 Ask::Archives { ask } => ask.answer(&run),
+                Ask::Browse { ask } => ask.answer(&run),
                 Ask::Overview { ask } => ask.answer(&run),
                 Ask::Plans { ask } => ask.answer(&run),
                 Ask::Settings { ask } => ask.answer(&run),
@@ -194,10 +215,11 @@ pub(crate) fn open(desk: Arc<Desk>) -> u64 {
 
 pub(crate) fn close(id: u64) {
     if let Some(desk) = lock(&DESKS).remove(&id) {
-        for shared in [&desk.runs, &desk.scans] {
-            for progress in lock(shared).values() {
-                progress.cancel();
-            }
+        for stop in lock(&desk.runs).values() {
+            stop.now();
+        }
+        for scan in lock(&desk.scans).values() {
+            scan.cancel();
         }
     }
 }
@@ -222,7 +244,7 @@ extern "C" fn monodrive_core_threads(least: u64) {
 #[unsafe(no_mangle)]
 extern "C" fn monodrive_core_begin(desk_id: u64, run: u64) {
     if let Some(desk) = desk(desk_id) {
-        lock(&desk.runs).insert(run, Arc::default());
+        lock(&desk.runs).insert(run, Stop::default());
     }
 }
 

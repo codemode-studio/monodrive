@@ -1,7 +1,6 @@
 use crate::bridge::{self, Desk};
 use crate::localsend;
 use crate::service::{Event, PagesTask, Request, Sender, Shared, Task, Worker};
-use monodrive_core::servers::Cancel;
 use serde::Serialize;
 use std::{
     cell::RefCell,
@@ -43,10 +42,6 @@ fn encode(id: u64, event: Event) -> Vec<u8> {
         frame.extend_from_slice(&vf.height.to_le_bytes());
         frame.extend_from_slice(&vf.rgba);
         frame
-    } else if let Event::Listed { listing } = &event
-        && let Some(frame) = listing.frame(id)
-    {
-        frame
     } else {
         serde_json::to_vec(&Reply { id, event }).unwrap_or_else(|_| {
             format!(
@@ -79,31 +74,9 @@ impl Queue {
     }
 }
 
-enum Cancellation {
-    Connect(Weak<Cancel>),
-    Fetch(Weak<AtomicBool>),
-}
-
-impl Cancellation {
-    fn active(&self) -> bool {
-        match self {
-            Self::Connect(mount) => mount.strong_count() > 0,
-            Self::Fetch(flag) => flag.strong_count() > 0,
-        }
-    }
-    fn cancel(&self) {
-        match self {
-            Self::Connect(mount) => {
-                if let Some(mount) = mount.upgrade() {
-                    mount.cancel();
-                }
-            }
-            Self::Fetch(flag) => {
-                if let Some(flag) = flag.upgrade() {
-                    flag.store(true, Ordering::Relaxed);
-                }
-            }
-        }
+fn cancel_request(request: &Weak<AtomicBool>) {
+    if let Some(flag) = request.upgrade() {
+        flag.store(true, Ordering::Relaxed);
     }
 }
 
@@ -122,7 +95,7 @@ struct Desktop {
     localsend: Arc<localsend::Service>,
     replies: mpsc::Receiver<Vec<u8>>,
     pending: Option<Vec<u8>>,
-    running: HashMap<u64, Cancellation>,
+    running: HashMap<u64, Weak<AtomicBool>>,
     window: Arc<AtomicU64>,
     core: Arc<Desk>,
     desk: u64,
@@ -171,35 +144,28 @@ impl Desktop {
 
     fn send(&mut self, request: Request) -> bool {
         let cancel = match &request.task {
-            Task::Connect { cancel, .. } => Some(Cancellation::Connect(Arc::downgrade(cancel))),
-            Task::OpenRemote { cancel, .. }
-            | Task::Search { cancel, .. }
-            | Task::MeasureFolder { cancel, .. }
-            | Task::Edit {
+            Task::Edit {
                 task: crate::edits::EditTask::SaveMedia { cancel, .. },
-            } => Some(Cancellation::Fetch(Arc::downgrade(cancel))),
+            } => Some(Arc::downgrade(cancel)),
             Task::Dismiss { token } => {
                 self.core.cancel(*token);
                 if let Some(request) = self.running.remove(token) {
-                    request.cancel();
+                    cancel_request(&request);
                 }
                 None
             }
             _ => None,
         };
         if let Some(cancel) = cancel {
-            self.running.retain(|_, request| request.active());
+            self.running.retain(|_, request| request.strong_count() > 0);
             self.running.insert(request.id, cancel);
         }
         let queue = match &request.task {
             Task::Observe { .. }
-            | Task::List { .. }
             | Task::Device { .. }
             | Task::Resolve { .. }
             | Task::Go { .. }
-            | Task::Complete { .. }
-            | Task::PaletteRecents
-            | Task::Sidebar => &self.browse,
+            | Task::Complete { .. } => &self.browse,
             Task::Handlers { .. }
             | Task::OpenWith { .. }
             | Task::MakeDefault { .. }
@@ -241,7 +207,6 @@ impl Desktop {
                 task: crate::edits::EditTask::Open { .. },
             }
             | Task::Suggest { .. } => &self.preview,
-            Task::Search { .. } | Task::PaletteFiles { .. } => &self.search,
             Task::ForgetRepo { .. }
             | Task::Register { .. }
             | Task::Dismiss { .. }
@@ -255,14 +220,6 @@ impl Desktop {
                     | PagesTask::CloudRemove { .. }
                     | PagesTask::OverviewRemoveDownload { .. },
             } => &self.launcher,
-            Task::Connect { .. }
-            | Task::Remote { .. }
-            | Task::Disconnect { .. }
-            | Task::NewRemoteFolder { .. }
-            | Task::RenameRemote { .. }
-            | Task::OpenRemote { .. }
-            | Task::AddRemote { .. }
-            | Task::ForgetServer { .. } => &self.network,
             _ => &self.operations,
         };
         queue.submit.send(request).is_ok()
@@ -292,7 +249,7 @@ impl Desktop {
         bridge::close(self.desk);
         self.localsend.shutdown();
         for request in self.running.values() {
-            request.cancel();
+            cancel_request(request);
         }
         crate::drag::listen(None);
         self.window.store(0, Ordering::Release);

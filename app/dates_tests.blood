@@ -1,0 +1,22 @@
+namespace monodrive
+
+test "a date shows in local time, and today's as Today" {
+    // 14 Nov 2023, 22:13 UTC.
+    let at = 1_700_000_000u64
+    assert date_text(at, 0, 0) == "14 Nov 2023 at 22:13"
+    assert date_text(at, 7200, 0) == "15 Nov 2023 at 00:13"
+    assert date_text(at, 7200, 19_676) == "Today at 00:13"
+    assert date_text(at, -7200, 19_676) == "14 Nov 2023 at 20:13"
+    assert date_text(0, 0, 0) == ""
+    assert date_text(3600, -7200, 5) == "31 Dec 1969 at 23:00"
+    assert date_text(18_446_744_073_709_551_615, 0, 0) == ""
+    assert date_text(13_569_465_600, 0, 0) == "1 Jan 2400 at 00:00"
+}
+
+test "a kind reads as people say it" {
+    let said: Vec<str> = []
+    for (kind, name) in [("dir", "a.txt"), ("link", "a"), ("other", "pipe"), ("file", "a.tar.gz"), ("file", ".bashrc"), ("file", "README"), ("file", "été.pdf")] {
+        said.push(kind_label(kind, name))
+    }
+    assert said == ["Folder", "Alias", "--", "GZ file", "Document", "Document", "PDF file"]
+}

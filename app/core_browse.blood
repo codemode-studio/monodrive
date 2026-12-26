@@ -1,0 +1,197 @@
+namespace monodrive.core
+
+@derive(std.Json)
+pub enum BrowseAsk {
+    NeedsConsent { path: str }
+    Free { path: str }
+    Folder { path: str, hidden: bool, sort: monodrive.Order, group: Option<str>, takes: Option<Vec<str>> }
+    Trash { env: Env, volumes: Vec<Volume>, sort: monodrive.Order, group: Option<str> }
+    Recents { store: Store, group: Option<str> }
+    Indexing
+    Search { query: monodrive.Query, limit: u64 }
+    Find { text: str, limit: u64 }
+    Stored { query: monodrive.Query }
+    UserDirs { home: str }
+    Ejects { volume: Volume }
+    ReportsSpace { folder: CloudFolder }
+    CloudSpace { folder: CloudFolder }
+    Typed { address: str }
+    Open { path: str }
+    Mount { store: Store, address: str }
+    Places { store: Store, ask: PlacesAsk }
+    Server { store: Store, ask: ServerAsk }
+}
+
+@derive(std.Json)
+pub enum PlacesAsk {
+    Favorites { volumes: Vec<Volume> }
+    Pin { path: str, at: Option<u64>, volumes: Vec<Volume> }
+    PinBefore { paths: Vec<str>, at: u64, volumes: Vec<Volume> }
+    MoveFavorite { favorite: Favorite, at: u64 }
+    Unpin { path: str, volumes: Vec<Volume> }
+    Searches
+    RecentSearches
+    SaveSearch { name: str, query: monodrive.Query }
+    RenameSearch { name: str, to: str }
+    RemoveSearch { name: str }
+    Searched { query: monodrive.Query }
+    ClearSearches
+    ClearRecents
+    Remotes
+    Shares
+    AddRemote { host: str }
+    ForgetRemote { id: str }
+    ForgetShare { address: str }
+}
+
+@derive(std.Json)
+pub enum ServerAsk {
+    Connect { host: str, start: Option<str> }
+    Connected { source: str }
+    Disconnect { source: str }
+    Folder { source: str, path: str, hidden: bool, sort: monodrive.Order, limit: u64 }
+    Kind { at: RemotePath }
+    Fetch { at: RemotePath }
+    MakeFolder { folder: RemotePath, name: str }
+    Rename { at: RemotePath, name: str }
+}
+
+@derive(std.Json)
+pub struct RemotePath { source: str, path: str }
+
+/// A listing as core packed it: `base` is where the table of rows starts in
+/// `block`. `Listing` reads the rows.
+pub struct Packed { head: Head, block: Vec<u8>, base: u64, count: u64 }
+
+@derive(std.Json)
+pub struct Head {
+    heads: Vec<Pair<u64, str>> = []
+    complete: bool = true
+    /// A content search's matches in each row's file.
+    lines: Vec<Vec<monodrive.MatchLine>> = []
+    /// The folder a server resolved.
+    path: str = ""
+    /// Why a server wouldn't list one: in a few words, and in full.
+    refused: Option<Pair<str, str>> = .None
+}
+
+@derive(std.Json)
+pub struct Favorite { path: str, @std.Json(raw: true) volume: str = "null" }
+
+@derive(std.Json)
+pub enum Reach { Available(str), Unavailable(str) }
+
+@derive(std.Json)
+pub struct Place { favorite: Favorite, availability: Reach }
+
+@derive(std.Json, Copy)
+pub enum Quota { Free(u64), Failed }
+
+@derive(std.Json)
+pub enum Server {
+    Smb(str)
+    Sftp { host: str, start: Option<str> = .None }
+}
+
+/// The settings Locations is made from, as they're written.
+@derive(std.Json)
+pub struct SidebarPreferences {
+    @std.Json(raw: true, omit_empty: true) hidden_drives: str = ""
+    @std.Json(raw: true, omit_empty: true) location_names: str = ""
+    @std.Json(raw: true, omit_empty: true) location_order: str = ""
+    @std.Json(raw: true, omit_empty: true) localsend: str = ""
+}
+
+priv fn browse<T: std.Json>(move ask: BrowseAsk) -> T needs { Core } fails { Failure } { read(.Browse { ask: move ask })? }
+
+/// Asks for something done, whose answer says nothing.
+priv fn tell(move ask: BrowseAsk) needs { Core } fails { Failure } { let _ = Core.ask(.Browse { ask: move ask })? }
+
+priv fn packed(move ask: BrowseAsk) -> Packed needs { Core } fails { Failure } {
+    let block = Core.ask(.Browse { ask: move ask })?
+    let size = block.len()
+    let base = if size < 16 { 0u64 } else { std.bytes.load_u64_le(block.view_of(), 0) }
+    let count = if size < 16 { 0u64 } else { std.bytes.load_u64_le(block.view_of(), 8) }
+    if base < 16 || base > size || count > (size - base) / 8 { fail .Said("Couldn’t read the desktop service reply.") }
+    let head = std.json.decode_bytes<Head>(block.view_range(16, base)) ?? { fail .Said("Couldn’t read the desktop service reply.") }
+    Packed { head: move head, block: move block, base, count }
+}
+
+pub fn needs_consent(path: str) -> bool needs { Core } fails { Failure } { browse(.NeedsConsent { path: path.clone() })? }
+
+pub fn free(path: str) -> Option<u64> needs { Core } fails { Failure } { browse(.Free { path: path.clone() })? }
+
+/// `from`'s own folder, or another as `from` lists its own.
+pub fn folder(path: str, from: monodrive.Browse, group: Option<str>) -> Packed needs { Core } fails { Failure } {
+    packed(.Folder { path: path.clone(), hidden: from.hidden, sort: from.sort.clone(), group: group.clone(), takes: from.takes.clone() })?
+}
+
+pub fn trash(env: Env, volumes: Vec<Volume>, sort: monodrive.Order, group: Option<str>) -> Packed needs { Core } fails { Failure } {
+    packed(.Trash { env: env.clone(), volumes: volumes.clone(), sort: sort.clone(), group: group.clone() })?
+}
+
+pub fn recents(store: Store, group: Option<str>) -> Packed needs { Core } fails { Failure } {
+    packed(.Recents { store: store.clone(), group: group.clone() })?
+}
+
+/// How far the index is from ready, or nothing once it is. Starts it.
+pub fn indexing() -> Option<str> needs { Core } fails { Failure } { browse(.Indexing)? }
+
+pub fn search(query: monodrive.Query, limit: u64) -> Packed needs { Core } fails { Failure } {
+    packed(.Search { query: query.clone(), limit })?
+}
+
+/// What the index finds by name if it's running already.
+pub fn find(text: str, limit: u64) -> Packed needs { Core } fails { Failure } { packed(.Find { text: text.clone(), limit })? }
+
+/// `query` as it's kept, which says what's wrong with one that can't run.
+pub fn stored(query: monodrive.Query) -> str needs { Core } fails { Failure } { browse(.Stored { query: query.clone() })? }
+
+pub fn user_dirs(home: str) -> Vec<Pair<str, str>> needs { Core } fails { Failure } { browse(.UserDirs { home: home.clone() })? }
+
+pub fn ejects(volume: Volume) -> bool needs { Core } fails { Failure } { browse(.Ejects { volume: volume.clone() })? }
+
+pub fn reports_space(folder: CloudFolder) -> bool needs { Core } fails { Failure } { browse(.ReportsSpace { folder: folder.clone() })? }
+
+/// What `folder`'s provider says is left, which it may take seconds to.
+pub fn cloud_space(folder: CloudFolder) -> Option<Quota> needs { Core } fails { Failure } { browse(.CloudSpace { folder: folder.clone() })? }
+
+pub fn sidebar_preferences() -> SidebarPreferences needs { Core } fails { Failure } { saved_settings(support_dir()?)? }
+
+/// Saves what `preferences` has and leaves the rest of the settings alone.
+pub fn prefer(move preferences: SidebarPreferences) needs { Core } fails { Failure } { save_settings(support_dir()?, std.json.encode(preferences))? }
+
+pub fn favorites(store: Store, volumes: Vec<Volume>) -> Vec<Place> needs { Core } fails { Failure } {
+    places(store, .Favorites { volumes: volumes.clone() })?
+}
+
+/// Changes one of the user's own lists.
+pub fn change_places(store: Store, move ask: PlacesAsk) needs { Core } fails { Failure } {
+    tell(.Places { store: store.clone(), ask: move ask })?
+}
+
+/// Reads one of the user's own lists.
+pub fn places<T: std.Json>(store: Store, move ask: PlacesAsk) -> T needs { Core } fails { Failure } {
+    browse(.Places { store: store.clone(), ask: move ask })?
+}
+
+/// The server typed in Connect to Server.
+pub fn typed_server(address: str) -> Server needs { Core } fails { Failure } { browse(.Typed { address: address.clone() })? }
+
+/// Opens `path` in the app it opens in.
+pub fn open_file(path: str) needs { Core } fails { Failure } { tell(.Open { path: path.clone() })? }
+
+/// Where `address` is mounted now.
+pub fn mount(store: Store, address: str) -> str needs { Core } fails { Failure } {
+    browse(.Mount { store: store.clone(), address: address.clone() })?
+}
+
+/// Asks a saved server for something, connecting to it if need be.
+pub fn server<T: std.Json>(store: Store, move ask: ServerAsk) -> T needs { Core } fails { Failure } {
+    browse(.Server { store: store.clone(), ask: move ask })?
+}
+
+/// A server's folder, or its start for no `path`.
+pub fn server_folder(store: Store, source: str, path: str, hidden: bool, sort: monodrive.Order, limit: u64) -> Packed needs { Core } fails { Failure } {
+    packed(.Server { store: store.clone(), ask: .Folder { source: source.clone(), path: path.clone(), hidden, sort: sort.clone(), limit } })?
+}

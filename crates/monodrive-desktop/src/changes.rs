@@ -700,17 +700,6 @@ fn items(count: usize) -> String {
     }
 }
 
-pub(crate) fn cleared() -> Changed {
-    Changed {
-        undo: None,
-        title: "Cleared Recents".into(),
-        paths: Vec::new(),
-        error: String::new(),
-        job: false,
-        job_id: None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

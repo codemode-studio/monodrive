@@ -165,7 +165,7 @@ impl Ask {
                 json(&settings::read(&absolute(&support)?.join("settings.json"))?)
             }
             Self::Save { support, settings } => {
-                let (was, saved) = settings::save_with(absolute(&support)?, |_| Ok(settings))?;
+                let (was, saved) = settings::save(absolute(&support)?, settings)?;
                 #[cfg(target_os = "macos")]
                 {
                     let icon = crate::app_icon::chosen(&saved);

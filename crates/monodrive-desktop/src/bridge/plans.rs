@@ -347,11 +347,12 @@ mod tests {
         assert_eq!(met["stopped"], "Cancelled");
 
         begin(&desk, 10);
-        let progress = Arc::clone(&super::super::lock(&desk.runs)[&10]);
+        let stop = super::super::lock(&desk.runs)[&10].clone();
         let run = Run {
             id: 10,
             desk: &desk,
-            progress,
+            progress: stop.progress,
+            mount: stop.mount,
         };
         desk.cancel(10);
         run.hold(Request::Undo);
@@ -468,6 +469,7 @@ mod tests {
             id: 7,
             desk: &desk,
             progress: Arc::default(),
+            mount: Arc::default(),
         };
         let answer = count_trash(&run, &trash, &[]).unwrap();
         assert_eq!(answer, br#"{"items":2,"hidden":1}"#);

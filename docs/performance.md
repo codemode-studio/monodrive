@@ -54,7 +54,7 @@ Drawing is not the same as showing. GPUI draws the first frame as the window ope
 
 ## Measuring
 
-Run `MONODRIVE_PROFILE=release scripts/blood bench "$PWD/path/to/fixture" --rounds 7 --frames 240` with a populated local folder. This exercises the same Rust worker and Blood listing as the window. It reports how long the folder takes to reach the app, the bytes transferred, selection costs and the CPU time to lay out and draw list and grid frames with the headless renderer. It excludes GPU presentation and never starts the search index. Compare the same folder and frame count between builds.
+Run `MONODRIVE_PROFILE=release scripts/blood bench "$PWD/path/to/fixture" --rounds 7 --frames 240` with a populated local folder. This exercises the same lane, core calls and Blood listing as the window. It reports how long the folder takes to reach the app, the bytes transferred, selection costs and the CPU time to lay out and draw list and grid frames with the headless renderer. It excludes GPU presentation and never starts the search index. Compare the same folder and frame count between builds.
 
 `scripts/bench` builds in release and runs the suites, writing every sample to `target/bench/<time>/results.json` and a report beside it, `report.html`, made from that file alone.
 

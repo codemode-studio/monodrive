@@ -79,20 +79,6 @@ impl Settings {
     }
 }
 
-pub(crate) fn update<T: DeserializeOwned + Serialize + Default>(
-    name: &str,
-    change: impl FnOnce(&mut T),
-) -> Result<(), String> {
-    let support = support_dir().ok_or(NO_SUPPORT)?;
-    save_with(&support, |was| {
-        let mut value: T = was.get(name);
-        change(&mut value);
-        let value = serde_json::to_value(value).map_err(|err| err.to_string())?;
-        Ok(Settings([(name.to_owned(), value)].into_iter().collect()))
-    })
-    .map(drop)
-}
-
 pub(crate) const NO_SUPPORT: &str = "Couldn’t locate the Monodrive support folder.";
 
 fn file(name: &str) -> Result<PathBuf, String> {
@@ -120,18 +106,13 @@ pub(crate) fn load() -> Result<Settings, String> {
     read(&file("settings.json")?)
 }
 
-/// Saves the keys `change` answers with over the ones in `support`, and keeps every other key, which
-/// may be GPUI's. Answers with the settings before and after. One save waits for another, so
+/// Saves `changed` over what's in `support`, and keeps every other key, which may be GPUI's. Answers with the settings before and after. One save waits for another, so
 /// neither writes over what the other just read.
-pub(crate) fn save_with(
-    support: &Path,
-    change: impl FnOnce(&Settings) -> Result<Settings, String>,
-) -> Result<(Settings, Settings), String> {
+pub(crate) fn save(support: &Path, mut changed: Settings) -> Result<(Settings, Settings), String> {
     static SAVING: Mutex<()> = Mutex::new(());
     let _saving = SAVING.lock().unwrap_or_else(PoisonError::into_inner);
     let path = support.join("settings.json");
     let was = read(&path)?;
-    let mut changed = change(&was)?;
     for key in ["hue", "saturation", "dark_lightness", "terminal"] {
         if changed.0.get(key).is_some_and(serde_json::Value::is_null) {
             changed.0.remove(key);

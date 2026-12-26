@@ -10,10 +10,11 @@ fn read_archive(archive: str, folder: str, sort: Order) -> PagesEvent needs { co
     let rows: Vec<Entry> = []
     let minute: Option<u64> = .None
     let date = ""
+    let today = local_today()
     for entry in std.mem.take(mut level.entries) {
         if entry.modified != 0 && minute != .Some(entry.modified / 60) {
             minute = .Some(entry.modified / 60)
-            date = date_text(entry.modified)
+            date = date_text(entry.modified, utc_offset(entry.modified), today)
         }
         rows.push(Entry {
             name: entry.name.clone(), path: "$archive/${entry.inside}", kind: entry.kind.clone()
@@ -33,13 +34,3 @@ fn archive_refusal(level: core.Level) -> str {
         _ => ""
     }
 }
-
-fn date_text(seconds: u64) -> str needs { std.sys.Clock } {
-    if seconds > std.i64.MAX.to_u64() / 1_000_000_000 { return "" }
-    let at = std.time.local(std.time.Timestamp { ns: seconds.to_i64() * 1_000_000_000 }) ?? { return "" }
-    let now = std.time.local(std.sys.Clock.wall()) ?? { return "" }
-    let day = if at.date == now.date { "Today" } else { "${at.date.day.to_u64()} ${std.time.month_short(at.date.month)} ${at.date.year}" }
-    "$day at ${two_digits(at.time.hour.to_u64())}:${two_digits(at.time.minute.to_u64())}"
-}
-
-priv fn two_digits(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }

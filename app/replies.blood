@@ -211,7 +211,11 @@ fn Browser.reply(mut b: Browser, id: u64, move event: Event) {
                 b.prefs.apply_palette(OMARCHY, b.omarchy)
             }
         }
-        .Sidebar { sidebar } => b.places_changed(move sidebar)
+        .Sidebar { sidebar } => {
+            let reports = for place in sidebar.locations { if place.reports { break true } } else { false }
+            b.places_changed(move sidebar)
+            if reports { let _ = b.send(.CloudSpace) }
+        }
         .FolderChanged { path } => {
             for t in 0..b.tabs.len() {
                 for k in 0..b.tabs[t].panes.len() {
@@ -299,7 +303,7 @@ fn Browser.reply(mut b: Browser, id: u64, move event: Event) {
     }
 }
 
-priv fn Sidebar.volume(s: Sidebar, path: str) -> Option<u64> {
+fn Sidebar.volume(s: Sidebar, path: str) -> Option<u64> {
     let found: Option<u64> = .None
     let length = 0u64
     for i in 0..s.locations.len() {

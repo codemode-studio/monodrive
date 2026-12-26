@@ -83,6 +83,10 @@ impl Filter {
         }
     }
 
+    pub fn globs(&self) -> &[String] {
+        &self.globs
+    }
+
     pub fn takes(&self, name: &str) -> bool {
         self.globs.iter().any(|glob| apps::name_matches(glob, name))
     }

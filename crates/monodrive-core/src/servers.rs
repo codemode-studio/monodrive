@@ -5,6 +5,7 @@
 
 use crate::places::Store;
 use crate::volumes::{Volume, VolumeId};
+use serde::Serialize;
 use std::path::PathBuf;
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -73,9 +74,9 @@ pub fn address(typed: &str) -> Result<String, String> {
 
 /// What Connect to Server was given: a share to mount, or an SSH server to
 /// browse over SFTP.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub enum Server {
-    Smb(String),
+    Smb(#[serde(serialize_with = "crate::wire::unnamed")] String),
     Sftp { host: String, start: Option<String> },
 }
 

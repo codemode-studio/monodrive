@@ -1,0 +1,57 @@
+namespace monodrive
+
+const SERVER_ROWS: u64 = 20_000
+
+fn list_server(source: str, path: str, hidden: bool, sort: Order, say: |move Event| -> ()) -> Event needs { core.Core, std.sys.Clock } fails { core.Failure } {
+    let store = core.env()?.store
+    let connected: bool = core.server(store, .Connected { source: source.clone() })?
+    if !connected { say(.Link { source: source.clone(), link: .Connecting, reason: "" }) }
+    let found = core.server_folder(store, source, path, hidden, sort, SERVER_ROWS)?
+    if found.head.refused is .Some(why) {
+        say(.Link { source: source.clone(), link: .Failed, reason: why.a.clone() })
+        fail .Said(why.b.clone())
+    }
+    say(.Link { source: source.clone(), link: .Connected, reason: "" })
+    let at = found.head.path.clone()
+    .Remote { path: move at, listing: listing_of(move found) }
+}
+
+fn open_from_server(source: str, path: str, purpose: Purpose) -> Opened needs { core.Core } fails { core.Failure } {
+    let store = core.env()?.store
+    let at = core.RemotePath { source: source.clone(), path: path.clone() }
+    let tab = purpose is .Tab
+    let kind: str = core.server(store, .Kind { at: at.clone() })?
+    if kind == "dir" { return .Folder { path: path.clone(), source: source.clone(), tab } }
+    if tab { fail .Said("Choose a folder to open in a new tab.") }
+    let local: str = core.server(store, .Fetch { at: move at })?
+    if purpose is .Preview { return .Preview { local: move local } }
+    core.open_file(local)?
+    .External
+}
+
+fn connect_server(typed: str) -> Connected needs { core.Core } fails { core.Failure } {
+    let store = core.env()?.store
+    match core.typed_server(typed)? {
+        .Smb(address) => .Smb { mount: core.mount(store, address)? }
+        .Sftp { host, start } => {
+            let source: RemoteSource = core.server(store, .Connect { host: host.clone(), start: start.clone() })?
+            .Sftp { source: source.id }
+        }
+    }
+}
+
+fn disconnect_server(source: str, say: |move Event| -> ()) needs { core.Core } fails { core.Failure } {
+    let _: bool = core.server(core.env()?.store, .Disconnect { source: source.clone() })?
+    say(.Disconnected { source: source.clone() })
+}
+
+fn forget_server(target: str, say: |move Event| -> ()) needs { core.Core } fails { core.Failure } {
+    let store = core.env()?.store
+    if target.starts_with("smb://") {
+        core.change_places(store, .ForgetShare { address: target.clone() })?
+        say(.Disconnected { source: target.clone() })
+    } else {
+        core.change_places(store, .ForgetRemote { id: target.clone() })?
+        disconnect_server(target, say)?
+    }
+}

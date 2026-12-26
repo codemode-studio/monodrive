@@ -35,9 +35,7 @@ fn Browser.load_column(mut b: Browser, t: u64, k: u64) {
 }
 
 priv fn Browser.list_folder(mut b: Browser, path: str, sort: Order) -> u64 {
-    let browse = Browse { path: path.clone(), hidden: b.prefs.show_hidden, sort: sort.clone() }
-    if b.picker is .Some(d) { b.send(.PickList { browse: move browse, picker: d.id, filter: d.filter }) }
-    else { b.send(.List { browse: move browse }) }
+    b.list(Browse { path: path.clone(), hidden: b.prefs.show_hidden, sort: sort.clone() })
 }
 
 /// Moves the keys into the column to the right, onto `row` of it.

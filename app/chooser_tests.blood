@@ -81,9 +81,9 @@ test "opening a file in Save fills its name with the stem selected" {
     // Choosing a filter reloads the pane.
     b.init_chooser(Picker {
         id: 10, title: "Open", folder: .None, accept: "Open", save: false
-        multiple: false, directory: false, name: "", filters: ["Images", "All files"], filter: 0
+        multiple: false, directory: false, name: "", filters: ["Images", "All files"], globs: [["*.png"], ["*"]], filter: 0
     })
     b.update(.Chooser(.ChooseFilter(1)))
     assert b.picker is .Some(p2) && p2.filter == 1
-    assert b.outbox.pop()?.task is .PickList { filter, .. } && filter == 1
+    assert b.outbox.pop()?.task is .List { browse } && browse.takes == .Some(["*"])
 }

@@ -1,0 +1,174 @@
+namespace monodrive
+
+/// Which drive or cloud folder a location is, as GPUI's settings say it: a
+/// volume by its id, or else where it is.
+@derive(std.Json)
+struct DriveId {
+    @std.Json(raw: true, omit_empty: true) volume: str = ""
+    @std.Json(omit_empty: true) path: str = ""
+}
+
+/// A location the settings tell more of than its kind. Its JSON is
+/// `SidePlace.id`; `AIRDROP` and `LOCALSEND` are the other two's.
+@derive(std.Json)
+struct PlaceId {
+    @std.Json(omit_empty: true) drive: Option<DriveId> = .None
+    @std.Json(omit_empty: true) server: Option<str> = .None
+}
+
+priv const AIRDROP: str = "\"air_drop\""
+priv const LOCALSEND: str = "\"local_send\""
+
+@derive(std.Json)
+priv struct NamedDrive { name: str, drive: DriveId }
+
+@derive(std.Json)
+priv struct NamedPlace { name: str, @std.Json(flatten: true) place: PlaceId }
+
+@derive(std.Json)
+@std.Json(transparent: true)
+priv struct RawId { @std.Json(raw: true) id: str }
+
+priv fn DriveId.id(drive: DriveId) -> str { std.json.encode(PlaceId { drive: .Some(drive.clone()) }) }
+
+fn read_sidebar() -> Sidebar needs { core.Core } fails { core.Failure } {
+    let env = core.env()?
+    let volumes = core.volumes()?
+    let s = Sidebar { shares: core.places(env.store, .Shares)?, remote_sources: core.places(env.store, .Remotes)? }
+    if std.os.target() is .Linux { for dir in core.user_dirs(env.home)? { s.folders.insert(dir.a.clone(), dir.b.clone()) } }
+    for place in core.favorites(env.store, volumes)? {
+        let (path, reason) = match place.availability {
+            .Available(at) => (at.clone(), "")
+            .Unavailable(why) => (place.favorite.path.clone(), why.clone())
+        }
+        s.favorites.push(Place { name: path_name(path), path, available: place.availability is .Available(_), reason })
+    }
+    let searches: Vec<core.Pair<str, Query>> = core.places(env.store, .Searches)?
+    for saved in searches { s.searches.push(NamedSearch { name: saved.a.clone(), query: saved.b.clone() }) }
+    s.recent = core.places(env.store, .RecentSearches)?
+    for source in s.remote_sources { s.remotes.push(source.id.clone()) }
+    let saved = core.sidebar_preferences()?
+    for drive in hidden_drives(saved) { s.hidden.push(HiddenPlace { id: drive.drive.id(), name: drive.name.clone() }) }
+    s.locations = locations(saved, volumes, s.remote_sources)?
+    move s
+}
+
+priv fn hidden_drives(saved: core.SidebarPreferences) -> Vec<NamedDrive> { std.json.decode<Vec<NamedDrive>>(saved.hidden_drives) ?? [] }
+priv fn location_names(saved: core.SidebarPreferences) -> Vec<NamedPlace> { std.json.decode<Vec<NamedPlace>>(saved.location_names) ?? [] }
+priv fn location_order(saved: core.SidebarPreferences) -> Vec<RawId> { std.json.decode<Vec<RawId>>(saved.location_order) ?? [] }
+
+/// Every location, hidden ones marked, in the order they're drawn: the saved
+/// one, then the startup disk, the cloud folders, the other drives, the
+/// servers, AirDrop and LocalSend.
+priv fn locations(saved: core.SidebarPreferences, volumes: Vec<core.Volume>, servers: Vec<RemoteSource>) -> Vec<SidePlace> needs { core.Core } fails { core.Failure } {
+    let rows: Vec<SidePlace> = []
+    for volume in volumes { if volume.startup && core.whole(volume.mount) { rows.push(drive_place(volume)?) } }
+    for folder in core.cloud_folders()? {
+        if !core.whole(folder.path) { continue }
+        rows.push(SidePlace {
+            id: DriveId { path: folder.path.clone() }.id(), kind: .Cloud, name: folder.name.clone(), own: folder.name.clone()
+            path: folder.path.clone(), reports: core.reports_space(folder)?
+        })
+    }
+    for volume in volumes { if !volume.startup && core.whole(volume.mount) { rows.push(drive_place(volume)?) } }
+    for server in servers {
+        rows.push(SidePlace { id: std.json.encode(PlaceId { server: .Some(server.id.clone()) }), kind: .Server, name: server.id.clone(), own: server.id.clone() })
+    }
+    if std.os.target() is .MacOs { rows.push(SidePlace { id: AIRDROP, kind: .AirDrop, name: "AirDrop", own: "AirDrop" }) }
+    if saved.localsend == "true" { rows.push(SidePlace { id: LOCALSEND, kind: .LocalSend, name: "LocalSend", own: "LocalSend" }) }
+    let hidden = hidden_drives(saved)
+    let names = location_names(saved)
+    for i in 0..rows.len() {
+        for drive in hidden { if drive.drive.id() == rows[i].id { rows[i].hidden = true } }
+        for named in names { if std.json.encode(named.place) == rows[i].id { rows[i].name = named.name.clone(); break } }
+    }
+    let ordered: Vec<SidePlace> = []
+    for want in location_order(saved) { for row in rows { if row.id == want.id && !holds(ordered, row.id) { ordered.push(row.clone()) } } }
+    for row in rows { if !holds(ordered, row.id) { ordered.push(row.clone()) } }
+    move ordered
+}
+
+priv fn holds(places: Vec<SidePlace>, id: str) -> bool {
+    for place in places { if place.id == id { return true } }
+    false
+}
+
+priv fn drive_place(volume: core.Volume) -> SidePlace needs { core.Core } fails { core.Failure } {
+    let named = volume.id != "null" && !volume.startup
+    SidePlace {
+        id: (if named { DriveId { volume: volume.id.clone() } } else { DriveId { path: volume.mount.clone() } }).id()
+        kind: .Drive, name: volume.name.clone(), own: volume.name.clone(), path: volume.mount.clone()
+        network: volume.network, read_only: volume.read_only, ejects: core.ejects(volume)?
+        used: if volume.total == 0 { .None } else { .Some((volume.total.saturating_sub(volume.free).to_f64() / volume.total.to_f64()).to_f32()) }
+        free: volume.free, total: volume.total
+    }
+}
+
+/// Asks each cloud folder's provider what's left, which takes a while.
+fn measure_clouds(say: |move Event| -> ()) needs { core.Core } fails { core.Failure } {
+    for folder in core.cloud_folders()? {
+        if !core.reports_space(folder)? { continue }
+        match core.cloud_space(folder)? {
+            .Some(.Free(left)) => say(.CloudSpace { path: folder.path.clone(), free: .Some(left) })
+            .Some(.Failed) => say(.CloudSpace { path: folder.path.clone(), free: .None })
+            .None => {}
+        }
+    }
+}
+
+fn edit_sidebar(edit: SideEdit) needs { core.Core } fails { core.Failure } {
+    match edit {
+        .Arrange { order } => {
+            let ids: Vec<RawId> = []
+            for id in order { ids.push(RawId { id: id.clone() }) }
+            // A drive that isn't mounted keeps its place after the rest.
+            for was in location_order(core.sidebar_preferences()?) { if !order.contains(was.id) { ids.push(was.clone()) } }
+            core.prefer(core.SidebarPreferences { location_order: std.json.encode(ids) })?
+        }
+        .Hide { id, name, hide } => {
+            let drive = (std.json.decode<PlaceId>(id) ?? PlaceId {}).drive.get() ?? { fail .Said("Only drives and cloud folders hide.") }
+            let kept: Vec<NamedDrive> = []
+            for was in hidden_drives(core.sidebar_preferences()?) { if was.drive.id() != id { kept.push(was.clone()) } }
+            if hide { kept.push(NamedDrive { name: name.clone(), drive: move drive }) }
+            core.prefer(core.SidebarPreferences { hidden_drives: std.json.encode(kept) })?
+        }
+        .Rename { id, name, own } => {
+            let place = std.json.decode<PlaceId>(id) ?? { fail .Said("AirDrop and LocalSend keep their names.") }
+            let kept: Vec<NamedPlace> = []
+            for was in location_names(core.sidebar_preferences()?) { if std.json.encode(was.place) != id { kept.push(was.clone()) } }
+            let to = name.trim()
+            if to != "" && to != own { kept.push(NamedPlace { name: to.clone(), place: move place }) }
+            core.prefer(core.SidebarPreferences { location_names: std.json.encode(kept) })?
+        }
+        .MoveFavorite { from, to } => {
+            let store = core.env()?.store
+            let volumes = core.volumes()?
+            let favorites = core.favorites(store, volumes)?
+            if from >= favorites.len() { fail .Said("That favorite is gone.") }
+            match favorites[from].availability {
+                .Available(path) => core.change_places(store, .Pin { path: path.clone(), at: .Some(to), volumes: move volumes })?
+                .Unavailable(_) => core.change_places(store, .MoveFavorite { favorite: favorites[from].favorite.clone(), at: to })?
+            }
+        }
+    }
+}
+
+fn pin_folder(path: str, add: bool) needs { core.Core } fails { core.Failure } {
+    let store = core.env()?.store
+    let volumes = core.volumes()?
+    if add { core.change_places(store, .Pin { path: path.clone(), at: .None, volumes: move volumes })? }
+    else { core.change_places(store, .Unpin { path: path.clone(), volumes: move volumes })? }
+}
+
+fn edit_searches(edit: SearchEdit) -> Event needs { core.Core } fails { core.Failure } {
+    match edit {
+        .Remember { query } => {
+            let ran = runnable(query)?
+            let _ = try core.change_places(core.env()?.store, .Searched { query: move ran })
+            return .Done
+        }
+        .ClearRecent => core.change_places(core.env()?.store, .ClearSearches)?
+        .Rename { name, to } => core.change_places(core.env()?.store, .RenameSearch { name: name.clone(), to: to.clone() })?
+    }
+    .PlacesChanged
+}

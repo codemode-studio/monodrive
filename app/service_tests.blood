@@ -1,7 +1,7 @@
 namespace monodrive
 
 test "Blood reads core listings without losing paths or truncating a large reply" {
-    provide { std.sys.Host, Native } {
+    provide { std.sys.Host, Native, core.Calls } {
         let tmp = std.r#test.TempDir.with_prefix("monodrive-")?
         defer std.r#test.TempDir.close(move tmp)?
         let dir = tmp.path()
@@ -15,10 +15,8 @@ test "Blood reads core listings without losing paths or truncating a large reply
         defer d.close()
         assert d.desk != 0
         let list = Browse { path: dir.clone() }
-        assert submit(Request { id: 7, task: .List { browse: move list } })
-        let result = receive(mut d, true)
-        match move result {
-            .Some(Reply { id, event: .Listed { listing } }) => {
+        match lane_reply(d.desk, Request { id: 7, task: .List { browse: move list } }) {
+            Reply { id, event: .Listed { listing } } => {
                 assert id == 7
                 assert listing.len() == 1201
                 assert listing.row(0).kind == "dir"
@@ -29,16 +27,14 @@ test "Blood reads core listings without losing paths or truncating a large reply
                 b.action(.SelectAll)
                 std.sys.write_text(std.path.join(dir, "a new item"), "new")?
                 b.load(0, 0)
-                assert submit(b.outbox.pop()?)
-                let reply = receive(mut d, true).get()?
+                let reply = lane_reply(d.desk, b.outbox.pop()?)
                 b.reply(reply.id, reply.event)
                 assert b.tabs[0].panes[0].selection.indices.len() == 1201
                 assert !b.tabs[0].panes[0].selection.indices.contains(1)
                 assert b.tabs[0].panes[0].selection.indices.contains(1201)
 
                 b.action(.GroupName)
-                assert submit(b.outbox.pop()?)
-                let grouped = receive(mut d, true).get()?
+                let grouped = lane_reply(d.desk, b.outbox.pop()?)
                 b.reply(grouped.id, grouped.event)
                 let pane = b.tabs[0].panes[0]
                 assert pane.listing.heads.len() == 3
@@ -49,9 +45,8 @@ test "Blood reads core listings without losing paths or truncating a large reply
             }
             _ => assert false
         }
-        assert submit(Request { id: 8, task: .List { browse: Browse { path: std.path.join(dir, "missing") } } })
-        match receive(mut d, true) {
-            .Some(Reply { id, event: .Failed { error } }) => {
+        match lane_reply(d.desk, Request { id: 8, task: .List { browse: Browse { path: std.path.join(dir, "missing") } } }) {
+            Reply { id, event: .Failed { error } } => {
                 assert id == 8
                 assert error.contains("missing")
             }
@@ -153,7 +148,7 @@ test "a stopped scan shows what it found and stays open to review" {
 }
 
 test "an external create refreshes the open folder through the native watch" {
-    provide { std.sys.Host, Native } {
+    provide { std.sys.Host, Native, core.Calls } {
         let tmp = std.r#test.TempDir.with_prefix("monodrive-")?
         defer std.r#test.TempDir.close(move tmp)?
         let dir = tmp.path()
@@ -161,8 +156,7 @@ test "an external create refreshes the open folder through the native watch" {
         defer d.close()
         let b = browser(1, dir, dir, Settings {})
         b.load(0, 0)
-        assert submit(b.outbox.pop()?)
-        let listing = receive(mut d, true).get()?
+        let listing = lane_reply(d.desk, b.outbox.pop()?)
         b.reply(listing.id, listing.event)
         assert b.tabs[0].panes[0].listing.folder == dir
         assert submit(Request { id: 0, task: .Observe { folders: [dir.clone()] } })
@@ -176,7 +170,7 @@ test "an external create refreshes the open folder through the native watch" {
 }
 
 test "opening a directory link stays in the browser" {
-    provide { std.sys.Host, Native } {
+    provide { std.sys.Host, Native, core.Calls } {
         let tmp = std.r#test.TempDir.with_prefix("monodrive-")?
         defer std.r#test.TempDir.close(move tmp)?
         let dir = tmp.path()
@@ -188,8 +182,7 @@ test "opening a directory link stays in the browser" {
         defer d.close()
         let b = browser(1, dir, dir, Settings {})
         b.load(0, 0)
-        assert submit(b.outbox.pop()?)
-        let reply = receive(mut d, true).get()?
+        let reply = lane_reply(d.desk, b.outbox.pop()?)
         b.reply(reply.id, reply.event)
         let index = b.tabs[0].panes[0].listing.find_path(link).get()?
         b.choose(0, index, ui.Mods {})
@@ -215,8 +208,7 @@ test "archive opening stays read-only and Extract is absent for ordinary files" 
         defer d.close()
         let b = browser(1, dir, dir, Settings {})
         b.load(0, 0)
-        assert submit(b.outbox.pop()?)
-        let reply = receive(mut d, true).get()?
+        let reply = lane_reply(d.desk, b.outbox.pop()?)
         b.reply(reply.id, reply.event)
         b.step(1, false)
         assert enabled(.Extract, b, b.tabs[0].panes[0])
@@ -227,8 +219,7 @@ test "archive opening stays read-only and Extract is absent for ordinary files" 
         assert b.tabs[0].panes[0].error.contains("broken.ZIP: ")
         b.action(.Back)
         assert b.tabs[0].panes[0].history.here.page == .Folder
-        assert submit(b.outbox.pop()?)
-        let back_reply = receive(mut d, true).get()?
+        let back_reply = lane_reply(d.desk, b.outbox.pop()?)
         b.reply(back_reply.id, back_reply.event)
         b.step(1, false)
         b.step(1, false)

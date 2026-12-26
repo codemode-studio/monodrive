@@ -13,7 +13,7 @@ pub(super) fn desk() -> Desk {
 }
 
 pub(super) fn begin(desk: &Desk, run: u64) {
-    lock(&desk.runs).insert(run, Arc::default());
+    lock(&desk.runs).insert(run, Stop::default());
 }
 
 #[test]
@@ -115,4 +115,28 @@ fn saves_at_the_same_time_each_keep_what_the_other_changed() {
     });
     let saved = crate::settings::read(&dir.path().join("settings.json")).unwrap();
     assert_eq!(saved.0.len(), 100);
+}
+
+#[test]
+fn dismissing_a_request_stops_the_mount_it_waits_for() {
+    let desk = desk();
+    begin(&desk, 7);
+    let mount = lock(&desk.runs)[&7].mount.clone();
+    assert!(!mount.is_cancelled());
+    desk.cancel(7);
+    assert!(mount.is_cancelled());
+}
+
+#[test]
+fn a_quota_and_a_server_cross_as_blood_reads_a_variants_value() {
+    let quota = Some(monodrive_core::cloud::Quota::Free(5));
+    assert_eq!(
+        serde_json::to_string(&quota).unwrap(),
+        r#"{"Free":{"0":5}}"#
+    );
+    let server = monodrive_core::servers::server("smb://nas/media").unwrap();
+    assert_eq!(
+        serde_json::to_string(&server).unwrap(),
+        r#"{"Smb":{"0":"smb://nas/media"}}"#
+    );
 }

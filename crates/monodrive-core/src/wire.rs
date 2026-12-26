@@ -47,3 +47,8 @@ pub(crate) fn display<T: std::fmt::Display, S: Serializer>(
 ) -> Result<S::Ok, S::Error> {
     to.serialize_str(&value.to_string())
 }
+
+/// `path` for a variant that doesn't name it.
+pub(crate) fn unnamed_path<S: Serializer>(value: &Path, to: S) -> Result<S::Ok, S::Error> {
+    unnamed(&value.to_string_lossy(), to)
+}

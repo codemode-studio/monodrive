@@ -18,7 +18,12 @@ struct Browse {
     sort: Order = Order {}
     consent: bool = false
     group: Option<str> = .None
+    /// Folders open in place, whose files follow their row.
     expanded: Vec<str> = []
+    /// What a file's name must match in a file dialog, or it's dimmed.
+    takes: Option<Vec<str>> = .None
+    /// On a drive that can keep it waiting.
+    network: bool = false
 }
 
 @derive(std.Json, Eq)
@@ -158,6 +163,9 @@ struct Listing {
     base: u64 = 0
     count: u64 = 0
     block: Vec<u8> = []
+    /// How far from UTC each packed row's date shows, and the day it is.
+    offsets: Vec<i32> = []
+    today: i64 = 0
     free: Option<u64> = .None
     complete: bool = true
 }
@@ -482,11 +490,11 @@ enum Task {
     Confirm { token: u64, folders: Vec<str>, skip_problems: bool = false }
     Dismiss { token: u64 }
     Start { folder: str, chooser: bool }
-    PickList { browse: Browse, picker: u64, filter: u64 }
     Pick { picker: u64, filter: u64, paths: Vec<str>, name: Option<str>, replace: Option<str> }
     CancelPicker { picker: u64 }
     Observe { folders: Vec<str> }
     Sidebar
+    CloudSpace
     List { browse: Browse }
     Search { query: Query, limit: u64 }
     PaletteFiles { query: str }
@@ -639,18 +647,6 @@ fn receive_frame(mut desktop: Desktop, wait: bool, window: u64 = 0) -> Option<u6
 }
 
 fn decode_reply(mut desktop: Desktop, size: u64) -> Option<Reply> {
-    if size >= 9 && desktop.buffer[0] == 1u8 {
-        let r = std.bytes.Reader.new(desktop.buffer.view_range(1, size))
-        let base = r.u64_le().unwrap_or(0)
-        if base < 9 || base > size { return .None }
-        let h = std.json.decode_bytes<FolderHeader>(desktop.buffer.view_range(9, base)) ?? { return .None }
-        if h.count > (size - base) / 8 { return .None }
-        let listing = Listing {
-            count: h.count, base, folder: h.folder, free: h.free, heads: h.heads
-            block: std.mem.take(mut desktop.buffer)
-        }
-        return .Some(Reply { id: h.id, event: .Listed { listing: move listing } })
-    }
     if size >= 17 && (desktop.buffer[0] == 0u8 || desktop.buffer[0] == 2u8) {
         let tag = desktop.buffer[0]
         let r = std.bytes.Reader.new(desktop.buffer.view_range(1, size))

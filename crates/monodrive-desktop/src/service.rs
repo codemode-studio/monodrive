@@ -1,22 +1,19 @@
 use crate::{
     bridge::plans,
-    browse::{self, Browse, Listing, Query, RemoteSource, Row, Sidebar, store},
+    browse::store,
     changes::{self, Change, Changed, Job},
     details::{self, DetailMode, Details, FolderSizeDto},
     drag,
     edits::{self, EditEvent, EditTask},
     feedback, file_icons, finder, localsend,
     media::{self, MediaState, MediaTask},
-    notify, onboarding, palette_search, platform, quick_look, servers,
+    notify, onboarding, platform, quick_look,
     settings::{self, Settings},
-    sharing, sidebar, storage,
+    sharing, storage,
 };
 use monodrive_core::{
-    archives, cloud, disk,
-    entries::Sort,
-    info, naming, ops, paths, places,
+    archives, cloud, disk, info, naming, ops, paths,
     reveal::{self, Asker},
-    search::Search,
     storage::{Duplicates, Report},
     volumes,
 };
@@ -122,13 +119,6 @@ pub(crate) enum PagesEvent {
 }
 
 #[derive(Deserialize)]
-pub(crate) enum SearchEdit {
-    Remember { query: Query },
-    Rename { name: String, to: String },
-    ClearRecent,
-}
-
-#[derive(Deserialize)]
 pub(crate) enum Task {
     Pages {
         task: PagesTask,
@@ -192,12 +182,6 @@ pub(crate) enum Task {
         chooser: bool,
     },
     #[cfg(target_os = "linux")]
-    PickList {
-        browse: Browse,
-        picker: u64,
-        filter: u64,
-    },
-    #[cfg(target_os = "linux")]
     Pick {
         picker: u64,
         filter: u64,
@@ -211,23 +195,6 @@ pub(crate) enum Task {
     },
     Observe {
         folders: Vec<PathBuf>,
-    },
-    Sidebar,
-    List {
-        browse: Browse,
-    },
-    Search {
-        query: Query,
-        limit: usize,
-        #[serde(skip)]
-        cancel: Arc<std::sync::atomic::AtomicBool>,
-    },
-    PaletteFiles {
-        query: String,
-    },
-    PaletteRecents,
-    AddRemote {
-        host: String,
     },
     Go {
         input: String,
@@ -277,28 +244,6 @@ pub(crate) enum Task {
     Eject {
         mount: PathBuf,
     },
-    Pin {
-        path: PathBuf,
-        add: bool,
-    },
-    EditSidebar {
-        edit: sidebar::Edit,
-    },
-    PinAt {
-        paths: Vec<PathBuf>,
-        at: usize,
-    },
-    SearchHistory {
-        edit: SearchEdit,
-    },
-    SaveSearch {
-        name: String,
-        query: Query,
-    },
-    ForgetSearch {
-        name: String,
-    },
-    ClearRecents,
     SettingsOp {
         op: settings::PictureTask,
     },
@@ -312,40 +257,6 @@ pub(crate) enum Task {
         paths: Vec<PathBuf>,
     },
     Jobs,
-    Connect {
-        host: String,
-        #[serde(skip)]
-        cancel: Arc<monodrive_core::servers::Cancel>,
-    },
-    OpenRemote {
-        source: String,
-        path: String,
-        purpose: servers::Purpose,
-        #[serde(skip)]
-        cancel: Arc<std::sync::atomic::AtomicBool>,
-    },
-    NewRemoteFolder {
-        source: String,
-        folder: String,
-        name: String,
-    },
-    RenameRemote {
-        source: String,
-        path: String,
-        name: String,
-    },
-    ForgetServer {
-        target: String,
-    },
-    Remote {
-        source: String,
-        path: String,
-        hidden: bool,
-        sort: Sort,
-    },
-    Disconnect {
-        source: String,
-    },
     LocalSend {
         task: localsend::Task,
     },
@@ -430,23 +341,6 @@ pub(crate) enum Event {
         warning: Option<String>,
         reduce_motion: bool,
     },
-    Sidebar {
-        sidebar: Sidebar,
-    },
-    Listed {
-        listing: Listing,
-    },
-    PaletteFiles {
-        query: String,
-        rows: Vec<Row>,
-    },
-    PaletteRecents {
-        rows: Vec<Row>,
-    },
-    RemoteAdded {
-        source: RemoteSource,
-    },
-    Access,
     Destination {
         path: PathBuf,
         select: Option<PathBuf>,
@@ -485,41 +379,10 @@ pub(crate) enum Event {
     Jobs {
         jobs: Vec<Job>,
     },
-    Connected {
-        server: servers::Connected,
-    },
-    OpenedRemote {
-        opened: servers::Opened,
-    },
-    RemoteChanged {
-        source: String,
-        path: String,
-    },
-    Disconnected {
-        source: String,
-    },
-    Remote {
-        path: String,
-        listing: Listing,
-    },
     FolderChanged {
         path: PathBuf,
     },
-    Indexing {
-        progress: String,
-    },
     PlacesChanged,
-    /// What a cloud folder's provider says is left.
-    CloudSpace {
-        path: PathBuf,
-        free: Option<u64>,
-    },
-    /// A saved server connects, or couldn't for `reason`.
-    Link {
-        source: String,
-        link: servers::Link,
-        reason: &'static str,
-    },
     JournalChanged,
     LocalSend {
         event: localsend::Event,
@@ -561,7 +424,6 @@ pub(crate) struct Worker {
     #[cfg(target_os = "linux")]
     dialogs: Option<platform::Dialogs>,
     client: Option<ops::Client>,
-    servers: Option<servers::Session>,
     journal: Option<disk::Watch>,
     favorites: Option<disk::Watch>,
     folders: std::collections::HashMap<PathBuf, disk::Watch>,
@@ -579,13 +441,6 @@ impl Worker {
         match self.client {
             Some(ref mut client) => Ok(client),
             None => Ok(self.client.insert(changes::client()?)),
-        }
-    }
-
-    fn servers(&mut self) -> Result<&mut servers::Session, String> {
-        match self.servers {
-            Some(ref mut session) => Ok(session),
-            None => Ok(self.servers.insert(servers::Session::user()?)),
         }
     }
 
@@ -783,30 +638,6 @@ impl Worker {
                 }
             }
             #[cfg(target_os = "linux")]
-            Task::PickList {
-                browse,
-                picker,
-                filter,
-            } => {
-                let folders = self.dialogs.as_ref().is_some_and(|d| d.is_folders(picker));
-                let pattern = self.dialogs.as_ref().and_then(|d| d.filter(picker, filter));
-                let dims = |entry: &monodrive_core::entries::Entry| {
-                    if entry.kind == monodrive_core::entries::Kind::Dir {
-                        false
-                    } else if folders {
-                        true
-                    } else {
-                        pattern
-                            .as_ref()
-                            .is_some_and(|pattern| !pattern.takes(&entry.name))
-                    }
-                };
-                match browse.list_dimmed(Some(&dims))? {
-                    Some(listing) => Event::Listed { listing },
-                    None => Event::Access,
-                }
-            }
-            #[cfg(target_os = "linux")]
             Task::Pick {
                 picker,
                 filter,
@@ -943,53 +774,6 @@ impl Worker {
                 }
                 Event::Done
             }
-            Task::Sidebar => {
-                let sidebar = browse::sidebar()?;
-                if sidebar.locations.iter().any(|place| place.reports) {
-                    let space = tx.clone();
-                    std::thread::spawn(move || {
-                        for (path, free) in sidebar::cloud_space() {
-                            space.post(0, Event::CloudSpace { path, free });
-                        }
-                    });
-                }
-                Event::Sidebar { sidebar }
-            }
-            Task::List { browse } => match browse.list()? {
-                Some(listing) => Event::Listed { listing },
-                None => Event::Access,
-            },
-            Task::Search {
-                query,
-                limit,
-                cancel,
-            } => {
-                if cancel.load(std::sync::atomic::Ordering::Relaxed) {
-                    return Ok(Event::Done);
-                }
-                let query = Search::try_from(query)?;
-                let index = self.shared.gate.for_search()?;
-                match index.status().progress {
-                    monodrive_core::index::Progress::Ready { .. } => Event::Listed {
-                        listing: browse::search(index, &query, limit)?,
-                    },
-                    progress => Event::Indexing {
-                        progress: progress.to_string(),
-                    },
-                }
-            }
-            Task::PaletteFiles { query } => {
-                let rows = palette_search::palette_files(self.shared.gate.running(), &query);
-                Event::PaletteFiles { query, rows }
-            }
-            Task::PaletteRecents => Event::PaletteRecents {
-                rows: palette_search::palette_recents()?,
-            },
-            Task::AddRemote { host } => {
-                let source = palette_search::add_remote(&host)?;
-                tx.post(0, Event::PlacesChanged);
-                Event::RemoteAdded { source }
-            }
             Task::Go { input, base } => {
                 let dest = paths::destination(&input, &base)?;
                 Event::Destination {
@@ -1122,62 +906,6 @@ impl Worker {
                 tx.post(0, Event::PlacesChanged);
                 Event::Notice { message: result? }
             }
-            Task::EditSidebar { edit } => {
-                sidebar::edit(edit)?;
-                Event::PlacesChanged
-            }
-            Task::PinAt { paths, at } => {
-                store()?.pin_before(&paths, at, &volumes::list())?;
-                Event::PlacesChanged
-            }
-            Task::Pin { path, add } => {
-                let volumes = volumes::list();
-                if add {
-                    store()?.pin(&path, None, &volumes)?;
-                } else {
-                    store()?.unpin(&path, &volumes)?;
-                }
-                Event::PlacesChanged
-            }
-            Task::SearchHistory { edit } => {
-                match edit {
-                    SearchEdit::Remember { query } => {
-                        let search = Search::try_from(query)?;
-                        let _ = store().and_then(|store| {
-                            store.searched(places::RecentSearch {
-                                query: search.stored()?,
-                                scope: search.scope,
-                            })
-                        });
-                        return Ok(Event::Done);
-                    }
-                    SearchEdit::ClearRecent => store()?.clear_recent_searches()?,
-                    SearchEdit::Rename { name, to } => store()?.rename_search(&name, &to)?,
-                }
-                Event::PlacesChanged
-            }
-            Task::SaveSearch { name, query } => {
-                let search = Search::try_from(query)?;
-                store()?.save_search(
-                    places::SavedSearch {
-                        name,
-                        query: search.stored()?,
-                        scope: search.scope,
-                    },
-                    None,
-                )?;
-                Event::PlacesChanged
-            }
-            Task::ForgetSearch { name } => {
-                store()?.remove_search(&name)?;
-                Event::PlacesChanged
-            }
-            Task::ClearRecents => {
-                store()?.clear_recents()?;
-                Event::Changed {
-                    changed: changes::cleared(),
-                }
-            }
             Task::SettingsOp { op } => settings::run_picture(op),
             Task::Change { change } => Event::Changed {
                 changed: changes::submit(self.client()?, change.request()?)?,
@@ -1209,69 +937,6 @@ impl Worker {
             Task::Jobs => Event::Jobs {
                 jobs: changes::jobs(self.client()?)?,
             },
-            Task::Connect { host, cancel } => Event::Connected {
-                server: self.servers()?.connect(&store()?, &host, &cancel)?,
-            },
-            Task::OpenRemote {
-                source,
-                path,
-                purpose,
-                cancel,
-            } => Event::OpenedRemote {
-                opened: self.servers()?.open(source, path, purpose, &cancel)?,
-            },
-            Task::NewRemoteFolder {
-                source,
-                folder,
-                name,
-            } => {
-                let path = self.servers()?.create_folder(&source, &folder, &name)?;
-                Event::RemoteChanged { source, path }
-            }
-            Task::RenameRemote { source, path, name } => {
-                let path = self.servers()?.rename(&source, &path, &name)?;
-                Event::RemoteChanged { source, path }
-            }
-            Task::ForgetServer { target } => {
-                self.servers()?.forget(&store()?, &target)?;
-                tx.post(0, Event::Disconnected { source: target });
-                Event::PlacesChanged
-            }
-            Task::Remote {
-                source,
-                path,
-                hidden,
-                sort,
-            } => {
-                let say = |link, reason| {
-                    let source = source.clone();
-                    tx.post(
-                        0,
-                        Event::Link {
-                            source,
-                            link,
-                            reason,
-                        },
-                    );
-                };
-                if !self.servers()?.connections.is_connected(&source) {
-                    say(servers::Link::Connecting, "");
-                }
-                let (path, listing) =
-                    self.servers()?
-                        .list(&source, &path, hidden, sort)
-                        .map_err(|error| {
-                            say(servers::Link::Failed, servers::short_reason(&error));
-                            String::from(error)
-                        })?;
-                say(servers::Link::Connected, "");
-                Event::Remote { path, listing }
-            }
-            Task::Disconnect { source } => {
-                self.servers()?.disconnect(&source);
-                tx.post(0, Event::Disconnected { source });
-                Event::Done
-            }
             Task::LocalSend { task } => self.shared.localsend.run(task, tx)?,
             Task::Share { task } => sharing::run(task, tx)?,
         };

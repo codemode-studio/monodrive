@@ -61,6 +61,11 @@ impl Progress {
         self.cancel.load(Ordering::Relaxed)
     }
 
+    /// Set once it's cancelled, for work that takes only a flag.
+    pub fn flag(&self) -> &AtomicBool {
+        &self.cancel
+    }
+
     /// Files and folders the scan has met.
     pub fn items(&self) -> u64 {
         self.items.load(Ordering::Relaxed)

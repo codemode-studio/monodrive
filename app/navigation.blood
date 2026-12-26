@@ -149,9 +149,9 @@ fn Pane.paths_at(p: Pane, rows: [u64]) -> Vec<str> {
     let paths: Vec<str> = []
     for i in rows {
         if i < p.listing.len() {
-            let row = p.listing.row(i)
-            if row.path == "" { return [] }
-            paths.push(row.path.clone())
+            let path = p.listing.path(i)
+            if path == "" { return [] }
+            paths.push(move path)
         }
     }
     paths
@@ -277,7 +277,7 @@ fn Pane.accept(mut p: Pane, move listing: Listing) {
         let paths = Set.new<str>()
         for path in restore { let _ = paths.insert(path.clone()) }
         for i in 0..p.listing.len() {
-            if paths.contains(p.listing.row(i).path) {
+            if paths.contains(p.listing.path(i)) {
                 p.selection.pick(i, ui.Mods { cmd: true })
                 if p.selection.indices.len() == paths.len() { break }
             }

@@ -13,8 +13,7 @@ struct ListSample {
     count: u64
     payload_bytes: u64
     total_ns: u64
-    bridge_ns: u64
-    decode_ns: u64
+    lane_ns: u64
     reply_ns: u64
 }
 
@@ -98,7 +97,7 @@ priv fn percentile(sorted: Vec<u64>, num: u64, den: u64) -> u64 {
     sorted[if idx < sorted.len() { idx } else { sorted.len() - 1 }]
 }
 
-priv fn run_list_once(mut b: Browser, mut desktop: Desktop) -> Option<ListSample> needs { std.sys.Clock, std.sys.Stdio, Native } {
+priv fn run_list_once(mut b: Browser, desk: u64, requests: std.sync.Channel<Request>, replies: std.sync.Channel<Reply>) -> Option<ListSample> needs { std.sys.Clock, std.sys.Stdio, core.Calls } {
     b.outbox.clear()
     b.tabs[0].panes[0].reset()
     b.load(0, 0)
@@ -107,22 +106,16 @@ priv fn run_list_once(mut b: Browser, mut desktop: Desktop) -> Option<ListSample
         return .None
     }
     let total = std.time.Timer.start()
-    let bridge = std.time.Timer.start()
-    if !submit(req) {
-        std.sys.Stdio.eprintln("bench: Native.send failed")
+    core.Calls.begin(desk, req.id)
+    if !(requests.try_send(move req) is .Ok(_)) {
+        std.sys.Stdio.eprintln("bench: the lane took no request")
         return .None
     }
-    let size = receive_frame(mut desktop, true).get() ?? {
-        std.sys.Stdio.eprintln("bench: missing or truncated listing")
+    let reply = replies.recv() ?? {
+        std.sys.Stdio.eprintln("bench: missing listing")
         return .None
     }
-    let bridge_ns = bridge.elapsed_ns()
-    let decode = std.time.Timer.start()
-    let reply = decode_reply(mut desktop, size).get() ?? {
-        std.sys.Stdio.eprintln("bench: failed to decode listing")
-        return .None
-    }
-    let decode_ns = decode.elapsed_ns()
+    let lane_ns = total.elapsed_ns()
     let apply = std.time.Timer.start()
     b.reply(reply.id, reply.event)
     let reply_ns = apply.elapsed_ns()
@@ -133,10 +126,9 @@ priv fn run_list_once(mut b: Browser, mut desktop: Desktop) -> Option<ListSample
     }
     .Some(ListSample {
         count: b.tabs[0].panes[0].listing.len()
-        payload_bytes: size
+        payload_bytes: b.tabs[0].panes[0].listing.block.len()
         total_ns
-        bridge_ns
-        decode_ns
+        lane_ns
         reply_ns
     })
 }
@@ -229,17 +221,32 @@ priv fn report_scroll(label: str, count: u64, stats: ScrollStats) needs { std.sy
     write_line("$label: count=$count  frames=${stats.frames} (rebuilds=${stats.rebuilds}, presented=${stats.presented})  elapsed=${fmt_us(stats.total_ns)} (${fmt_ms(stats.total_ns)})  per_frame=${fmt_us(avg_ns)}  median=${fmt_us(stats.median_ns)}  p95=${fmt_us(stats.p95_ns)}  p99=${fmt_us(stats.p99_ns)}  min=${fmt_us(stats.min_ns)}  max=${fmt_us(stats.max_ns)}  nodes=${stats.nodes}  quads=${stats.quads}  runs=${stats.runs}")
 }
 
-pub fn bench() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, Native } {
+pub fn bench() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, Native, core.Calls, std.tasks.Tasks } {
     let cfg = parse_bench_args(std.os.args()).get() ?? {
         std.sys.Stdio.eprintln("usage: scripts/blood bench <absolute folder> [--rounds N] [--warmup N] [--frames N] [--step PX]")
         return 2
     }
     let desktop = Desktop.open()
     defer desktop.close()
-    if desktop.desk == 0 {
+    let desk = desktop.desk
+    if desk == 0 {
         std.sys.Stdio.eprintln("bench: couldn't attach to Native desktop service")
         return 1
     }
+    let requests = std.sync.Channel.unbounded<Request>()
+    defer std.sync.Channel.release(move requests)
+    let replies = std.sync.Channel.unbounded<Reply>()
+    defer std.sync.Channel.release(move replies)
+    scope {
+        let lane = fork { work_lane(desk, requests, replies) }
+        let status = bench_folder(cfg, desk, requests, replies)
+        std.sync.Channel.close(requests)
+        lane.join_ok()
+        status
+    }
+}
+
+priv fn bench_folder(cfg: BenchConfig, desk: u64, requests: std.sync.Channel<Request>, answers: std.sync.Channel<Reply>) -> u8 needs { std.sys.Stdio, std.sys.Clock, core.Calls } {
     let b = browser(1, cfg.folder, std.path.parent(cfg.folder) ?? "/", Settings {})
     b.side.locations.push(SidePlace { id: "root", kind: .Drive, name: "File System", own: "File System", path: "/", used: .Some(0.62) })
     for name in ["Home", "Documents", "Downloads", "Pictures", "Videos", "Music"] {
@@ -247,22 +254,20 @@ pub fn bench() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, Native }
         b.side.favorites.push(Place { name: name.clone(), path: move path })
     }
     for _ in 0..cfg.warmup {
-        let _ = run_list_once(mut b, mut desktop).get() ?? { return 1 }
+        let _ = run_list_once(mut b, desk, requests, answers).get() ?? { return 1 }
     }
     let totals = Vec.with_capacity<u64>(cfg.rounds)
-    let bridges = Vec.with_capacity<u64>(cfg.rounds)
-    let decodes = Vec.with_capacity<u64>(cfg.rounds)
+    let lanes = Vec.with_capacity<u64>(cfg.rounds)
     let replies = Vec.with_capacity<u64>(cfg.rounds)
     let count: u64 = 0
     let payload: u64 = 0
     let list_elapsed: u64 = 0
     for _ in 0..cfg.rounds {
-        let sample = run_list_once(mut b, mut desktop).get() ?? { return 1 }
+        let sample = run_list_once(mut b, desk, requests, answers).get() ?? { return 1 }
         count = sample.count
         payload = sample.payload_bytes
         totals.push(sample.total_ns)
-        bridges.push(sample.bridge_ns)
-        decodes.push(sample.decode_ns)
+        lanes.push(sample.lane_ns)
         replies.push(sample.reply_ns)
         list_elapsed += sample.total_ns
     }
@@ -274,8 +279,7 @@ pub fn bench() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, Native }
     write_line("folder: ${cfg.folder}")
     write_line("entries: $count  payload: $payload B  rounds: ${cfg.rounds} (warmup: ${cfg.warmup})  frames: ${cfg.frames} (step: ${cfg.step} px)")
     report_phase("list.total", mut totals, .Some(list_elapsed))
-    report_phase("list.bridge", mut bridges)
-    report_phase("list.decode", mut decodes)
+    report_phase("list.lane", mut lanes)
     report_phase("list.reply", mut replies)
     selection_cost(mut b, cfg.rounds)
     report_scroll("scroll.list", count, list_scroll)
@@ -286,7 +290,7 @@ pub fn bench() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, Native }
 namespace monodrive.bench
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, monodrive.Native } {
+    provide { std.sys.Host, std.tasks.PoolTasks, monodrive.Native, monodrive.core.Calls } {
         monodrive.bench()
     }
 }

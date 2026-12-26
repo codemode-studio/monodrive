@@ -1,0 +1,170 @@
+namespace monodrive
+
+const STARTUP: str = r#"{"drive":{"path":"/"}}"#
+
+priv fn place_names(sidebar: Sidebar) -> Vec<str> {
+    let names: Vec<str> = []
+    for place in sidebar.locations { names.push(place.name.clone()) }
+    names
+}
+
+priv fn compact(json: str) -> str { std.json.encode(std.json.Value.parse(json) ?? .Null) }
+
+priv fn read_places() -> Sidebar needs { core.Core, std.sys.Clock } {
+    if last_answer(.Sidebar) is .Sidebar { sidebar } { sidebar } else { Sidebar {} }
+}
+
+test "Locations follow the settings GPUI saved and write them back as it does" {
+    provide { std.sys.Host, Native, core.Calls } {
+        let tmp = std.r#test.TempDir.with_prefix("monodrive-")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let dir = tmp.path()
+        std.sys.Fs.make_dir_all("$dir/state")?
+        std.sys.write_text("$dir/state/places.json", r#"{"remotes":[{"id":"box","host":"me@box"},{"id":"pi","host":"pi"}],"servers":["smb://nas/media"]}"#)?
+        let usb = r#"{"drive":{"volume":{"uuid":"A-1"}}}"#
+        let order = r#"[{"server":"pi"},{"drive":{"volume":{"uuid":"A-1"}}},"local_send",{"drive":{"path":"/"}}]"#
+        let hidden = r#"[{"name":"Stick","drive":{"volume":{"uuid":"A-1"}}},{"name":"Disk","drive":{"path":"/"}}]"#
+        let names = r#"[{"name":"Berry","server":"pi"}]"#
+        std.sys.write_text("$dir/state/settings.json", "{\"location_order\":$order,\"location_names\":$names,\"hidden_drives\":$hidden,\"localsend\":true,\"theme\":\"dark\"}")?
+        let d = Desktop.open()
+        defer d.close()
+        core.Calls.begin(d.desk, 7)
+        let settings = "$dir/state/settings.json"
+        provide { ScratchCore(d.desk, 7, dir) } {
+            let all = read_places()
+            let mac = std.os.target() is .MacOs
+            assert place_names(all) == (if mac { ["Berry", "LocalSend", "Scratch", "box", "AirDrop"] } else { ["Berry", "LocalSend", "Scratch", "box"] })
+            assert all.locations[0].own == "pi" && all.locations[0].kind == .Server && !all.locations[0].hidden
+            assert all.locations[2].hidden && all.locations[2].id == STARTUP && all.locations[2].used is .Some(used) && used > 0.19 && used < 0.21
+            assert all.hidden.len() == 2 && all.hidden[0].id == usb && all.hidden[0].name == "Stick"
+            assert all.remotes == ["box", "pi"] && all.remote_sources[0].host == "me@box" && all.shares == ["smb://nas/media"]
+
+            // A drive that isn't there keeps its place after the rest.
+            assert last_answer(.EditSidebar { edit: .Arrange { order: [STARTUP, r#"{"server":"pi"}"#] } }) is .PlacesChanged
+            assert compact(std.sys.Fs.read_text(settings)?).contains(r#""location_order":[{"drive":{"path":"/"}},{"server":"pi"},{"drive":{"volume":{"uuid":"A-1"}}},"local_send"]"#)
+        }
+    }
+}
+
+test "hiding and renaming a location save what GPUI reads, and undo themselves" {
+    provide { std.sys.Host, Native, core.Calls } {
+        let tmp = std.r#test.TempDir.with_prefix("monodrive-")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let dir = tmp.path()
+        std.sys.Fs.make_dir_all("$dir/state")?
+        let settings = "$dir/state/settings.json"
+        let d = Desktop.open()
+        defer d.close()
+        core.Calls.begin(d.desk, 7)
+        provide { ScratchCore(d.desk, 7, dir) } {
+            assert last_answer(.EditSidebar { edit: .Hide { id: STARTUP, name: "Disk", hide: true } }) is .PlacesChanged
+            assert compact(std.sys.Fs.read_text(settings)?) == r#"{"hidden_drives":[{"name":"Disk","drive":{"path":"/"}}]}"#
+            assert read_places().locations[0].hidden
+            assert last_answer(.EditSidebar { edit: .Hide { id: STARTUP, name: "Disk", hide: false } }) is .PlacesChanged
+            assert !read_places().locations[0].hidden
+            let server = last_answer(.EditSidebar { edit: .Hide { id: r#"{"server":"pi"}"#, name: "pi", hide: true } })
+            assert server is .Failed { error } && error == "Only drives and cloud folders hide."
+
+            assert last_answer(.EditSidebar { edit: .Rename { id: STARTUP, name: " Work ", own: "Scratch" } }) is .PlacesChanged
+            assert compact(std.sys.Fs.read_text(settings)?) == r#"{"hidden_drives":[],"location_names":[{"name":"Work","drive":{"path":"/"}}]}"#
+            assert read_places().locations[0].name == "Work" && read_places().locations[0].own == "Scratch"
+            assert last_answer(.EditSidebar { edit: .Rename { id: STARTUP, name: "", own: "Scratch" } }) is .PlacesChanged
+            assert read_places().locations[0].name == "Scratch"
+        }
+    }
+}
+
+test "favorites pin, move, stay when they're gone and unpin" {
+    provide { std.sys.Host, Native, core.Calls } {
+        let tmp = std.r#test.TempDir.with_prefix("monodrive-")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let dir = tmp.path()
+        for name in ["a", "b", "c", "state"] { std.sys.Fs.make_dir_all("$dir/$name")? }
+        std.sys.write_text("$dir/state/places.json", std.json.encode(SavedFavorites { favorites: [FavoritePath { path: "$dir/gone" }] }))?
+        let d = Desktop.open()
+        defer d.close()
+        core.Calls.begin(d.desk, 7)
+        provide { ScratchCore(d.desk, 7, dir) } {
+            assert last_answer(.Pin { path: "$dir/c", add: true }) is .PlacesChanged
+            assert last_answer(.PinAt { paths: ["$dir/a", "$dir/b"], at: 1 }) is .PlacesChanged
+            assert favorite_names(read_places()) == ["gone", "a", "b", "c"]
+            let gone = read_places().favorites[0]
+            assert !gone.available && gone.reason == "$dir/gone no longer exists."
+            // One that can be opened, then one that can't.
+            assert last_answer(.EditSidebar { edit: .MoveFavorite { from: 3, to: 1 } }) is .PlacesChanged
+            assert last_answer(.EditSidebar { edit: .MoveFavorite { from: 0, to: 2 } }) is .PlacesChanged
+            assert favorite_names(read_places()) == ["c", "a", "gone", "b"]
+            assert last_answer(.EditSidebar { edit: .MoveFavorite { from: 9, to: 0 } }) is .Failed { error } && error == "That favorite is gone."
+            assert last_answer(.Pin { path: "$dir/gone", add: false }) is .PlacesChanged
+            assert favorite_names(read_places()) == ["c", "a", "b"]
+        }
+    }
+}
+
+@derive(std.Json)
+priv struct FavoritePath { path: str }
+@derive(std.Json)
+priv struct SavedFavorites { favorites: Vec<FavoritePath> }
+
+priv fn favorite_names(sidebar: Sidebar) -> Vec<str> {
+    let names: Vec<str> = []
+    for place in sidebar.favorites { names.push(place.name.clone()) }
+    names
+}
+
+test "searches are remembered, saved, renamed and forgotten as they were typed" {
+    provide { std.sys.Host, Native, core.Calls } {
+        let tmp = std.r#test.TempDir.with_prefix("monodrive-")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let dir = tmp.path()
+        let d = Desktop.open()
+        defer d.close()
+        core.Calls.begin(d.desk, 7)
+        provide { ScratchCore(d.desk, 7, dir) } {
+            let typed = Query { text: "needle ext:rs", contents: true, folder: .Some("/work") }
+            assert last_answer(.SearchHistory { edit: .Remember { query: typed.clone() } }) is .Done
+            assert last_answer(.SearchHistory { edit: .Remember { query: Query { text: " " } } }) is .Failed { .. }
+            assert last_answer(.SaveSearch { name: "Code", query: typed.clone() }) is .PlacesChanged
+            assert last_answer(.SearchHistory { edit: .Rename { name: "Code", to: "Rust" } }) is .PlacesChanged
+            let kept = read_places()
+            assert kept.recent.len() == 1 && kept.recent[0] == typed
+            assert kept.searches.len() == 1 && kept.searches[0].name == "Rust" && kept.searches[0].query == typed
+            assert last_answer(.ForgetSearch { name: "Code" }) is .Failed { .. }
+            assert last_answer(.ForgetSearch { name: "Rust" }) is .PlacesChanged
+            assert last_answer(.SearchHistory { edit: .ClearRecent }) is .PlacesChanged
+            assert read_places().searches.is_empty() && read_places().recent.is_empty()
+        }
+    }
+}
+
+/// Two cloud folders, whose quota the provider gives as core writes it.
+layer FakeClouds(quota: str): core.Core {
+    fn ask(ask: core.Ask) -> Vec<u8> fails { core.Failure } {
+        match ask {
+            .Overview { ask: .CloudFolders } => std.bytes.of_str(r#"[{"name":"iCloud Drive","path":"/cloud"},{"name":"Box","path":"/box"}]"#)
+            .Browse { ask: .ReportsSpace { folder } } => std.bytes.of_str(if folder.path == "/cloud" { "true" } else { "false" })
+            .Browse { ask: .CloudSpace { .. } } => std.bytes.of_str(quota)
+            _ => fail .Said("The test has nothing else.")
+        }
+    }
+}
+
+test "a cloud folder's room is asked for once the sidebar shows, and only from one that says" {
+    provide { std.sys.Host } {
+        let b = browser(1, "/work", "/home", Settings {})
+        let cloud = SidePlace { id: "cloud", kind: .Cloud, name: "iCloud Drive", own: "iCloud Drive", path: "/cloud" }
+        b.reply(0, .Sidebar { sidebar: Sidebar { locations: [cloud.clone()] } })
+        assert b.outbox.is_empty()
+        b.reply(0, .Sidebar { sidebar: Sidebar { locations: [SidePlace { reports: true, ..cloud }] } })
+        assert b.outbox.pop()?.task is .CloudSpace
+
+        for (quota, left) in [(r#"{"Free":{"0":5}}"#, "/cloud 5"), (r#""Failed""#, "/cloud none"), ("null", "")] {
+            let said: Vec<str> = []
+            provide { FakeClouds(quota.clone()) } {
+                let last = answer(.CloudSpace) { move event => if event is .CloudSpace { path, free } { said.push(if free is .Some(n) { "$path $n" } else { "$path none" }) } }
+                assert last is .Done
+            }
+            assert std.text.join(said, ",") == left
+        }
+    }
+}

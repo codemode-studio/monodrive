@@ -93,3 +93,19 @@ test "palette pages open with Right, return with Esc, and support Remote/Drives 
     b.handle_palette(.EjectActive)
     assert b.outbox.pop()?.task is .Eject { mount } && mount == "/media/Backup"
 }
+
+test "what a command opens keeps the focus the palette would hand back" {
+    for (words, dialog) in [("connect to server", true), ("toggle sidebar", false)] {
+        let a = App { windows: [browser(1, "/work", "/", Settings {})], started: true }
+        a.windows[0].open_palette()
+        if a.windows[0].overlays.palette.take() is .Some(pal) {
+            pal.field.set(words)
+            a.windows[0].overlays.palette = .Some(move pal)
+            a.windows[0].palette_refilter(true)
+        }
+        let cmds = ui.Cmds.new<Msg>()
+        window_update(mut a, .Update { id: 1, intent: .Overlay(.Palette(.Run)) }, mut cmds)
+        assert a.windows[0].overlays.palette.is_none() && a.windows[0].overlays.connect.is_some() == dialog
+        assert a.windows[0].focus_window != dialog
+    }
+}

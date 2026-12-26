@@ -1,0 +1,112 @@
+namespace monodrive
+
+const MOST_RESULTS: u64 = 2000
+const PALETTE_FILES: u64 = 8
+
+fn list_page(browse: Browse) -> Event needs { core.Core, std.sys.Clock } fails { core.Failure } {
+    if browse.page == .Trash { return .Listed { listing: listing_of(core.trash(core.env()?, core.volumes()?, browse.sort, browse.group)?) } }
+    if browse.page == .Recents { return .Listed { listing: listing_of(core.recents(core.env()?.store, browse.group)?) } }
+    if !browse.path.starts_with("/") { fail .Said("Choose an absolute folder path.") }
+    if !browse.consent && core.needs_consent(browse.path)? { return .Access }
+    let found = core.folder(browse.path, browse, browse.group)?
+    let listing = if browse.expanded.is_empty() { listing_of(move found) } else { open_in_place(found, browse)? }
+    listing.folder = browse.path.clone()
+    listing.free = core.free(browse.path)?
+    .Listed { listing: move listing }
+}
+
+fn listing_of(move found: core.Packed) -> Listing needs { std.sys.Clock } {
+    let core.Packed { head, block, base, count } = move found
+    let heads: Vec<Heading> = []
+    for group in head.heads { heads.push(Heading { at: group.a, title: group.b.clone() }) }
+    let listing = Listing { base, count, heads: move heads, block: move block, complete: head.complete, today: local_today() }
+    listing.offsets = Vec.with_capacity<i32>(count)
+    for i in 0..count { listing.offsets.push(utc_offset(listing.modified(i))) }
+    move listing
+}
+
+/// A folder's rows as they're put together with those of the folders open in
+/// place, whose names are their paths from the folder listed.
+priv struct InPlace { rows: std.bytes.Bytes, starts: Vec<u64>, heads: Vec<core.Pair<u64, str>> }
+
+priv fn open_in_place(found: core.Packed, browse: Browse) -> Listing needs { core.Core, std.sys.Clock } fails { core.Failure } {
+    let all = InPlace { rows: std.bytes.Bytes.with_capacity(found.block.len() * 2), starts: Vec.with_capacity<u64>(found.count), heads: [] }
+    let open = Set.new<str>()
+    for path in browse.expanded { let _ = open.insert(path.clone()) }
+    all.add(found, "", browse, open)?
+    let count = all.starts.len()
+    let block = std.bytes.Bytes.with_capacity(count * 8 + all.rows.len())
+    for start in all.starts { block.push_u64_le(count * 8 + start) }
+    block.push_bytes(all.rows.view_of())
+    listing_of(core.Packed { head: core.Head { heads: move all.heads }, block: std.bytes.Bytes.into_vec(move block), base: 0, count })
+}
+
+/// Adds the rows of the folder `under` names, each open one's after its own.
+/// One that can't be read shows nothing.
+priv fn InPlace.add(mut all: InPlace, found: core.Packed, under: str, browse: Browse, open: Set<str>) needs { core.Core } fails { core.Failure } {
+    let block = found.block.view_of()
+    let head = 0u64
+    for i in 0..found.count {
+        while head < found.head.heads.len() && found.head.heads[head].a == i {
+            all.heads.push(core.Pair { a: all.starts.len(), b: found.head.heads[head].b.clone() })
+            head += 1
+        }
+        let start = std.bytes.load_u64_le(block, found.base + i * 8)
+        let end = if i + 1 < found.count { std.bytes.load_u64_le(block, found.base + i * 8 + 8) } else { block.len() }
+        all.starts.push(all.rows.len())
+        all.rows.push_bytes(block[start..start + NAME_AT])
+        all.rows.push_u32_le((under.len() + end - start - NAME_AT - 4).to_u32())
+        all.rows.push_str(under)
+        all.rows.push_bytes(block[start + NAME_AT + 4..end])
+        if block[start] & KIND == 0u8 || block[start] & LOST != 0u8 { continue }
+        let name = "$under${std.text.from_utf8_slice(block[start + NAME_AT + 4..end]) ?? ""}"
+        let path = std.path.join(browse.path, name)
+        if !open.contains(path) || core.needs_consent(path)? { continue }
+        let inside = try { core.folder(path, browse, .None)? } catch {
+            core.Failure.Said(_) => continue
+            core.Failure.Cancelled => fail core.Failure.Cancelled
+        }
+        all.add(inside, "$name/", browse, open)?
+    }
+}
+
+/// `query` as it can run, or why it can't.
+fn runnable(query: Query) -> Query needs { core.Core } fails { core.Failure } {
+    if query.folder is .Some(folder) && !folder.starts_with("/") { fail .Said("Search needs an absolute folder path.") }
+    let trimmed = Query { text: query.text.trim().clone(), ..query.clone() }
+    if core.stored(trimmed)? == "" { fail .Said("Enter a name, text or filter to search for.") }
+    move trimmed
+}
+
+fn search_page(typed: Query, limit: u64) -> Event needs { core.Core, std.sys.Clock } fails { core.Failure } {
+    let query = runnable(typed)?
+    if core.indexing()? is .Some(progress) { return .Indexing { progress } }
+    let most = std.num.clamp(limit, FIRST_RESULTS, MOST_RESULTS)
+    .Listed { listing: results(core.search(query, most + 1)?, most) }
+}
+
+/// Up to `most` of what a search found, each with the lines that match.
+fn results(move found: core.Packed, most: u64) -> Listing needs { std.sys.Clock } {
+    let lines = std.mem.take(mut found.head.lines)
+    let listing = listing_of(move found)
+    let rows = listing.entries(most)
+    for i in 0..rows.len() {
+        if i >= lines.len() || lines[i].is_empty() { continue }
+        rows[i].detail = "${lines[i][0].line}  ${lines[i][0].text}"
+        rows[i].lines = lines[i].clone()
+    }
+    Listing { rows: move rows, complete: listing.complete && listing.count <= most }
+}
+
+fn palette_files(query: str) -> Event needs { core.Core, std.sys.Clock } fails { core.Failure } {
+    let text = query.trim()
+    .PaletteFiles {
+        query: query.clone()
+        rows: if text == "" { [] } else { listing_of(core.find(text, PALETTE_FILES)?).entries(PALETTE_FILES) }
+    }
+}
+
+fn palette_recents() -> Event needs { core.Core, std.sys.Clock } fails { core.Failure } {
+    let found = listing_of(core.recents(core.env()?.store, .None)?)
+    .PaletteRecents { rows: found.entries(found.count) }
+}

@@ -1,7 +1,7 @@
 namespace monodrive
 
 /// `docs/file 10.txt`, `docs/file 2.txt`, `../escape`, `empty/` and `tab\tname`.
-priv const BUNDLE: str = "UEsDBBQAAAAAAMQoZFAjyjkeAwAAAAMAAAAQAAAAZG9jcy9maWxlIDEwLnR4dHRlblBLAwQUAAAAAADEKGRQtPL+ugYAAAAGAAAADwAAAGRvY3MvZmlsZSAyLnR4dGluc2lkZVBLAwQUAAAAAADEKGRQgxbcjAEAAAABAAAACQAAAC4uL2VzY2FwZXhQSwMEFAAAAAAAxChkUAAAAAAAAAAAAAAAAAYAAABlbXB0eS9QSwMEFAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgAAAB0YWIJbmFtZVBLAQIUAxQAAAAAAMQoZFAjyjkeAwAAAAMAAAAQAAAAAAAAAAAAAACkAQAAAABkb2NzL2ZpbGUgMTAudHh0UEsBAhQDFAAAAAAAxChkULTy/roGAAAABgAAAA8AAAAAAAAAAAAAAKQBMQAAAGRvY3MvZmlsZSAyLnR4dFBLAQIUAxQAAAAAAMQoZFCDFtyMAQAAAAEAAAAJAAAAAAAAAAAAAACkAWQAAAAuLi9lc2NhcGVQSwECFAMUAAAAAADEKGRQAAAAAAAAAAAAAAAABgAAAAAAAAAAAAAA7QGMAAAAZW1wdHkvUEsBAhQDFAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgAAAAAAAAAAAAAAKQBsAAAAHRhYgluYW1lUEsFBgAAAAAFAAUAHAEAANYAAAAAAA=="
+priv const BUNDLE_BYTES: str = "UEsDBBQAAAAAAMQoZFAjyjkeAwAAAAMAAAAQAAAAZG9jcy9maWxlIDEwLnR4dHRlblBLAwQUAAAAAADEKGRQtPL+ugYAAAAGAAAADwAAAGRvY3MvZmlsZSAyLnR4dGluc2lkZVBLAwQUAAAAAADEKGRQgxbcjAEAAAABAAAACQAAAC4uL2VzY2FwZXhQSwMEFAAAAAAAxChkUAAAAAAAAAAAAAAAAAYAAABlbXB0eS9QSwMEFAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgAAAB0YWIJbmFtZVBLAQIUAxQAAAAAAMQoZFAjyjkeAwAAAAMAAAAQAAAAAAAAAAAAAACkAQAAAABkb2NzL2ZpbGUgMTAudHh0UEsBAhQDFAAAAAAAxChkULTy/roGAAAABgAAAA8AAAAAAAAAAAAAAKQBMQAAAGRvY3MvZmlsZSAyLnR4dFBLAQIUAxQAAAAAAMQoZFCDFtyMAQAAAAEAAAAJAAAAAAAAAAAAAACkAWQAAAAuLi9lc2NhcGVQSwECFAMUAAAAAADEKGRQAAAAAAAAAAAAAAAABgAAAAAAAAAAAAAA7QGMAAAAZW1wdHkvUEsBAhQDFAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgAAAAAAAAAAAAAAKQBsAAAAHRhYgluYW1lUEsFBgAAAAAFAAUAHAEAANYAAAAAAA=="
 
 test "an archive's folders open as listings, without what can't be extracted leading out of them" {
     provide { std.sys.Host, Native, core.Calls } {
@@ -9,7 +9,7 @@ test "an archive's folders open as listings, without what can't be extracted lea
         defer std.r#test.TempDir.close(move tmp)?
         let dir = tmp.path()
         let path = "$dir/bundle.zip"
-        std.sys.Fs.write(path, std.enc.base64_decode_vec(std.bytes.of_str(BUNDLE).view_of(), .Standard)?)?
+        std.sys.Fs.write(path, std.enc.base64_decode_vec(std.bytes.of_str(BUNDLE_BYTES).view_of(), .Standard)?)?
         let d = Desktop.open()
         defer d.close()
         core.Calls.begin(d.desk, 7)
@@ -44,8 +44,7 @@ test "an archive says why it won't extract, worst first" {
 
 test "a date shows the time today and the day before that" {
     provide { std.sys.Clock.Fixed } {
-        assert date_text(3660) == "Today at 01:01"
-        assert date_text(1_583_298_368) == "4 Mar 2020 at 05:06"
-        assert date_text(std.u64.MAX) == ""
+        assert date_text(3660, utc_offset(3660), local_today()) == "Today at 01:01"
+        assert date_text(1_583_298_368, utc_offset(1_583_298_368), local_today()) == "4 Mar 2020 at 05:06"
     }
 }

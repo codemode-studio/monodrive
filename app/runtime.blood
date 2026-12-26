@@ -742,6 +742,9 @@ fn window_update(mut app: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 let is_address = app.windows[i].overlays.address.is_some()
                 let is_menu = app.windows[i].overlays.menu.is_some()
                 let is_naming = app.windows[i].overlays.search_menu is .Some(sm) && sm.naming.is_some()
+                // What a command opened keeps the focus it's given here.
+                let refocus = app.windows[i].focus_window
+                app.windows[i].focus_window = false
                 if is_palette && !was_palette {
                     cmds.focus(root.child("palette-overlay").child("position").child("palette").child("header").child("input"))
                 } else if is_goto && !was_goto {
@@ -774,7 +777,8 @@ fn window_update(mut app: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                     || (was_palette && !is_palette) || (was_goto && !is_goto) || (was_connect && !is_connect)
                     || (was_address && !is_address) || (was_menu && !is_menu) {
                     cmds.focus(root)
-                }
+                    app.windows[i].focus_window = refocus
+                } else { app.windows[i].focus_window = refocus }
                 if app.windows[i].save_window {
                     app.windows[i].save_window = false
                     app.dirty = true
@@ -963,46 +967,71 @@ fn run_window(move folder: str, chooser: bool) -> u8 needs { Native, core.Calls,
     core.Calls.threads(THREADS)
     let desktop = Desktop.open()
     let desk = desktop.desk
-    let requests = std.sync.Channel.unbounded<Request>()
-    let scans = std.sync.Channel.unbounded<Request>()
-    let names = std.sync.Channel.unbounded<Request>()
-    let plans = std.sync.Channel.unbounded<Request>()
-    let saves = std.sync.Channel.unbounded<Request>()
-    let updates = std.sync.Channel.unbounded<Request>()
-    let launches = std.sync.Channel.unbounded<Request>()
     let replies = std.sync.Channel.unbounded<Reply>()
+    let for_analysis = std.sync.Channel.unbounded<Request>()
+    let for_scans = std.sync.Channel.unbounded<Request>()
+    let for_names = std.sync.Channel.unbounded<Request>()
+    let for_plans = std.sync.Channel.unbounded<Request>()
+    let for_folders = std.sync.Channel.unbounded<Request>()
+    let for_shares = std.sync.Channel.unbounded<Request>()
+    let for_places = std.sync.Channel.unbounded<Request>()
+    let for_searches = std.sync.Channel.unbounded<Request>()
+    let for_servers = std.sync.Channel.unbounded<Request>()
+    let for_clouds = std.sync.Channel.unbounded<Request>()
+    let for_saves = std.sync.Channel.unbounded<Request>()
+    let for_updates = std.sync.Channel.unbounded<Request>()
+    let for_launcher = std.sync.Channel.unbounded<Request>()
     let lanes = Lanes {
-        desk, analysis: requests.sink(), scans: scans.sink(), names: names.sink(), plans: plans.sink()
-        settings: saves.sink(), updates: updates.sink(), launcher: launches.sink()
+        desk, analysis: for_analysis.sink(), scans: for_scans.sink(), names: for_names.sink(), plans: for_plans.sink(), folders: for_folders.sink()
+        shares: for_shares.sink(), places: for_places.sink(), searches: for_searches.sink(), servers: for_servers.sink()
+        clouds: for_clouds.sink(), saves: for_saves.sink(), updates: for_updates.sink(), launcher: for_launcher.sink()
     }
     scope {
-        let analysis = fork { work_lane(desk, requests, replies) }
-        let scanning = fork { work_lane(desk, scans, replies) }
-        let naming = fork { work_lane(desk, names, replies) }
-        let planning = fork { work_lane(desk, plans, replies) }
-        let settings = fork { work_lane(desk, saves, replies) }
-        let updating = fork { work_lane(desk, updates, replies) }
-        let launching = fork { work_lane(desk, launches, replies) }
+        let analysis = fork { work_lane(desk, for_analysis, replies) }
+        let scans = fork { work_lane(desk, for_scans, replies) }
+        let names = fork { work_lane(desk, for_names, replies) }
+        let plans = fork { work_lane(desk, for_plans, replies) }
+        let folders = fork { work_lane(desk, for_folders, replies) }
+        let shares = fork { work_lane(desk, for_shares, replies) }
+        let places = fork { work_lane(desk, for_places, replies) }
+        let searches = fork { work_lane(desk, for_searches, replies) }
+        let servers = fork { work_lane(desk, for_servers, replies) }
+        let clouds = fork { work_lane(desk, for_clouds, replies) }
+        let saves = fork { work_lane(desk, for_saves, replies) }
+        let updates = fork { work_lane(desk, for_updates, replies) }
+        let launcher = fork { work_lane(desk, for_launcher, replies) }
         let status = show_windows(folder, chooser, mut desktop, lanes, replies)
         lanes.close()
-        settings.join_ok()
+        saves.join_ok()
         desktop.close()
         // A lane can be waiting for Git, which only the process's end stops.
         std.sys.Process.exit(status)
         analysis.join_ok()
-        scanning.join_ok()
-        naming.join_ok()
-        planning.join_ok()
-        updating.join_ok()
-        launching.join_ok()
+        scans.join_ok()
+        names.join_ok()
+        plans.join_ok()
+        folders.join_ok()
+        shares.join_ok()
+        places.join_ok()
+        searches.join_ok()
+        servers.join_ok()
+        clouds.join_ok()
+        updates.join_ok()
+        launcher.join_ok()
     }
-    std.sync.Channel.release(move requests)
-    std.sync.Channel.release(move scans)
-    std.sync.Channel.release(move names)
-    std.sync.Channel.release(move plans)
-    std.sync.Channel.release(move saves)
-    std.sync.Channel.release(move updates)
-    std.sync.Channel.release(move launches)
+    std.sync.Channel.release(move for_analysis)
+    std.sync.Channel.release(move for_scans)
+    std.sync.Channel.release(move for_names)
+    std.sync.Channel.release(move for_plans)
+    std.sync.Channel.release(move for_folders)
+    std.sync.Channel.release(move for_shares)
+    std.sync.Channel.release(move for_places)
+    std.sync.Channel.release(move for_searches)
+    std.sync.Channel.release(move for_servers)
+    std.sync.Channel.release(move for_clouds)
+    std.sync.Channel.release(move for_saves)
+    std.sync.Channel.release(move for_updates)
+    std.sync.Channel.release(move for_launcher)
     std.sync.Channel.release(move replies)
     0
 }

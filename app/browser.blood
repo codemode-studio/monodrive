@@ -240,7 +240,7 @@ fn Browser.reserve(mut b: Browser) -> u64 {
 fn Browser.send(mut b: Browser, move task: Task) -> u64 {
     let id = b.reserve()
     match task {
-        .List { .. } | .PickList { .. } | .Search { .. } | .Remote { .. }
+        .List { .. } | .Search { .. } | .Remote { .. }
         | .OpenRemote { .. } | .Connect { .. } | .Handlers { .. }
         | .Device { .. } | .Restorable { .. } | .Resolve { .. } | .Register { .. } | .ForgetRepo { .. } | .Details { .. } | .MeasureFolder { .. } | .PdfPage { .. }
         | .PaletteFiles { .. } | .PaletteRecents | .AddRemote { .. } => { let _ = b.reads.insert(id) }
@@ -268,9 +268,16 @@ fn Browser.load(mut b: Browser, t: u64, k: u64, consent: bool = false) {
     b.sync_localsend_looking()
     let id = b.id * REQUESTS_PER_WINDOW + b.next
     let task = b.tabs[t].panes[k].load(b.prefs, id, consent)
-    if b.picker is .Some(d) && task is .List { browse } {
-        let _ = b.send(.PickList { browse: browse.clone(), picker: d.id, filter: d.filter })
-    } else { let _ = b.send(move task) }
+    if task is .List { browse } { let _ = b.list(browse.clone()) } else { let _ = b.send(move task) }
+}
+
+/// Lists a folder, as a file dialog shows it in one.
+fn Browser.list(mut b: Browser, move browse: Browse) -> u64 {
+    browse.network = b.side.volume(browse.path) is .Some(i) && b.side.locations[i].network
+    if b.picker is .Some(d) {
+        browse.takes = if d.directory { .Some([]) } else if d.filter < d.globs.len() { .Some(d.globs[d.filter].clone()) } else { .None }
+    }
+    b.send(.List { browse: move browse })
 }
 
 fn Browser.leave_disconnected(mut b: Browser, t: u64, k: u64) {

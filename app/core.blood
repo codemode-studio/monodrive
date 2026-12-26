@@ -26,6 +26,7 @@ pub shareable service Core {
 @derive(std.Json)
 pub enum Ask {
     Archives { ask: ArchivesAsk }
+    Browse { ask: BrowseAsk }
     Overview { ask: OverviewAsk }
     Plans { ask: PlansAsk }
     Settings { ask: SettingsAsk }

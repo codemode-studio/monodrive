@@ -1,0 +1,172 @@
+namespace monodrive
+
+fn listed(event: Event) -> Listing {
+    if event is .Listed { listing } { listing.clone() } else { Listing { complete: false } }
+}
+
+priv fn row_names(listing: Listing) -> Vec<str> {
+    let names: Vec<str> = []
+    for i in 0..listing.len() { names.push(listing.row(i).name.clone()) }
+    names
+}
+
+priv fn head_rows(listing: Listing) -> Vec<u64> {
+    let rows: Vec<u64> = []
+    for head in listing.heads { rows.push(head.at) }
+    rows
+}
+
+test "folders open in place under their row, move the headings after them and keep their paths" {
+    provide { std.sys.Host, Native, core.Calls } {
+        let tmp = std.r#test.TempDir.with_prefix("monodrive-")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let dir = tmp.path()
+        std.sys.Fs.make_dir_all("$dir/docs/old")?
+        std.sys.write_text("$dir/docs/a.txt", "a")?
+        std.sys.write_text("$dir/docs/old/b.txt", "bb")?
+        std.sys.write_text("$dir/notes.md", "markdown")?
+        std.sys.write_text("$dir/docs/.hidden", "")?
+        let d = Desktop.open()
+        defer d.close()
+        core.Calls.begin(d.desk, 7)
+        provide { core.Native(d.desk, 7) } {
+            let browse = Browse { path: dir.clone(), consent: true, group: .Some("kind") }
+            let closed = listed(last_answer(.List { browse: browse.clone() }))
+            assert row_names(closed) == ["docs", "notes.md"] && head_rows(closed) == [0, 1]
+            assert closed.free.is_some() && closed.folder == dir
+
+            let open = listed(last_answer(.List { browse: Browse { expanded: ["$dir/docs", "$dir/docs/old"], ..browse.clone() } }))
+            assert row_names(open) == ["docs", "old", "b.txt", "a.txt", "notes.md"] && head_rows(open) == [0, 4]
+            assert open.row(2).depth == 2 && open.row(2).bytes == 2 && open.row(2).path == "$dir/docs/old/b.txt"
+            assert open.row(4).depth == 0 && open.row(4).bytes == 8 && open.path(4) == "$dir/notes.md"
+            assert open.find_path("$dir/docs/a.txt") == .Some(3) && open.find_path("$dir/a.txt").is_none()
+            // What's open inside a closed folder waits for it, and one that's gone shows nothing.
+            assert row_names(listed(last_answer(.List { browse: Browse { expanded: ["$dir/docs/old", "$dir/gone"], ..browse.clone() } }))) == ["docs", "notes.md"]
+
+            let refused = last_answer(.List { browse: Browse { path: "docs" } })
+            assert refused is .Failed { error } && error == "Choose an absolute folder path."
+            let gone = last_answer(.List { browse: Browse { path: "$dir/gone" } })
+            assert gone is .Failed { error: missing } && missing.starts_with("$dir/gone: ")
+        }
+    }
+}
+
+test "a file dialog dims what its filter leaves out and never a folder" {
+    if !(std.os.target() is .Linux) { return }
+    provide { std.sys.Host, Native, core.Calls } {
+        let tmp = std.r#test.TempDir.with_prefix("monodrive-")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let dir = tmp.path()
+        std.sys.Fs.make_dir_all("$dir/Design")?
+        std.sys.write_text("$dir/Design/deep.txt", "text")?
+        for name in ["alpha.txt", "NOTES.MD", "photo.png"] { std.sys.write_text("$dir/$name", "text")? }
+        let d = Desktop.open()
+        defer d.close()
+        let b = browser(1, dir, dir, Settings {})
+        b.init_chooser(Picker {
+            id: 1, title: "Open", folder: .None, accept: "Open", save: false, multiple: false, directory: false, name: ""
+            filters: ["Markdown", "All"], globs: [["*.md"], ["*"]], filter: 0
+        })
+        b.tabs[0].panes[0].expanded = ["$dir/Design"]
+        b.load(0, 0)
+        let shown = listed(lane_reply(d.desk, b.outbox.pop()?).event)
+        assert row_names(shown) == ["Design", "deep.txt", "alpha.txt", "NOTES.MD", "photo.png"]
+        let dimmed: Vec<bool> = []
+        for i in 0..shown.len() { dimmed.push(shown.row(i).dimmed) }
+        assert dimmed == [false, true, true, false, true]
+        if b.picker.take() is .Some(dialog) { dialog.directory = true; b.picker = .Some(move dialog) }
+        b.load(0, 0)
+        let folders = listed(lane_reply(d.desk, b.outbox.pop()?).event)
+        assert !folders.row(0).dimmed && folders.row(3).dimmed
+    }
+}
+
+test "the Trash and Recents list items by their own paths" {
+    provide { std.sys.Host, Native, core.Calls } {
+        let tmp = std.r#test.TempDir.with_prefix("monodrive-")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let dir = tmp.path()
+        for folder in ["trash", "one", "two", "state"] { std.sys.Fs.make_dir_all("$dir/$folder")? }
+        std.sys.write_text("$dir/trash/big.txt", "bigger")?
+        std.sys.write_text("$dir/trash/a.txt", "a")?
+        std.sys.write_text("$dir/one/same.txt", "1")?
+        std.sys.write_text("$dir/two/same.txt", "22")?
+        std.sys.write_text("$dir/state/recents.json", r#"["DIR/two/same.txt","DIR/gone.txt","DIR/one/same.txt"]"#.replace("DIR", dir))?
+        let d = Desktop.open()
+        defer d.close()
+        core.Calls.begin(d.desk, 7)
+        provide { ScratchCore(d.desk, 7, dir) } {
+            let trash = listed(last_answer(.List { browse: Browse { page: .Trash, path: "", sort: Order { by: "size", descending: true } } }))
+            assert row_names(trash) == ["big.txt", "a.txt"] && trash.path(0) == "$dir/trash/big.txt" && trash.folder == ""
+            assert trash.size_of([0, 1]) == 7
+
+            let recents = listed(last_answer(.List { browse: Browse { page: .Recents, path: "" } }))
+            assert recents.len() == 2 && recents.path(0) == "$dir/two/same.txt" && recents.row(1).path == "$dir/one/same.txt"
+            assert recents.find_path("$dir/one/same.txt") == .Some(1)
+            let turned = Listing { block: recents.block.clone(), base: recents.base, count: recents.count, offsets: recents.offsets.clone() }
+            assert recents.same_path(turned, 0)
+
+            let found = last_answer(.PaletteRecents)
+            assert found is .PaletteRecents { rows } && rows.len() == 2 && rows[0].path == "$dir/two/same.txt" && rows[0].label == "TXT file"
+
+            assert last_answer(.ClearRecents) is .Changed { changed } && changed.title == "Cleared Recents"
+            assert listed(last_answer(.List { browse: Browse { page: .Recents, path: "" } })).is_empty()
+        }
+    }
+}
+
+test "only a search that can run reaches the index, and the palette never starts one" {
+    provide { std.sys.Host, Native, core.Calls } {
+        let d = Desktop.open()
+        defer d.close()
+        core.Calls.begin(d.desk, 7)
+        provide { core.Native(d.desk, 7) } {
+            for (text, folder, why) in [
+                ("  ", "/projects", "Enter a name, text or filter to search for."), ("budget", "projects", "Search needs an absolute folder path.")
+                ("size:big", "/projects", "size:big")
+            ] {
+                let refused = last_answer(.Search { query: Query { text: text.clone(), folder: .Some(folder.clone()) }, limit: 200 })
+                assert refused is .Failed { error } && error.starts_with(why)
+            }
+            let ran = runnable(Query { text: "  budget ext:pdf  ", contents: true })?
+            assert ran.text == "budget ext:pdf" && ran.contents
+            assert last_answer(.PaletteFiles { query: "report" }) is .PaletteFiles { rows, query } && rows.is_empty() && query == "report"
+        }
+    }
+}
+
+test "search results show their first match, keep every line and say when there are more" {
+    provide { std.sys.Host, Native, core.Calls } {
+        let tmp = std.r#test.TempDir.with_prefix("monodrive-")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let dir = tmp.path()
+        for name in ["a.rs", "b.rs", "c.rs"] { std.sys.write_text("$dir/$name", "needle")? }
+        let d = Desktop.open()
+        defer d.close()
+        core.Calls.begin(d.desk, 7)
+        provide { core.Native(d.desk, 7) } {
+            let found = core.folder(dir, Browse { path: dir.clone() }, .None)?
+            found.head.lines = [[], [
+                MatchLine { line: 4, text: "let needle", matches: [MatchSpan { start: 4, end: 10 }] }
+                MatchLine { line: 9, text: "needle" }
+            ], []]
+            let some = results(core.Packed { head: found.head.clone(), block: found.block.clone(), base: found.base, count: found.count }, 2)
+            assert some.rows.len() == 2 && !some.complete
+            assert some.rows[0].detail == "" && some.rows[1].detail == "4  let needle" && some.rows[1].lines.len() == 2
+            found.head.complete = false
+            assert !results(core.Packed { head: found.head.clone(), block: found.block.clone(), base: found.base, count: found.count }, 3).complete
+            found.head.complete = true
+            assert results(move found, 3).complete
+        }
+    }
+}
+
+test "a dismissed listing says nothing" {
+    provide { std.sys.Host, Native, core.Calls } {
+        let d = Desktop.open()
+        defer d.close()
+        core.Calls.begin(d.desk, 7)
+        assert submit(Request { id: 8, task: .Dismiss { token: 7 } })
+        provide { core.Native(d.desk, 7) } { assert last_answer(.Search { query: Query { text: "a" }, limit: 200 }) is .Done }
+    }
+}

@@ -1,14 +1,16 @@
 # Between Blood and core
 
 Page logic is Blood: view shapes, wording, sorting, grouping and the order of
-steps. `monodrive-core` reads the disk, runs Git and changes files. Overview,
-Worktrees, Find Duplicates, Organize Folder, Batch Rename, Empty Trash and
-archives work this way; the rest of `crates/monodrive-desktop` moves over
-one file at a time, and core's own logic may later move behind the same calls.
+steps. `monodrive-core` reads the disk, runs Git and changes files. Listing,
+search, the sidebar, servers, Overview, Worktrees, Find Duplicates, Organize
+Folder, Batch Rename, Empty Trash, archives, Settings, onboarding and updates
+work this way; the rest of `crates/monodrive-desktop` moves over one file at a
+time, and core's own logic may later move behind the same calls.
 
 A request goes from the window to a lane, a Blood task of its own, through
 `Lanes.send`. The lane runs `answer`, plain code that may block, and posts
-finished view types the window only has to show. So nothing on the window's
+finished view types the window only has to show. What every window follows,
+such as a server's link, goes to all of them (`Event.for_all`). So nothing on the window's
 thread waits, decodes or shapes what grows with the user's files.
 
 - **Asking core.** Page logic calls typed functions such as
@@ -24,7 +26,9 @@ thread waits, decodes or shapes what grows with the user's files.
 - **Changing files.** An ask that leads to a change holds the finished
   `ops::Request` in Rust under the request's id and answers with what to show.
   `Confirm` carries out that copy. Blood never sends one back.
-- **What crosses.** JSON, or a frame of bytes where a reply is large. A pair is
+- **What crosses.** JSON, or a frame of bytes where a reply is large. A folder
+  crosses as `Listing`'s packed rows, sorted and grouped by core, and Blood
+  words a row's kind and date only when it draws it. A pair is
   a `core.Pair`. In core, give a variant with an unnamed value `wire::unnamed`,
   and a path that may not be UTF-8 `wire::path`; Blood leaves out what
   `core.whole` says it can't act on.
