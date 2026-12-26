@@ -22,7 +22,7 @@ concurrency:
 jobs:
   site:
     name: Website
-    runs-on: ubuntu-24.04
+    runs-on: nscloud-ubuntu-24.04-amd64-2x4
     defaults:
       run:
         working-directory: website

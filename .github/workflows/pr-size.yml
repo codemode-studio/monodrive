@@ -11,7 +11,7 @@ permissions:
 jobs:
   label:
     name: Label PR size
-    runs-on: ubuntu-24.04
+    runs-on: nscloud-ubuntu-24.04-amd64-2x4
     concurrency:
       group: pr-size-${{ github.event.pull_request.number }}
       cancel-in-progress: true
