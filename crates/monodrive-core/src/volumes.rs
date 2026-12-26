@@ -149,6 +149,11 @@ mod tests {
 
     #[test]
     fn the_startup_disk_is_listed_first_with_its_capacity() {
+        // A container's root is an overlay, which is no disk to list.
+        #[cfg(target_os = "linux")]
+        if root_mount().contains(" - overlay ") {
+            return;
+        }
         let volumes = list();
         let startup = volumes.first().expect("a volume");
         assert!(startup.startup, "{volumes:?}");
