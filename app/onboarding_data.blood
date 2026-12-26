@@ -1,0 +1,59 @@
+namespace monodrive
+
+priv const PRIVACY_PANE: str = "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"
+
+fn app_of(exe: str) -> str {
+    let cur = exe.clone()
+    loop {
+        let dir = std.path.parent(cur) ?? { return exe.clone() }
+        if (std.path.extension(dir) ?? "") == "app" { return move dir }
+        if dir == cur { return exe.clone() }
+        cur = move dir
+    }
+}
+
+fn is_bare_app(app: str) -> bool {
+    (std.path.extension(app) ?? "") != "app"
+}
+
+fn check_access() -> OnboardingEvent needs { core.Core } fails { core.Failure } {
+    let granted = core.full_disk_access()?
+    if granted && core.gate_held()? {
+        core.release_gate(true)?
+    }
+    let app = app_of(core.app_exe()?)
+    let index_lacks = core.index_lacks_access()?
+    .Access {
+        granted
+        index_lacks
+        bare: is_bare_app(app)
+        app_path: move app
+    }
+}
+
+fn open_privacy_settings() needs { core.Core } fails { core.Failure } {
+    if std.os.target() is .MacOs {
+        core.open_url(PRIVACY_PANE)?
+    }
+}
+
+fn index_state_from_core(reply: core.IndexStatusReply) -> IndexState {
+    let building = match reply.status.progress {
+        .Listing { .. } | .Following => true
+        _ => false
+    }
+    IndexState {
+        building
+        progress: reply.progress_text.clone()
+        fraction: reply.fraction
+        full_disk_access: reply.status.full_disk_access
+    }
+}
+
+fn read_index_status() -> OnboardingEvent needs { core.Core } fails { core.Failure } {
+    let status: Option<IndexState> = match core.index_status()? {
+        .Some(reply) => .Some(index_state_from_core(reply))
+        .None => .None
+    }
+    .IndexStatus { status: move status }
+}

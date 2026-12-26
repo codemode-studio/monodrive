@@ -1,5 +1,4 @@
 #![cfg(unix)]
-mod agents;
 #[cfg(target_os = "macos")]
 mod app_icon;
 mod bridge;
@@ -18,8 +17,6 @@ mod localsend;
 mod markdown;
 mod media;
 mod notify;
-#[cfg(target_os = "linux")]
-mod omarchy;
 mod onboarding;
 mod palette_search;
 mod platform;
@@ -32,8 +29,6 @@ mod sidebar;
 mod storage;
 mod syntax;
 mod transport;
-mod updates;
-mod usage;
 use monodrive_core::{mcp, ops};
 
 #[unsafe(no_mangle)]
@@ -68,17 +63,24 @@ pub extern "C" fn monodrive_version() {
 /// If `len > 0`, `bytes` must be valid for reads of `len` bytes for the duration of this call.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn monodrive_set_font(bytes: *const u8, len: usize) {
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", not(test)))]
     {
-        if bytes.is_null() || len == 0 {
-            omarchy::set_font("");
-            return;
+        unsafe extern "C" {
+            fn monodrive_ui_font(family: *const std::ffi::c_char);
         }
-        let slice = unsafe { std::slice::from_raw_parts(bytes, len) };
-        if let Ok(family) = std::str::from_utf8(slice) {
-            omarchy::set_font(family);
+        let family = if bytes.is_null() || len == 0 {
+            ""
+        } else {
+            let slice = unsafe { std::slice::from_raw_parts(bytes, len) };
+            match std::str::from_utf8(slice) {
+                Ok(s) => s,
+                Err(_) => return,
+            }
+        };
+        if let Ok(name) = std::ffi::CString::new(family.replace('\0', "")) {
+            unsafe { monodrive_ui_font(name.as_ptr()) };
         }
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(any(not(target_os = "linux"), test))]
     let _ = (bytes, len);
 }

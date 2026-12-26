@@ -221,6 +221,9 @@ fn App.apply(mut app: App, move reply: Reply) {
                 for w in mut app.windows { w.updates_reply(ev.clone()) }
                 if !app.windows.is_empty() && app.windows[0].updates.restarting { app.quit = true }
             }
+            .OmarchyChanged => {
+                if !app.windows.is_empty() { let _ = app.windows[0].send(.SettingsOp { op: .ReadOmarchy }) }
+            }
             .Picker { dialog } => {
                 let path = dialog.folder.clone().unwrap_or(app.windows[0].home.clone())
                 let b = browser(app.next, path, app.windows[0].home, app.windows[0].prefs)
@@ -289,6 +292,10 @@ fn App.apply(mut app: App, move reply: Reply) {
     if reply.event is .Updates { event: ev } {
         for w in mut app.windows { w.updates_reply(ev.clone()) }
         if !app.windows.is_empty() && app.windows[0].updates.restarting { app.quit = true }
+        return
+    }
+    if reply.event is .Omarchy { theme } {
+        for w in mut app.windows { w.reply(0, .Omarchy { theme: theme.clone() }) }
         return
     }
     for i in 0..app.windows.len() {
@@ -877,7 +884,7 @@ fn flush(mut app: App, mut r: ui.app.Runner<u64, Msg>, lanes: Lanes) needs { Nat
         app.onboarding.prepare(color_rgb_u32(app.windows[0].theme().content))
     }
     let ob_requests = std.mem.take(mut app.onboarding.outbox)
-    for req in ob_requests { let _ = submit(req) }
+    for req in ob_requests { let _ = lanes.send(req) }
     let folders = app.watched_folders()
     if app.observed != folders && submit(Request { id: 0, task: .Observe { folders: folders.clone() } }) {
         app.observed = move folders
@@ -960,14 +967,25 @@ fn run_window(move folder: str, chooser: bool) -> u8 needs { Native, core.Calls,
     let scans = std.sync.Channel.unbounded<Request>()
     let names = std.sync.Channel.unbounded<Request>()
     let plans = std.sync.Channel.unbounded<Request>()
+    let saves = std.sync.Channel.unbounded<Request>()
+    let updates = std.sync.Channel.unbounded<Request>()
+    let launches = std.sync.Channel.unbounded<Request>()
     let replies = std.sync.Channel.unbounded<Reply>()
-    let lanes = Lanes { desk, analysis: requests.sink(), scans: scans.sink(), names: names.sink(), plans: plans.sink() }
+    let lanes = Lanes {
+        desk, analysis: requests.sink(), scans: scans.sink(), names: names.sink(), plans: plans.sink()
+        settings: saves.sink(), updates: updates.sink(), launcher: launches.sink()
+    }
     scope {
         let analysis = fork { work_lane(desk, requests, replies) }
         let scanning = fork { work_lane(desk, scans, replies) }
         let naming = fork { work_lane(desk, names, replies) }
         let planning = fork { work_lane(desk, plans, replies) }
+        let settings = fork { work_lane(desk, saves, replies) }
+        let updating = fork { work_lane(desk, updates, replies) }
+        let launching = fork { work_lane(desk, launches, replies) }
         let status = show_windows(folder, chooser, mut desktop, lanes, replies)
+        lanes.close()
+        settings.join_ok()
         desktop.close()
         // A lane can be waiting for Git, which only the process's end stops.
         std.sys.Process.exit(status)
@@ -975,12 +993,16 @@ fn run_window(move folder: str, chooser: bool) -> u8 needs { Native, core.Calls,
         scanning.join_ok()
         naming.join_ok()
         planning.join_ok()
+        updating.join_ok()
+        launching.join_ok()
     }
-    lanes.close()
     std.sync.Channel.release(move requests)
     std.sync.Channel.release(move scans)
     std.sync.Channel.release(move names)
     std.sync.Channel.release(move plans)
+    std.sync.Channel.release(move saves)
+    std.sync.Channel.release(move updates)
+    std.sync.Channel.release(move launches)
     std.sync.Channel.release(move replies)
     0
 }

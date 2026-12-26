@@ -69,11 +69,9 @@ impl Queue {
         let thread = thread::Builder::new().name(name.into()).spawn(move || {
             let mut worker = Worker::new(&shared);
             for request in requests {
-                let event = catch_unwind(AssertUnwindSafe(|| {
-                    worker.run(request.id, request.task, &replies)
-                }))
-                .unwrap_or_else(|_| Err("The desktop service failed.".into()))
-                .unwrap_or_else(|error| Event::Failed { error });
+                let event = catch_unwind(AssertUnwindSafe(|| worker.run(request.task, &replies)))
+                    .unwrap_or_else(|_| Err("The desktop service failed.".into()))
+                    .unwrap_or_else(|error| Event::Failed { error });
                 replies.post(request.id, event);
             }
         })?;
@@ -146,6 +144,7 @@ impl Desktop {
         let core = Arc::new(Desk::new(
             sender.clone(),
             Arc::clone(&shared.gate),
+            Arc::clone(&shared.localsend),
             window.clone(),
         ));
         Ok(Self {
@@ -212,13 +211,6 @@ impl Desktop {
             | Task::Finder { .. }
             | Task::Feedback { .. }
             | Task::QuickLook { .. }
-            | Task::Updates {
-                task: crate::updates::Task::Restart | crate::updates::Task::OpenUrl { .. },
-            }
-            | Task::Onboarding {
-                task:
-                    crate::onboarding::Task::OpenPrivacySettings | crate::onboarding::Task::Relaunch,
-            }
             | Task::Notify {
                 task:
                     crate::notify::Task::Post { .. }
@@ -232,9 +224,8 @@ impl Desktop {
                     | localsend::Task::ChooseFolder
                     | localsend::Task::ReadPicture { .. },
             } => &self.launcher,
-            Task::SettingsOp { op } if op.is_picture() => &self.pictures,
-            Task::SettingsOp { .. } => &self.launcher,
-            Task::Picture { .. }
+            Task::SettingsOp { .. }
+            | Task::Picture { .. }
             | Task::PdfPage { .. }
             | Task::Edit {
                 task:
@@ -250,9 +241,7 @@ impl Desktop {
                 task: crate::edits::EditTask::Open { .. },
             }
             | Task::Suggest { .. } => &self.preview,
-            Task::Search { .. } | Task::PaletteFiles { .. } | Task::Onboarding { .. } => {
-                &self.search
-            }
+            Task::Search { .. } | Task::PaletteFiles { .. } => &self.search,
             Task::ForgetRepo { .. }
             | Task::Register { .. }
             | Task::Dismiss { .. }
@@ -273,8 +262,7 @@ impl Desktop {
             | Task::RenameRemote { .. }
             | Task::OpenRemote { .. }
             | Task::AddRemote { .. }
-            | Task::ForgetServer { .. }
-            | Task::Updates { .. } => &self.network,
+            | Task::ForgetServer { .. } => &self.network,
             _ => &self.operations,
         };
         queue.submit.send(request).is_ok()

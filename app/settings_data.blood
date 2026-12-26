@@ -1,0 +1,213 @@
+namespace monodrive
+
+priv const LINUX_TERMINALS: [(str, str, str); 6] = [
+    ("system", "Default Terminal", ""),
+    ("ghostty", "Ghostty", "com.mitchellh.ghostty.desktop"),
+    ("alacritty", "Alacritty", "Alacritty.desktop"),
+    ("kitty", "kitty", "kitty.desktop"),
+    ("foot", "foot", "foot.desktop"),
+    ("wezterm", "WezTerm", "org.wezfurlong.wezterm.desktop")
+]
+
+priv const MACOS_TERMINALS: [(str, str, str); 4] = [
+    ("terminal", "Terminal", "com.apple.Terminal"),
+    ("iterm", "iTerm", "com.googlecode.iterm2"),
+    ("ghostty", "Ghostty", "com.mitchellh.ghostty"),
+    ("warp", "Warp", "dev.warp.Warp-Stable")
+]
+
+fn bundled_icon_for(version: str, dev: bool) -> Option<str> {
+    if version.contains("-blood") { .Some("blood") }
+    else if dev { .None }
+    else if version.contains("-nightly") { .Some("nightly") }
+    else { .Some("classic") }
+}
+
+fn save_settings(settings: Settings) needs { core.Core } fails { core.Failure } {
+    core.save_settings(core.support_dir()?, std.json.encode(settings))?
+}
+
+fn remember_session(session: str) needs { core.Core } fails { core.Failure } {
+    core.remember(core.support_dir()?, session)?
+}
+
+fn shell_quote(text: str) -> str {
+    if text == "" { return "''" }
+    let raw = std.bytes.of_str(text)
+    let plain = for ch in raw.view_of() {
+        let ok = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9')
+            || ch == '/' || ch == '.' || ch == '_' || ch == '-' || ch == '+' || ch == '='
+            || ch == ':' || ch == '@' || ch == ',' || ch == '%'
+        if !ok { break false }
+    } else { true }
+    if plain { text.clone() } else { "'${std.text.replace(text, "'", "'\\''")}'" }
+}
+
+fn mcp_command_for(exe: str) -> str {
+    "${shell_quote(exe)} mcp"
+}
+
+fn format_mcp_tools(tools: Vec<core.McpToolInfo>) -> Vec<McpTool> {
+    let out: Vec<McpTool> = []
+    for tool in tools {
+        out.push(McpTool {
+            name: tool.name.clone()
+            description: tool.description.clone()
+            core: tool.profile == .Core
+            localsend: tool.name.starts_with("localsend_")
+        })
+    }
+    move out
+}
+
+fn installed_terminals(selected: Option<str>, os: std.os.Os) -> Vec<TerminalOption> needs { core.Core } fails { core.Failure } {
+    let list: Vec<(str, str, str)> = []
+    if os is .MacOs {
+        for item in MACOS_TERMINALS { list.push(item.clone()) }
+    } else {
+        for item in LINUX_TERMINALS { list.push(item.clone()) }
+    }
+    let default_id = list[0].0.clone()
+    let chosen = selected.clone().unwrap_or(default_id.clone())
+    let out: Vec<TerminalOption> = []
+    for item in list {
+        let (id, name, bundle_id) = item
+        if id == default_id || id == chosen || (bundle_id != "" && core.has_app(bundle_id)?) {
+            out.push(TerminalOption { id: id.clone(), name: name.clone() })
+        }
+    }
+    move out
+}
+
+fn read_settings_meta(terminal: Option<str>) -> SettingsMeta needs { core.Core } fails { core.Failure } {
+    let info = core.build_info()?
+    let env = core.agent_env()?
+    let tools = format_mcp_tools(core.mcp_tools()?)
+    let terminals = installed_terminals(terminal, std.os.target())?
+    let tiling = if std.os.target() is .Linux { core.takes_window_rules()? } else { false }
+    SettingsMeta {
+        version: info.version.clone()
+        terminals: move terminals
+        tiling
+        mcp_command: mcp_command_for(env.exe)
+        mcp_tools: move tools
+        app_icon_bundled: bundled_icon_for(info.version, info.dev)
+        usage_available: info.usage_available
+    }
+}
+
+fn apply_placement(placement: str) needs { core.Core } fails { core.Failure } {
+    if !(std.os.target() is .Linux) { return }
+    if !core.takes_window_rules()? { return }
+    core.float_windows("monodrive", placement == "floating")?
+}
+
+fn choose_background() -> Event needs { core.Core } fails { core.Failure } {
+    let source = core.choose_background()? ?? { return .Done }
+    let dir = std.path.join(core.support_dir()?, "backgrounds")
+    let path = core.import_background(source, dir)?
+    .SettingsOp { ev: .BackgroundChosen { path: move path } }
+}
+
+fn format_agents(harnesses: Vec<core.HarnessInfo>) -> Vec<Agent> {
+    let out: Vec<Agent> = []
+    for h in harnesses {
+        let (step, code, manual) = match h.setup {
+            .Command(cmd) => ("Run in a terminal", cmd.clone(), cmd.clone())
+            .Config { file, json } => ("Add to $file", json.clone(), "$file\n$json")
+        }
+        out.push(Agent {
+            name: h.name.clone(), icon: h.icon.clone(), detected: h.detected, added: h.added
+            adds: h.adds.clone(), then: h.then.clone(), step, code, manual
+        })
+    }
+    move out
+}
+
+fn list_agents() -> Vec<Agent> needs { core.Core } fails { core.Failure } {
+    let env = core.agent_env()?
+    format_agents(core.agents(env.home, env.exe)?)
+}
+
+fn configure_agent(name: str, add: bool) -> Vec<Agent> needs { core.Core } fails { core.Failure } {
+    let env = core.agent_env()?
+    let home = env.home ?? { fail core.Failure.Said("HOME isn't set.") }
+    core.configure_agent(name, add, home, env.exe)?
+    format_agents(core.agents(.Some(home), env.exe)?)
+}
+
+@derive(std.Json)
+struct UsageSettings {
+    share_usage: bool = false
+    usage_id: Option<str> = .None
+}
+
+/// Says the app opened, once, when the user shares that.
+priv fn report_usage(usage: UsageSettings) -> UsageEvent needs { core.Core } fails { core.Failure } {
+    let available = core.build_info()?.usage_available
+    if available && usage.share_usage && usage.usage_id is .Some(id) { core.send_usage(id, "app_opened")? }
+    .State { available, enabled: usage.share_usage, id: usage.usage_id.clone() }
+}
+
+fn usage_launch() -> UsageEvent needs { core.Core } fails { core.Failure } {
+    report_usage(core.saved_settings<UsageSettings>(core.support_dir()?)?)?
+}
+
+fn usage_set(on: bool) -> UsageEvent needs { core.Core } fails { core.Failure } {
+    let support = core.support_dir()?
+    let usage = UsageSettings { share_usage: on }
+    if on { usage.usage_id = .Some(core.saved_settings<UsageSettings>(support)?.usage_id ?? core.new_usage_id()?) }
+    core.save_settings(support, std.json.encode(usage))?
+    report_usage(usage)?
+}
+
+priv fn omarchy_light(colors: core.OmarchyColors) -> bool {
+    match colors.mode {
+        .Some(.Light) => true
+        .Some(.Dark) => false
+        .None => {
+            let r = (colors.background >> 16u32) & 0xffu32
+            let g = (colors.background >> 8u32) & 0xffu32
+            let b = colors.background & 0xffu32
+            299u32 * r + 587u32 * g + 114u32 * b > 127_500u32
+        }
+    }
+}
+
+priv fn pick_color(first: Option<u32>, second: Option<u32>, fallback: u32) -> u32 {
+    first ?? (second ?? fallback)
+}
+
+fn omarchy_from_core(colors: core.OmarchyColors, corners: Option<u32>, font: Option<str>) -> Omarchy {
+    let text = colors.foreground
+    Omarchy {
+        light: omarchy_light(colors)
+        surface: colors.background
+        content: text
+        accent: colors.accent
+        selection: colors.selection ?? colors.background
+        corners
+        font: font.clone()
+        syntax: [
+            pick_color(colors.magenta, .None, text),
+            pick_color(colors.blue, .None, text),
+            pick_color(colors.green, .None, text),
+            pick_color(colors.cyan, .None, text),
+            pick_color(colors.red, .None, text),
+            pick_color(colors.orange, colors.yellow, text),
+            pick_color(colors.muted, .None, text),
+            pick_color(colors.bright_blue, colors.blue, text),
+            pick_color(colors.yellow, .None, text),
+            pick_color(colors.bright_red, colors.red, text),
+            pick_color(colors.bright_magenta, colors.magenta, text)
+        ]
+    }
+}
+
+fn read_omarchy() -> Option<Omarchy> needs { core.Core } fails { core.Failure } {
+    if !(std.os.target() is .Linux) { return .None }
+    let colors = core.omarchy_colors()? ?? { return .None }
+    let corners = core.omarchy_corners()?
+    let font = core.omarchy_font()?
+    .Some(omarchy_from_core(colors, corners, font))
+}

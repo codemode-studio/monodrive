@@ -1,7 +1,7 @@
 namespace monodrive
 
 /// The lanes' threads and the window's.
-const THREADS: u64 = 5
+const THREADS: u64 = 8
 
 /// Where requests go. Blood answers some itself, away from the window's
 /// thread: a lane takes one at a time, in order, so what waits on the same
@@ -15,14 +15,22 @@ linear struct Lanes {
     names: std.sync.Sink<Request>
     /// What answers at once: previews, reviews and archives.
     plans: std.sync.Sink<Request>
+    /// Saves, which quitting waits for, so nothing slow goes here.
+    settings: std.sync.Sink<Request>
+    updates: std.sync.Sink<Request>
+    /// What opens another app or a dialog.
+    launcher: std.sync.Sink<Request>
 }
 
 fn Lanes.close(move lanes: Lanes) {
-    let Lanes { desk: _, analysis, scans, names, plans } = move lanes
+    let Lanes { desk: _, analysis, scans, names, plans, settings, updates, launcher } = move lanes
     std.sync.Sink.release(move analysis)
     std.sync.Sink.release(move scans)
     std.sync.Sink.release(move names)
     std.sync.Sink.release(move plans)
+    std.sync.Sink.release(move settings)
+    std.sync.Sink.release(move updates)
+    std.sync.Sink.release(move launcher)
 }
 
 /// False when nothing took `request`.
@@ -38,6 +46,16 @@ fn Lanes.send(lanes: Lanes, request: Request) -> bool needs { Native, core.Calls
             core.Calls.stop(lanes.desk, token)
             true
         }
+        .Settings { .. } | .Remember { .. } | .Usage { .. } | .Agents | .ConfigureAgent { .. }
+        | .SettingsOp { op: .Meta { .. } | .ApplyPlacement { .. } | .ReadOmarchy }
+        | .Onboarding { task: .CheckAccess | .ReleaseGate { .. } | .IndexStatus } =>
+            queue(lanes.desk, lanes.settings, request)
+        .Updates { task: .Check { .. } | .Install } =>
+            queue(lanes.desk, lanes.updates, request)
+        .SettingsOp { op: .ChooseBackground }
+        | .Onboarding { task: .OpenPrivacySettings | .Relaunch }
+        | .Updates { task: .Restart | .OpenUrl { .. } } =>
+            queue(lanes.desk, lanes.launcher, request)
         _ => submit(request)
     }
 }
@@ -88,6 +106,34 @@ fn answer(task: Task, say: |move Event| -> ()) -> Event needs { core.Core, std.s
                 .ArchivePage { path, folder, sort } => .Pages { event: read_archive(path, folder, sort)? }
                 .EmptyTrashCard => .Pages { event: .EmptyTrashCard { message: ask_empty_trash()? } }
                 _ => .Failed { error: "The desktop service is unavailable." }
+            }
+            .Settings { settings } => { save_settings(settings)?; .Done }
+            .Remember { session } => { remember_session(session)?; .Done }
+            .SettingsOp { op } => match op {
+                .Meta { terminal } => .SettingsOp { ev: .Meta { meta: read_settings_meta(terminal)? } }
+                .ApplyPlacement { placement } => { apply_placement(placement)?; .Done }
+                .ChooseBackground => choose_background()?
+                .ReadOmarchy => .Omarchy { theme: read_omarchy()? }
+                _ => .Failed { error: "The desktop service is unavailable." }
+            }
+            .Agents => .Agents { agents: list_agents()? }
+            .ConfigureAgent { name, add } => .Agents { agents: configure_agent(name, add)? }
+            .Usage { task: u } => match u {
+                .Launch => .Usage { event: usage_launch()? }
+                .Set { on } => .Usage { event: usage_set(on)? }
+            }
+            .Onboarding { task: ob } => match ob {
+                .CheckAccess => .Onboarding { event: check_access()? }
+                .OpenPrivacySettings => { open_privacy_settings()?; .Done }
+                .Relaunch => { core.relaunch()?; .Done }
+                .ReleaseGate { start_index } => { core.release_gate(start_index)?; .Done }
+                .IndexStatus => .Onboarding { event: read_index_status()? }
+            }
+            .Updates { task: up } => match up {
+                .Check { channel } => .Updates { event: check_updates(channel)? }
+                .Install => .Updates { event: install_update()? }
+                .Restart => .Updates { event: restart_update()? }
+                .OpenUrl { url } => { core.open_url(url)?; .Done }
             }
             _ => .Failed { error: "The desktop service is unavailable." }
         }

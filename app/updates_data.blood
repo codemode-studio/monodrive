@@ -1,0 +1,105 @@
+namespace monodrive
+
+priv const UPDATES_SHOWN: u64 = 5
+priv const UPDATES_CHANGES: u64 = 7
+
+fn cant_update_for(os: std.os.Os, dev: bool) -> str {
+    if os is .MacOs {
+        "This copy isn't a signed release, so it can't update itself."
+    } else if dev {
+        "This is a dev build, so it can't update itself."
+    } else {
+        "Update this copy the way you installed it."
+    }
+}
+
+fn release_age(published: str, now_ns: i64) -> str {
+    let ts = try { std.time.parse_rfc3339(published)? } catch { std.Malformed { .. } => return "" }
+    let diff = now_ns - ts.ns
+    let minutes = if diff <= 0i64 { 0u64 } else { (diff / 60_000_000_000i64).to_u64() }
+    if minutes < 60 { "${minutes}m ago" }
+    else if minutes < 1440 { "${minutes / 60}h ago" }
+    else { "${minutes / 1440}d ago" }
+}
+
+fn format_release(release: core.UpdateRelease, now_ns: i64) -> ReleaseInfo {
+    let changes: Vec<ChangeInfo> = []
+    let count = std.num.min(release.notes.changes.len(), UPDATES_CHANGES)
+    for i in 0..count {
+        let ch = release.notes.changes[i]
+        changes.push(ChangeInfo { title: ch.title.clone(), text: ch.text.clone() })
+    }
+    ReleaseInfo {
+        version: release.version.clone()
+        published: release.published.clone()
+        age: release_age(release.published, now_ns)
+        highlights: release.notes.highlights.clone()
+        changes: move changes
+        more: release.notes.more.clone()
+        stats: release.notes.stats.clone()
+        page: release.page.clone()
+    }
+}
+
+fn format_releases(releases: Vec<core.UpdateRelease>, now_ns: i64) -> Vec<ReleaseInfo> {
+    let out: Vec<ReleaseInfo> = []
+    let count = std.num.min(releases.len(), UPDATES_SHOWN)
+    for i in 0..count {
+        out.push(format_release(releases[i], now_ns))
+    }
+    move out
+}
+
+fn check_updates(channel: str) -> UpdatesEvent needs { core.Core, std.sys.Clock } fails { core.Failure } {
+    let info = core.build_info()?
+    let can_update = core.installed_app()?
+    if !can_update {
+        return .Checked {
+            can_update: false
+            cant_reason: cant_update_for(std.os.target(), info.dev)
+            version: info.version.clone()
+            releases: []
+            error: .None
+        }
+    }
+    let ch: core.Channel = if channel == "nightly" { .Nightly } else { .Stable }
+    try {
+        let found = core.pending_updates(ch)?
+        let now_ns = std.sys.Clock.wall().ns
+        .Checked {
+            can_update: true
+            cant_reason: ""
+            version: info.version.clone()
+            releases: format_releases(found, now_ns)
+            error: .None
+        }
+    } catch {
+        core.Failure.Said(error) => .Checked {
+            can_update: true
+            cant_reason: ""
+            version: info.version.clone()
+            releases: []
+            error: .Some(move error)
+        }
+        core.Failure.Cancelled => fail core.Failure.Cancelled
+    }
+}
+
+fn install_update() -> UpdatesEvent needs { core.Core } fails { core.Failure } {
+    let info = core.build_info()?
+    try {
+        if core.install_update()? {
+            .Installed
+        } else {
+            .Failed { error: cant_update_for(std.os.target(), info.dev) }
+        }
+    } catch {
+        core.Failure.Said(error) => .Failed { error: move error }
+        core.Failure.Cancelled => fail core.Failure.Cancelled
+    }
+}
+
+fn restart_update() -> UpdatesEvent needs { core.Core } fails { core.Failure } {
+    core.relaunch_update()?
+    .Restarting
+}

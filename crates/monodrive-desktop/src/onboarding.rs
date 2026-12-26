@@ -4,7 +4,7 @@
 //! index progress for the sidebar foot's status bar.
 
 use monodrive_core::index::{self, Index, Progress};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -14,22 +14,6 @@ pub(crate) const VERSION: u64 = 3;
 
 /// Why a search has no answer yet, for windows opened during onboarding.
 pub(crate) const WAITING: &str = "Search starts when you finish setting up Monodrive.";
-
-#[cfg(target_os = "macos")]
-const PRIVACY_PANE: &str =
-    "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles";
-
-#[derive(Deserialize)]
-pub(crate) enum Task {
-    CheckAccess,
-    OpenPrivacySettings,
-    Relaunch,
-    ReleaseGate {
-        #[serde(default)]
-        start_index: bool,
-    },
-    IndexStatus,
-}
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub(crate) struct IndexState {
@@ -45,12 +29,6 @@ pub(crate) enum Event {
         due: bool,
         granted: bool,
         held: bool,
-        app_path: String,
-        bare: bool,
-    },
-    Access {
-        granted: bool,
-        index_lacks: bool,
         app_path: String,
         bare: bool,
     },
@@ -201,9 +179,20 @@ impl IndexGate {
             .is_some_and(|index| index.status().full_disk_access == Some(false))
     }
 
+    pub(crate) fn full_disk_access(&self) -> bool {
+        self.setup.full_disk_access()
+    }
+
+    pub(crate) fn app_path(&self) -> PathBuf {
+        self.setup.app()
+    }
+
+    pub(crate) fn raw_status(&self) -> Option<index::Status> {
+        Some(self.index.get()?.as_ref().ok()?.status())
+    }
+
     pub(crate) fn status(&self) -> Option<IndexState> {
-        let index = self.index.get()?.as_ref().ok()?;
-        let status = index.status();
+        let status = self.raw_status()?;
         let building = matches!(
             status.progress,
             Progress::Listing { .. } | Progress::Following
@@ -240,52 +229,6 @@ impl IndexGate {
                 );
             })
             .ok();
-    }
-
-    pub(crate) fn run(
-        self: &Arc<Self>,
-        task: Task,
-        tx: &crate::service::Sender,
-    ) -> Result<crate::service::Event, String> {
-        match task {
-            Task::CheckAccess => {
-                let granted = self.setup.full_disk_access();
-                if granted && self.held() {
-                    self.open();
-                    self.spawn_start(tx.clone());
-                }
-                let app = self.setup.app();
-                Ok(crate::service::Event::Onboarding {
-                    event: Event::Access {
-                        granted,
-                        index_lacks: self.index_lacks_access(),
-                        bare: is_bare(&app),
-                        app_path: app.to_string_lossy().into_owned(),
-                    },
-                })
-            }
-            Task::OpenPrivacySettings => {
-                #[cfg(target_os = "macos")]
-                crate::platform::open_url(PRIVACY_PANE)?;
-                Ok(crate::service::Event::Done)
-            }
-            Task::Relaunch => {
-                crate::platform::relaunch(None)?;
-                Ok(crate::service::Event::Done)
-            }
-            Task::ReleaseGate { start_index } => {
-                self.open();
-                if start_index {
-                    self.spawn_start(tx.clone());
-                }
-                Ok(crate::service::Event::Done)
-            }
-            Task::IndexStatus => Ok(crate::service::Event::Onboarding {
-                event: Event::IndexStatus {
-                    status: self.status(),
-                },
-            }),
-        }
     }
 }
 

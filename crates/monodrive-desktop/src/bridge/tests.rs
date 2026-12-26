@@ -8,6 +8,7 @@ pub(super) fn desk() -> Desk {
         Sender::new(|_, _: Event| {}),
         IndexGate::system(),
         Arc::default(),
+        Arc::default(),
     )
 }
 
@@ -90,4 +91,28 @@ fn a_cancelled_or_ended_run_gets_no_answer() {
     desk.cancel(7);
     assert!(desk.answer(7, ask).is_none());
     assert!(desk.answer(9, ask).is_none());
+}
+
+#[test]
+fn saves_at_the_same_time_each_keep_what_the_other_changed() {
+    let dir = tempfile::tempdir().unwrap();
+    let desk = desk();
+    let save = |run: u64| {
+        begin(&desk, run);
+        let settings = serde_json::json!({ (run.to_string()): run });
+        let ask = serde_json::json!({
+            "Settings": { "ask": { "Save": { "support": dir.path(), "settings": settings } } }
+        });
+        desk.answer(run, &serde_json::to_vec(&ask).unwrap())
+            .unwrap()
+            .unwrap();
+    };
+    std::thread::scope(|scope| {
+        for lane in 0..4 {
+            let save = &save;
+            scope.spawn(move || (0..25).for_each(|n| save(lane * 25 + n)));
+        }
+    });
+    let saved = crate::settings::read(&dir.path().join("settings.json")).unwrap();
+    assert_eq!(saved.0.len(), 100);
 }

@@ -89,16 +89,20 @@ test "update errors and unsigned builds report their reason and sync across wind
     assert a.windows[0].updates.error == .Some("Network unreachable")
 }
 
-test "dev build update, finder, onboarding and notify roundtrips through the native service" {
-    provide { std.sys.Host, Native } {
+test "dev build update, finder, onboarding and notify roundtrips through the desktop service" {
+    provide { std.sys.Host, Native, core.Calls } {
         let d = Desktop.open()
         defer d.close()
         assert d.desk != 0
-        assert submit(Request { id: 10, task: .Updates { task: .Check { channel: "stable" } } })
-        match receive(mut d, true) {
-            .Some(Reply { id, event: .Updates { event: .Checked { can_update, releases, error, .. } } }) => {
-                assert id == 10
+        core.Calls.begin(d.desk, 10)
+        let checked = provide { core.Native(d.desk, 10) } {
+            last_answer(.Updates { task: .Check { channel: "stable" } })
+        }
+        core.Calls.end(d.desk, 10)
+        match checked {
+            .Updates { event: .Checked { can_update, cant_reason, releases, error, .. } } => {
                 assert !can_update
+                assert cant_reason != ""
                 assert releases.is_empty()
                 assert error.is_none()
             }
@@ -120,12 +124,13 @@ test "dev build update, finder, onboarding and notify roundtrips through the nat
             }
             _ => assert false
         }
-        assert submit(Request { id: 13, task: .Onboarding { task: .IndexStatus } })
-        match receive(mut d, true) {
-            .Some(Reply { id, event: .Onboarding { event: .IndexStatus { status } } }) => {
-                assert id == 13
-                assert status.is_none()
-            }
+        core.Calls.begin(d.desk, 13)
+        let status = provide { core.Native(d.desk, 13) } {
+            last_answer(.Onboarding { task: .IndexStatus })
+        }
+        core.Calls.end(d.desk, 13)
+        match status {
+            .Onboarding { event: .IndexStatus { status } } => assert status.is_none()
             _ => assert false
         }
     }

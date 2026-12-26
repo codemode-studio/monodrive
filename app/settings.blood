@@ -43,6 +43,7 @@ enum SettingsTask {
     Meta { terminal: Option<str> }
     ApplyPlacement { placement: str }
     ChooseBackground
+    ReadOmarchy
     SidebarArt { icon: str, light: bool, width: u64, height: u64 }
     BackgroundImage { path: str, effect: str, width: u64, height: u64, opacity: u64, empty: bool }
     AgentIcon { icon: str, rgb: u32, size: u64 }

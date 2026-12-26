@@ -377,6 +377,7 @@ mod tests {
             }),
             IndexGate::system(),
             Arc::default(),
+            Arc::default(),
         );
         scan(&desk, 7, &root, 1);
         assert_eq!(said.try_recv(), Ok((7, 4096)));

@@ -28,6 +28,7 @@ pub enum Ask {
     Archives { ask: ArchivesAsk }
     Overview { ask: OverviewAsk }
     Plans { ask: PlansAsk }
+    Settings { ask: SettingsAsk }
     Worktrees { ask: WorktreesAsk }
 }
 

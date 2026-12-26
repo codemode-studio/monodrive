@@ -1,0 +1,275 @@
+namespace monodrive.core
+
+@derive(std.Json, Copy, Eq)
+@std.Json(rename_all: "lowercase")
+pub enum Channel { Stable, Nightly }
+
+@derive(std.Json)
+pub enum SettingsAsk {
+    BuildInfo
+    SupportDir
+    Saved { support: str }
+    Save { support: str, @std.Json(raw: true) settings: str }
+    Remember { support: str, session: str }
+    HasApp { bundle_id: str }
+    TakesWindowRules
+    FloatWindows { class: str, float: bool }
+    ChooseBackground
+    ImportBackground { source: str, dir: str }
+    AgentEnv
+    McpTools
+    Agents { home: Option<str>, exe: str }
+    ConfigureAgent { name: str, add: bool, home: str, exe: str }
+    NewUsageId
+    SendUsage { id: str, event: str }
+    InstalledApp
+    PendingUpdates { channel: Channel }
+    InstallUpdate
+    RelaunchUpdate
+    OpenUrl { url: str }
+    FullDiskAccess
+    GateHeld
+    ReleaseGate { start_index: bool }
+    IndexLacksAccess
+    IndexStatus
+    AppExe
+    Relaunch
+    OmarchyColors
+    OmarchyCorners
+    OmarchyFont
+}
+
+@derive(std.Json)
+pub struct BuildInfo {
+    version: str
+    dev: bool
+    usage_available: bool
+}
+
+@derive(std.Json)
+pub struct AgentEnv {
+    home: Option<str> = .None
+    exe: str
+}
+
+@derive(std.Json, Copy, Eq)
+pub enum McpProfile { Core, All }
+
+@derive(std.Json)
+pub struct McpToolInfo {
+    name: str
+    description: str
+    profile: McpProfile
+}
+
+@derive(std.Json)
+pub enum AgentSetup {
+    Command(str)
+    Config { file: str, json: str }
+}
+
+@derive(std.Json)
+pub struct HarnessInfo {
+    name: str
+    icon: str
+    detected: bool
+    added: bool
+    adds: str
+    then: str
+    setup: AgentSetup
+}
+
+@derive(std.Json)
+pub struct UpdateChange {
+    title: Option<str> = .None
+    text: str
+}
+
+@derive(std.Json)
+pub struct UpdateNotes {
+    highlights: Option<str> = .None
+    changes: Vec<UpdateChange> = []
+    more: Option<str> = .None
+    stats: Option<str> = .None
+}
+
+@derive(std.Json)
+pub struct UpdateRelease {
+    version: str
+    published: str = ""
+    notes: UpdateNotes = UpdateNotes {}
+    page: str = ""
+    download: str = ""
+    size: u64 = 0
+}
+
+@derive(std.Json, Copy)
+pub enum IndexProgress {
+    NotStarted { saved: bool }
+    Following
+    Listing { listed: u64, estimate: Option<u64> = .None }
+    Ready { entries: u64 }
+}
+
+@derive(std.Json, Copy)
+pub struct IndexStatus {
+    progress: IndexProgress
+    full_disk_access: Option<bool> = .None
+}
+
+@derive(std.Json)
+pub struct IndexStatusReply {
+    status: IndexStatus
+    progress_text: str
+    fraction: Option<f32> = .None
+}
+
+@derive(std.Json, Copy, Eq)
+@std.Json(rename_all: "lowercase")
+pub enum OmarchyMode { Light, Dark }
+
+@derive(std.Json)
+pub struct OmarchyColors {
+    mode: Option<OmarchyMode> = .None
+    background: u32
+    foreground: u32
+    accent: u32
+    selection: Option<u32> = .None
+    muted: Option<u32> = .None
+    red: Option<u32> = .None
+    orange: Option<u32> = .None
+    yellow: Option<u32> = .None
+    green: Option<u32> = .None
+    cyan: Option<u32> = .None
+    blue: Option<u32> = .None
+    magenta: Option<u32> = .None
+    bright_red: Option<u32> = .None
+    bright_blue: Option<u32> = .None
+    bright_magenta: Option<u32> = .None
+}
+
+pub fn build_info() -> BuildInfo needs { Core } fails { Failure } {
+    read(.Settings { ask: .BuildInfo })?
+}
+
+pub fn support_dir() -> str needs { Core } fails { Failure } {
+    read(.Settings { ask: .SupportDir })?
+}
+
+/// What settings.json holds of `T`.
+pub fn saved_settings<T: std.Json>(support: str) -> T needs { Core } fails { Failure } {
+    read(.Settings { ask: .Saved { support: support.clone() } })?
+}
+
+/// Saves the keys in `settings`, a JSON object, and keeps every other key in the file.
+pub fn save_settings(support: str, settings: str) needs { Core } fails { Failure } {
+    let _: bool = read(.Settings { ask: .Save { support: support.clone(), settings: settings.clone() } })?
+}
+
+pub fn remember(support: str, session: str) needs { Core } fails { Failure } {
+    let _: bool = read(.Settings { ask: .Remember { support: support.clone(), session: session.clone() } })?
+}
+
+pub fn has_app(bundle_id: str) -> bool needs { Core } fails { Failure } {
+    read(.Settings { ask: .HasApp { bundle_id: bundle_id.clone() } })?
+}
+
+pub fn takes_window_rules() -> bool needs { Core } fails { Failure } {
+    read(.Settings { ask: .TakesWindowRules })?
+}
+
+pub fn float_windows(class: str, float: bool) needs { Core } fails { Failure } {
+    let _: bool = read(.Settings { ask: .FloatWindows { class: class.clone(), float } })?
+}
+
+pub fn choose_background() -> Option<str> needs { Core } fails { Failure } {
+    read(.Settings { ask: .ChooseBackground })?
+}
+
+pub fn import_background(source: str, dir: str) -> str needs { Core } fails { Failure } {
+    read(.Settings { ask: .ImportBackground { source: source.clone(), dir: dir.clone() } })?
+}
+
+pub fn agent_env() -> AgentEnv needs { Core } fails { Failure } {
+    read(.Settings { ask: .AgentEnv })?
+}
+
+pub fn mcp_tools() -> Vec<McpToolInfo> needs { Core } fails { Failure } {
+    read(.Settings { ask: .McpTools })?
+}
+
+pub fn agents(home: Option<str>, exe: str) -> Vec<HarnessInfo> needs { Core } fails { Failure } {
+    read(.Settings { ask: .Agents { home: home.clone(), exe: exe.clone() } })?
+}
+
+pub fn configure_agent(name: str, add: bool, home: str, exe: str) needs { Core } fails { Failure } {
+    let _: bool = read(.Settings { ask: .ConfigureAgent { name: name.clone(), add, home: home.clone(), exe: exe.clone() } })?
+}
+
+pub fn new_usage_id() -> str needs { Core } fails { Failure } {
+    read(.Settings { ask: .NewUsageId })?
+}
+
+pub fn send_usage(id: str, event: str) needs { Core } fails { Failure } {
+    let _: bool = read(.Settings { ask: .SendUsage { id: id.clone(), event: event.clone() } })?
+}
+
+pub fn installed_app() -> bool needs { Core } fails { Failure } {
+    read(.Settings { ask: .InstalledApp })?
+}
+
+pub fn pending_updates(channel: Channel) -> Vec<UpdateRelease> needs { Core } fails { Failure } {
+    read(.Settings { ask: .PendingUpdates { channel } })?
+}
+
+pub fn install_update() -> bool needs { Core } fails { Failure } {
+    read(.Settings { ask: .InstallUpdate })?
+}
+
+pub fn relaunch_update() needs { Core } fails { Failure } {
+    let _: bool = read(.Settings { ask: .RelaunchUpdate })?
+}
+
+pub fn open_url(url: str) needs { Core } fails { Failure } {
+    let _: bool = read(.Settings { ask: .OpenUrl { url: url.clone() } })?
+}
+
+pub fn full_disk_access() -> bool needs { Core } fails { Failure } {
+    read(.Settings { ask: .FullDiskAccess })?
+}
+
+pub fn gate_held() -> bool needs { Core } fails { Failure } {
+    read(.Settings { ask: .GateHeld })?
+}
+
+pub fn release_gate(start_index: bool) needs { Core } fails { Failure } {
+    let _: bool = read(.Settings { ask: .ReleaseGate { start_index } })?
+}
+
+pub fn index_lacks_access() -> bool needs { Core } fails { Failure } {
+    read(.Settings { ask: .IndexLacksAccess })?
+}
+
+pub fn index_status() -> Option<IndexStatusReply> needs { Core } fails { Failure } {
+    read(.Settings { ask: .IndexStatus })?
+}
+
+pub fn app_exe() -> str needs { Core } fails { Failure } {
+    read(.Settings { ask: .AppExe })?
+}
+
+pub fn relaunch() needs { Core } fails { Failure } {
+    let _: bool = read(.Settings { ask: .Relaunch })?
+}
+
+pub fn omarchy_colors() -> Option<OmarchyColors> needs { Core } fails { Failure } {
+    read(.Settings { ask: .OmarchyColors })?
+}
+
+pub fn omarchy_corners() -> Option<u32> needs { Core } fails { Failure } {
+    read(.Settings { ask: .OmarchyCorners })?
+}
+
+pub fn omarchy_font() -> Option<str> needs { Core } fails { Failure } {
+    read(.Settings { ask: .OmarchyFont })?
+}

@@ -1,5 +1,3 @@
-#[cfg(target_os = "linux")]
-use crate::omarchy;
 use crate::{
     bridge::plans,
     browse::{self, Browse, Listing, Query, RemoteSource, Row, Sidebar, store},
@@ -11,7 +9,7 @@ use crate::{
     media::{self, MediaState, MediaTask},
     notify, onboarding, palette_search, platform, quick_look, servers,
     settings::{self, Settings},
-    sharing, sidebar, storage, updates, usage,
+    sharing, sidebar, storage,
 };
 use monodrive_core::{
     archives, cloud, disk,
@@ -135,17 +133,8 @@ pub(crate) enum Task {
     Pages {
         task: PagesTask,
     },
-    Updates {
-        task: updates::Task,
-    },
-    Onboarding {
-        task: onboarding::Task,
-    },
     Notify {
         task: notify::Task,
-    },
-    Usage {
-        task: usage::Task,
     },
     Finder {
         task: finder::Task,
@@ -168,11 +157,6 @@ pub(crate) enum Task {
     Resolve {
         path: PathBuf,
         tab: bool,
-    },
-    Agents,
-    ConfigureAgent {
-        name: String,
-        add: bool,
     },
     Handlers {
         paths: Vec<PathBuf>,
@@ -315,14 +299,8 @@ pub(crate) enum Task {
         name: String,
     },
     ClearRecents,
-    Settings {
-        settings: Settings,
-    },
     SettingsOp {
-        op: settings::SettingsTask,
-    },
-    Remember {
-        session: String,
+        op: settings::PictureTask,
     },
     Change {
         change: Change,
@@ -384,12 +362,17 @@ pub(crate) enum OpenKind {
 }
 
 #[derive(Serialize)]
+pub(crate) enum UpdateProgress {
+    Progress { fraction: f32 },
+}
+
+#[derive(Serialize)]
 pub(crate) enum Event {
     Pages {
         event: PagesEvent,
     },
     Updates {
-        event: updates::Event,
+        event: UpdateProgress,
     },
     Onboarding {
         event: onboarding::Event,
@@ -397,16 +380,11 @@ pub(crate) enum Event {
     Notify {
         event: notify::Event,
     },
-    Usage {
-        event: usage::Event,
-    },
     Finder {
         event: finder::Event,
     },
     #[cfg(target_os = "linux")]
-    Omarchy {
-        theme: Option<omarchy::Theme>,
-    },
+    OmarchyChanged,
     Appearance {
         light: bool,
     },
@@ -418,12 +396,6 @@ pub(crate) enum Event {
     },
     Notice {
         message: String,
-    },
-    Agents {
-        agents: Vec<crate::agents::Agent>,
-    },
-    SettingsOp {
-        ev: settings::SettingsEvent,
     },
     Resolved {
         path: PathBuf,
@@ -567,8 +539,6 @@ pub(crate) struct Shared {
     pub(crate) sizes: Arc<monodrive_core::sizes::Sizes>,
     pub(crate) localsend: Arc<localsend::Service>,
     pub(crate) gate: Arc<onboarding::IndexGate>,
-    pub(crate) updates: Arc<updates::State>,
-    pub(crate) usage: Arc<usage::State>,
 }
 
 impl Default for Shared {
@@ -577,8 +547,6 @@ impl Default for Shared {
             sizes: Arc::default(),
             localsend: Arc::default(),
             gate: onboarding::IndexGate::system(),
-            updates: Arc::default(),
-            usage: Arc::default(),
         }
     }
 }
@@ -630,13 +598,11 @@ impl Worker {
         #[cfg(target_os = "linux")]
         {
             let desktop = tx.clone();
-            self.omarchy = omarchy::watch(move |theme| desktop.post(0, Event::Omarchy { theme }));
+            self.omarchy = monodrive_core::omarchy::watch(move || {
+                desktop.post(0, Event::OmarchyChanged);
+            });
             if self.omarchy.is_some() {
-                let desktop = tx.clone();
-                std::thread::spawn(move || {
-                    let theme = omarchy::read();
-                    desktop.post(0, Event::Omarchy { theme });
-                });
+                tx.post(0, Event::OmarchyChanged);
             }
         }
         let jobs = tx.clone();
@@ -720,13 +686,10 @@ impl Worker {
         Ok(event)
     }
 
-    pub(crate) fn run(&mut self, id: u64, task: Task, tx: &Sender) -> Result<Event, String> {
+    pub(crate) fn run(&mut self, task: Task, tx: &Sender) -> Result<Event, String> {
         let result = match task {
             Task::Pages { task } => self.run_pages(task, tx)?,
-            Task::Updates { task } => self.shared.updates.run(id, task, tx)?,
-            Task::Onboarding { task } => self.shared.gate.run(task, tx)?,
             Task::Notify { task } => notify::run(task, &self.shared.gate)?,
-            Task::Usage { task } => self.shared.usage.run(task)?,
             Task::Finder { task } => finder::run(task),
             Task::Feedback { task } => {
                 feedback::run(task);
@@ -897,12 +860,6 @@ impl Worker {
                 storage::register(&path)?;
                 Event::Done
             }
-            Task::Agents => Event::Agents {
-                agents: crate::agents::list(),
-            },
-            Task::ConfigureAgent { name, add } => Event::Agents {
-                agents: crate::agents::apply(&name, add)?,
-            },
             Task::Resolve { path, tab } => {
                 let real = path
                     .canonicalize()
@@ -1221,31 +1178,7 @@ impl Worker {
                     changed: changes::cleared(),
                 }
             }
-            Task::Settings { settings } => {
-                #[cfg(target_os = "macos")]
-                let shown = settings::load()
-                    .ok()
-                    .map(|was| crate::app_icon::chosen(&was));
-                settings::save(settings)?;
-                #[cfg(target_os = "macos")]
-                if let Ok(saved) = settings::load() {
-                    let icon = crate::app_icon::chosen(&saved);
-                    if shown.is_none_or(|was| was != icon) {
-                        crate::app_icon::apply(icon, false);
-                    }
-                }
-                if let Ok(saved) = settings::load()
-                    && self.shared.localsend.follow_settings(&saved, tx)
-                {
-                    tx.post(0, Event::PlacesChanged);
-                }
-                Event::Done
-            }
-            Task::SettingsOp { op } => settings::run(op)?,
-            Task::Remember { session } => {
-                settings::remember(&session)?;
-                Event::Done
-            }
+            Task::SettingsOp { op } => settings::run_picture(op),
             Task::Change { change } => Event::Changed {
                 changed: changes::submit(self.client()?, change.request()?)?,
             },

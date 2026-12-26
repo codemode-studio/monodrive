@@ -1,0 +1,347 @@
+namespace monodrive
+
+/// Core itself, with support dir and agent home pointed at a test's temp dir.
+layer ScratchSettingsCore(desk: u64, run: u64, dir: str, home: Option<str>): core.Core needs { core.Calls } {
+    fn ask(ask: core.Ask) -> Vec<u8> fails { core.Failure } {
+        match ask {
+            .Settings { ask: .SupportDir } => std.bytes.of_str(std.json.encode("$dir/support"))
+            .Settings { ask: .AgentEnv } => std.bytes.of_str(std.json.encode(core.AgentEnv {
+                home: home.clone(), exe: "/bin/monodrive"
+            }))
+            _ => core.native(desk, run, ask)?
+        }
+    }
+}
+
+test "settings.json preserves every GPUI key and unknown keys across Blood saves, and a failed save never loses the file" {
+    provide { std.sys.Host, Native, core.Calls } {
+        let tmp = std.r#test.TempDir.with_prefix("monodrive-settings-")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let dir = tmp.path()
+        let support = "$dir/support"
+        let settings_path = "$support/settings.json"
+        std.sys.Fs.make_dir_all(support)?
+
+        // Start with a file GPUI wrote, including keys Blood doesn't know and
+        // non-optional GPUI fields (hue, saturation, dark_lightness, terminal).
+        let gpui_initial = r#"{
+  "show_hidden": false,
+  "hue": 240,
+  "saturation": 12,
+  "dark_lightness": 9,
+  "terminal": "ghostty",
+  "hidden_drives": [{"name": "Backup", "drive": {"volume": {"uuid": "ABC-123"}}}],
+  "location_order": ["air_drop", {"drive": {"path": "/"}}],
+  "location_names": [{"name": "Work", "drive": {"path": "/cloud/Drive"}}],
+  "unknown_gpui_future": {"nested": [1, true, "kept"]}
+}"#
+        std.sys.write_text(settings_path, gpui_initial)?
+
+        let d = Desktop.open()
+        defer d.close()
+        core.Calls.begin(d.desk, 20)
+        provide { ScratchSettingsCore(d.desk, 20, dir, .None) } {
+            // Save from Blood with hue/saturation/dark_lightness/terminal left None.
+            let changed = Settings {
+                show_hidden: true
+                palette: "ember"
+                view: "grid"
+                onboarding_version: 3
+                hue: .None
+                saturation: .None
+                dark_lightness: .None
+                terminal: .None
+            }
+            assert last_answer(.Settings { settings: move changed }) is .Done
+
+            let saved = std.sys.Fs.read_text(settings_path)?
+            let parsed = std.json.Value.parse(saved)?
+            assert parsed.get_view("show_hidden") is .Some(v) && v.as_bool() == .Some(true)
+            assert parsed.get_view("palette") is .Some(v) && v.as_str() == .Some("ember")
+            assert parsed.get_view("view") is .Some(v) && v.as_str() == .Some("grid")
+            assert parsed.get_view("onboarding_version") is .Some(v) && v.as_u64() == .Some(3)
+            // GPUI's non-optional keys survived instead of becoming null.
+            assert parsed.get_view("hue") is .Some(v) && v.as_u64() == .Some(240)
+            assert parsed.get_view("saturation") is .Some(v) && v.as_u64() == .Some(12)
+            assert parsed.get_view("dark_lightness") is .Some(v) && v.as_u64() == .Some(9)
+            assert parsed.get_view("terminal") is .Some(v) && v.as_str() == .Some("ghostty")
+            // GPUI-only and unknown future keys survived verbatim.
+            assert saved.contains("ABC-123")
+            assert saved.contains("air_drop")
+            assert saved.contains("/cloud/Drive")
+            assert saved.contains("unknown_gpui_future")
+            assert saved.contains("\"kept\"")
+
+            // Blood's own decode reads back Blood's keys cleanly.
+            let roundtrip = std.json.decode<Settings>(saved)?
+            assert roundtrip.show_hidden && roundtrip.palette == "ember" && roundtrip.terminal == .Some("ghostty")
+
+            std.sys.Fs.make_dir_all("$dir/fresh")?
+            core.save_settings("$dir/fresh", std.json.encode(Settings {}))?
+            let fresh = std.json.Value.parse(std.sys.Fs.read_text("$dir/fresh/settings.json")?)?
+            for key in ["hue", "saturation", "dark_lightness", "terminal"] { assert fresh.get_view(key).is_none() }
+
+            // Session save writes blood-windows.json atomically.
+            let session_json = r#"{"windows":[{"width":900,"height":600}]}"#
+            assert last_answer(.Remember { session: session_json.clone() }) is .Done
+            assert std.sys.Fs.read_text("$support/blood-windows.json")? == session_json
+
+            // A failed save (corrupt existing file) refuses to overwrite and never loses the file.
+            let corrupt = "{ not valid json"
+            std.sys.write_text(settings_path, corrupt)?
+            assert last_answer(.Settings { settings: Settings { show_hidden: true } }) is .Failed { .. }
+            assert std.sys.Fs.read_text(settings_path)? == corrupt
+        }
+        core.Calls.end(d.desk, 20)
+    }
+}
+
+test "agents detect, add, remove, preserve unrelated JSON keys, and reject bad input through the real bridge" {
+    provide { std.sys.Host, Native, core.Calls } {
+        let tmp = std.r#test.TempDir.with_prefix("monodrive-agents-")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let dir = tmp.path()
+        let home = "$dir/home"
+        let cursor_cfg = "$home/.cursor/mcp.json"
+        std.sys.Fs.make_dir_all("$home/.cursor")?
+        std.sys.write_text(cursor_cfg, r#"{"theme": "dark", "mcpServers": {"other": {"command": "x"}}}"#)?
+
+        let d = Desktop.open()
+        defer d.close()
+        core.Calls.begin(d.desk, 21)
+        provide { ScratchSettingsCore(d.desk, 21, dir, .Some(home.clone())) } {
+            let listed = last_answer(.Agents)
+            let .Agents { agents } = listed else { assert false; return }
+            assert agents.len() == 9
+            let cursor: Option<Agent> = for a in agents { if a.name == "Cursor" { break .Some(a.clone()) } } else { .None }
+            assert cursor is .Some(c) && c.detected && !c.added && c.icon == "agent-cursor"
+                && c.step == "Add to ~/.cursor/mcp.json" && c.manual.starts_with("~/.cursor/mcp.json\n")
+                && c.code.contains("/bin/monodrive")
+            let claude: Option<Agent> = for a in agents { if a.name == "Claude Code" { break .Some(a.clone()) } } else { .None }
+            assert claude is .Some(c) && !c.detected && !c.added && c.step == "Run in a terminal"
+                && c.manual.starts_with("claude mcp add --scope user ")
+
+            let added = last_answer(.ConfigureAgent { name: "Cursor", add: true })
+            let .Agents { agents: after_add } = added else { assert false; return }
+            let cursor_on = for a in after_add { if a.name == "Cursor" { break a.added } } else { false }
+            assert cursor_on
+
+            let removed = last_answer(.ConfigureAgent { name: "Cursor", add: false })
+            let .Agents { agents: after_rm } = removed else { assert false; return }
+            let cursor_off = for a in after_rm { if a.name == "Cursor" { break !a.added } } else { false }
+            assert cursor_off
+
+            let saved = std.sys.Fs.read_text(cursor_cfg)?
+            assert saved.contains("\"theme\": \"dark\"") && saved.contains("\"other\"")
+
+            let bad = last_answer(.ConfigureAgent { name: "NotAnAgent", add: true })
+            assert bad is .Failed { error } && error.contains("Unknown agent")
+        }
+        provide { ScratchSettingsCore(d.desk, 21, dir, .None) } {
+            let no_home = last_answer(.Agents)
+            let .Agents { agents } = no_home else { assert false; return }
+            for a in agents { assert !a.detected && !a.added }
+            let err = last_answer(.ConfigureAgent { name: "Cursor", add: true })
+            assert err is .Failed { error } && error == "HOME isn't set."
+        }
+        core.Calls.end(d.desk, 21)
+    }
+}
+
+test "usage sharing persists its ID across toggles without losing other settings" {
+    provide { std.sys.Host, Native, core.Calls } {
+        let tmp = std.r#test.TempDir.with_prefix("monodrive-usage-")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let dir = tmp.path()
+        let support = "$dir/support"
+        let settings_path = "$support/settings.json"
+        std.sys.Fs.make_dir_all(support)?
+        std.sys.write_text(settings_path, r#"{"palette": "moss", "gpui_only": 42}"#)?
+
+        let d = Desktop.open()
+        defer d.close()
+        core.Calls.begin(d.desk, 22)
+        provide { ScratchSettingsCore(d.desk, 22, dir, .None) } {
+            let initial = last_answer(.Usage { task: .Launch })
+            assert initial is .Usage { event: .State { enabled: false, id: .None, .. } }
+
+            let on1 = last_answer(.Usage { task: .Set { on: true } })
+            let .Usage { event: .State { enabled: true, id: .Some(first), .. } } = on1 else { assert false; return }
+            assert first.len() == 32
+
+            // Enabling again keeps the same ID.
+            let on2 = last_answer(.Usage { task: .Set { on: true } })
+            assert on2 is .Usage { event: .State { enabled: true, id: .Some(kept), .. } } && kept == first
+
+            // Unrelated settings survived.
+            let disk = std.sys.Fs.read_text(settings_path)?
+            assert disk.contains("\"palette\": \"moss\"") && disk.contains("\"gpui_only\": 42")
+
+            // Turning off forgets the ID; turning back on makes a new one.
+            let off = last_answer(.Usage { task: .Set { on: false } })
+            assert off is .Usage { event: .State { enabled: false, id: .None, .. } }
+
+            let on3 = last_answer(.Usage { task: .Set { on: true } })
+            let .Usage { event: .State { enabled: true, id: .Some(second), .. } } = on3 else { assert false; return }
+            assert second.len() == 32 && second != first
+        }
+        core.Calls.end(d.desk, 22)
+    }
+}
+
+layer FakeUpdatesCore(installed: bool, fail_msg: Option<str>): core.Core {
+    fn ask(ask: core.Ask) -> Vec<u8> fails { core.Failure } {
+        match ask {
+            .Settings { ask: .BuildInfo } => std.bytes.of_str(std.json.encode(core.BuildInfo {
+                version: "0.2.1-blood.2", dev: false, usage_available: false
+            }))
+            .Settings { ask: .InstalledApp } => std.bytes.of_str(if installed { "true" } else { "false" })
+            .Settings { ask: .PendingUpdates { .. } } => {
+                if fail_msg is .Some(err) { fail .Said(err.clone()) }
+                let list: Vec<core.UpdateRelease> = []
+                for i in 0u64..7 {
+                    let changes: Vec<core.UpdateChange> = []
+                    for j in 0u64..10 {
+                        changes.push(core.UpdateChange { title: .Some("Item $j."), text: "Detail $j." })
+                    }
+                    list.push(core.UpdateRelease {
+                        version: "0.2.1-blood.${10 - i}"
+                        published: "2026-12-24T10:00:00Z"
+                        notes: core.UpdateNotes {
+                            highlights: .Some("Highlights")
+                            changes: move changes
+                            more: .Some("Plus 3 more.")
+                            stats: .Some("10 changes")
+                        }
+                        page: "https://github.com/donnes/monodrive/releases/tag/v0.2.1-blood.${10 - i}"
+                    })
+                }
+                std.bytes.of_str(std.json.encode(list))
+            }
+            .Settings { ask: .InstallUpdate } => std.bytes.of_str("false")
+            _ => fail .Said("unexpected ask")
+        }
+    }
+}
+
+test "updates format age, cap releases and changes, and turn check errors into Checked replies without touching the network" {
+    let now = std.time.parse_rfc3339("2026-10-31T12:00:00Z")?.ns
+    assert release_age("2026-10-31T11:58:00Z", now) == "2m ago"
+    assert release_age("2026-10-31T10:00:00Z", now) == "2h ago"
+    assert release_age("2026-10-29T12:00:00Z", now) == "2d ago"
+    assert release_age("", now) == ""
+
+    assert cant_update_for(.MacOs, false).contains("signed release")
+    assert cant_update_for(.Linux, true).contains("dev build")
+    assert cant_update_for(.Linux, false).contains("the way you installed it")
+
+    provide { std.sys.Clock.Live } {
+        provide { FakeUpdatesCore(true, .None) } {
+            let reply = last_answer(.Updates { task: .Check { channel: "stable" } })
+            let .Updates { event: .Checked { can_update: true, releases, error: .None, .. } } = reply else { assert false; return }
+            assert releases.len() == 5
+            assert releases[0].version == "0.2.1-blood.10"
+            assert releases[0].changes.len() == 7
+            assert releases[0].changes[0].title == .Some("Item 0.")
+        }
+        provide { FakeUpdatesCore(true, .Some("offline")) } {
+            let reply = last_answer(.Updates { task: .Check { channel: "nightly" } })
+            assert reply is .Updates { event: .Checked { can_update: true, releases, error: .Some(err), .. } }
+                && releases.is_empty() && err == "offline"
+        }
+        provide { FakeUpdatesCore(false, .None) } {
+            let reply = last_answer(.Updates { task: .Install })
+            assert reply is .Updates { event: .Failed { error } } && error != ""
+        }
+    }
+}
+
+layer FakeSettingsEnvCore: core.Core {
+    fn ask(ask: core.Ask) -> Vec<u8> fails { core.Failure } {
+        match ask {
+            .Settings { ask: .HasApp { bundle_id } } => {
+                let present = bundle_id == "kitty.desktop" || bundle_id == "com.googlecode.iterm2"
+                std.bytes.of_str(if present { "true" } else { "false" })
+            }
+            .Settings { ask: .FullDiskAccess } => std.bytes.of_str("true")
+            .Settings { ask: .GateHeld } => std.bytes.of_str("true")
+            .Settings { ask: .ReleaseGate { start_index: true } } => std.bytes.of_str("true")
+            .Settings { ask: .AppExe } => std.bytes.of_str(std.json.encode("/Applications/Monodrive.app/Contents/MacOS/monodrive"))
+            .Settings { ask: .IndexLacksAccess } => std.bytes.of_str("false")
+            _ => fail .Said("unexpected ask")
+        }
+    }
+}
+
+test "settings meta helpers, terminals, onboarding paths and index status match GPUI rules" {
+    assert bundled_icon_for("0.2.1-blood.4", false) == .Some("blood")
+    assert bundled_icon_for("0.2.1", true).is_none()
+    assert bundled_icon_for("0.2.1-nightly.1", false) == .Some("nightly")
+    assert bundled_icon_for("0.2.1", false) == .Some("classic")
+
+    assert shell_quote("") == "''"
+    assert shell_quote("/bin/monodrive") == "/bin/monodrive"
+    assert shell_quote("/Applications/Monodrive Dev/bin") == "'/Applications/Monodrive Dev/bin'"
+    assert shell_quote("it's") == "'it'\\''s'"
+    assert mcp_command_for("/bin/monodrive") == "/bin/monodrive mcp"
+
+    let tools = format_mcp_tools([
+        core.McpToolInfo { name: "search", description: "Find", profile: .Core }
+        core.McpToolInfo { name: "localsend_send", description: "Send", profile: .All }
+    ])
+    assert tools[0].core && !tools[0].localsend
+    assert !tools[1].core && tools[1].localsend
+
+    provide { FakeSettingsEnvCore } {
+        let linux_terms = installed_terminals(.Some("ghostty"), .Linux) ?? []
+        assert linux_terms.len() == 3
+        assert linux_terms[0].id == "system" && linux_terms[1].id == "ghostty" && linux_terms[2].id == "kitty"
+
+        let mac_terms = installed_terminals(.None, .MacOs) ?? []
+        assert mac_terms.len() == 2
+        assert mac_terms[0].id == "terminal" && mac_terms[1].id == "iterm"
+
+        let access = check_access()?
+        assert access is .Access { granted: true, index_lacks: false, bare: false, app_path }
+            && app_path == "/Applications/Monodrive.app"
+    }
+
+    assert app_of("/Applications/Monodrive.app/Contents/MacOS/monodrive") == "/Applications/Monodrive.app"
+    assert app_of("/repo/target/debug/monodrive") == "/repo/target/debug/monodrive"
+    assert !is_bare_app("/Applications/Monodrive.app")
+    assert is_bare_app("/repo/target/debug/monodrive")
+
+    let listing = index_state_from_core(core.IndexStatusReply {
+        status: core.IndexStatus { progress: .Listing { listed: 50, estimate: .Some(100) }, full_disk_access: .Some(false) }
+        progress_text: "Indexing 0.0M of ~0.0M files", fraction: .Some(0.5)
+    })
+    assert listing.building && listing.fraction == .Some(0.5) && listing.full_disk_access == .Some(false)
+
+    let ready = index_state_from_core(core.IndexStatusReply {
+        status: core.IndexStatus { progress: .Ready { entries: 42 }, full_disk_access: .Some(true) }
+        progress_text: "42 files indexed", fraction: .Some(1.0)
+    })
+    assert !ready.building && ready.fraction == .Some(1.0)
+}
+
+test "omarchy theme shaping infers lightness and maps all 11 syntax colors with fallbacks" {
+    let dark = omarchy_from_core(core.OmarchyColors {
+        background: 0x1a1b26u32, foreground: 0xc0caf5u32, accent: 0x7aa2f7u32
+        red: .Some(0xf7768eu32), yellow: .Some(0xe0af68u32), blue: .Some(0x7aa2f7u32), magenta: .Some(0xbb9af7u32)
+    }, .Some(6u32), .Some("JetBrains Mono"))
+    assert !dark.light
+    assert dark.selection == 0x1a1b26u32
+    assert dark.corners == .Some(6u32) && dark.font == .Some("JetBrains Mono")
+    // orange falls back to yellow; bright_blue to blue; bright_red to red; bright_magenta to magenta; missing green/cyan/muted to foreground.
+    assert dark.syntax[0] == 0xbb9af7u32
+    assert dark.syntax[2] == 0xc0caf5u32
+    assert dark.syntax[5] == 0xe0af68u32
+    assert dark.syntax[7] == 0x7aa2f7u32
+    assert dark.syntax[9] == 0xf7768eu32
+    assert dark.syntax[10] == 0xbb9af7u32
+
+    let light = omarchy_from_core(core.OmarchyColors {
+        background: 0xfaf4edu32, foreground: 0x222222u32, accent: 0x112233u32, selection: .Some(0xdddddd)
+    }, .None, .None)
+    assert light.light && light.selection == 0xddddddu32
+}

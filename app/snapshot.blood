@@ -1,6 +1,6 @@
 namespace monodrive
 
-priv fn settle(mut b: Browser, mut desktop: Desktop, host: u64) -> bool needs { ui.WindowHost, Native } {
+priv fn settle(mut b: Browser, mut desktop: Desktop, host: u64) -> bool needs { ui.WindowHost, Native, core.Calls, std.sys.Clock } {
     loop {
         if b.viewer.inspector.schedule_rest.take() is .Some(tok) {
             b.inspector_start_read(tok)
@@ -11,8 +11,17 @@ priv fn settle(mut b: Browser, mut desktop: Desktop, host: u64) -> bool needs { 
         let pending = 0u64
         for req in work {
             match req.task {
+                .Agents | .SettingsOp { op: .Meta { .. } | .ApplyPlacement { .. } | .ReadOmarchy } => {
+                    core.Calls.begin(desktop.desk, req.id)
+                    let event = provide { core.Native(desktop.desk, req.id) } {
+                        answer(req.task) { move _ => }
+                    }
+                    core.Calls.end(desktop.desk, req.id)
+                    if !(event is .Done) { b.reply(req.id, move event) }
+                    continue
+                }
                 .List { .. } | .Details { .. } | .Picture { .. } | .MeasureFolder { .. }
-                | .ForgetSizes | .Agents | .SettingsOp { .. } | .Finder { .. } | .Icon { .. } | .PdfPage { .. } | .Edit { .. } | .Dismiss { .. } => {}
+                | .ForgetSizes | .SettingsOp { .. } | .Finder { .. } | .Icon { .. } | .PdfPage { .. } | .Edit { .. } | .Dismiss { .. } => {}
                 _ => return false
             }
             if !submit(req) { return false }
@@ -78,7 +87,7 @@ priv fn snapshot_agents(codex_added: bool) -> Vec<Agent> {
     ]
 }
 
-priv fn render_frame(mut b: Browser, mut desktop: Desktop, out: str, name: str) -> bool needs { ui.WindowHost, Native } {
+priv fn render_frame(mut b: Browser, mut desktop: Desktop, out: str, name: str) -> bool needs { ui.WindowHost, Native, core.Calls, std.sys.Clock } {
     let theme: ui.tokens.Theme = if b.light() { .Light } else { .Dark }
     let host = ui.Window.open(b.width, b.height, "Monodrive", theme, .Headless {})
     defer host.close()
@@ -120,7 +129,7 @@ priv fn sample_kind(mut b: Browser, want_kind: str, prefer: str) -> bool {
     true
 }
 
-pub fn snapshot() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, ui.WindowHost, Native } {
+pub fn snapshot() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, ui.WindowHost, Native, core.Calls, std.sys.Clock } {
     let args = std.os.args()
     if args.len() < 2 {
         std.sys.Stdio.eprintln("usage: scripts/blood snapshot <absolute folder> <output directory>")
@@ -394,7 +403,7 @@ pub fn snapshot() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, ui.Windo
     0
 }
 
-priv fn shoot_sharing(mut b: Browser, mut desktop: Desktop, out: str) -> bool needs { ui.WindowHost, Native } {
+priv fn shoot_sharing(mut b: Browser, mut desktop: Desktop, out: str) -> bool needs { ui.WindowHost, Native, core.Calls, std.sys.Clock } {
     b.prefs.localsend = true
     b.prefs.localsend_receive = true
     b.prefs.localsend_pin = .Some("482910")
@@ -477,7 +486,7 @@ priv fn shoot_sharing(mut b: Browser, mut desktop: Desktop, out: str) -> bool ne
     true
 }
 
-priv fn render_overlay_snapshots(mut b: Browser, mut desktop: Desktop, out: str) -> bool needs { std.sys.Fs, ui.WindowHost, Native } {
+priv fn render_overlay_snapshots(mut b: Browser, mut desktop: Desktop, out: str) -> bool needs { std.sys.Fs, ui.WindowHost, Native, core.Calls, std.sys.Clock } {
     b.update(.Settings(.SetTheme("dark")))
     b.update(.Settings(.SetPalette("default")))
     b.side.remotes = ["build", "staging"]
@@ -745,7 +754,7 @@ priv fn render_overlay_snapshots(mut b: Browser, mut desktop: Desktop, out: str)
 namespace monodrive.snap
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, ui.WindowHost, monodrive.Native } {
+    provide { std.sys.Host, ui.WindowHost, monodrive.Native, monodrive.core.Calls } {
         monodrive.snapshot()
     }
 }

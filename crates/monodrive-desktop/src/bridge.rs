@@ -5,9 +5,11 @@
 pub(crate) mod archives;
 mod overview;
 pub(crate) mod plans;
+mod settings;
 mod worktrees;
 
 use crate::{
+    localsend,
     onboarding::IndexGate,
     platform,
     service::{Event, PagesEvent, Pending, Sender},
@@ -29,6 +31,7 @@ enum Ask {
     Archives { ask: archives::Ask },
     Overview { ask: overview::Ask },
     Plans { ask: plans::Ask },
+    Settings { ask: settings::Ask },
     Worktrees { ask: worktrees::Ask },
 }
 
@@ -59,6 +62,8 @@ fn allowed(path: &Path) -> Result<&Path, String> {
 pub(crate) struct Desk {
     replies: Sender,
     gate: Arc<IndexGate>,
+    localsend: Arc<localsend::Service>,
+    settings: settings::State,
     window: Arc<AtomicU64>,
     runs: Mutex<HashMap<u64, Arc<Progress>>>,
     scans: Mutex<HashMap<u64, Arc<Progress>>>,
@@ -103,10 +108,17 @@ fn lock<T>(shared: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Desk {
-    pub(crate) fn new(replies: Sender, gate: Arc<IndexGate>, window: Arc<AtomicU64>) -> Self {
+    pub(crate) fn new(
+        replies: Sender,
+        gate: Arc<IndexGate>,
+        localsend: Arc<localsend::Service>,
+        window: Arc<AtomicU64>,
+    ) -> Self {
         Self {
             replies,
             gate,
+            localsend,
+            settings: settings::State::default(),
             window,
             runs: Mutex::default(),
             scans: Mutex::default(),
@@ -162,6 +174,7 @@ impl Desk {
                 Ask::Archives { ask } => ask.answer(&run),
                 Ask::Overview { ask } => ask.answer(&run),
                 Ask::Plans { ask } => ask.answer(&run),
+                Ask::Settings { ask } => ask.answer(&run),
                 Ask::Worktrees { ask } => ask.answer(&run),
             }
         }))

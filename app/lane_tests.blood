@@ -10,18 +10,35 @@ test "a lane answers its requests in order beside the window and leaves the rest
         let desk = d.desk
         let requests = std.sync.Channel.unbounded<Request>()
         let replies = std.sync.Channel.unbounded<Reply>()
-        let lanes = Lanes { desk, analysis: requests.sink(), scans: requests.sink(), names: requests.sink(), plans: requests.sink() }
+        let lanes = Lanes {
+            desk, analysis: requests.sink(), scans: requests.sink(), names: requests.sink(), plans: requests.sink()
+            settings: requests.sink(), updates: requests.sink(), launcher: requests.sink()
+        }
         scope {
             let analysis = fork { work_lane(desk, requests, replies) }
             for id in 7u64..10 {
                 assert lanes.send(Request { id, task: .Pages { task: .WorktreeStatus { path: "$dir/$id" } } })
             }
             assert lanes.send(Request { id: 10, task: .List { browse: Browse { path: dir.clone() } } })
-            for id in 7u64..10 {
+            assert lanes.send(Request { id: 11, task: .Onboarding { task: .IndexStatus } })
+            assert lanes.send(Request { id: 12, task: .Updates { task: .Check { channel: "stable" } } })
+            let got_status = 0u64
+            let got_index = false
+            let got_updates = false
+            for _ in 0u64..5 {
                 let reply = replies.recv() ?? Reply { id: 0, event: .Done }
-                assert reply.id == id
-                assert reply.event is .Pages { event: .WorktreeStatus { path, error: true, .. } } && path == "$dir/$id"
+                if reply.id >= 7 && reply.id < 10 {
+                    assert reply.event is .Pages { event: .WorktreeStatus { path, error: true, .. } } && path == "$dir/${reply.id}"
+                    got_status += 1
+                } else if reply.id == 11 {
+                    assert reply.event is .Onboarding { event: .IndexStatus { status: .None } }
+                    got_index = true
+                } else if reply.id == 12 {
+                    assert reply.event is .Updates { event: .Checked { can_update: false, error: .None, .. } }
+                    got_updates = true
+                } else { assert false }
             }
+            assert got_status == 3 && got_index && got_updates
             assert receive(mut d, true) is .Some(reply) && reply.id == 10 && reply.event is .Listed { .. }
             lanes.close()
             analysis.join_ok()

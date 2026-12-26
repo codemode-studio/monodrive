@@ -1,50 +1,24 @@
-//! settings.json, which both desktops share, plus Settings sheet actions,
-//! sidebar art and background rendering.
+//! settings.json shared with GPUI, plus sidebar art, agent icons, app icons and
+//! background image rendering.
 
-use crate::agents::{self, McpTool};
 use crate::details::Picture;
-use crate::sharing::choose_paths;
 use image::{ImageReader, RgbaImage, imageops};
-use monodrive_core::{disk, support_dir, updates::Channel, usage};
+use monodrive_core::{disk, support_dir};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
     fs,
     hash::{DefaultHasher, Hash, Hasher},
     io::{self, Cursor},
     path::{Path, PathBuf},
-    sync::{LazyLock, Mutex},
+    sync::{LazyLock, Mutex, PoisonError},
 };
 
 #[derive(Default, Deserialize, Serialize)]
 #[serde(transparent)]
 pub(crate) struct Settings(pub(crate) serde_json::Map<String, serde_json::Value>);
 
-#[derive(Debug, Clone, Serialize)]
-pub(crate) struct TerminalOption {
-    pub(crate) id: &'static str,
-    pub(crate) name: &'static str,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub(crate) struct SettingsMeta {
-    pub(crate) version: &'static str,
-    pub(crate) terminals: Vec<TerminalOption>,
-    pub(crate) tiling: bool,
-    pub(crate) mcp_command: String,
-    pub(crate) mcp_tools: Vec<McpTool>,
-    pub(crate) app_icon_bundled: Option<&'static str>,
-    pub(crate) usage_available: bool,
-}
-
 #[derive(Deserialize)]
-pub(crate) enum SettingsTask {
-    Meta {
-        terminal: Option<String>,
-    },
-    ApplyPlacement {
-        placement: String,
-    },
-    ChooseBackground,
+pub(crate) enum PictureTask {
     SidebarArt {
         icon: String,
         light: bool,
@@ -70,84 +44,33 @@ pub(crate) enum SettingsTask {
     },
 }
 
-#[derive(Serialize)]
-pub(crate) enum SettingsEvent {
-    Meta { meta: SettingsMeta },
-    BackgroundChosen { path: PathBuf },
-}
-
-impl SettingsTask {
-    pub(crate) fn is_picture(&self) -> bool {
-        matches!(
-            self,
-            Self::SidebarArt { .. }
-                | Self::BackgroundImage { .. }
-                | Self::AgentIcon { .. }
-                | Self::AppIconPreview { .. }
-        )
-    }
-}
-
-pub(crate) fn run(task: SettingsTask) -> Result<crate::service::Event, String> {
+pub(crate) fn run_picture(task: PictureTask) -> crate::service::Event {
     use crate::service::Event;
     match task {
-        SettingsTask::Meta { terminal } => Ok(Event::SettingsOp {
-            ev: SettingsEvent::Meta {
-                meta: meta(terminal.as_deref()),
-            },
-        }),
-        SettingsTask::ApplyPlacement { placement } => {
-            apply_placement(&placement);
-            Ok(Event::Done)
-        }
-        SettingsTask::ChooseBackground => {
-            match choose_paths(true, false, false, "Choose Background")?
-                .and_then(|paths| paths.into_iter().next())
-            {
-                Some(source) => {
-                    let dir = file("backgrounds")?;
-                    let path = import_image(&source, &dir)?;
-                    Ok(Event::SettingsOp {
-                        ev: SettingsEvent::BackgroundChosen { path },
-                    })
-                }
-                None => Ok(Event::Done),
-            }
-        }
-        SettingsTask::SidebarArt {
+        PictureTask::SidebarArt {
             icon,
             light,
             width,
             height,
-        } => Ok(Event::Picture(render_sidebar_art(
-            &icon, light, width, height,
-        ))),
-        SettingsTask::BackgroundImage {
+        } => Event::Picture(render_sidebar_art(&icon, light, width, height)),
+        PictureTask::BackgroundImage {
             path,
             effect,
             width,
             height,
             opacity,
             empty,
-        } => Ok(Event::Picture(render_background(
+        } => Event::Picture(render_background(
             &path, &effect, width, height, opacity, empty,
-        ))),
-        SettingsTask::AgentIcon { icon, rgb, size } => {
-            Ok(Event::Picture(agents::render_icon(&icon, rgb, size)))
+        )),
+        PictureTask::AgentIcon { icon, rgb, size } => {
+            Event::Picture(render_agent_icon(&icon, rgb, size))
         }
-        SettingsTask::AppIconPreview { icon, size } => {
-            Ok(Event::Picture(render_app_icon(&icon, size)))
-        }
+        PictureTask::AppIconPreview { icon, size } => Event::Picture(render_app_icon(&icon, size)),
     }
 }
 
 impl Settings {
-    pub(crate) fn from_map(map: serde_json::Map<String, serde_json::Value>) -> Self {
-        Self(map)
-    }
-
-    /// The preference called `name`, or its default when it's missing or
-    /// written some other way.
     pub(crate) fn get<T: DeserializeOwned + Default>(&self, name: &str) -> T {
         self.0
             .get(name)
@@ -156,24 +79,27 @@ impl Settings {
     }
 }
 
-/// Changes one preference in the file, and leaves the rest as they are.
 pub(crate) fn update<T: DeserializeOwned + Serialize + Default>(
     name: &str,
     change: impl FnOnce(&mut T),
 ) -> Result<(), String> {
-    let mut value: T = load()?.get(name);
-    change(&mut value);
-    let value = serde_json::to_value(value).map_err(|err| err.to_string())?;
-    save(Settings([(name.to_owned(), value)].into_iter().collect()))
+    let support = support_dir().ok_or(NO_SUPPORT)?;
+    save_with(&support, |was| {
+        let mut value: T = was.get(name);
+        change(&mut value);
+        let value = serde_json::to_value(value).map_err(|err| err.to_string())?;
+        Ok(Settings([(name.to_owned(), value)].into_iter().collect()))
+    })
+    .map(drop)
 }
+
+pub(crate) const NO_SUPPORT: &str = "Couldn’t locate the Monodrive support folder.";
 
 fn file(name: &str) -> Result<PathBuf, String> {
-    Ok(support_dir()
-        .ok_or("Couldn’t locate the Monodrive support folder.")?
-        .join(name))
+    Ok(support_dir().ok_or(NO_SUPPORT)?.join(name))
 }
 
-fn read(path: &Path) -> Result<Settings, String> {
+pub(crate) fn read(path: &Path) -> Result<Settings, String> {
     match fs::read(path) {
         Ok(json) => {
             serde_json::from_slice(&json).map_err(|err| format!("{}: {err}", path.display()))
@@ -183,7 +109,7 @@ fn read(path: &Path) -> Result<Settings, String> {
     }
 }
 
-fn write(path: &Path, data: &[u8]) -> Result<(), String> {
+pub(crate) fn write(path: &Path, data: &[u8]) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|err| err.to_string())?;
     }
@@ -194,110 +120,50 @@ pub(crate) fn load() -> Result<Settings, String> {
     read(&file("settings.json")?)
 }
 
-pub(crate) fn save(mut settings: Settings) -> Result<(), String> {
-    // Keep GPUI's non-optional fields valid if Blood left them unset.
+/// Saves the keys `change` answers with over the ones in `support`, and keeps every other key, which
+/// may be GPUI's. Answers with the settings before and after. One save waits for another, so
+/// neither writes over what the other just read.
+pub(crate) fn save_with(
+    support: &Path,
+    change: impl FnOnce(&Settings) -> Result<Settings, String>,
+) -> Result<(Settings, Settings), String> {
+    static SAVING: Mutex<()> = Mutex::new(());
+    let _saving = SAVING.lock().unwrap_or_else(PoisonError::into_inner);
+    let path = support.join("settings.json");
+    let was = read(&path)?;
+    let mut changed = change(&was)?;
     for key in ["hue", "saturation", "dark_lightness", "terminal"] {
-        if settings.0.get(key).is_some_and(serde_json::Value::is_null) {
-            settings.0.remove(key);
+        if changed.0.get(key).is_some_and(serde_json::Value::is_null) {
+            changed.0.remove(key);
         }
     }
-    let path = file("settings.json")?;
-    let mut saved = read(&path)?;
-    saved.0.extend(settings.0);
+    let mut saved = Settings(was.0.clone());
+    saved.0.extend(changed.0);
     write(
         &path,
         &serde_json::to_vec_pretty(&saved).map_err(|err| err.to_string())?,
-    )
+    )?;
+    Ok((was, saved))
 }
 
 pub(crate) fn session() -> Option<String> {
     fs::read_to_string(file("blood-windows.json").ok()?).ok()
 }
 
-pub(crate) fn remember(windows: &str) -> Result<(), String> {
-    write(&file("blood-windows.json")?, windows.as_bytes())
-}
-
+#[cfg(target_os = "macos")]
 pub(crate) fn bundled_icon() -> Option<&'static str> {
     if monodrive_core::VERSION.contains("-blood") {
         Some("blood")
     } else if monodrive_core::DEV {
         None
-    } else if Channel::default() == Channel::Nightly {
+    } else if monodrive_core::updates::Channel::default()
+        == monodrive_core::updates::Channel::Nightly
+    {
         Some("nightly")
     } else {
         Some("classic")
     }
 }
-
-fn meta(selected_terminal: Option<&str>) -> SettingsMeta {
-    SettingsMeta {
-        version: monodrive_core::VERSION,
-        terminals: installed_terminals(selected_terminal),
-        tiling: tiling(),
-        mcp_command: agents::mcp_command(),
-        mcp_tools: agents::mcp_tools(),
-        app_icon_bundled: bundled_icon(),
-        usage_available: usage::AVAILABLE,
-    }
-}
-
-#[cfg(target_os = "linux")]
-const TERMINALS: &[(&str, &str, &str)] = &[
-    ("system", "Default Terminal", ""),
-    ("ghostty", "Ghostty", "com.mitchellh.ghostty.desktop"),
-    ("alacritty", "Alacritty", "Alacritty.desktop"),
-    ("kitty", "kitty", "kitty.desktop"),
-    ("foot", "foot", "foot.desktop"),
-    ("wezterm", "WezTerm", "org.wezfurlong.wezterm.desktop"),
-];
-
-#[cfg(target_os = "macos")]
-const TERMINALS: &[(&str, &str, &str)] = &[
-    ("terminal", "Terminal", "com.apple.Terminal"),
-    ("iterm", "iTerm", "com.googlecode.iterm2"),
-    ("ghostty", "Ghostty", "com.mitchellh.ghostty"),
-    ("warp", "Warp", "dev.warp.Warp-Stable"),
-];
-
-fn installed_terminals(selected: Option<&str>) -> Vec<TerminalOption> {
-    let default_id = TERMINALS[0].0;
-    let chosen = selected.unwrap_or(default_id);
-    TERMINALS
-        .iter()
-        .filter(|&&(id, _, bundle_id)| {
-            id == default_id
-                || id == chosen
-                || (!bundle_id.is_empty()
-                    && monodrive_core::apps::with_bundle_id(bundle_id).is_some())
-        })
-        .map(|&(id, name, _)| TerminalOption { id, name })
-        .collect()
-}
-
-#[cfg(target_os = "linux")]
-fn tiling() -> bool {
-    monodrive_core::hyprland::takes_window_rules()
-}
-
-#[cfg(not(target_os = "linux"))]
-fn tiling() -> bool {
-    false
-}
-
-#[cfg(target_os = "linux")]
-fn apply_placement(placement: &str) {
-    if !tiling() {
-        return;
-    }
-    let float = placement == "floating";
-    if let Err(error) = monodrive_core::hyprland::float_windows("monodrive", float) {
-        eprintln!("monodrive: Hyprland didn't take the window rule: {error}");
-    }
-}
-
-#[cfg(not(target_os = "linux"))]
-fn apply_placement(_placement: &str) {}
 
 // --- SVG & Sidebar Art rendering ---
 
@@ -355,6 +221,28 @@ fn sidebar_svg(icon: &str, light: bool) -> Option<&'static [u8]> {
         ("liftoff", true) => include_bytes!("../../../assets/sidebars/liftoff-light.svg"),
         _ => return None,
     })
+}
+
+fn agent_icon_svg(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "agent-claude" => include_str!("../../monodrive/assets/icons/agent-claude.svg"),
+        "agent-codex" => include_str!("../../monodrive/assets/icons/agent-codex.svg"),
+        "agent-cursor" => include_str!("../../monodrive/assets/icons/agent-cursor.svg"),
+        "agent-opencode" => include_str!("../../monodrive/assets/icons/agent-opencode.svg"),
+        "agent-amp" => include_str!("../../monodrive/assets/icons/agent-amp.svg"),
+        "agent-pi" => include_str!("../../monodrive/assets/icons/agent-pi.svg"),
+        "agent-gemini" => include_str!("../../monodrive/assets/icons/agent-gemini.svg"),
+        "agent-grok" => include_str!("../../monodrive/assets/icons/agent-grok.svg"),
+        "agent-antigravity" => include_str!("../../monodrive/assets/icons/agent-antigravity.svg"),
+        _ => return None,
+    })
+}
+
+fn render_agent_icon(name: &str, rgb: u32, size: u32) -> Option<Picture> {
+    let size = size.clamp(1, 256);
+    let color = format!("#{:06x}", rgb & 0x00ff_ffff);
+    let svg = agent_icon_svg(name)?.replace("currentColor", &color);
+    render_svg(svg.as_bytes(), size, size)
 }
 
 pub(crate) fn render_sidebar_art(
@@ -669,9 +557,14 @@ mod tests {
     }
 
     #[test]
-    fn installed_terminals_always_keeps_default_and_selected() {
-        let list = installed_terminals(Some("ghostty"));
-        assert_eq!(list[0].id, TERMINALS[0].0);
-        assert!(list.iter().any(|t| t.id == "ghostty"));
+    fn renders_all_agent_icons_as_straight_rgba() {
+        for harness in monodrive_core::agents::Harness::ALL {
+            let pic = render_agent_icon(harness.icon(), 0xffffff, 28)
+                .unwrap_or_else(|| panic!("{}", harness.icon()));
+            assert_eq!((pic.width, pic.height), (28, 28));
+            assert_eq!(pic.rgba.len(), 28 * 28 * 4);
+            assert!(pic.rgba.as_chunks::<4>().0.iter().any(|px| px[3] > 0));
+        }
+        assert!(render_agent_icon("unknown", 0xffffff, 28).is_none());
     }
 }

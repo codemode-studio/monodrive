@@ -541,6 +541,7 @@ enum Event {
     Appearance { light: bool }
     Drag { drag: Dragged }
     Omarchy { theme: Option<Omarchy> }
+    OmarchyChanged
     Handlers { handlers: Handlers }
     Notice { message: str }
     Agents { agents: Vec<Agent> }
