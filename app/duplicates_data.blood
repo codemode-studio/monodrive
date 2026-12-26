@@ -1,0 +1,59 @@
+namespace monodrive
+
+priv const DUPLICATES_FLOOR: u64 = 1_000_000
+
+fn find_duplicates(folder: str, smaller: bool, say: |move Event| -> ()) -> DuplicatePageData needs { core.Core } fails { core.Failure } {
+    let home = core.env()?.home
+    let met = try { core.meet_files(folder)? } catch {
+        core.Failure.Said(why) => fail core.Failure.Said(short_reason(why, std.path.parent(folder) ?? "/", home))
+        core.Failure.Cancelled => fail core.Failure.Cancelled
+    }
+    say(.Pages { event: .DuplicatesReading })
+    let found = core.duplicates(if smaller { 1 } else { DUPLICATES_FLOOR })?
+    duplicates_data(met, found, folder, home)
+}
+
+fn duplicates_data(met: core.Met, found: core.Duplicates, folder: str, home: str) -> DuplicatePageData {
+    let data = DuplicatePageData {
+        files: met.files, stopped: if met.stopped.is_some() { met.stopped } else { found.stopped }
+        unreadable: met.unreadable + found.unreadable, cloud: found.not_downloaded
+    }
+    for group in found.groups {
+        let shown = DupGroup { bytes: group.size, matched: group.matched }
+        let most = 0u64
+        for copy in group.members {
+            shown.extra += copy.unshared
+            most = std.num.max(most, copy.unshared)
+            shown.members.push(DupMember {
+                path: copy.path.clone(), name: path_name(copy.path), unshared: copy.unshared
+                folder_rel: within(std.path.parent(copy.path) ?? "/", folder, home)
+            })
+        }
+        shown.extra -= most
+        data.groups.push(move shown)
+    }
+    data
+}
+
+/// `folder` as steps down from `looked`, the folder looked through.
+priv fn within(folder: str, looked: str, home: str) -> str {
+    if folder == looked { return path_name(looked) }
+    let root = if looked.ends_with("/") { looked.clone() } else { "$looked/" }
+    if !folder.starts_with(root) { return abbreviate_home(folder, home) }
+    let below = folder[root.len()..].clone()
+    "${path_name(looked)} › ${below.replace("/", " › ")}"
+}
+
+fn review_copies(scan: u64, trash: Vec<str>) -> DupReviewData needs { core.Core } fails { core.Failure } {
+    let home = core.env()?.home
+    let cleanup = core.copies(scan, trash)?
+    let review = DupReviewData { moving: 0, frees: cleanup.frees }
+    for group in cleanup.groups {
+        review.moving += group.trash.len()
+        review.groups.push(DupReviewGroup {
+            trash: [abbreviate_home(seen.path, home) for seen in group.trash]
+            keep: [abbreviate_home(seen.path, home) for seen in group.keep]
+        })
+    }
+    review
+}

@@ -479,7 +479,7 @@ enum Task {
     ConfigureAgent { name: str, add: bool }
     Reveal { path: str }
     Terminal { path: str, terminal: Option<str> = .None }
-    Confirm { token: u64, folders: Vec<str> }
+    Confirm { token: u64, folders: Vec<str>, skip_problems: bool = false }
     Dismiss { token: u64 }
     Start { folder: str, chooser: bool }
     PickList { browse: Browse, picker: u64, filter: u64 }

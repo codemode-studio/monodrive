@@ -1,0 +1,60 @@
+namespace monodrive
+
+/// How many of the files going to a folder Organize names.
+priv const ORGANIZE_SHOWN: u64 = 6
+
+/// `why` without the path of `folder`, which the page already shows, and with
+/// the home folder as `~`.
+fn short_reason(why: str, folder: str, home: str) -> str {
+    let said = why.replace(if folder.ends_with("/") { folder.clone() } else { "$folder/" }, "")
+    if home == "" { said } else { said.replace("$home/", "~/") }
+}
+
+fn preview_names(paths: Vec<str>, rule: core.Rule, folder: str) -> BatchPreviewData needs { core.Core } fails { core.Failure } {
+    batch_preview(core.rename_plan(paths, rule)?, folder, core.env()?.home)
+}
+
+fn batch_preview(plan: core.NamePlan, folder: str, home: str) -> BatchPreviewData {
+    let preview = BatchPreviewData {}
+    for row in plan.rows {
+        let old = path_name(row.path)
+        let shown = BatchRowData { path: row.path.clone(), name: if row.name == "" { old.clone() } else { row.name.clone() } }
+        match row.status {
+            .Ok => {
+                preview.renames += 1
+                shown.renamed = true
+                shown.note = .Some(move old)
+            }
+            .Unchanged => {}
+            .Invalid(why) | .Collision(why) => {
+                preview.problems += 1
+                shown.problem = true
+                shown.note = .Some(short_reason(why, folder, home))
+            }
+        }
+        preview.rows.push(move shown)
+    }
+    preview
+}
+
+fn suggest_names(paths: Vec<str>, sentence_case: bool) -> Vec<SuggestedName> needs { core.Core } fails { core.Failure } {
+    let rows: Vec<SuggestedName> = []
+    for path in paths {
+        rows.push(try {
+            SuggestedName { path: path.clone(), name: .Some(core.suggest_name(path, if sentence_case { .Sentence } else { .Hyphens })?) }
+        } catch {
+            core.Failure.Said(why) => SuggestedName { path: path.clone(), error: .Some(why) }
+            core.Failure.Cancelled => fail core.Failure.Cancelled
+        })
+    }
+    rows
+}
+
+fn propose_folders(folder: str) -> OrganizeData needs { core.Core } fails { core.Failure } {
+    let proposal = core.organize(folder, ORGANIZE_SHOWN)?
+    let groups: Vec<OrganizeGroup> = []
+    for to in move proposal.groups {
+        groups.push(OrganizeGroup { name: path_name(to.folder), folder: to.folder, reason: to.reason, items: to.shown, total: to.files })
+    }
+    OrganizeData { unplaced: proposal.unplaced, groups: move groups }
+}

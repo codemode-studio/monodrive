@@ -10,6 +10,8 @@ use crate::disk::{self, FileId, Stamp};
 use crate::ops::{self, Request, Seen};
 use crate::os_ext::{FileExt, MetadataExt};
 use crate::sizes::{self, Met};
+use crate::wire;
+use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs::{File, Metadata};
@@ -98,7 +100,7 @@ impl Progress {
 }
 
 /// Why a scan or a search for duplicates stopped before the end.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum Stop {
     Cancelled,
     Deadline,
@@ -650,7 +652,7 @@ fn digest(
 }
 
 /// How much two or more files were found to have in common.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum Match {
     /// The same size; not read.
     Size,
@@ -660,18 +662,20 @@ pub enum Match {
     Content,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Member {
+    #[serde(serialize_with = "wire::path")]
     pub path: PathBuf,
     pub on_disk: u64,
     /// What trashing it alone frees once the Trash is emptied: less than
     /// its size when it's an APFS clone or a snapshot holds it.
     pub unshared: u64,
     /// The file and its stamp, as verified, which a cleanup checks again.
+    #[serde(skip)]
     found: Option<(FileId, Stamp)>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Group {
     /// Each member's length.
     pub size: u64,
@@ -764,7 +768,7 @@ impl Duplicates {
 }
 
 /// Which verified copies go to the Trash and which stay, as a preview.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Cleanup {
     pub groups: Vec<ops::Copies>,
     /// What trashing them frees once the Trash is emptied, at least: copies

@@ -1,62 +1,17 @@
 namespace monodrive
 
+/// An open archive, whose entries are the pane's listing.
 @derive(std.Json)
 struct ArchivePageData {
     archive: str = ""
-    folder: str = ""
     stamp: str = ""
     claimed: u64 = 0
     listed: u64 = 0
-    total: u64 = 0
-    refusal_kind: str = ""
-    refusal_count: u64 = 0
-    refusal_text: str = ""
-    entries: Vec<ArchiveRow> = []
-}
-
-@derive(std.Json)
-struct ArchiveRow {
-    name: str
-    path: str
-    inside: str
-    kind: str
-    label: str = ""
-    bytes: u64 = 0
-    modified: u64 = 0
-    date: str = ""
-    problem: Option<str> = .None
-}
-
-@derive(std.Json)
-struct Archive {
-    path: str
-    folder: str
-    parent: Option<str>
-    warning: str
-    can_extract: bool
-    stamp: str
-    entries: Vec<Member>
-}
-
-@derive(std.Json)
-struct Member {
-    entry: Option<str>
-    name: str
-    folder: Option<str>
-    bytes: u64
-    detail: str
-}
-
-/// Converts an archive level reply into a `Listing` for the pane's file list.
-fn archive_listing(data: ArchivePageData) -> Listing {
-    let rows: Vec<Entry> = []
-    for item in data.entries {
-        rows.push(Entry {
-            name: item.name.clone(), path: item.path.clone(), kind: item.kind.clone()
-            label: item.label.clone(), bytes: item.bytes, modified: item.modified, date: item.date.clone()
-        })
-    }
-    Listing { rows: move rows, complete: true }
+    /// Why Extract All won't run, or no extraction does when `blocked`.
+    refusal: str = ""
+    blocked: bool = false
+    /// Why an entry can't be extracted, by its path.
+    problems: Map<str, str> = Map.new<str, str>()
 }
 
 /// The inner folder path of a `Page.Archive` location (`""` at root).
@@ -69,19 +24,7 @@ fn archive_inner(here: Location) -> str {
 /// Returns the problem reason if `path` in an open archive can't be extracted.
 fn Pane.archive_problem(p: Pane, path: str) -> Option<str> {
     let .Some(data) = p.pages.archive else { return .None }
-    for item in data.entries {
-        if item.path == path { return item.problem.clone() }
-    }
-    .None
-}
-
-/// Returns the archive entry's relative path inside the archive for `path`.
-priv fn Pane.archive_inside(p: Pane, path: str) -> Option<str> {
-    let .Some(data) = p.pages.archive else { return .None }
-    for item in data.entries {
-        if item.path == path && item.inside != "" { return .Some(item.inside.clone()) }
-    }
-    .None
+    data.problems.lookup(path)
 }
 
 /// Extraction summary for an open archive pane: `(button_label, refusal_reason)`.
@@ -93,12 +36,7 @@ fn archive_extraction(b: Browser, p: Pane, data: ArchivePageData) -> (str, str) 
     let into = b.extract_to(data.archive)
     let dest = std.path.file_name(into) ?? "/"
     let label = "$what to $dest"
-    if data.refusal_kind == "too_many" || data.refusal_kind == "too_large" {
-        return (move label, data.refusal_text.clone())
-    }
-    if data.refusal_kind == "unextractable" && selected == 0 {
-        return (move label, data.refusal_text.clone())
-    }
+    if data.blocked || (data.refusal != "" && selected == 0) { return (move label, data.refusal.clone()) }
     for path in p.paths() {
         if p.archive_problem(path) is .Some(why) {
             let clean = if why.ends_with(".") { why.clone() } else { "$why." }
@@ -123,7 +61,7 @@ fn Browser.extract_archive_pane(mut b: Browser, k: u64) {
     if refused != "" { return }
     let entries: Vec<str> = []
     for path in p.paths() {
-        if p.archive_inside(path) is .Some(inside) { entries.push(move inside) }
+        if path.starts_with("${data.archive}/") { entries.push(path[data.archive.len() + 1..].clone()) }
     }
     let into = b.extract_to(data.archive)
     b.change(.Extract { archive: data.archive.clone(), into: move into, entries: move entries, stamp: .Some(data.stamp.clone()) })

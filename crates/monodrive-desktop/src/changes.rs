@@ -150,7 +150,7 @@ impl Change {
                 into,
                 entries,
                 stamp,
-            } => crate::archive::extract(archive, into, entries, stamp)?,
+            } => crate::bridge::archives::extract(archive, into, entries, stamp)?,
             Self::Cancel { job } => Request::Cancel { job },
             Self::Continue { job, resolution } => Request::Retry {
                 job,

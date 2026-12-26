@@ -6,6 +6,7 @@ use super::{
     Engine, FileId, Item, Outcome, Request, Spot, Stamp, Step, Submission, check_name, disk, route,
     shift_all,
 };
+use crate::wire;
 use serde::{Deserialize, Serialize};
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
@@ -139,28 +140,30 @@ fn matched(text: &str, find: &str) -> Option<usize> {
 }
 
 /// Every item's new name and whether it can take it, in the batch's order.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Plan {
     pub rows: Vec<Row>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Row {
+    #[serde(serialize_with = "wire::path")]
     pub path: PathBuf,
     /// The new name, or the old one when the rule makes none.
     pub name: String,
     pub status: Status,
+    #[serde(skip)]
     found: Option<(FileId, Stamp)>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub enum Status {
     Ok,
     Unchanged,
     /// The new name can't be a name, or the item can't be read: why.
-    Invalid(String),
+    Invalid(#[serde(serialize_with = "wire::unnamed")] String),
     /// Something else has or gets the new name: what.
-    Collision(String),
+    Collision(#[serde(serialize_with = "wire::unnamed")] String),
 }
 
 /// What a plan was worked out from and came to: each path's item and stamp,

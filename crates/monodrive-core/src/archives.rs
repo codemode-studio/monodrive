@@ -244,12 +244,12 @@ fn takes(items: &[Vec<&str>], all: bool, entry: &Entry) -> bool {
 }
 
 /// Why extracting all of an archive would be refused.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum Refusal {
     /// It has more than `MAX_ENTRIES` entries.
     TooMany,
     /// This many of its entries can't be extracted.
-    Unextractable(usize),
+    Unextractable(#[serde(serialize_with = "crate::wire::unnamed")] usize),
     /// It claims to expand by more than deflate can, as zip bombs do.
     TooLarge,
 }

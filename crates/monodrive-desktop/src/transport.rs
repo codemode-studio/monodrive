@@ -1,7 +1,7 @@
 use crate::bridge::{self, Desk};
 use crate::localsend;
 use crate::service::{Event, PagesTask, Request, Sender, Shared, Task, Worker};
-use monodrive_core::{servers::Cancel, storage::Progress};
+use monodrive_core::servers::Cancel;
 use serde::Serialize;
 use std::{
     cell::RefCell,
@@ -82,7 +82,6 @@ impl Queue {
 }
 
 enum Cancellation {
-    Scan(Weak<Progress>),
     Connect(Weak<Cancel>),
     Fetch(Weak<AtomicBool>),
 }
@@ -90,18 +89,12 @@ enum Cancellation {
 impl Cancellation {
     fn active(&self) -> bool {
         match self {
-            Self::Scan(scan) => scan.strong_count() > 0,
             Self::Connect(mount) => mount.strong_count() > 0,
             Self::Fetch(flag) => flag.strong_count() > 0,
         }
     }
     fn cancel(&self) {
         match self {
-            Self::Scan(scan) => {
-                if let Some(scan) = scan.upgrade() {
-                    scan.cancel();
-                }
-            }
             Self::Connect(mount) => {
                 if let Some(mount) = mount.upgrade() {
                     mount.cancel();
@@ -179,10 +172,6 @@ impl Desktop {
 
     fn send(&mut self, request: Request) -> bool {
         let cancel = match &request.task {
-            Task::FindDuplicates { progress, .. }
-            | Task::Pages {
-                task: PagesTask::ScanDuplicates { progress, .. },
-            } => Some(Cancellation::Scan(Arc::downgrade(progress))),
             Task::Connect { cancel, .. } => Some(Cancellation::Connect(Arc::downgrade(cancel))),
             Task::OpenRemote { cancel, .. }
             | Task::Search { cancel, .. }
@@ -205,7 +194,6 @@ impl Desktop {
         }
         let queue = match &request.task {
             Task::Observe { .. }
-            | Task::Show { .. }
             | Task::List { .. }
             | Task::Device { .. }
             | Task::Resolve { .. }
@@ -257,36 +245,19 @@ impl Desktop {
             Task::Icon { .. } => &self.icons,
             Task::Media { .. } => &self.media,
             Task::MeasureFolder { .. } | Task::ForgetSizes => &self.sizes,
-            Task::ReadArchive { .. }
-            | Task::Details { .. }
+            Task::Details { .. }
             | Task::Edit {
                 task: crate::edits::EditTask::Open { .. },
             }
-            | Task::Suggest { .. }
-            | Task::Pages {
-                task:
-                    PagesTask::ArchivePage { .. }
-                    | PagesTask::PreviewBatch { .. }
-                    | PagesTask::SuggestBatch { .. },
-            } => &self.preview,
+            | Task::Suggest { .. } => &self.preview,
             Task::Search { .. } | Task::PaletteFiles { .. } | Task::Onboarding { .. } => {
                 &self.search
             }
             Task::ForgetRepo { .. }
             | Task::Register { .. }
-            | Task::Plan { .. }
-            | Task::FindDuplicates { .. }
-            | Task::ReviewCopies { .. }
             | Task::Dismiss { .. }
             | Task::Notify {
                 task: crate::notify::Task::CheckStorage,
-            }
-            | Task::Pages {
-                task:
-                    PagesTask::ScanDuplicates { .. }
-                    | PagesTask::ReviewDuplicates { .. }
-                    | PagesTask::ProposeOrganize { .. }
-                    | PagesTask::EmptyTrashCard,
             } => &self.analysis,
             Task::Pages {
                 task:

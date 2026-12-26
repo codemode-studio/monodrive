@@ -1,0 +1,51 @@
+namespace monodrive
+
+/// `docs/file 10.txt`, `docs/file 2.txt`, `../escape`, `empty/` and `tab\tname`.
+priv const BUNDLE: str = "UEsDBBQAAAAAAMQoZFAjyjkeAwAAAAMAAAAQAAAAZG9jcy9maWxlIDEwLnR4dHRlblBLAwQUAAAAAADEKGRQtPL+ugYAAAAGAAAADwAAAGRvY3MvZmlsZSAyLnR4dGluc2lkZVBLAwQUAAAAAADEKGRQgxbcjAEAAAABAAAACQAAAC4uL2VzY2FwZXhQSwMEFAAAAAAAxChkUAAAAAAAAAAAAAAAAAYAAABlbXB0eS9QSwMEFAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgAAAB0YWIJbmFtZVBLAQIUAxQAAAAAAMQoZFAjyjkeAwAAAAMAAAAQAAAAAAAAAAAAAACkAQAAAABkb2NzL2ZpbGUgMTAudHh0UEsBAhQDFAAAAAAAxChkULTy/roGAAAABgAAAA8AAAAAAAAAAAAAAKQBMQAAAGRvY3MvZmlsZSAyLnR4dFBLAQIUAxQAAAAAAMQoZFCDFtyMAQAAAAEAAAAJAAAAAAAAAAAAAACkAWQAAAAuLi9lc2NhcGVQSwECFAMUAAAAAADEKGRQAAAAAAAAAAAAAAAABgAAAAAAAAAAAAAA7QGMAAAAZW1wdHkvUEsBAhQDFAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgAAAAAAAAAAAAAAKQBsAAAAHRhYgluYW1lUEsFBgAAAAAFAAUAHAEAANYAAAAAAA=="
+
+test "an archive's folders open as listings, without what can't be extracted leading out of them" {
+    provide { std.sys.Host, Native, core.Calls } {
+        let tmp = std.r#test.TempDir.with_prefix("monodrive-")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let dir = tmp.path()
+        let path = "$dir/bundle.zip"
+        std.sys.Fs.write(path, std.enc.base64_decode_vec(std.bytes.of_str(BUNDLE).view_of(), .Standard)?)?
+        let d = Desktop.open()
+        defer d.close()
+        core.Calls.begin(d.desk, 7)
+        provide { ScratchCore(d.desk, 7, dir) } {
+            let open = last_answer(.Pages { task: .ArchivePage { path: path.clone(), folder: "", sort: Order {} } })
+            let .Pages { event: .ArchivePage { data, listing } } = open else { assert false; return }
+            assert data.archive == path && data.listed == 5 && data.claimed == 10 && data.stamp != ""
+            assert data.refusal == "1 entry can't be extracted, so Extract All won't run." && !data.blocked
+            assert [row.name.clone() for row in listing.rows] == ["docs", "empty", "..:escape", "tab\\tname"]
+            assert listing.rows[0].kind == "dir" && listing.rows[0].label == "Folder"
+            assert listing.rows[1].date.ends_with(" 2020 at 05:06") && listing.rows[2].kind == "other"
+            assert listing.rows[3].path == "$path/tab\tname" && listing.rows[3].label == "Document" && listing.rows[3].date == "--"
+            assert data.problems.len() == 1 && data.problems.get("$path/..:escape")?.contains("climbs out")
+
+            let docs = last_answer(.Pages { task: .ArchivePage { path: path.clone(), folder: "docs", sort: Order { descending: true } } })
+            assert docs is .Pages { event: .ArchivePage { listing, .. } } && [row.path.clone() for row in listing.rows] == ["$path/docs/file 10.txt", "$path/docs/file 2.txt"]
+                && listing.rows[1].bytes == 6 && listing.rows[1].label == "TXT file"
+            let lost = last_answer(.Pages { task: .ArchivePage { path: path.clone(), folder: "gone", sort: Order {} } })
+            assert lost is .Failed { error } && error == "gone isn’t a folder in the archive."
+        }
+    }
+}
+
+test "an archive says why it won't extract, worst first" {
+    let level = core.Level { stamp: "", listed: 200_000, total: 200_001, refusal: .Some(.TooMany) }
+    assert archive_refusal(level) == "Shows 200000 of its 200001 entries, too many to extract."
+    level.too_large = true
+    assert archive_refusal(level) == "Claims to expand more than 1,100 times its size, as zip bombs do."
+    assert archive_refusal(core.Level { stamp: "", refusal: .Some(.Unextractable(2)) }) == "2 entries can't be extracted, so Extract All won't run."
+    assert archive_refusal(core.Level { stamp: "" }) == ""
+}
+
+test "a date shows the time today and the day before that" {
+    provide { std.sys.Clock.Fixed } {
+        assert date_text(3660) == "Today at 01:01"
+        assert date_text(1_583_298_368) == "4 Mar 2020 at 05:06"
+        assert date_text(std.u64.MAX) == ""
+    }
+}

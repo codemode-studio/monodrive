@@ -957,18 +957,30 @@ fn run_window(move folder: str, chooser: bool) -> u8 needs { Native, core.Calls,
     let desktop = Desktop.open()
     let desk = desktop.desk
     let requests = std.sync.Channel.unbounded<Request>()
+    let scans = std.sync.Channel.unbounded<Request>()
+    let names = std.sync.Channel.unbounded<Request>()
+    let plans = std.sync.Channel.unbounded<Request>()
     let replies = std.sync.Channel.unbounded<Reply>()
-    let lanes = Lanes { desk, analysis: requests.sink() }
+    let lanes = Lanes { desk, analysis: requests.sink(), scans: scans.sink(), names: names.sink(), plans: plans.sink() }
     scope {
         let analysis = fork { work_lane(desk, requests, replies) }
+        let scanning = fork { work_lane(desk, scans, replies) }
+        let naming = fork { work_lane(desk, names, replies) }
+        let planning = fork { work_lane(desk, plans, replies) }
         let status = show_windows(folder, chooser, mut desktop, lanes, replies)
         desktop.close()
         // A lane can be waiting for Git, which only the process's end stops.
         std.sys.Process.exit(status)
         analysis.join_ok()
+        scanning.join_ok()
+        naming.join_ok()
+        planning.join_ok()
     }
     lanes.close()
     std.sync.Channel.release(move requests)
+    std.sync.Channel.release(move scans)
+    std.sync.Channel.release(move names)
+    std.sync.Channel.release(move plans)
     std.sync.Channel.release(move replies)
     0
 }

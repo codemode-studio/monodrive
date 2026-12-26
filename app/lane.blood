@@ -1,7 +1,7 @@
 namespace monodrive
 
 /// The lanes' threads and the window's.
-const THREADS: u64 = 2
+const THREADS: u64 = 5
 
 /// Where requests go. Blood answers some itself, away from the window's
 /// thread: a lane takes one at a time, in order, so what waits on the same
@@ -9,22 +9,42 @@ const THREADS: u64 = 2
 linear struct Lanes {
     desk: u64
     analysis: std.sync.Sink<Request>
+    /// Find Duplicates' scans, which take minutes.
+    scans: std.sync.Sink<Request>
+    /// Names suggested from what files say, which reads each one.
+    names: std.sync.Sink<Request>
+    /// What answers at once: previews, reviews and archives.
+    plans: std.sync.Sink<Request>
 }
 
 fn Lanes.close(move lanes: Lanes) {
-    let Lanes { desk: _, analysis } = move lanes
+    let Lanes { desk: _, analysis, scans, names, plans } = move lanes
     std.sync.Sink.release(move analysis)
+    std.sync.Sink.release(move scans)
+    std.sync.Sink.release(move names)
+    std.sync.Sink.release(move plans)
 }
 
 /// False when nothing took `request`.
 fn Lanes.send(lanes: Lanes, request: Request) -> bool needs { Native, core.Calls } {
     match request.task {
-        .Pages { task: .Overview { .. } | .OverviewScan { .. } | .WorktreesScan { .. } | .WorktreeStatus { .. } | .AskRemoveWorktree { .. } } => {
-            core.Calls.begin(lanes.desk, request.id)
-            lanes.analysis.try_send(request.clone()) is .Ok(_)
+        .Pages { task: .Overview { .. } | .OverviewScan { .. } | .WorktreesScan { .. } | .WorktreeStatus { .. } | .AskRemoveWorktree { .. } } =>
+            queue(lanes.desk, lanes.analysis, request)
+        .Pages { task: .ScanDuplicates { .. } } => queue(lanes.desk, lanes.scans, request)
+        .Pages { task: .SuggestBatch { .. } } => queue(lanes.desk, lanes.names, request)
+        .Pages { task: .ReviewDuplicates { .. } | .ProposeOrganize { .. } | .PreviewBatch { .. } | .ArchivePage { .. } | .EmptyTrashCard } =>
+            queue(lanes.desk, lanes.plans, request)
+        .Pages { task: .StopDuplicates { token } } => {
+            core.Calls.stop(lanes.desk, token)
+            true
         }
         _ => submit(request)
     }
+}
+
+priv fn queue(desk: u64, lane: std.sync.Sink<Request>, request: Request) -> bool needs { core.Calls } {
+    core.Calls.begin(desk, request.id)
+    lane.try_send(request.clone()) is .Ok(_)
 }
 
 fn work_lane(desk: u64, requests: std.sync.Channel<Request>, replies: std.sync.Channel<Reply>) needs { core.Calls, std.sys.Clock } {
@@ -58,6 +78,15 @@ fn answer(task: Task, say: |move Event| -> ()) -> Event needs { core.Core, std.s
                 .WorktreesScan { suggested } => .Pages { event: .Worktrees { data: read_worktrees(suggested)? } }
                 .WorktreeStatus { path } => .Pages { event: read_worktree_status(path)? }
                 .AskRemoveWorktree { repo, path } => .Pages { event: .WorktreeAsk { ask: ask_remove_worktree(repo, path)? } }
+                .ScanDuplicates { folder, smaller } => .Pages { event: .DuplicatesFound {
+                    data: find_duplicates(folder, smaller) { move event => say(move event) }?
+                } }
+                .ReviewDuplicates { token, trash } => .Pages { event: .DuplicatesReview { review: review_copies(token, trash)? } }
+                .ProposeOrganize { folder } => .Pages { event: .OrganizeProposal { data: propose_folders(folder)? } }
+                .PreviewBatch { paths, rule, folder } => .Pages { event: .BatchPreview { preview: preview_names(paths, rule, folder)? } }
+                .SuggestBatch { paths, sentence_case } => .Pages { event: .BatchSuggestions { rows: suggest_names(paths, sentence_case)? } }
+                .ArchivePage { path, folder, sort } => .Pages { event: read_archive(path, folder, sort)? }
+                .EmptyTrashCard => .Pages { event: .EmptyTrashCard { message: ask_empty_trash()? } }
                 _ => .Failed { error: "The desktop service is unavailable." }
             }
             _ => .Failed { error: "The desktop service is unavailable." }

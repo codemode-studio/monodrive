@@ -58,7 +58,7 @@ fn enabled(action: Action, b: Browser, p: Pane) -> bool {
             || (selected && local && !trash && !archive && !special)
         .Copy => (selected && !archive && !special) || b.preview_selected_text().is_some()
         .CopyPath => (worktrees && p.pages.wt_selected != "") || (selected && !archive && !special)
-        .Extract => (archive && p.pages.archive is .Some(a) && a.refusal_kind == "")
+        .Extract => (archive && p.pages.archive is .Some(a) && a.refusal == "")
             || (one && local && !trash && !archive && !special && p.listing.row(p.selection.cursor.unwrap_or(0)).archive)
         .AddFavorite => local && !trash && !archive && !special && (dir || writable)
         .RemoveFavorite => false

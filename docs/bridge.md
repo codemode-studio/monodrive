@@ -1,8 +1,9 @@
 # Between Blood and core
 
 Page logic is Blood: view shapes, wording, sorting, grouping and the order of
-steps. `monodrive-core` reads the disk, runs Git and changes files. Overview
-and Worktrees work this way; the rest of `crates/monodrive-desktop` moves over
+steps. `monodrive-core` reads the disk, runs Git and changes files. Overview,
+Worktrees, Find Duplicates, Organize Folder, Batch Rename, Empty Trash and
+archives work this way; the rest of `crates/monodrive-desktop` moves over
 one file at a time, and core's own logic may later move behind the same calls.
 
 A request goes from the window to a lane, a Blood task of its own, through
@@ -17,7 +18,9 @@ thread waits, decodes or shapes what grows with the user's files.
   callers.
 - **Stopping.** The window's `Dismiss` cancels a request's run. A call underway
   stops where core looks at its `Progress`, and it and every later one fail
-  with `Cancelled`, which ends the lane's work on it. Logic never polls.
+  with `Cancelled`, which ends the lane's work on it. Logic never polls. A scan
+  whose findings so far are worth showing takes `Run::scan`'s progress instead:
+  `core.Calls.stop` ends it early, and its answer still arrives.
 - **Changing files.** An ask that leads to a change holds the finished
   `ops::Request` in Rust under the request's id and answers with what to show.
   `Confirm` carries out that copy. Blood never sends one back.

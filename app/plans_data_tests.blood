@@ -1,0 +1,83 @@
+namespace monodrive
+
+priv fn copy(path: str, unshared: u64) -> core.Copy { core.Copy { path: path.clone(), unshared } }
+
+test "duplicates say where each copy is, what the extra ones take and why the search stopped" {
+    let met = core.Met { files: 9, unreadable: 2, stopped: .Some(.Budget) }
+    let found = core.Duplicates {
+        unreadable: 1, not_downloaded: 3, stopped: .Some(.Cancelled)
+        groups: [core.CopyGroup { size: 40, matched: .Sample, members: [
+            copy("/home/u/Pics/a.jpg", 10), copy("/home/u/Pics/old/2020/a.jpg", 40), copy("/home/u/Pictures/a.jpg", 5)
+        ] }]
+    }
+    let data = duplicates_data(met, found, "/home/u/Pics", "/home/u")
+    assert data.files == 9 && data.unreadable == 3 && data.cloud == 3 && data.stopped == .Some(.Budget)
+    let group = data.groups[0]
+    assert group.bytes == 40 && group.matched == .Sample && group.extra == 15
+    assert [member.folder_rel.clone() for member in group.members] == ["Pics", "Pics › old › 2020", "~/Pictures"]
+    assert group.members[1].name == "a.jpg" && group.members[1].unshared == 40
+    let top = duplicates_data(met, found, "/", "/home/u")
+    assert top.groups[0].members[0].folder_rel == "/ › home › u › Pics"
+    let alone = duplicates_data(core.Met { files: 0, unreadable: 0 }, found, "/home/u/Pics", "/home/u")
+    assert alone.stopped == .Some(.Cancelled)
+}
+
+test "each kind of rule previews through core and a problem names the item without its folder" {
+    provide { std.sys.Host, Native, core.Calls } {
+        let tmp = std.r#test.TempDir.with_prefix("monodrive-")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let dir = tmp.path()
+        let paths: Vec<str> = ["$dir/Draft.TXT", "$dir/notes.txt"]
+        std.sys.write_text(paths[0], "one")?
+        std.sys.write_text(paths[1], "two")?
+        let d = Desktop.open()
+        defer d.close()
+        core.Calls.begin(d.desk, 7)
+        provide { ScratchCore(d.desk, 7, dir) } {
+            let named = preview_names(paths, .Replace { find: "TXT", with: "md", case_sensitive: true, extension: true }, dir)?
+            assert named.renames == 1 && named.problems == 0
+            assert named.rows[0].name == "Draft.md" && named.rows[0].renamed && named.rows[0].note == .Some("Draft.TXT")
+            assert named.rows[1].name == "notes.txt" && !named.rows[1].renamed && named.rows[1].note.is_none()
+            let numbered = preview_names(paths, .Format { name: "Trip", start: 7, digits: 3, place: .Before }, dir)?
+            assert numbered.rows[0].name == "007 Trip.TXT" && numbered.rows[1].name == "008 Trip.txt"
+            let clash = preview_names(paths, .Names { names: ["same.txt", "same.txt"] }, dir)?
+            assert clash.renames == 1 && clash.problems == 1 && clash.rows[1].problem
+            assert clash.rows[1].note == .Some("same.txt is also the new name of Draft.TXT.")
+            let kept = preview_names(paths, .Names { names: ["", "a/b"] }, dir)?
+            assert kept.renames == 0 && kept.problems == 1 && kept.rows[1].name == "a/b"
+
+            std.sys.write_text("$dir/scan.txt", "Residential lease agreement\n\nThis lease is made between the owner and the tenant.\n")?
+            let suggested = suggest_names(["$dir/scan.txt", dir.clone()], true)?
+            assert suggested[0].path == "$dir/scan.txt" && suggested[0].name == .Some("Residential lease agreement.txt")
+            assert suggested[1].name.is_none() && suggested[1].error == .Some("Only files get suggestions.")
+        }
+    }
+}
+
+test "Organize names a few files for each folder and moves nothing until it's confirmed" {
+    provide { std.sys.Host, Native, core.Calls } {
+        let tmp = std.r#test.TempDir.with_prefix("monodrive-")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let dir = tmp.path()
+        for name in ["a", "b", "c", "d", "e", "f", "g"] { std.sys.write_text("$dir/$name.pdf", "x")? }
+        std.sys.write_text("$dir/odd.xyz", "x")?
+        let d = Desktop.open()
+        defer d.close()
+        core.Calls.begin(d.desk, 7)
+        provide { ScratchCore(d.desk, 7, dir) } {
+            let data = propose_folders(dir)?
+            assert data.unplaced == 1 && data.groups.len() == 1
+            let group = data.groups[0]
+            assert group.folder == "$dir/Documents" && group.name == "Documents" && group.total == 7
+            assert group.items == ["a.pdf", "b.pdf", "c.pdf", "d.pdf", "e.pdf", "f.pdf"]
+        }
+        assert std.sys.Fs.exists("$dir/a.pdf")? && !std.sys.Fs.exists("$dir/Documents")?
+        assert submit(Request { id: 8, task: .Confirm { token: 7, folders: [] } })
+        assert receive(mut d, true) is .Some(reply) && reply.event is .Failed { error } && error == "Select at least one folder to organize."
+    }
+}
+
+test "Empty Trash says how many items go and how many of them are hidden" {
+    assert empty_trash_message(core.Trashed { items: 1, hidden: 0 }) == "1 item will be erased for good."
+    assert empty_trash_message(core.Trashed { items: 1200, hidden: 2 }) == "1200 items, including 2 hidden, will be erased for good."
+}

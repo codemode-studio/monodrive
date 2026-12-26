@@ -5,17 +5,9 @@ priv const DUP_CHIP_HEIGHT: f32 = 18.0
 priv const DUP_INDENT: f32 = 24.0
 
 @derive(std.Json)
-struct DuplicateGroup {
-    bytes: u64
-    members: Vec<str>
-}
-
-@derive(std.Json)
 struct DuplicatePageData {
-    folder: str = ""
-    smaller: bool = false
     files: u64 = 0
-    stopped: str = ""
+    stopped: Option<core.Stop> = .None
     unreadable: u64 = 0
     cloud: u64 = 0
     groups: Vec<DupGroup> = []
@@ -24,7 +16,7 @@ struct DuplicatePageData {
 @derive(std.Json)
 struct DupGroup {
     bytes: u64
-    matched: str = "content"
+    matched: core.Match = .Content
     extra: u64 = 0
     members: Vec<DupMember> = []
 }
@@ -78,7 +70,7 @@ fn DuplicatesState.lines(s: DuplicatesState) -> Vec<DupLine> {
     let .Some(found) = s.found else { return out }
     for g in 0..found.groups.len() {
         let group = found.groups[g]
-        if group.matched != "content" && (g == 0 || found.groups[g - 1].matched == "content") {
+        if group.matched != .Content && (g == 0 || found.groups[g - 1].matched == .Content) {
             out.push(.Unverified)
         }
         out.push(.Group(g))
@@ -93,7 +85,7 @@ fn DuplicatesState.choosable(s: DuplicatesState, g: u64, m: u64) -> bool {
     let .Some(found) = s.found else { return false }
     if g >= found.groups.len() || m >= found.groups[g].members.len() { return false }
     let group = found.groups[g]
-    if group.matched != "content" { return false }
+    if group.matched != .Content { return false }
     let path = group.members[m].path
     if s.trash.contains(path) { return true }
     for other in group.members {
@@ -126,9 +118,9 @@ priv fn dup_counted(n: u64, what: str) -> str {
 
 priv fn dup_notices(found: DuplicatePageData) -> Vec<str> {
     let lines: Vec<str> = []
-    if found.stopped == "cancelled" {
+    if found.stopped == .Some(.Cancelled) {
         lines.push("Stopped before every file was compared. Copies not read whole can't go to the Trash.")
-    } else if found.stopped == "budget" {
+    } else if found.stopped == .Some(.Budget) {
         lines.push("Stopped after 500,000 items. Look through a smaller folder to compare all of it.")
     }
     if found.unreadable > 0 {
@@ -161,7 +153,7 @@ fn Browser.stop_duplicates(mut b: Browser) -> bool {
     let token = b.tabs[t].panes[k].pages.duplicates.scan_token
     if !scanning || token == 0 { return false }
     b.tabs[t].panes[k].pages.duplicates.stopping = true
-    let _ = b.send(.Dismiss { token })
+    let _ = b.send(.Pages { task: .StopDuplicates { token } })
     true
 }
 
@@ -301,7 +293,7 @@ fn duplicates_page(mut v: ui.View<Intent>, t: Theme, p: Pane, k: u64, active: bo
             let verified = 0u64
             let extra = 0u64
             for g in found.groups {
-                if g.matched == "content" { verified += 1; extra += g.extra }
+                if g.matched == .Content { verified += 1; extra += g.extra }
             }
             "${dup_counted(verified, "group")} · ${size_text(extra)} in extra copies"
         }
@@ -339,7 +331,7 @@ fn duplicates_page(mut v: ui.View<Intent>, t: Theme, p: Pane, k: u64, active: bo
     }
     let .Some(found) = dup.found else { return }
     if found.groups.is_empty() {
-        let title = if found.stopped != "" { "No duplicates found before it stopped" }
+        let title = if found.stopped.is_some() { "No duplicates found before it stopped" }
             else if !dup.smaller { "No duplicates of 1 MB and up" }
             else { "No duplicates" }
         let detail = "Looked through ${dup_counted(found.files, "file")} in \"$name\"."
@@ -382,13 +374,13 @@ fn duplicates_page(mut v: ui.View<Intent>, t: Theme, p: Pane, k: u64, active: bo
                     let ink = if accented { t.on_selection } else { t.ink }
                     let muted = if accented { t.on_selection } else { t.muted }
                     let detail = "${dup_counted(group.members.len(), "copy")} of ${size_text(group.bytes)}"
-                    if group.matched == "content" && group.extra == 0 {
+                    if group.matched == .Content && group.extra == 0 {
                         detail.push(" · they share their space, so trashing one frees nothing")
                     }
                     let (chip_text, verified) = match group.matched {
-                        "content" => ("Verified", true)
-                        "sample" => ("Same start, middle and end", false)
-                        _ => ("Same size", false)
+                        .Content => ("Verified", true)
+                        .Sample => ("Same start, middle and end", false)
+                        .Size => ("Same size", false)
                     }
                     v.row("grp-$g", ui.Box { h: .Fixed(DUP_ROW_HEIGHT), pad: ui.Insets.xy(8.0, 0.0), align: .Center, gap: 8.0, style: row_st }) { mut v =>
                         v.on_click(.Pages(.DuplicatesToggleGroup { pane: k, group: g }))
@@ -409,7 +401,7 @@ fn duplicates_page(mut v: ui.View<Intent>, t: Theme, p: Pane, k: u64, active: bo
                     let selected = dup.selected == .Some(.Copy { group, member })
                     let accented = selected && active
                     let trashed = dup.trash.contains(copy.path)
-                    let verified = grp.matched == "content"
+                    let verified = grp.matched == .Content
                     let choosable = dup.choosable(group, member)
                     let fill: Option<ui.Color> = if accented { .Some(t.selection) } else if selected { .Some(t.selected) } else { .None }
                     let row_st = v.style(ui.Style { bg: fill, hover_bg: if selected { fill } else { .Some(t.hover) }, radius: t.row_radius, clip_children: true })

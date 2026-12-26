@@ -28,11 +28,15 @@ fn tint_pink(t: Theme) -> ui.Color { rgb(if t.light { 0xc4307eu32 } else { 0xf07
 fn tint_indigo(t: Theme) -> ui.Color { rgb(if t.light { 0x4f46e5u32 } else { 0x818cf8u32 }) }
 fn tint_yellow(t: Theme) -> ui.Color { rgb(if t.light { 0xa16207u32 } else { 0xfacc15u32 }) }
 
-@derive(std.Json)
-struct EmptyTrashData {
-    count: u64 = 0
-    hidden: u64 = 0
-    message: str = ""
+fn ask_empty_trash() -> str needs { core.Core } fails { core.Failure } {
+    let trash = core.count_trash()?
+    if trash.items == 0 { fail .Said("The Trash is empty.") }
+    empty_trash_message(trash)
+}
+
+fn empty_trash_message(trash: core.Trashed) -> str {
+    let hidden = if trash.hidden > 0 { ", including ${trash.hidden} hidden," } else { "" }
+    "${wt_counted(trash.items, "item")}$hidden will be erased for good."
 }
 
 @derive(std.Json)
@@ -46,11 +50,11 @@ enum PagesTask {
     WorktreeStatus { path: str }
     AskRemoveWorktree { repo: str, path: str }
     ScanDuplicates { folder: str, smaller: bool }
+    StopDuplicates { token: u64 }
     ReviewDuplicates { token: u64, trash: Vec<str> }
     ProposeOrganize { folder: str }
-    PreviewBatch { paths: Vec<str>, rule: RenameRule, folder: str }
+    PreviewBatch { paths: Vec<str>, rule: core.Rule, folder: str }
     SuggestBatch { paths: Vec<str>, sentence_case: bool }
-    ApplyBatch { preview_token: u64, paths: Vec<str>, rule: RenameRule, skip_problems: bool }
     ArchivePage { path: str, folder: str, sort: Order }
     EmptyTrashCard
     CloudDownload { path: str }
@@ -64,14 +68,15 @@ enum PagesEvent {
     Worktrees { data: WorktreesData }
     WorktreeStatus { path: str, detail: str, error: bool }
     WorktreeAsk { ask: WorktreeAsk }
-    DuplicatesProgress { items: u64, read: u64, reading: bool }
+    DuplicatesProgress { items: u64, read: u64 }
+    DuplicatesReading
     DuplicatesFound { data: DuplicatePageData }
     DuplicatesReview { review: DupReviewData }
     OrganizeProposal { data: OrganizeData }
     BatchPreview { preview: BatchPreviewData }
     BatchSuggestions { rows: Vec<SuggestedName> }
-    ArchivePage { data: ArchivePageData }
-    EmptyTrashCard { data: EmptyTrashData }
+    ArchivePage { data: ArchivePageData, listing: Listing }
+    EmptyTrashCard { message: str }
     CloudUpdates { updates: Vec<CloudUpdate> }
 }
 
@@ -125,7 +130,7 @@ enum PagesIntent {
 
 enum PageModal {
     None
-    EmptyTrash(EmptyTrashData)
+    EmptyTrash(str)
     RemoveWorktree(WorktreeAsk)
     ReviewDuplicates(DupReviewData)
 }
@@ -168,10 +173,10 @@ fn pane_bar(mut v: ui.View<Intent>, t: Theme, key: str, height: f32, body: |mut 
     v.row(key, ui.Box { h: .Fixed(height), pad: ui.Insets.xy(16.0, 0.0), align: .Center, gap: 8.0 }, body)
 }
 
-fn empty_trash_body(mut v: ui.View<Intent>, t: Theme, data: EmptyTrashData) {
+fn empty_trash_body(mut v: ui.View<Intent>, t: Theme, message: str) {
     v.col("body", ui.Box { pad: ui.Insets.all(8.0), gap: 12.0 }) { mut v =>
         let style = text_style(mut v, t.muted, TEXT_BODY)
-        v.text_box("msg", data.message, .Fill, .Hug, style)
+        v.text_box("msg", message, .Fill, .Hug, style)
         v.row("buttons", ui.Box { justify: .End, align: .Center, gap: 8.0 }) { mut v =>
             button(mut v, t, "cancel", "Cancel", .Pages(.CloseModal))
             button(mut v, t, "confirm", "Empty Trash", .Pages(.ConfirmModal), .Danger)
@@ -212,7 +217,7 @@ fn page_modal(mut v: ui.View<Intent>, b: Browser, t: Theme) {
                 v.rect("head-line", ui.Box { h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(t.hover) }) })
                 v.col("pad", ui.Box { pad: ui.Insets.all(CARD_PADDING) }) { mut v =>
                     match b.pages.modal {
-                        .EmptyTrash(data) => empty_trash_body(mut v, t, data)
+                        .EmptyTrash(message) => empty_trash_body(mut v, t, message)
                         .RemoveWorktree(ask) => remove_worktree_body(mut v, t, ask)
                         .ReviewDuplicates(review) => review_duplicates_body(mut v, t, review)
                         .None => {}
@@ -316,6 +321,7 @@ fn Browser.leave_pages(mut b: Browser, t: u64, k: u64) {
     if pp.overview_scan_req != 0 { let _ = b.send(.Dismiss { token: pp.overview_scan_req }) }
     if pp.duplicates.scan_token != 0 { let _ = b.send(.Dismiss { token: pp.duplicates.scan_token }) }
     if pp.organize is .Some(org) && org.token != 0 { let _ = b.send(.Dismiss { token: org.token }) }
+    if pp.batch is .Some(batch) && batch.preview_token != 0 { let _ = b.send(.Dismiss { token: batch.preview_token }) }
 }
 
 fn Browser.confirm_modal(mut b: Browser) {
@@ -682,14 +688,20 @@ fn Browser.reply_pages(mut b: Browser, id: u64, move event: PagesEvent) {
                 let _ = b.send(.Dismiss { token: id })
             }
         }
-        .DuplicatesProgress { items, read, reading } => {
+        .DuplicatesProgress { items, read } => {
             for tab in mut b.tabs {
                 for p in mut tab.panes {
                     if p.pages.duplicates.scan_token == id {
                         p.pages.duplicates.met = items
                         p.pages.duplicates.read_bytes = read
-                        p.pages.duplicates.reading = reading
                     }
+                }
+            }
+        }
+        .DuplicatesReading => {
+            for tab in mut b.tabs {
+                for p in mut tab.panes {
+                    if p.pages.duplicates.scan_token == id { p.pages.duplicates.reading = true }
                 }
             }
         }
@@ -699,10 +711,11 @@ fn Browser.reply_pages(mut b: Browser, id: u64, move event: PagesEvent) {
                     if p.pages.duplicates.scan_token == id {
                         p.pages.duplicates.scanning = false
                         p.pages.duplicates.stopping = false
-                        p.pages.duplicates.found = .Some(data.clone())
+                        p.pages.duplicates.found = .Some(move data)
                         p.pages.duplicates.trash.clear()
                         p.pages.duplicates.open.clear()
                         p.pages.duplicates.selected = .None
+                        return
                     }
                 }
             }
@@ -734,19 +747,20 @@ fn Browser.reply_pages(mut b: Browser, id: u64, move event: PagesEvent) {
                 for k in 0..b.tabs[t].panes.len() {
                     if b.tabs[t].panes[k].pages.batch.take() is .Some(batch) {
                         if batch.preview_req == id {
+                            if batch.preview_token != 0 { let _ = b.send(.Dismiss { token: batch.preview_token }) }
                             batch.preview_req = 0
                             batch.preview_token = id
-                            batch.preview = .Some(preview.clone())
+                            batch.preview = .Some(move preview)
                             let again = batch.again
-                            batch.again = false
                             b.tabs[t].panes[k].pages.batch = .Some(move batch)
                             if again && t == b.active { b.preview_batch(k) }
-                        } else {
-                            b.tabs[t].panes[k].pages.batch = .Some(move batch)
+                            return
                         }
+                        b.tabs[t].panes[k].pages.batch = .Some(move batch)
                     }
                 }
             }
+            let _ = b.send(.Dismiss { token: id })
         }
         .BatchSuggestions { rows } => {
             for t in 0..b.tabs.len() {
@@ -754,6 +768,7 @@ fn Browser.reply_pages(mut b: Browser, id: u64, move event: PagesEvent) {
                     if b.tabs[t].panes[k].pages.batch.take() is .Some(batch) {
                         if batch.reading_req == id {
                             batch.reading_req = 0
+                            batch.again = true
                             for row in rows {
                                 if !batch.suggested.contains(row.path) {
                                     if row.name is .Some(name) {
@@ -772,23 +787,23 @@ fn Browser.reply_pages(mut b: Browser, id: u64, move event: PagesEvent) {
                 }
             }
         }
-        .ArchivePage { data } => {
+        .ArchivePage { data, listing } => {
             for tab in mut b.tabs {
                 for p in mut tab.panes {
                     if p.request == id {
                         p.request = 0
-                        p.pages.archive = .Some(data.clone())
-                        p.accept(archive_listing(data))
+                        p.pages.archive = .Some(move data)
+                        p.accept(move listing)
                         return
                     }
                 }
             }
         }
-        .EmptyTrashCard { data } => {
+        .EmptyTrashCard { message } => {
             if b.pages.modal_req == id {
                 b.pages.modal_req = 0
                 b.pages.modal_token = id
-                b.pages.modal = .EmptyTrash(move data)
+                b.pages.modal = .EmptyTrash(move message)
             } else {
                 let _ = b.send(.Dismiss { token: id })
             }
@@ -817,6 +832,7 @@ fn Browser.pages_changed_reply(mut b: Browser, id: u64, changed: Option<Changed>
                 if batch.sending == id && id != 0 {
                     batch.sending = 0
                     if error != "" {
+                        batch.again = true
                         let first = std.text.lines(error)[0].clone()
                         batch.error = if first.ends_with(":") { "${first[0..first.len() - 1]}." } else { move first }
                         b.tabs[t].panes[k].pages.batch = .Some(move batch)

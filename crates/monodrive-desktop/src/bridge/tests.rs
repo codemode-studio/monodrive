@@ -3,7 +3,7 @@ use crate::service::Event;
 use monodrive_core::worktrees::Git;
 use std::process::Command;
 
-fn desk() -> Desk {
+pub(super) fn desk() -> Desk {
     Desk::new(
         Sender::new(|_, _: Event| {}),
         IndexGate::system(),
@@ -11,7 +11,7 @@ fn desk() -> Desk {
     )
 }
 
-fn begin(desk: &Desk, run: u64) {
+pub(super) fn begin(desk: &Desk, run: u64) {
     lock(&desk.runs).insert(run, Arc::default());
 }
 
@@ -64,6 +64,21 @@ fn a_reviewed_removal_is_held_with_its_risk_under_the_requests_id() {
     assert_eq!((repo, path), (main.join(".git"), linked.clone()));
     assert_eq!(confirmed.files, ["? new.txt"]);
     assert!(with_folder);
+
+    std::fs::rename(&linked, root.join("parked")).unwrap();
+    begin(&desk, 9);
+    let gone = serde_json::json!({
+        "Worktrees": { "ask": { "Removal": { "repo": main, "path": linked } } }
+    });
+    let gone = serde_json::to_vec(&gone).unwrap();
+    desk.answer(9, &gone).unwrap().unwrap();
+    assert!(matches!(
+        desk.replies.take(9),
+        Some(Pending::Operation(ops::Request::RemoveWorktree {
+            with_folder: false,
+            ..
+        }))
+    ));
 }
 
 #[test]

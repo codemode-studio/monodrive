@@ -1,6 +1,7 @@
 #[cfg(target_os = "linux")]
 use crate::omarchy;
 use crate::{
+    bridge::plans,
     browse::{self, Browse, Listing, Query, RemoteSource, Row, Sidebar, store},
     changes::{self, Change, Changed, Job},
     details::{self, DetailMode, Details, FolderSizeDto},
@@ -8,9 +9,7 @@ use crate::{
     edits::{self, EditEvent, EditTask},
     feedback, file_icons, finder, localsend,
     media::{self, MediaState, MediaTask},
-    notify, onboarding, palette_search,
-    plans::{self, Plan, Review},
-    platform, quick_look, servers,
+    notify, onboarding, palette_search, platform, quick_look, servers,
     settings::{self, Settings},
     sharing, sidebar, storage, updates, usage,
 };
@@ -20,6 +19,7 @@ use monodrive_core::{
     info, naming, ops, paths, places,
     reveal::{self, Asker},
     search::Search,
+    storage::{Duplicates, Report},
     volumes,
 };
 use serde::{Deserialize, Serialize};
@@ -91,100 +91,36 @@ impl Sender {
             .unwrap_or_else(|e| e.into_inner())
             .remove(&id)
     }
+
+    pub(crate) fn duplicates(&self, id: u64) -> Option<Arc<Duplicates>> {
+        let reviews = self.reviews.lock().unwrap_or_else(|e| e.into_inner());
+        match reviews.get(&id)? {
+            Pending::Duplicates(found) => Some(Arc::clone(found)),
+            Pending::Operation(_) | Pending::Met(_) => None,
+        }
+    }
 }
 
 pub(crate) enum Pending {
     Operation(ops::Request),
-    Fingerprint(monodrive_core::ops::rename::Fingerprint),
+    Met(Report),
+    Duplicates(Arc<Duplicates>),
 }
 
 #[derive(Deserialize)]
 pub(crate) enum PagesTask {
-    OverviewClean {
-        path: PathBuf,
-    },
-    OverviewTrashRow {
-        path: PathBuf,
-    },
-    OverviewRemoveDownload {
-        path: PathBuf,
-    },
-    ScanDuplicates {
-        folder: PathBuf,
-        smaller: bool,
-        #[serde(skip)]
-        progress: Arc<monodrive_core::storage::Progress>,
-    },
-    ReviewDuplicates {
-        token: u64,
-        trash: Vec<PathBuf>,
-    },
-    ProposeOrganize {
-        folder: PathBuf,
-    },
-    PreviewBatch {
-        paths: Vec<PathBuf>,
-        rule: monodrive_core::ops::rename::Rule,
-        folder: PathBuf,
-    },
-    SuggestBatch {
-        paths: Vec<PathBuf>,
-        sentence_case: bool,
-    },
-    ApplyBatch {
-        preview_token: u64,
-        paths: Vec<PathBuf>,
-        rule: monodrive_core::ops::rename::Rule,
-        skip_problems: bool,
-    },
-    ArchivePage {
-        path: PathBuf,
-        folder: String,
-        sort: Sort,
-    },
-    EmptyTrashCard,
-    CloudDownload {
-        path: PathBuf,
-    },
-    CloudProgress {
-        paths: Vec<PathBuf>,
-    },
-    CloudRemove {
-        path: PathBuf,
-    },
+    OverviewClean { path: PathBuf },
+    OverviewTrashRow { path: PathBuf },
+    OverviewRemoveDownload { path: PathBuf },
+    CloudDownload { path: PathBuf },
+    CloudProgress { paths: Vec<PathBuf> },
+    CloudRemove { path: PathBuf },
 }
 
 #[derive(Serialize)]
 pub(crate) enum PagesEvent {
-    DuplicatesProgress {
-        items: u64,
-        read: u64,
-        reading: bool,
-    },
-    DuplicatesFound {
-        data: plans::DuplicatePageData,
-    },
-    DuplicatesReview {
-        review: plans::DupReviewData,
-    },
-    OrganizeProposal {
-        data: plans::OrganizeData,
-    },
-    BatchPreview {
-        preview: plans::BatchPreviewData,
-    },
-    BatchSuggestions {
-        rows: Vec<plans::SuggestedName>,
-    },
-    ArchivePage {
-        data: crate::archive::ArchivePageData,
-    },
-    EmptyTrashCard {
-        data: plans::EmptyTrashData,
-    },
-    CloudUpdates {
-        updates: Vec<changes::CloudUpdate>,
-    },
+    DuplicatesProgress { items: u64, read: u64 },
+    CloudUpdates { updates: Vec<changes::CloudUpdate> },
 }
 
 #[derive(Deserialize)]
@@ -229,10 +165,6 @@ pub(crate) enum Task {
     Open {
         path: PathBuf,
     },
-    ReadArchive {
-        path: PathBuf,
-        folder: String,
-    },
     Resolve {
         path: PathBuf,
         tab: bool,
@@ -241,11 +173,6 @@ pub(crate) enum Task {
     ConfigureAgent {
         name: String,
         add: bool,
-    },
-    #[cfg(target_os = "macos")]
-    Cloud {
-        path: PathBuf,
-        download: bool,
     },
     Handlers {
         paths: Vec<PathBuf>,
@@ -266,29 +193,15 @@ pub(crate) enum Task {
         #[serde(default)]
         terminal: Option<String>,
     },
-    FindDuplicates {
-        folder: PathBuf,
-        #[serde(skip)]
-        progress: Arc<monodrive_core::storage::Progress>,
-    },
-    ReviewCopies {
-        token: u64,
-        trash: Vec<PathBuf>,
-    },
-    Plan {
-        plan: Plan,
-    },
     Confirm {
         token: u64,
         #[serde(default)]
         folders: Vec<PathBuf>,
+        #[serde(default)]
+        skip_problems: bool,
     },
     Dismiss {
         token: u64,
-    },
-    Show {
-        paths: Vec<PathBuf>,
-        from: Asker,
     },
     Start {
         folder: String,
@@ -506,9 +419,6 @@ pub(crate) enum Event {
     Notice {
         message: String,
     },
-    Archive {
-        archive: crate::archive::Archive,
-    },
     Agents {
         agents: Vec<crate::agents::Agent>,
     },
@@ -519,12 +429,6 @@ pub(crate) enum Event {
         path: PathBuf,
         kind: OpenKind,
         tab: bool,
-    },
-    Duplicates {
-        groups: Vec<plans::DuplicateGroup>,
-    },
-    Review {
-        review: Review,
     },
     OpenWindow {
         target: OpenTarget,
@@ -688,7 +592,6 @@ pub(crate) struct Worker {
     omarchy: Option<monodrive_core::omarchy::Watching>,
     #[cfg(target_os = "linux")]
     dialogs: Option<platform::Dialogs>,
-    scans: std::collections::HashMap<u64, plans::DuplicateScan>,
     client: Option<ops::Client>,
     servers: Option<servers::Session>,
     journal: Option<disk::Watch>,
@@ -752,7 +655,7 @@ impl Worker {
         self.volumes = volumes::watch(move || volumes.post(0, Event::PlacesChanged)).ok();
     }
 
-    fn run_pages(&mut self, id: u64, task: PagesTask, tx: &Sender) -> Result<Event, String> {
+    fn run_pages(&mut self, task: PagesTask, tx: &Sender) -> Result<Event, String> {
         let pages = |event: PagesEvent| Event::Pages { event };
         let event = match task {
             PagesTask::OverviewClean { path } => Event::Changed {
@@ -767,85 +670,6 @@ impl Worker {
             PagesTask::OverviewRemoveDownload { path } => Event::Notice {
                 message: storage::remove_overview_download(&path)?,
             },
-            PagesTask::ScanDuplicates {
-                folder,
-                smaller,
-                progress,
-            } => {
-                let tx_read = tx.clone();
-                let progress_read = progress.clone();
-                let (scan, data) =
-                    plans::scan_duplicates_page(&folder, smaller, &progress, || {
-                        tx_read.post(
-                            id,
-                            Event::Pages {
-                                event: PagesEvent::DuplicatesProgress {
-                                    items: progress_read.items(),
-                                    read: progress_read.read(),
-                                    reading: true,
-                                },
-                            },
-                        );
-                    })?;
-                if !data.groups.is_empty() {
-                    self.scans.insert(id, scan);
-                }
-                pages(PagesEvent::DuplicatesFound { data })
-            }
-            PagesTask::ReviewDuplicates { token, trash } => {
-                let scan = self.scans.get(&token).ok_or("This scan has expired.")?;
-                let (review, request) = scan.review_card(&trash)?;
-                tx.hold(id, Pending::Operation(request));
-                pages(PagesEvent::DuplicatesReview { review })
-            }
-            PagesTask::ProposeOrganize { folder } => {
-                let (data, request) = plans::propose_organize_page(folder)?;
-                tx.hold(id, Pending::Operation(request));
-                pages(PagesEvent::OrganizeProposal { data })
-            }
-            PagesTask::PreviewBatch {
-                paths,
-                rule,
-                folder,
-            } => {
-                let (preview, fp) = plans::preview_batch_rename(&paths, &rule, &folder)?;
-                tx.hold(id, Pending::Fingerprint(fp));
-                pages(PagesEvent::BatchPreview { preview })
-            }
-            PagesTask::SuggestBatch {
-                paths,
-                sentence_case,
-            } => pages(PagesEvent::BatchSuggestions {
-                rows: plans::suggest_batch_names(&paths, sentence_case),
-            }),
-            PagesTask::ApplyBatch {
-                preview_token,
-                paths,
-                rule,
-                skip_problems,
-            } => {
-                let preview = match tx.take(preview_token) {
-                    Some(Pending::Fingerprint(fp)) => Some(fp),
-                    _ => None,
-                };
-                let request = ops::Request::RenameMany {
-                    paths,
-                    rule,
-                    preview,
-                    skip_problems,
-                };
-                Event::Changed {
-                    changed: changes::submit(self.client()?, request)?,
-                }
-            }
-            PagesTask::ArchivePage { path, folder, sort } => pages(PagesEvent::ArchivePage {
-                data: crate::archive::list_page(&path, &folder, sort)?,
-            }),
-            PagesTask::EmptyTrashCard => {
-                let (data, request) = plans::prepare_empty_trash_card()?;
-                tx.hold(id, Pending::Operation(request));
-                pages(PagesEvent::EmptyTrashCard { data })
-            }
             PagesTask::CloudDownload { path } => {
                 let update = changes::cloud_download(&path);
                 if update.state == "done"
@@ -898,7 +722,7 @@ impl Worker {
 
     pub(crate) fn run(&mut self, id: u64, task: Task, tx: &Sender) -> Result<Event, String> {
         let result = match task {
-            Task::Pages { task } => self.run_pages(id, task, tx)?,
+            Task::Pages { task } => self.run_pages(task, tx)?,
             Task::Updates { task } => self.shared.updates.run(id, task, tx)?,
             Task::Onboarding { task } => self.shared.gate.run(task, tx)?,
             Task::Notify { task } => notify::run(task, &self.shared.gate)?,
@@ -912,9 +736,6 @@ impl Worker {
                 quick_look::run(task);
                 Event::Done
             }
-            Task::Show { paths, from } => Event::OpenWindow {
-                target: OpenTarget::of(paths, from),
-            },
             Task::Start { folder, chooser } => {
                 monodrive_core::seed_dev_support();
                 // Without the slash `~` can leave, so it compares equal to its own paths.
@@ -1076,26 +897,12 @@ impl Worker {
                 storage::register(&path)?;
                 Event::Done
             }
-            Task::ReadArchive { path, folder } => Event::Archive {
-                archive: crate::archive::read(&path, &folder)?,
-            },
             Task::Agents => Event::Agents {
                 agents: crate::agents::list(),
             },
             Task::ConfigureAgent { name, add } => Event::Agents {
                 agents: crate::agents::apply(&name, add)?,
             },
-            #[cfg(target_os = "macos")]
-            Task::Cloud { path, download } => {
-                if download {
-                    cloud::download(&path)?;
-                } else {
-                    cloud::remove_download(&path)?;
-                }
-                Event::FolderChanged {
-                    path: path.parent().ok_or("Choose a file.")?.to_owned(),
-                }
-            }
             Task::Resolve { path, tab } => {
                 let real = path
                     .canonicalize()
@@ -1144,39 +951,20 @@ impl Worker {
                 platform::reveal(&path)?;
                 Event::Done
             }
-            Task::FindDuplicates { folder, progress } => {
-                let scan = plans::find_duplicates(&folder, &progress)?;
-                let groups = scan.groups();
-                if !groups.is_empty() {
-                    self.scans.insert(id, scan);
-                }
-                Event::Duplicates { groups }
-            }
-            Task::ReviewCopies { token, trash } => {
-                let scan = self.scans.remove(&token).ok_or("This scan has expired.")?;
-                let (review, request) = scan.prepare(trash)?;
-                tx.hold(id, Pending::Operation(request));
-                Event::Review { review }
-            }
-            Task::Plan { plan } => {
-                let (review, request) = plans::prepare(plan)?;
-                tx.hold(id, Pending::Operation(request));
-                Event::Review { review }
-            }
-            Task::Confirm { token, folders } => {
-                let changed = match tx.take(token).ok_or("This review has expired.")? {
-                    Pending::Operation(mut request) => {
-                        plans::select_folders(&mut request, &folders)?;
-                        changes::submit(self.client()?, request)?
-                    }
-                    Pending::Fingerprint(_) => {
-                        return Err("This review has expired.".into());
-                    }
+            Task::Confirm {
+                token,
+                folders,
+                skip_problems,
+            } => {
+                let Some(Pending::Operation(mut request)) = tx.take(token) else {
+                    return Err("This review has expired.".into());
                 };
-                Event::Changed { changed }
+                plans::settle(&mut request, &folders, skip_problems)?;
+                Event::Changed {
+                    changed: changes::submit(self.client()?, request)?,
+                }
             }
             Task::Dismiss { token } => {
-                self.scans.remove(&token);
                 tx.take(token);
                 Event::Done
             }

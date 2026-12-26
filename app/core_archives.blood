@@ -1,0 +1,40 @@
+namespace monodrive.core
+
+@derive(std.Json)
+pub enum ArchivesAsk { Level { path: str, folder: str, sort: monodrive.Order } }
+
+@derive(std.Json, Copy)
+pub enum Refusal { TooMany, Unextractable(u64), TooLarge }
+
+/// One folder of an archive.
+@derive(std.Json)
+pub struct Level {
+    stamp: str
+    claimed: u64 = 0
+    listed: u64 = 0
+    total: u64 = 0
+    too_large: bool = false
+    refusal: Option<Refusal> = .None
+    /// Why an entry can't be extracted, by its path.
+    problems: Map<str, str> = Map.new<str, str>()
+    entries: Vec<ArchiveEntry> = []
+}
+
+@derive(std.Json)
+pub struct ArchiveEntry { kind: str, size: u64, modified: u64, name: str, inside: str, label: str }
+
+/// The entries directly in `folder` of the archive at `path`, sorted.
+pub fn archive_level(path: str, folder: str, sort: monodrive.Order) -> Level needs { Core } fails { Failure } {
+    let bytes = Core.ask(.Archives { ask: .Level { path: path.clone(), folder: folder.clone(), sort: sort.clone() } })?
+    let reader = std.bytes.Reader.new(bytes.view_of())
+    let head = reader.u64_le().unwrap_or(0)
+    let level: Level = decoded(reader.take(head).get() ?? { fail .Said(UNREADABLE) })?
+    while !reader.is_empty() {
+        level.entries.push(ArchiveEntry {
+            kind: match reader.u8().unwrap_or(3) { 0u8 => "file", 1u8 => "dir", 2u8 => "link", _ => "other" }
+            size: reader.u64_le().unwrap_or(0), modified: reader.u64_le().unwrap_or(0)
+            name: monodrive.read_string(mut reader), inside: monodrive.read_string(mut reader), label: monodrive.read_string(mut reader)
+        })
+    }
+    move level
+}

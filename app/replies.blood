@@ -1,9 +1,10 @@
 namespace monodrive
 
 fn Browser.reply(mut b: Browser, id: u64, move event: Event) {
-    if event is .Pages { event: pe } {
+    if event is .Pages { .. } {
         if id != 0 && id != b.measuring { let _ = b.reads.remove(id) }
-        b.reply_pages(id, pe.clone())
+        let .Pages { event: page } = move event else { return }
+        b.reply_pages(id, move page)
         return
     }
     if id != 0 {

@@ -10,7 +10,7 @@ test "a lane answers its requests in order beside the window and leaves the rest
         let desk = d.desk
         let requests = std.sync.Channel.unbounded<Request>()
         let replies = std.sync.Channel.unbounded<Reply>()
-        let lanes = Lanes { desk, analysis: requests.sink() }
+        let lanes = Lanes { desk, analysis: requests.sink(), scans: requests.sink(), names: requests.sink(), plans: requests.sink() }
         scope {
             let analysis = fork { work_lane(desk, requests, replies) }
             for id in 7u64..10 {

@@ -2,7 +2,6 @@
 mod agents;
 #[cfg(target_os = "macos")]
 mod app_icon;
-mod archive;
 mod bridge;
 mod browse;
 mod changes;
@@ -23,7 +22,6 @@ mod notify;
 mod omarchy;
 mod onboarding;
 mod palette_search;
-mod plans;
 mod platform;
 mod quick_look;
 mod servers;

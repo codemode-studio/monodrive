@@ -169,15 +169,12 @@ priv fn sample_worktrees() -> WorktreesData {
 
 priv fn sample_duplicates() -> DuplicatePageData {
     DuplicatePageData {
-        folder: "/Users/sam/Downloads"
-        smaller: false
         files: 48
-        stopped: ""
         unreadable: 0
         cloud: 0
         groups: [
             DupGroup {
-                bytes: 9_000_000, matched: "content", extra: 18_000_000
+                bytes: 9_000_000, matched: .Content, extra: 18_000_000
                 members: [
                     DupMember { path: "/Users/sam/Downloads/Sequoia trip.mov", name: "Sequoia trip.mov", folder_rel: "Downloads", unshared: 9_000_000 }
                     DupMember { path: "/Users/sam/Downloads/Videos to edit/Sequoia trip.mov", name: "Sequoia trip.mov", folder_rel: "Downloads › Videos to edit", unshared: 9_000_000 }
@@ -185,14 +182,14 @@ priv fn sample_duplicates() -> DuplicatePageData {
                 ]
             }
             DupGroup {
-                bytes: 12_000_000, matched: "content", extra: 12_000_000
+                bytes: 12_000_000, matched: .Content, extra: 12_000_000
                 members: [
                     DupMember { path: "/Users/sam/Downloads/Xcode_16.2.xip", name: "Xcode_16.2.xip", folder_rel: "Downloads", unshared: 12_000_000 }
                     DupMember { path: "/Users/sam/Downloads/Old installers/Xcode_16.2.xip", name: "Xcode_16.2.xip", folder_rel: "Downloads › Old installers", unshared: 12_000_000 }
                 ]
             }
             DupGroup {
-                bytes: 4_000_000, matched: "sample", extra: 4_000_000
+                bytes: 4_000_000, matched: .Sample, extra: 4_000_000
                 members: [
                     DupMember { path: "/Users/sam/Downloads/Figma-126.4.dmg", name: "Figma-126.4.dmg", folder_rel: "Downloads", unshared: 4_000_000 }
                     DupMember { path: "/Users/sam/Downloads/Old installers/Figma-126.4.dmg", name: "Figma-126.4.dmg", folder_rel: "Downloads › Old installers", unshared: 4_000_000 }
@@ -295,7 +292,7 @@ priv fn shoot_pages_theme(out: str, light: bool) -> bool needs { ui.WindowHost }
 
     let dup_empty = shot_browser(light)
     dup_empty.tabs[0].panes[0].history.here = Location { page: .Duplicates, path: "/Users/sam/Documents" }
-    dup_empty.tabs[0].panes[0].pages.duplicates.found = .Some(DuplicatePageData { folder: "/Users/sam/Documents", files: 12 })
+    dup_empty.tabs[0].panes[0].pages.duplicates.found = .Some(DuplicatePageData { files: 12 })
     if !render_page_shot(dup_empty, out, "duplicates-empty") { return false }
 
     let dup_err = shot_browser(light)
@@ -310,7 +307,6 @@ priv fn shoot_pages_theme(out: str, light: bool) -> bool needs { ui.WindowHost }
     org.tabs[0].panes[0].pages.organize = .Some(OrganizeState {
         folder: "/Users/sam/Downloads"
         proposal: .Some(OrganizeData {
-            folder: "/Users/sam/Downloads"
             unplaced: 2
             groups: [
                 OrganizeGroup {
@@ -329,20 +325,14 @@ priv fn shoot_pages_theme(out: str, light: bool) -> bool needs { ui.WindowHost }
     // 5. Archive in pane + broken archive error
     let arc = shot_browser(light)
     arc.tabs[0].panes[0].history.here = Location { page: .Archive, path: "/Users/sam/Downloads/release.zip", source: "/Users/sam/Downloads/release.zip" }
-    let arc_data = ArchivePageData {
-        archive: "/Users/sam/Downloads/release.zip"
-        folder: ""
-        claimed: 18_400_000
-        listed: 4
-        total: 4
-        entries: [
-            ArchiveRow { name: "docs", path: "/Users/sam/Downloads/release.zip/docs", inside: "docs", kind: "dir", label: "Folder", date: "Today at 09:00" }
-            ArchiveRow { name: "monodrive", path: "/Users/sam/Downloads/release.zip/monodrive", inside: "monodrive", kind: "file", label: "Unix Executable", bytes: 18_200_000, date: "Today at 09:00" }
-            ArchiveRow { name: "README.md", path: "/Users/sam/Downloads/release.zip/README.md", inside: "README.md", kind: "file", label: "Markdown Document", bytes: 4_800, date: "Today at 09:00" }
-            ArchiveRow { name: "../escape.sh", path: "/Users/sam/Downloads/release.zip/../escape.sh", inside: "../escape.sh", kind: "file", label: "Shell Script", bytes: 120, date: "Today at 09:00", problem: .Some("Points outside the destination folder.") }
-        ]
-    }
-    arc.tabs[0].panes[0].listing = archive_listing(arc_data)
+    arc.tabs[0].panes[0].listing = Listing { rows: [
+        Entry { name: "docs", path: "/Users/sam/Downloads/release.zip/docs", kind: "dir", label: "Folder", date: "Today at 09:00" }
+        Entry { name: "monodrive", path: "/Users/sam/Downloads/release.zip/monodrive", kind: "file", label: "Unix Executable", bytes: 18_200_000, date: "Today at 09:00" }
+        Entry { name: "README.md", path: "/Users/sam/Downloads/release.zip/README.md", kind: "file", label: "Markdown Document", bytes: 4_800, date: "Today at 09:00" }
+        Entry { name: "../escape.sh", path: "/Users/sam/Downloads/release.zip/../escape.sh", kind: "file", label: "Shell Script", bytes: 120, date: "Today at 09:00" }
+    ] }
+    let arc_data = ArchivePageData { archive: "/Users/sam/Downloads/release.zip", claimed: 18_400_000, listed: 4 }
+    arc_data.problems.insert("/Users/sam/Downloads/release.zip/../escape.sh", "Points outside the destination folder.")
     arc.tabs[0].panes[0].pages.archive = .Some(move arc_data)
     arc.tabs[0].panes[0].selection.pick(3, ui.Mods {})
     if !render_page_shot(arc, out, "archive") { return false }
@@ -431,9 +421,7 @@ priv fn shoot_pages_theme(out: str, light: bool) -> bool needs { ui.WindowHost }
     tr.tabs[0].panes[0].selection.pick(0, ui.Mods {})
     if !render_page_shot(tr, out, "trash") { return false }
 
-    tr.pages.modal = .EmptyTrash(EmptyTrashData {
-        count: 2, hidden: 0, message: "2 items will be erased for good."
-    })
+    tr.pages.modal = .EmptyTrash("2 items will be erased for good.")
     if !render_page_shot(tr, out, "empty-trash") { return false }
 
     let rec = shot_browser(light)

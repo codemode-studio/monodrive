@@ -94,7 +94,6 @@ test "organize runs as a pane page, toggles folders and confirms only chosen one
     let req = b.outbox.pop()?
     assert req.task is .Pages { task: .ProposeOrganize { .. } }
     b.reply(req.id, .Pages { event: .OrganizeProposal { data: OrganizeData {
-        folder: "/Users/sam/Downloads"
         unplaced: 1
         groups: [
             OrganizeGroup { folder: "/Users/sam/Downloads/Images", name: "Images", reason: "3 images", items: ["a.jpg"], total: 1 }
@@ -122,14 +121,13 @@ test "archive pane opens subfolders, reports problems and leaves on Back or Up" 
     let req = b.outbox.pop()?
     assert req.task is .Pages { task: .ArchivePage { path: "/Users/sam/Downloads/release.zip", folder: "", .. } }
 
-    let data = ArchivePageData {
-        archive: "/Users/sam/Downloads/release.zip", folder: "", claimed: 1024, listed: 2, total: 2
-        entries: [
-            ArchiveRow { name: "docs", path: "/Users/sam/Downloads/release.zip/docs", inside: "docs", kind: "dir", label: "Folder" }
-            ArchiveRow { name: "../bad", path: "/Users/sam/Downloads/release.zip/../bad", inside: "../bad", kind: "file", label: "File", problem: .Some("Points outside.") }
-        ]
-    }
-    b.reply(req.id, .Pages { event: .ArchivePage { data } })
+    let data = ArchivePageData { archive: "/Users/sam/Downloads/release.zip", claimed: 1024, listed: 2 }
+    data.problems.insert("/Users/sam/Downloads/release.zip/..:bad", "Points outside.")
+    let listing = Listing { rows: [
+        Entry { name: "docs", path: "/Users/sam/Downloads/release.zip/docs", kind: "dir", label: "Folder" }
+        Entry { name: "..:bad", path: "/Users/sam/Downloads/release.zip/..:bad", kind: "other", label: "--" }
+    ] }
+    b.reply(req.id, .Pages { event: .ArchivePage { data, listing } })
     assert b.tabs[0].panes[0].listing.len() == 2
     assert enabled(.Extract, b, b.tabs[0].panes[0])
     assert !enabled(.MoveToTrash, b, b.tabs[0].panes[0])
@@ -138,6 +136,11 @@ test "archive pane opens subfolders, reports problems and leaves on Back or Up" 
     b.choose(0, 1, ui.Mods {})
     let (_, refusal) = archive_extraction(b, b.tabs[0].panes[0], b.tabs[0].panes[0].pages.archive.clone().get()?)
     assert refusal.contains("Points outside.")
+    b.extract_archive_pane(0)
+    assert b.outbox.is_empty()
+    b.choose(0, 0, ui.Mods {})
+    b.extract_archive_pane(0)
+    assert b.outbox.pop()?.task is .Change { change: .Extract { entries, .. } } && entries == ["docs"]
 
     // Opening a subfolder stays in .Archive; Up returns to archive root; second Up returns to parent folder.
     b.choose(0, 0, ui.Mods {})
@@ -213,12 +216,35 @@ test "batch rename flattens grid view, validates start number and passes skip_pr
 
     b.update(.Pages(.BatchApply { pane: 0, skip: true }))
     let apply = b.outbox.pop()?
-    assert apply.task is .Pages { task: .ApplyBatch { skip_problems: true, .. } }
+    assert apply.task is .Confirm { token, skip_problems: true, .. } && token == p0.id
 
     // Cancelling after apply clears sending error/state restores grid.
     b.reply(apply.id, .Changed { changed: Changed { title: "Renamed 1 item", paths: [], error: "", job: false } })
     assert b.tabs[0].panes[0].pages.batch.is_none()
     assert b.tabs[0].panes[0].grid()
+}
+
+test "a preview that lands behind another tab is made again before it can be applied" {
+    let b = browser(1, "/Users/sam/Downloads", "/Users/sam", Settings {})
+    b.tabs[0].panes[0].accept(sample_batch_listing())
+    b.action(.SelectAll)
+    b.action(.Rename)
+    let first = b.outbox.pop()?
+    b.update(.Pages(.BatchText { pane: 0, field: .Find, text: "IMG" }))
+    assert b.outbox.is_empty()
+    b.tab(Location { path: "/Users/sam" })
+    let preview = BatchPreviewData { renames: 1, rows: [BatchRowData { path: "/Users/sam/Downloads/IMG_2041.JPG", name: "New", renamed: true }] }
+    b.reply(first.id, .Pages { event: .BatchPreview { preview: preview.clone() } })
+    b.active = 0
+    b.outbox.clear()
+    b.update(.Pages(.BatchApply { pane: 0, skip: false }))
+    assert b.outbox.len() == 1
+    let again = b.outbox.pop()?
+    assert again.task is .Pages { task: .PreviewBatch { rule: .Replace { find, .. }, .. } } && find == "IMG"
+    b.reply(again.id, .Pages { event: .BatchPreview { preview } })
+    assert b.outbox.pop()?.task is .Dismiss { token } && token == first.id
+    b.update(.Pages(.BatchApply { pane: 0, skip: false }))
+    assert b.outbox.pop()?.task is .Confirm { token, skip_problems: false, .. } && token == again.id
 }
 
 test "empty trash card and unavailable view guard actions" {
@@ -232,9 +258,7 @@ test "empty trash card and unavailable view guard actions" {
     b.action(.EmptyTrash)
     let req = b.outbox.pop()?
     assert req.task is .Pages { task: .EmptyTrashCard }
-    b.reply(req.id, .Pages { event: .EmptyTrashCard { data: EmptyTrashData {
-        count: 3, hidden: 0, message: "3 items will be erased for good."
-    } } })
+    b.reply(req.id, .Pages { event: .EmptyTrashCard { message: "3 items will be erased for good." } })
     assert b.pages.modal is .EmptyTrash(_)
     b.update(.Pages(.ConfirmModal))
     let confirm = b.outbox.pop()?

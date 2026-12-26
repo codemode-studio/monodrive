@@ -7,6 +7,7 @@ pub shareable extern service Calls {
     fn wake(desk: u64) = "monodrive_core_wake"
     fn call(desk: u64, run: u64, ask: [u8], mut answer: [u64]) -> u8 = "monodrive_core_call"
     fn take(answer: u64, mut bytes: [u8]) = "monodrive_core_take"
+    fn stop(desk: u64, run: u64) = "monodrive_core_stop"
 }
 
 pub enum Failure {
@@ -24,7 +25,9 @@ pub shareable service Core {
 
 @derive(std.Json)
 pub enum Ask {
+    Archives { ask: ArchivesAsk }
     Overview { ask: OverviewAsk }
+    Plans { ask: PlansAsk }
     Worktrees { ask: WorktreesAsk }
 }
 
@@ -47,9 +50,13 @@ pub fn native(desk: u64, run: u64, ask: Ask) -> Vec<u8> needs { Calls } fails { 
 /// An ask's answer as the type core gave it.
 fn read<T: std.Json>(ask: Ask) -> T needs { Core } fails { Failure } {
     let bytes = Core.ask(ask)?
-    try { std.json.decode_bytes<T>(bytes.view_of())? } catch {
-        std.json.Bad { .. } => fail Failure.Said("Couldn’t read the desktop service reply.")
-    }
+    decoded(bytes.view_of())?
+}
+
+const UNREADABLE: str = "Couldn’t read the desktop service reply."
+
+fn decoded<T: std.Json>(bytes: [u8]) -> T fails { Failure } {
+    try { std.json.decode_bytes<T>(bytes)? } catch { std.json.Bad { .. } => fail Failure.Said(UNREADABLE) }
 }
 
 /// Two values in a list, as serde writes a pair.

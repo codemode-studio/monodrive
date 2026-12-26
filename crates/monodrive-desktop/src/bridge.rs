@@ -2,29 +2,33 @@
 //! of Blood's threads, answered with core's own types. Each module takes one
 //! area's asks. Wording, sorting, grouping and sequencing belong to Blood.
 
+pub(crate) mod archives;
 mod overview;
+pub(crate) mod plans;
 mod worktrees;
 
 use crate::{
     onboarding::IndexGate,
     platform,
-    service::{Pending, Sender},
+    service::{Event, PagesEvent, Pending, Sender},
 };
-use monodrive_core::{ops, storage::Progress};
+use monodrive_core::{ops, sizes, storage::Progress};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashMap},
     panic::{AssertUnwindSafe, catch_unwind},
     path::Path,
     sync::{
-        Arc, Mutex, MutexGuard, PoisonError,
+        Arc, Mutex, MutexGuard, PoisonError, Weak,
         atomic::{AtomicU64, Ordering},
     },
 };
 
 #[derive(Deserialize)]
 enum Ask {
+    Archives { ask: archives::Ask },
     Overview { ask: overview::Ask },
+    Plans { ask: plans::Ask },
     Worktrees { ask: worktrees::Ask },
 }
 
@@ -43,12 +47,21 @@ fn absolute(path: &Path) -> Result<&Path, String> {
     }
 }
 
+/// An absolute path that opens without a privacy prompt.
+fn allowed(path: &Path) -> Result<&Path, String> {
+    if sizes::needs_consent(absolute(path)?) {
+        return Err("Open this folder to grant access first.".into());
+    }
+    Ok(path)
+}
+
 /// What the calls of one attached desktop share.
 pub(crate) struct Desk {
     replies: Sender,
     gate: Arc<IndexGate>,
     window: Arc<AtomicU64>,
     runs: Mutex<HashMap<u64, Arc<Progress>>>,
+    scans: Mutex<HashMap<u64, Arc<Progress>>>,
 }
 
 /// The window's request a call is part of, by the id it's dismissed with.
@@ -62,7 +75,26 @@ impl Run<'_> {
     /// Keeps what the user is about to review, for a `Confirm` with this
     /// run's id. Only this copy is ever carried out.
     fn hold(&self, request: ops::Request) {
-        self.desk.replies.hold(self.id, Pending::Operation(request));
+        self.keep(Pending::Operation(request));
+    }
+
+    /// Keeps something for a later ask, unless the window already dismissed
+    /// it. Its `Dismiss` cancels the run before it drops what's kept.
+    fn keep(&self, pending: Pending) {
+        self.desk.replies.hold(self.id, pending);
+        if self.progress.is_cancelled() {
+            self.desk.replies.take(self.id);
+        }
+    }
+
+    /// The progress of a scan that says how far it is and that `Desk::stop`
+    /// ends early, keeping what it found.
+    fn scan(&self) -> Arc<Progress> {
+        let scan = self.desk.scan(self.id);
+        if self.progress.is_cancelled() {
+            scan.cancel();
+        }
+        scan
     }
 }
 
@@ -77,6 +109,7 @@ impl Desk {
             gate,
             window,
             runs: Mutex::default(),
+            scans: Mutex::default(),
         }
     }
 
@@ -84,6 +117,33 @@ impl Desk {
         if let Some(progress) = lock(&self.runs).get(&run) {
             progress.cancel();
         }
+        if let Some(scan) = lock(&self.scans).get(&run) {
+            scan.cancel();
+        }
+    }
+
+    fn stop(&self, run: u64) {
+        if lock(&self.runs).contains_key(&run) {
+            self.scan(run).cancel();
+        }
+    }
+
+    fn scan(&self, run: u64) -> Arc<Progress> {
+        let replies = &self.replies;
+        let start = || {
+            let replies = replies.clone();
+            Arc::new_cyclic(|scan: &Weak<Progress>| {
+                let scan = scan.clone();
+                Progress::notifying(move || {
+                    if let Some(scan) = scan.upgrade() {
+                        let (items, read) = (scan.items(), scan.read());
+                        let event = PagesEvent::DuplicatesProgress { items, read };
+                        replies.post(run, Event::Pages { event });
+                    }
+                })
+            })
+        };
+        Arc::clone(lock(&self.scans).entry(run).or_insert_with(start))
     }
 
     /// `None` once the run is cancelled, whatever core answered.
@@ -99,7 +159,9 @@ impl Desk {
         };
         let answer = catch_unwind(AssertUnwindSafe(|| {
             match serde_json::from_slice(ask).map_err(|e| e.to_string())? {
+                Ask::Archives { ask } => ask.answer(&run),
                 Ask::Overview { ask } => ask.answer(&run),
+                Ask::Plans { ask } => ask.answer(&run),
                 Ask::Worktrees { ask } => ask.answer(&run),
             }
         }))
@@ -119,8 +181,10 @@ pub(crate) fn open(desk: Arc<Desk>) -> u64 {
 
 pub(crate) fn close(id: u64) {
     if let Some(desk) = lock(&DESKS).remove(&id) {
-        for progress in lock(&desk.runs).values() {
-            progress.cancel();
+        for shared in [&desk.runs, &desk.scans] {
+            for progress in lock(shared).values() {
+                progress.cancel();
+            }
         }
     }
 }
@@ -153,6 +217,15 @@ extern "C" fn monodrive_core_begin(desk_id: u64, run: u64) {
 extern "C" fn monodrive_core_end(desk_id: u64, run: u64) {
     if let Some(desk) = desk(desk_id) {
         lock(&desk.runs).remove(&run);
+        lock(&desk.scans).remove(&run);
+    }
+}
+
+/// Ends a run's scan early. What it found by then is still answered.
+#[unsafe(no_mangle)]
+extern "C" fn monodrive_core_stop(desk_id: u64, run: u64) {
+    if let Some(desk) = desk(desk_id) {
+        desk.stop(run);
     }
 }
 

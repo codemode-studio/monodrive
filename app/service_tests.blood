@@ -60,8 +60,20 @@ test "Blood reads core listings without losing paths or truncating a large reply
     }
 }
 
+/// Lands what a lane answers the window's oldest request with.
+fn land_answer(desk: u64, dir: str, mut b: Browser) needs { core.Calls, std.sys.Clock } fails { std.NotFound } {
+    let request = b.outbox.remove(0)?
+    let id = request.id
+    core.Calls.begin(desk, id)
+    provide { ScratchCore(desk, id, dir) } {
+        let last = answer(request.task) { move event => b.reply(id, move event) }
+        b.reply(id, move last)
+    }
+    core.Calls.end(desk, id)
+}
+
 test "duplicate review keeps the last copy and dismissing never changes either file" {
-    provide { std.sys.Host, Native } {
+    provide { std.sys.Host, Native, core.Calls } {
         let tmp = std.r#test.TempDir.with_prefix("monodrive-")?
         defer std.r#test.TempDir.close(move tmp)?
         let dir = tmp.path()
@@ -71,37 +83,25 @@ test "duplicate review keeps the last copy and dismissing never changes either f
         std.sys.write_text(second, "same bytes")?
         let d = Desktop.open()
         defer d.close()
+        let desk = d.desk
         let b = browser(1, dir, dir, Settings {})
         b.tabs[0].panes[0].accept(Listing { folder: dir.clone() })
         b.action(.FindDuplicates)
         assert b.tabs[0].panes[0].history.here.page == .Duplicates
-        assert submit(b.outbox.pop()?)
-        loop {
-            let reply = receive(mut d, true).get()?
-            let done = reply.event is .Pages { event: .DuplicatesFound { .. } }
-            b.reply(reply.id, reply.event)
-            if done { break }
-        }
-        assert b.tabs[0].panes[0].pages.duplicates.found.is_some()
-        // Default scan skips files under 100 KB; Include Smaller Files finds them.
-        assert b.tabs[0].panes[0].pages.duplicates.found.clone().get()?.groups.is_empty()
+        land_answer(desk, dir, mut b)?
+        assert b.tabs[0].panes[0].pages.duplicates.found is .Some(found) && found.files == 2 && found.groups.is_empty()
         b.update(.Pages(.DuplicatesSmaller { pane: 0, smaller: true }))
-        assert submit(b.outbox.pop()?)
-        loop {
-            let reply = receive(mut d, true).get()?
-            let done = reply.event is .Pages { event: .DuplicatesFound { .. } }
-            b.reply(reply.id, reply.event)
-            if done { break }
-        }
-        assert b.tabs[0].panes[0].pages.duplicates.found.clone().get()?.groups.len() == 1
+        assert b.outbox.remove(0)?.task is .Dismiss { .. }
+        land_answer(desk, dir, mut b)?
+        assert b.tabs[0].panes[0].pages.duplicates.reading
+        assert b.tabs[0].panes[0].pages.duplicates.found is .Some(found) && found.groups.len() == 1
         b.update(.Pages(.DuplicatesToggleCopy { pane: 0, group: 0, member: 0 }))
         b.update(.Pages(.DuplicatesToggleCopy { pane: 0, group: 0, member: 1 }))
         assert b.tabs[0].panes[0].pages.duplicates.trash.len() == 1
         b.update(.Pages(.DuplicatesReview(0)))
-        assert submit(b.outbox.pop()?)
-        let plan = receive(mut d, true).get()?
-        b.reply(plan.id, plan.event)
-        assert b.pages.modal is .ReviewDuplicates(_)
+        land_answer(desk, dir, mut b)?
+        assert b.pages.modal is .ReviewDuplicates(review) && review.moving == 1 && review.frees > 0
+            && review.groups[0].trash == [first.clone()] && review.groups[0].keep == [second.clone()]
         b.escape()
         assert b.pages.modal is .None
         assert submit(b.outbox.pop()?)
@@ -110,6 +110,34 @@ test "duplicate review keeps the last copy and dismissing never changes either f
         assert b.tabs[0].panes[0].history.here.page == .Folder
         assert std.sys.Fs.read_text(first)? == "same bytes"
         assert std.sys.Fs.read_text(second)? == "same bytes"
+    }
+}
+
+test "a stopped scan shows what it found and stays open to review" {
+    provide { std.sys.Host, Native, core.Calls } {
+        let tmp = std.r#test.TempDir.with_prefix("monodrive-")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let dir = tmp.path()
+        std.sys.write_text("$dir/a.txt", "same bytes")?
+        std.sys.write_text("$dir/b.txt", "same bytes")?
+        let d = Desktop.open()
+        defer d.close()
+        let desk = d.desk
+        let last = Event.Done
+        core.Calls.begin(desk, 7)
+        provide { ScratchCore(desk, 7, dir) } {
+            last = answer(.Pages { task: .ScanDuplicates { folder: dir.clone(), smaller: true } }) { move event =>
+                if event is .Pages { event: .DuplicatesReading } { core.Calls.stop(desk, 7) }
+            }
+        }
+        core.Calls.end(desk, 7)
+        assert last is .Pages { event: .DuplicatesFound { data } } && data.stopped == .Some(.Cancelled)
+            && data.groups.len() == 1 && data.groups[0].matched == .Size
+        core.Calls.begin(desk, 8)
+        provide { ScratchCore(desk, 8, dir) } {
+            let review = last_answer(.Pages { task: .ReviewDuplicates { token: 7, trash: ["$dir/a.txt"] } })
+            assert review is .Failed { error } && error.contains("not a verified duplicate")
+        }
     }
 }
 
@@ -166,7 +194,7 @@ test "opening a directory link stays in the browser" {
 }
 
 test "archive opening stays read-only and Extract is absent for ordinary files" {
-    provide { std.sys.Host, Native } {
+    provide { std.sys.Host, Native, core.Calls } {
         let tmp = std.r#test.TempDir.with_prefix("monodrive-")?
         defer std.r#test.TempDir.close(move tmp)?
         let dir = tmp.path()
@@ -183,12 +211,9 @@ test "archive opening stays read-only and Extract is absent for ordinary files" 
         assert enabled(.Extract, b, b.tabs[0].panes[0])
         b.action(.Open)
         assert b.tabs[0].panes[0].history.here.page == .Archive
-        let request = b.outbox.pop()?
-        assert !(request.task is .Open { .. })
-        assert submit(request)
-        let result = receive(mut d, true).get()?
-        assert result.event is .Failed { .. }
-        b.reply(result.id, result.event)
+        assert b.outbox.len() == 1 && b.outbox[0].task is .Pages { task: .ArchivePage { .. } }
+        land_answer(d.desk, dir, mut b)?
+        assert b.tabs[0].panes[0].error.contains("broken.ZIP: ")
         b.action(.Back)
         assert b.tabs[0].panes[0].history.here.page == .Folder
         assert submit(b.outbox.pop()?)
@@ -201,7 +226,7 @@ test "archive opening stays read-only and Extract is absent for ordinary files" 
 }
 
 test "a numbered batch previews padded names, keeps extensions and can retry a conflict" {
-    provide { std.sys.Host, Native } {
+    provide { std.sys.Host, Native, core.Calls } {
         let tmp = std.r#test.TempDir.with_prefix("monodrive-")?
         defer std.r#test.TempDir.close(move tmp)?
         let dir = tmp.path()
@@ -220,27 +245,21 @@ test "a numbered batch previews padded names, keeps extensions and can retry a c
         b.action(.SelectAll)
         b.action(.Rename)
         assert b.tabs[0].panes[0].pages.batch.is_some()
-        assert submit(b.outbox.pop()?)
-        let r0 = receive(mut d, true).get()?
-        b.reply(r0.id, r0.event)
+        let desk = d.desk
+        land_answer(desk, dir, mut b)?
         b.update(.Pages(.BatchMode { pane: 0, mode: .Number }))
         b.update(.Pages(.BatchToggle { pane: 0, option: .NumberFirst }))
         b.update(.Pages(.BatchText { pane: 0, field: .Name, text: "Trip" }))
         b.update(.Pages(.BatchText { pane: 0, field: .Start, text: "007" }))
         while !b.outbox.is_empty() {
-            let req = b.outbox.remove(0)?
-            assert submit(req)
-            let rep = receive(mut d, true).get()?
-            b.reply(rep.id, rep.event)
+            if b.outbox[0].task is .Dismiss { .. } { let _ = b.outbox.remove(0)? } else { land_answer(desk, dir, mut b)? }
         }
         let batch1 = b.tabs[0].panes[0].pages.batch.clone().get()?
         let p1 = batch1.preview.clone().get()?
         assert p1.problems == 1
         assert p1.rows[0].problem
         b.update(.Pages(.BatchText { pane: 0, field: .Start, text: "008" }))
-        assert submit(b.outbox.pop()?)
-        let rep2 = receive(mut d, true).get()?
-        b.reply(rep2.id, rep2.event)
+        land_answer(desk, dir, mut b)?
         let batch2 = b.tabs[0].panes[0].pages.batch.clone().get()?
         let p2 = batch2.preview.clone().get()?
         assert p2.problems == 0
