@@ -5,17 +5,19 @@ priv fn copy(path: str, unshared: u64) -> core.Copy { core.Copy { path: path.clo
 test "duplicates say where each copy is, what the extra ones take and why the search stopped" {
     let met = core.Met { files: 9, unreadable: 2, stopped: .Some(.Budget) }
     let found = core.Duplicates {
-        unreadable: 1, not_downloaded: 3, stopped: .Some(.Cancelled)
+        unreadable: ["/a: denied"], not_downloaded: ["/x", "/y", "/z"], stopped: .Some(.Cancelled)
         groups: [core.CopyGroup { size: 40, matched: .Sample, members: [
-            copy("/home/u/Pics/a.jpg", 10), copy("/home/u/Pics/old/2020/a.jpg", 40), copy("/home/u/Pictures/a.jpg", 5)
-        ] }]
+            copy("/home/u/Pics/a.jpg", 10), copy("/home/u/Pics/old/2020/a.jpg", 40), copy("/home/u/Pictures/a.jpg", 5), copy("/home/u/Pics/\u{FFFD}.jpg", 90)
+        ] }, core.CopyGroup { size: 40, matched: .Content, members: [copy("/home/u/Pics/b.jpg", 10), copy("/home/u/Pics/\u{FFFD}", 10)] }]
     }
     let data = duplicates_data(met, found, "/home/u/Pics", "/home/u")
     assert data.files == 9 && data.unreadable == 3 && data.cloud == 3 && data.stopped == .Some(.Budget)
+    // A copy the page can't show doesn't count as one kept.
+    assert data.groups.len() == 1
     let group = data.groups[0]
     assert group.bytes == 40 && group.matched == .Sample && group.extra == 15
     assert [member.folder_rel.clone() for member in group.members] == ["Pics", "Pics › old › 2020", "~/Pictures"]
-    assert group.members[1].name == "a.jpg" && group.members[1].unshared == 40
+    assert group.members[1].name == "a.jpg" && group.members[1].copy.unshared == 40
     let top = duplicates_data(met, found, "/", "/home/u")
     assert top.groups[0].members[0].folder_rel == "/ › home › u › Pics"
     let alone = duplicates_data(core.Met { files: 0, unreadable: 0 }, found, "/home/u/Pics", "/home/u")
@@ -47,7 +49,7 @@ test "each kind of rule previews through core and a problem names the item witho
             assert kept.renames == 0 && kept.problems == 1 && kept.rows[1].name == "a/b"
 
             std.sys.write_text("$dir/scan.txt", "Residential lease agreement\n\nThis lease is made between the owner and the tenant.\n")?
-            let suggested = suggest_names(["$dir/scan.txt", dir.clone()], true)?
+            let suggested = suggest_names(["$dir/scan.txt", dir.clone()], .Sentence)?
             assert suggested[0].path == "$dir/scan.txt" && suggested[0].name == .Some("Residential lease agreement.txt")
             assert suggested[1].name.is_none() && suggested[1].error == .Some("Only files get suggestions.")
         }

@@ -59,7 +59,7 @@ fn Lanes.send(lanes: Lanes, request: Request) -> bool needs { Native, core.Calls
             queue(lanes.desk, lanes.analysis, request)
         .Notify { task: .CheckStorage } => queue(lanes.desk, lanes.analysis, request)
         .Pages { task: .ScanDuplicates { .. } } => queue(lanes.desk, lanes.scans, request)
-        .Pages { task: .SuggestBatch { .. } } => queue(lanes.desk, lanes.names, request)
+        .Suggest { .. } | .Pages { task: .SuggestBatch { .. } } => queue(lanes.desk, lanes.names, request)
         .Pages { task: .ReviewDuplicates { .. } | .ProposeOrganize { .. } | .PreviewBatch { .. } | .ArchivePage { .. } | .EmptyTrashCard } =>
             queue(lanes.desk, lanes.plans, request)
         .Pages { task: .StopDuplicates { token } } => {
@@ -149,10 +149,10 @@ fn answer(task: Task, say: |move Event| -> ()) -> Event needs { core.Core, std.s
                 .ScanDuplicates { folder, smaller } => .Pages { event: .DuplicatesFound {
                     data: find_duplicates(folder, smaller) { move event => say(move event) }?
                 } }
-                .ReviewDuplicates { token, trash } => .Pages { event: .DuplicatesReview { review: review_copies(token, trash)? } }
+                .ReviewDuplicates { token, groups, trash } => .Pages { event: .DuplicatesReview { review: review_copies(token, groups, trash)? } }
                 .ProposeOrganize { folder } => .Pages { event: .OrganizeProposal { data: propose_folders(folder)? } }
                 .PreviewBatch { paths, rule, folder } => .Pages { event: .BatchPreview { preview: preview_names(paths, rule, folder)? } }
-                .SuggestBatch { paths, sentence_case } => .Pages { event: .BatchSuggestions { rows: suggest_names(paths, sentence_case)? } }
+                .SuggestBatch { paths, sentence_case } => .Pages { event: .BatchSuggestions { rows: suggest_names(paths, name_style(sentence_case))? } }
                 .ArchivePage { path, folder, sort } => .Pages { event: read_archive(path, folder, sort)? }
                 .EmptyTrashCard => .Pages { event: .EmptyTrashCard { message: ask_empty_trash()? } }
                 .OverviewClean { path } => .Changed { changed: clean_suggestion(path)? }
@@ -235,6 +235,7 @@ fn answer(task: Task, say: |move Event| -> ()) -> Event needs { core.Core, std.s
             .Change { change } => .Changed { changed: run_change(change)? }
             .Jobs => .Jobs { jobs: read_jobs()? }
             .Restorable { paths } => .Restorable { paths: read_restorable(paths)? }
+            .Suggest { path, sentence_case } => .Suggested { name: core.suggest_name(path, name_style(sentence_case))? }
             .Details { path, mode } => .Details { details: read_details(path, mode)? }
             .Share { task: share_task } => answer_share(share_task)?
             _ => .Failed { error: "The desktop service is unavailable." }

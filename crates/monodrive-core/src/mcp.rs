@@ -14,11 +14,11 @@ mod server;
 mod session;
 mod tools;
 
-pub use contract::{Profile, code_of};
+pub use contract::{Change, Profile, ToolError, code_of};
 #[cfg(feature = "rules")]
 pub use server::{Server, serve_stdio};
 pub use session::Session;
-pub use tools::{TOOLS, Tool};
+pub use tools::{TOOLS, Tool, local};
 
 #[cfg(test)]
 mod tests;

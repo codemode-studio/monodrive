@@ -176,23 +176,23 @@ priv fn sample_duplicates() -> DuplicatePageData {
             DupGroup {
                 bytes: 9_000_000, matched: .Content, extra: 18_000_000
                 members: [
-                    DupMember { path: "/Users/sam/Downloads/Sequoia trip.mov", name: "Sequoia trip.mov", folder_rel: "Downloads", unshared: 9_000_000 }
-                    DupMember { path: "/Users/sam/Downloads/Videos to edit/Sequoia trip.mov", name: "Sequoia trip.mov", folder_rel: "Downloads › Videos to edit", unshared: 9_000_000 }
-                    DupMember { path: "/Users/sam/Downloads/Shared from Sam/Sequoia trip.mov", name: "Sequoia trip.mov", folder_rel: "Downloads › Shared from Sam", unshared: 9_000_000 }
+                    DupMember { copy: core.Copy { path: "/Users/sam/Downloads/Sequoia trip.mov", unshared: 9_000_000 }, name: "Sequoia trip.mov", folder_rel: "Downloads" }
+                    DupMember { copy: core.Copy { path: "/Users/sam/Downloads/Videos to edit/Sequoia trip.mov", unshared: 9_000_000 }, name: "Sequoia trip.mov", folder_rel: "Downloads › Videos to edit" }
+                    DupMember { copy: core.Copy { path: "/Users/sam/Downloads/Shared from Sam/Sequoia trip.mov", unshared: 9_000_000 }, name: "Sequoia trip.mov", folder_rel: "Downloads › Shared from Sam" }
                 ]
             }
             DupGroup {
                 bytes: 12_000_000, matched: .Content, extra: 12_000_000
                 members: [
-                    DupMember { path: "/Users/sam/Downloads/Xcode_16.2.xip", name: "Xcode_16.2.xip", folder_rel: "Downloads", unshared: 12_000_000 }
-                    DupMember { path: "/Users/sam/Downloads/Old installers/Xcode_16.2.xip", name: "Xcode_16.2.xip", folder_rel: "Downloads › Old installers", unshared: 12_000_000 }
+                    DupMember { copy: core.Copy { path: "/Users/sam/Downloads/Xcode_16.2.xip", unshared: 12_000_000 }, name: "Xcode_16.2.xip", folder_rel: "Downloads" }
+                    DupMember { copy: core.Copy { path: "/Users/sam/Downloads/Old installers/Xcode_16.2.xip", unshared: 12_000_000 }, name: "Xcode_16.2.xip", folder_rel: "Downloads › Old installers" }
                 ]
             }
             DupGroup {
                 bytes: 4_000_000, matched: .Sample, extra: 4_000_000
                 members: [
-                    DupMember { path: "/Users/sam/Downloads/Figma-126.4.dmg", name: "Figma-126.4.dmg", folder_rel: "Downloads", unshared: 4_000_000 }
-                    DupMember { path: "/Users/sam/Downloads/Old installers/Figma-126.4.dmg", name: "Figma-126.4.dmg", folder_rel: "Downloads › Old installers", unshared: 4_000_000 }
+                    DupMember { copy: core.Copy { path: "/Users/sam/Downloads/Figma-126.4.dmg", unshared: 4_000_000 }, name: "Figma-126.4.dmg", folder_rel: "Downloads" }
+                    DupMember { copy: core.Copy { path: "/Users/sam/Downloads/Old installers/Figma-126.4.dmg", unshared: 4_000_000 }, name: "Figma-126.4.dmg", folder_rel: "Downloads › Old installers" }
                 ]
             }
         ]

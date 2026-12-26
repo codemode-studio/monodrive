@@ -1,83 +1,24 @@
-use super::{Answer, Run, absolute, allowed, json};
-use crate::service::Pending;
+use super::{Answer, Run, json};
 use monodrive_core::{
-    disk, naming,
+    disk,
     ops::{
-        self, Request, organize,
+        self, Request,
         rename::{Plan, Rule},
     },
-    storage::{self, Duplicates, Group, Stop},
     volumes::{self, Volume},
 };
 use serde::{Deserialize, Serialize};
 use std::{
     io::ErrorKind,
     path::{Path, PathBuf},
-    sync::Arc,
 };
-
-const EXPIRED: &str = "This scan has expired.";
 
 #[derive(Deserialize)]
 pub(super) enum Ask {
-    /// Meets every file in the folder and keeps the report for `Duplicates`.
-    Meet {
-        folder: PathBuf,
-    },
-    /// Compares what `Meet` met and holds the result for `Copies`.
-    Duplicates {
-        floor: u64,
-    },
-    /// Holds the cleanup it answers with, for the user to confirm.
-    Copies {
-        scan: u64,
-        trash: Vec<PathBuf>,
-    },
-    /// Holds the whole proposal, of which it answers `shown` files a folder.
-    Organize {
-        folder: PathBuf,
-        shown: usize,
-    },
     /// Holds the renames as worked out, so only the same ones can run.
-    Rename {
-        paths: Vec<PathBuf>,
-        rule: Rule,
-    },
-    SuggestName {
-        path: PathBuf,
-        style: naming::Style,
-    },
+    Rename { paths: Vec<PathBuf>, rule: Rule },
     /// Holds exactly the items it counts.
     EmptyTrash,
-}
-
-#[derive(Serialize)]
-struct Met {
-    files: u64,
-    unreadable: usize,
-    stopped: Option<Stop>,
-}
-
-#[derive(Serialize)]
-struct Found<'a> {
-    groups: &'a [Group],
-    unreadable: usize,
-    not_downloaded: usize,
-    stopped: Option<Stop>,
-}
-
-#[derive(Serialize)]
-struct Proposal {
-    groups: Vec<Destination>,
-    unplaced: usize,
-}
-
-#[derive(Serialize)]
-struct Destination {
-    folder: String,
-    reason: String,
-    shown: Vec<String>,
-    files: usize,
 }
 
 #[derive(Serialize)]
@@ -89,57 +30,6 @@ struct Trashed {
 impl Ask {
     pub(super) fn answer(self, run: &Run) -> Answer {
         match self {
-            Self::Meet { folder } => {
-                let report = storage::scan(allowed(&folder)?, &run.scan(), None)?;
-                let met = Met {
-                    files: report.root().usage.files,
-                    unreadable: report.unreadable.len(),
-                    stopped: report.stopped,
-                };
-                run.keep(Pending::Met(report));
-                json(&met)
-            }
-            Self::Duplicates { floor } => {
-                let Some(Pending::Met(report)) = run.desk.replies.take(run.id) else {
-                    return Err(EXPIRED.into());
-                };
-                let mut found = report.duplicates(&|size| size >= floor, &run.scan(), None);
-                only_shown(&mut found);
-                let answer = json(&Found {
-                    groups: &found.groups,
-                    unreadable: found.unreadable.len(),
-                    not_downloaded: found.not_downloaded.len(),
-                    stopped: found.stopped,
-                });
-                run.keep(Pending::Duplicates(Arc::new(found)));
-                answer
-            }
-            Self::Copies { scan, trash } => {
-                let found = run.desk.replies.duplicates(scan).ok_or(EXPIRED)?;
-                let mut cleanup = found.cleanup(&trash)?;
-                for group in &mut cleanup.groups {
-                    // One trashed from this page since the scan is no longer kept.
-                    group
-                        .keep
-                        .retain(|kept| kept.path.symlink_metadata().is_ok());
-                }
-                run.hold(cleanup.request());
-                json(&cleanup)
-            }
-            Self::Organize { folder, shown } => {
-                let organize::Proposal {
-                    groups, unplaced, ..
-                } = organize::propose(absolute(&folder)?)?;
-                let answer = json(&Proposal {
-                    groups: groups
-                        .iter()
-                        .map(|group| destination(group, shown))
-                        .collect(),
-                    unplaced,
-                });
-                run.hold(Request::Organize { groups });
-                answer
-            }
             Self::Rename { paths, rule } => {
                 let plan = Plan::new(&paths, &rule);
                 run.hold(Request::RenameMany {
@@ -150,37 +40,11 @@ impl Ask {
                 });
                 json(&plan)
             }
-            Self::SuggestName { path, style } => json(&naming::suggest(&path, style)?),
             Self::EmptyTrash => {
                 let trash = disk::home_trash().ok_or("Couldn't locate the Trash.")?;
                 count_trash(run, &trash, &volumes::list())
             }
         }
-    }
-}
-
-/// Leaves out names the page can't show, which must not count as a copy kept.
-fn only_shown(found: &mut Duplicates) {
-    for group in &mut found.groups {
-        group
-            .members
-            .retain(|member| member.path.to_str().is_some());
-    }
-    found.groups.retain(|group| group.members.len() > 1);
-}
-
-fn destination(group: &organize::Group, shown: usize) -> Destination {
-    Destination {
-        folder: group.folder.display().to_string(),
-        reason: group.reason.clone(),
-        shown: group
-            .items
-            .iter()
-            .take(shown)
-            .filter_map(|item| item.path.file_name())
-            .map(|name| name.to_string_lossy().into_owned())
-            .collect(),
-        files: group.items.len(),
     }
 }
 
@@ -238,12 +102,11 @@ mod tests {
             Desk,
             tests::{begin, desk},
         },
-        onboarding::IndexGate,
-        service::{Event, PagesEvent, Sender},
+        service::Pending,
     };
-    use monodrive_core::{ops::Copies, paths};
+    use monodrive_core::paths;
     use serde_json::{Value, json};
-    use std::fs;
+    use std::{fs, sync::Arc};
 
     fn folder() -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::tempdir().unwrap();
@@ -262,127 +125,6 @@ mod tests {
             Some(Pending::Operation(request)) => request,
             _ => panic!("nothing held"),
         }
-    }
-
-    fn scan(desk: &Desk, run: u64, folder: &Path, floor: u64) -> Value {
-        begin(desk, run);
-        ask(desk, run, json!({ "Meet": { "folder": folder } })).unwrap();
-        ask(desk, run, json!({ "Duplicates": { "floor": floor } })).unwrap()
-    }
-
-    #[test]
-    fn reviewed_copies_are_held_as_scanned_and_one_shown_copy_always_stays() {
-        let (_dir, root) = folder();
-        let [a, b, solo] = ["a", "b", "solo"].map(|name| root.join(name));
-        fs::write(&a, "same bytes").unwrap();
-        fs::write(&b, "same bytes").unwrap();
-        fs::write(&solo, "same size!").unwrap();
-        #[cfg(target_os = "linux")]
-        {
-            use std::os::unix::ffi::OsStrExt;
-            let unshown = std::ffi::OsStr::from_bytes(b"\xff");
-            fs::write(root.join(unshown), "same bytes").unwrap();
-        }
-        let desk = desk();
-        assert_eq!(scan(&desk, 6, &root, 1_000)["groups"], json!([]));
-        let found = scan(&desk, 7, &root, 1);
-        let members = found["groups"][0]["members"].as_array().unwrap();
-        assert_eq!(members.len(), 2);
-
-        let review = |run: u64, trash: &[&Path]| {
-            begin(&desk, run);
-            ask(
-                &desk,
-                run,
-                json!({ "Copies": { "scan": 7, "trash": trash } }),
-            )
-        };
-        let why = review(8, &[&a, &b]).unwrap_err();
-        assert!(why.contains("Keep at least one"), "{why}");
-        review(8, &[&solo]).unwrap_err();
-        assert!(desk.replies.take(8).is_none());
-
-        let scanned = [&a, &b].map(|path| disk::stamp(path).unwrap());
-        fs::write(&b, "edited since the scan").unwrap();
-        for run in [9, 10] {
-            review(run, &[&b]).unwrap();
-            let Request::TrashDuplicates { groups } = held(&desk, run) else {
-                panic!("not a cleanup");
-            };
-            let [Copies { keep, trash }] = groups.as_slice() else {
-                panic!("not one group");
-            };
-            assert_eq!((&keep[0].path, keep[0].found), (&a, scanned[0]));
-            assert_eq!((&trash[0].path, trash[0].found), (&b, scanned[1]));
-        }
-
-        fs::rename(&a, root.join("moved")).unwrap();
-        let cleanup = review(10, &[&b]).unwrap();
-        assert_eq!(cleanup["groups"][0]["keep"], json!([]));
-
-        desk.replies.take(7);
-        assert_eq!(review(11, &[&b]).unwrap_err(), EXPIRED);
-    }
-
-    #[test]
-    fn a_stopped_scan_answers_what_it_found_and_a_dismissed_one_keeps_nothing() {
-        let (_dir, root) = folder();
-        fs::write(root.join("a"), "same bytes").unwrap();
-        fs::write(root.join("b"), "same bytes").unwrap();
-        let desk = desk();
-        begin(&desk, 7);
-        ask(&desk, 7, json!({ "Meet": { "folder": root } })).unwrap();
-        desk.stop(7);
-        let found = ask(&desk, 7, json!({ "Duplicates": { "floor": 1 } })).unwrap();
-        assert_eq!(found["stopped"], "Cancelled");
-        assert_eq!(found["groups"][0]["matched"], "Size");
-        begin(&desk, 8);
-        let trash = json!({ "Copies": { "scan": 7, "trash": [root.join("a")] } });
-        let why = ask(&desk, 8, trash).unwrap_err();
-        assert!(why.contains("not a verified duplicate"), "{why}");
-
-        begin(&desk, 9);
-        desk.stop(9);
-        let met = ask(&desk, 9, json!({ "Meet": { "folder": root } })).unwrap();
-        assert_eq!(met["stopped"], "Cancelled");
-
-        begin(&desk, 10);
-        let stop = super::super::lock(&desk.runs)[&10].clone();
-        let run = Run {
-            id: 10,
-            desk: &desk,
-            progress: stop.progress,
-            mount: stop.mount,
-        };
-        desk.cancel(10);
-        run.hold(Request::Undo);
-        assert!(run.scan().is_cancelled());
-        assert!(desk.replies.take(10).is_none());
-    }
-
-    #[test]
-    fn a_long_scan_says_how_many_files_it_met() {
-        let (_dir, root) = folder();
-        for n in 0..4096 {
-            fs::write(root.join(n.to_string()), "").unwrap();
-        }
-        let (told, said) = std::sync::mpsc::channel();
-        let desk = Desk::new(
-            Sender::new(move |id, event| {
-                if let Event::Pages {
-                    event: PagesEvent::DuplicatesProgress { items, .. },
-                } = event
-                {
-                    told.send((id, items)).unwrap();
-                }
-            }),
-            IndexGate::system(),
-            Arc::default(),
-            Arc::default(),
-            Arc::default(),
-        );
-        scan(&desk, 7, &root, 1);
-        assert_eq!(said.try_recv(), Ok((7, 4096)));
     }
 
     #[test]
@@ -427,33 +169,6 @@ mod tests {
         settle(&mut request, &[], false).unwrap();
         assert!(!skips(&request));
         settle(&mut request, &[root], false).unwrap_err();
-    }
-
-    #[test]
-    fn organizing_moves_only_reviewed_files_to_folders_chosen_from_the_review() {
-        let (_dir, root) = folder();
-        for name in ["a.pdf", "b.pdf", "c.jpg", "mystery.xyz"] {
-            fs::write(root.join(name), name).unwrap();
-        }
-        let desk = desk();
-        begin(&desk, 7);
-        let organize = json!({ "Organize": { "folder": root, "shown": 1 } });
-        let answer = ask(&desk, 7, organize).unwrap();
-        assert_eq!(answer["unplaced"], 1);
-        assert_eq!(answer["groups"][0]["shown"], json!(["a.pdf"]));
-        assert_eq!(answer["groups"][0]["files"], 2);
-        fs::write(root.join("late.pdf"), "new").unwrap();
-
-        let mut request = held(&desk, 7);
-        settle(&mut request, &[], false).unwrap_err();
-        settle(&mut request, &[root.join("Other")], false).unwrap_err();
-        settle(&mut request, &[root.join("Documents")], false).unwrap();
-        let Request::Organize { groups } = request else {
-            panic!("not an organize");
-        };
-        assert_eq!(groups.len(), 1);
-        let moving: Vec<_> = groups[0].items.iter().map(|item| &item.path).collect();
-        assert_eq!(moving, [&root.join("a.pdf"), &root.join("b.pdf")]);
     }
 
     #[test]

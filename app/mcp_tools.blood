@@ -3,17 +3,29 @@ namespace monodrive
 /// The tools Blood answers itself, by their names in snake_case. One that's
 /// listed here has an entry and runs.
 @derive(Copy, Eq, std.Variants, std.Name, std.FromName)
-enum OwnTool { Overview }
+enum OwnTool { FolderSize, Overview, StorageScan, Duplicates, CleanupDuplicates, Organize, SuggestNames }
 
 fn OwnTool.spec(tool: OwnTool) -> ToolSpec {
     match tool {
+        .FolderSize => folder_size_tool()
         .Overview => overview_tool()
+        .StorageScan => storage_scan_tool()
+        .Duplicates => duplicates_tool()
+        .CleanupDuplicates => cleanup_duplicates_tool()
+        .Organize => organize_tool()
+        .SuggestNames => suggest_names_tool()
     }
 }
 
 fn OwnTool.run(tool: OwnTool, arguments: std.json.Value) -> ToolReply needs { core.Core, std.sys.Clock } fails { ToolError, core.Failure } {
     match tool {
+        .FolderSize => run_folder_size(arguments_as(tool, arguments)?)?
         .Overview => run_overview(arguments_as(tool, arguments)?)?
+        .StorageScan => run_storage_scan(arguments_as(tool, arguments)?)?
+        .Duplicates => run_duplicates(arguments_as(tool, arguments)?)?
+        .CleanupDuplicates => run_cleanup_duplicates(arguments_as(tool, arguments)?)?
+        .Organize => run_organize(arguments_as(tool, arguments)?)?
+        .SuggestNames => run_suggest_names(arguments_as(tool, arguments)?)?
     }
 }
 
@@ -39,6 +51,8 @@ struct ToolHints {
 }
 
 const READS: ToolHints = ToolHints { read_only: true, idempotent: true }
+/// It moves, renames, replaces or removes something.
+const CHANGES: ToolHints = ToolHints { destructive: true }
 
 @derive(std.Json)
 priv struct ToolEntry {
@@ -142,6 +156,67 @@ priv fn type_name(name: str) -> str {
 fn arguments_as<T: std.Json + Shaped>(tool: OwnTool, arguments: std.json.Value) -> T fails { ToolError } {
     if Shaped.shape<T>().misfit(arguments, type_name(std.Name.name(tool))) is .Some(why) { fail ToolError.new(.InvalidArgument, why) }
     std.json.decode<T>(arguments.encode()) ?? { fail ToolError.new(.InvalidArgument, "The arguments don't fit this tool.") }
+}
+
+/// The local files `paths` name. A server's or an archive's are refused.
+fn OwnTool.local(tool: OwnTool, paths: Vec<str>) -> Vec<str> needs { core.Core } fails { ToolError, core.Failure } {
+    match core.local_paths(paths, std.Name.name(tool))? {
+        .Done { value } => value.clone()
+        .Refused { error } => { fail error.clone() }
+    }
+}
+
+/// One item a change was asked about: where it is now, or why it didn't change.
+@derive(std.Json, Shaped)
+priv struct ChangedSaid {
+    path: str
+    to: Option<str>
+    error: Option<str>
+    method: Option<CopyMethod>
+}
+
+@derive(std.Json, Copy)
+@std.Json(rename_all: "snake_case")
+priv enum CopyMethod { Clone, Copy }
+
+impl Shaped for CopyMethod {
+    fn shape() -> Shape {
+        .Choice { about: "How a copy's data was written: clone when it shares blocks with its source on one APFS volume.", of: ["clone", "copy"] }
+    }
+}
+
+/// What a tool with a dry run replies: the plan and its token, or what running
+/// it did.
+@derive(std.Json, Shaped)
+struct PlannedSaid<P: std.Json + Shaped> {
+    /// A dry run's plan.
+    @std.Json(omit_empty: true) plan: Option<P> = .None
+    /// Pass as confirm, within 10 minutes, to run exactly the plan once.
+    @std.Json(omit_empty: true) token: Option<str> = .None
+    /// "Rename", or "Undo Rename".
+    @std.Json(omit_empty: true) title: Option<str> = .None
+    @std.Json(omit_empty: true) items: Option<Vec<ChangedSaid>> = .None
+    /// Items that didn't change; each says why.
+    @std.Json(omit_empty: true) failed: Option<u64> = .None
+    /// The owner stopped partway and read these results back from the disk.
+    @std.Json(omit_empty: true) interrupted: Option<bool> = .None
+    /// The job still moving the items left: job_status follows it.
+    @std.Json(omit_empty: true) job: Option<str> = .None
+}
+
+/// Keeps the plan this request holds and says so: its `text`, then the token
+/// that carries it out.
+fn OwnTool.planned<P: std.Json + Shaped>(tool: OwnTool, text: str, move plan: P) -> ToolReply needs { core.Core } fails { core.Failure } {
+    let token = core.keep_plan(std.Name.name(tool))?
+    ToolReply.new("${text}token: $token\n", PlannedSaid { plan: Option.Some(move plan), token: .Some(token) })
+}
+
+/// Carries out the plan a dry run of `tool` kept under `token`.
+fn OwnTool.confirm(tool: OwnTool, token: str, request_id: Option<str>) -> ToolReply needs { core.Core } fails { ToolError, core.Failure } {
+    match core.confirm_plan(std.Name.name(tool), token, request_id)? {
+        .Done { value } => ToolReply { text: value.text.clone(), data: value.change.clone() }
+        .Refused { error } => { fail error.clone() }
+    }
 }
 
 @derive(std.Json)

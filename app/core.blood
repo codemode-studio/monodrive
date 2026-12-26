@@ -33,11 +33,13 @@ pub enum Ask {
     Disk { ask: DiskAsk }
     Markdown { ask: MarkdownAsk }
     Mcp { ask: McpAsk }
+    Names { ask: NamesAsk }
     Notices { ask: NoticesAsk }
     Overview { ask: OverviewAsk }
     Plans { ask: PlansAsk }
     Settings { ask: SettingsAsk }
     Sharing { ask: SharingAsk }
+    Space { ask: SpaceAsk }
     Worktrees { ask: WorktreesAsk }
 }
 

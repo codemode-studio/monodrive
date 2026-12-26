@@ -198,8 +198,7 @@ impl Desktop {
             Task::MeasureFolder { .. } | Task::ForgetSizes => &self.sizes,
             Task::Edit {
                 task: crate::edits::EditTask::Open { .. },
-            }
-            | Task::Suggest { .. } => &self.preview,
+            } => &self.preview,
             Task::ForgetRepo { .. } | Task::Register { .. } | Task::Dismiss { .. } => {
                 &self.analysis
             }

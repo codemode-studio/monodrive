@@ -29,6 +29,12 @@ pub(super) enum Ask {
     Resolve { paths: Vec<PathBuf> },
     /// Whether each path is itself a folder, and downloaded.
     LocalFolders { paths: Vec<PathBuf> },
+    /// Whether anything is at each path itself, a link counting as one.
+    Present { paths: Vec<PathBuf> },
+    /// Each path with its folder's links resolved, and the item's size.
+    Items { paths: Vec<PathBuf> },
+    /// Why each name can't name an item, if it can't.
+    NameProblems { names: Vec<String> },
     /// A file several processes change, and which write of it this is.
     Shared { path: PathBuf },
     /// Writes `text` over the write `was`, under the file's lock. False when
@@ -51,6 +57,28 @@ enum Kind {
 struct Shared {
     text: String,
     written: disk::Written,
+}
+
+#[derive(Serialize)]
+struct Item {
+    path: String,
+    size: u64,
+}
+
+fn item(path: &Path) -> Result<Item, String> {
+    let fail = |e: std::io::Error| format!("{}: {e}", path.display());
+    let size = std::fs::symlink_metadata(path).map_err(fail)?.len();
+    let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
+        return Err(format!("{}: not a file.", path.display()));
+    };
+    Ok(Item {
+        path: paths::canonical(folder)
+            .map_err(fail)?
+            .join(name)
+            .to_string_lossy()
+            .into_owned(),
+        size,
+    })
 }
 
 fn kind(path: &Path) -> Option<Kind> {
@@ -111,6 +139,16 @@ impl Ask {
                 text(paths::canonical(path).ok()?)
             }),
             Self::LocalFolders { paths } => each(&paths, local_folder),
+            Self::Present { paths } => each(&paths, |path| path.symlink_metadata().is_ok()),
+            Self::Items { paths } => {
+                let items: Result<Vec<Item>, String> =
+                    paths.iter().map(|path| item(path)).collect();
+                json(&items?)
+            }
+            Self::NameProblems { names } => {
+                let why = |name: &String| disk::check_name(name).err();
+                json(&names.iter().map(why).collect::<Vec<_>>())
+            }
             Self::Shared { path } => {
                 json(&disk::read_shared(&path).map(|(bytes, written)| Shared {
                     text: String::from_utf8(bytes).unwrap_or_default(),

@@ -7,6 +7,9 @@ pub enum McpAsk {
     Named { client: Option<str> }
     Tools
     Call { name: str, @std.Json(raw: true) arguments: str }
+    Local { paths: Vec<str>, tool: str }
+    Keep { tool: str }
+    Confirm { tool: str, token: str, request_id: Option<str> }
     Connected { ids: Vec<str> }
     Find { name: str, limit: u64 }
     Code { message: str }
@@ -32,9 +35,13 @@ pub struct ToolListed {
     @std.Json(raw: true) entry: str = "{}"
 }
 
-/// What a tool that hasn't moved replied, and the scan it made if any.
+/// What a tool goes on with, or the error it replies with.
 @derive(std.Json)
-pub struct ToolCalled { @std.Json(raw: true) result: str, scanned: Option<ScanSummary> = .None }
+pub enum Tried<T> { Done { value: T }, Refused { error: monodrive.ToolError } }
+
+/// What carrying out a dry run's plan did, in words and as a change's data.
+@derive(std.Json)
+pub struct Ran { text: str, @std.Json(raw: true) change: str }
 
 priv fn mcp<T: std.Json>(move ask: McpAsk) -> T needs { Core } fails { Failure } { read(.Mcp { ask: move ask })? }
 
@@ -52,8 +59,24 @@ pub fn tools_in_core() -> Vec<ToolListed> needs { Core } fails { Failure } { mcp
 
 /// `tools/call`'s result from a tool that hasn't moved, or `None` when there's
 /// no such tool.
-pub fn call_tool(name: str, arguments: str) -> Option<ToolCalled> needs { Core } fails { Failure } {
-    mcp(.Call { name: name.clone(), arguments: arguments.clone() })?
+pub fn call_tool(name: str, arguments: str) -> Option<str> needs { Core } fails { Failure } {
+    let said = std.text.from_utf8(Core.ask(.Mcp { ask: .Call { name: name.clone(), arguments: arguments.clone() } })?) ?? { fail .Said(UNREADABLE) }
+    if said == "null" { .None } else { .Some(said) }
+}
+
+/// The local files `paths` name, for `tool`, which works on no others.
+pub fn local_paths(paths: Vec<str>, tool: str) -> Tried<Vec<str>> needs { Core } fails { Failure } {
+    mcp(.Local { paths: paths.clone(), tool: tool.clone() })?
+}
+
+/// Keeps the change this request holds, which a dry run of `tool` showed, and
+/// answers with the token that carries it out once, within 10 minutes.
+pub fn keep_plan(tool: str) -> str needs { Core } fails { Failure } { mcp(.Keep { tool: tool.clone() })? }
+
+/// Carries out what a dry run of `tool` kept under `token`, for the session's
+/// agent.
+pub fn confirm_plan(tool: str, token: str, request_id: Option<str>) -> Tried<Ran> needs { Core } fails { Failure } {
+    mcp(.Confirm { tool: tool.clone(), token: token.clone(), request_id: request_id.clone() })?
 }
 
 /// Which of the SSH servers `ids` the session has open.

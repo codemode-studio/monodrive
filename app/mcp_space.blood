@@ -1,0 +1,327 @@
+namespace monodrive
+
+@derive(std.Json, Shaped)
+priv struct FolderSizeArgs { path: str, timeout_seconds: u64 = 10 }
+
+@derive(std.Json, Shaped)
+priv struct FolderSizeSaid {
+    path: str
+    bytes: u64
+    on_disk: u64
+    files: u64
+    folders: u64
+    /// Folders that couldn't be read; what's in them isn't counted.
+    unreadable: u64
+    /// Cloud placeholders, counted at their size without downloading.
+    not_downloaded: u64
+    /// It stopped at the timeout; these are what it had counted.
+    partial: bool
+}
+
+fn folder_size_tool() -> ToolSpec {
+    ToolSpec {
+        after: "index_status", profile: .Core, hints: READS
+        input: Shaped.shape<FolderSizeArgs>(), output: Shaped.shape<FolderSizeSaid>()
+        description: "Add up every file under a folder without following links. Counts hard links once and cloud placeholders at their size without downloading them. Stops at timeout_seconds with partial: true."
+    }
+}
+
+fn run_folder_size(args: FolderSizeArgs) -> ToolReply needs { core.Core } fails { ToolError, core.Failure } {
+    let folder = OwnTool.FolderSize.local([args.path.clone()])?[0].clone()
+    let size = core.measure_folder(folder, args.timeout_seconds)?
+    let text = "$folder/\nsize: ${size.bytes} bytes (${size.on_disk} on disk)\nfiles: ${size.files}\nfolders: ${size.folders}\n"
+    if size.unreadable > 0 { text.push("unreadable folders: ${size.unreadable} (what couldn't be read isn't counted)\n") }
+    text.push(placeholders_said(size.placeholders))
+    if !size.complete { text.push("(stopped after ${args.timeout_seconds} s: these are partial totals; pass a larger timeout_seconds)\n") }
+    ToolReply.new(text, FolderSizeSaid {
+        path: folder, bytes: size.bytes, on_disk: size.on_disk, files: size.files, folders: size.folders
+        unreadable: size.unreadable, not_downloaded: size.placeholders, partial: !size.complete
+    })
+}
+
+/// How many placeholders a total counted without downloading them.
+priv fn placeholders_said(n: u64) -> str {
+    if n == 0 { "" } else { "not downloaded: $n placeholders, counted at their size; a placeholder folder's items aren't\n" }
+}
+
+@derive(std.Json, Shaped)
+priv struct StorageScanArgs {
+    path: str
+    /// How many of the largest files.
+    @Shaped(size: true) largest: u64 = 20
+    /// Levels of folders.
+    @Shaped(size: true) depth: u64 = 2
+    /// Folders a level.
+    @Shaped(size: true) limit: u64 = 10
+    timeout_seconds: u64 = 30
+}
+
+@derive(std.Json, Shaped)
+priv struct UsedSaid {
+    path: str
+    bytes: u64
+    on_disk: u64
+    /// What trashing it frees once the Trash is emptied.
+    unshared: u64
+}
+
+@derive(std.Json, Shaped)
+priv struct ScannedSaid {
+    path: str
+    bytes: u64
+    on_disk: u64
+    unshared: u64
+    files: u64
+    folders: u64
+    largest: Vec<UsedSaid>
+    /// The folders holding the most, a level at a time, most first.
+    folders_by_size: Vec<UsedSaid>
+    /// Folders or items that couldn't be read, with why.
+    unreadable: Vec<str>
+    /// It stopped early; totals are what it got to.
+    partial: bool
+}
+
+fn storage_scan_tool() -> ToolSpec {
+    ToolSpec {
+        after: "overview", profile: .Core, hints: READS
+        input: Shaped.shape<StorageScanArgs>(), output: Shaped.shape<ScannedSaid>()
+        description: "What takes up space in a folder: totals, the largest files, and the folders holding the most. on_disk is the blocks files take; unshared is what trashing them frees once the Trash is emptied. Stops at timeout_seconds with partial: true."
+    }
+}
+
+fn run_storage_scan(args: StorageScanArgs) -> ToolReply needs { core.Core, std.sys.Clock } fails { ToolError, core.Failure } {
+    let folder = OwnTool.StorageScan.local([args.path.clone()])?[0].clone()
+    let scan = core.scan_folder(folder, args.timeout_seconds, args.largest, args.depth, args.limit)?
+    keep_drive_scan(scan.summary)?
+    ToolReply.new(scan_text(scan, args), ScannedSaid {
+        path: scan.total.path.clone(), bytes: scan.total.bytes, on_disk: scan.total.on_disk, unshared: scan.total.unshared
+        files: scan.files, folders: scan.folders
+        largest: scan.largest.map { file => used_said(file) }
+        folders_by_size: scan.tree.map { folder => used_said(folder.used) }
+        unreadable: scan.unreadable.clone(), partial: scan.stopped.is_some()
+    })
+}
+
+priv fn used_said(used: core.Used) -> UsedSaid {
+    UsedSaid { path: used.path.clone(), bytes: used.bytes, on_disk: used.on_disk, unshared: used.unshared }
+}
+
+/// Bytes, on disk, and what's unshared when clones or snapshots share some.
+priv fn used_text(used: core.Used) -> str {
+    "${used.bytes} bytes, ${used.on_disk} on disk${if used.unshared < used.on_disk { ", ${used.unshared} unshared" } else { "" }}"
+}
+
+/// A scan's totals, its unreadable folders, the largest files, then its biggest
+/// folders as a tree.
+priv fn scan_text(scan: core.FolderScan, args: StorageScanArgs) -> str {
+    let total = scan.total
+    let out = "${total.path}/\nsize: ${total.bytes} bytes (${total.on_disk} on disk, ${total.unshared} unshared)\nfiles: ${scan.files}\nfolders: ${scan.folders}\n"
+    out.push(placeholders_said(total.placeholders))
+    out.push(left_out("unreadable", scan.unreadable, "what couldn't be read isn't counted"))
+    if !scan.largest.is_empty() { out.push("largest files:\n") }
+    for file in scan.largest { out.push("${file.path}  ${used_text(file)}${if file.placeholders > 0 { " (not downloaded)" } else { "" }}\n") }
+    if scan.top > 0 && args.depth > 0 {
+        out.push("folders, most on disk first:\n")
+        // How many each open folder has inside it, the one scanned first.
+        let open: Vec<u64> = [scan.top]
+        for branch in scan.tree {
+            while open.len() > branch.level + 1 { out.push(more_folders(mut open, args.limit)) }
+            out.push("${indent(branch.level)}${branch.used.path}/  ${used_text(branch.used)}${if branch.unreadable { ", partly unreadable" } else { "" }}\n")
+            if branch.level + 1 < args.depth { open.push(branch.folders) }
+        }
+        while !open.is_empty() { out.push(more_folders(mut open, args.limit)) }
+    }
+    out.push(stopped_said(scan.stopped, args.timeout_seconds, scan.most))
+    out
+}
+
+priv fn indent(level: u64) -> str { std.text.repeat("  ", level) }
+
+/// Closes the last of the `open` folders, saying how many it has past `limit`.
+priv fn more_folders(mut open: Vec<u64>, limit: u64) -> str {
+    let folders = open.pop() ?? 0
+    if folders > limit { "${indent(open.len())}(${folders - limit} more; pass a larger limit)\n" } else { "" }
+}
+
+/// How many were left out as `label`, and the first few.
+priv fn left_out(label: str, why: Vec<str>, meaning: str) -> str {
+    if why.is_empty() { return "" }
+    let out = "$label: ${why.len()} ($meaning)\n"
+    for i in 0..std.num.min(why.len(), 10) { out.push("${why[i]}\n") }
+    if why.len() > 10 { out.push("(${why.len() - 10} more)\n") }
+    out
+}
+
+priv fn stopped_said(stopped: Option<core.Stop>, timeout: u64, most: u64) -> str {
+    match stopped {
+        .None => ""
+        .Some(.Deadline) => "(Stopped after ${timeout}s: these results are partial; pass a larger timeout_seconds.)\n"
+        .Some(.Budget) => "(Stopped after $most files and folders: these results are partial; scan a smaller folder.)\n"
+        .Some(.Cancelled) => "(Cancelled: these results are partial.)\n"
+    }
+}
+
+@derive(std.Json, Shaped)
+priv struct DuplicatesArgs {
+    path: str
+    /// Smallest file size to compare, in bytes.
+    min_size: u64 = 1
+    /// Groups.
+    @Shaped(size: true) limit: u64 = 20
+    timeout_seconds: u64 = 30
+}
+
+@derive(std.Json, Shaped)
+priv struct CopiesSaid {
+    /// Each copy's length.
+    size: u64
+    /// Read whole and found the same; only these can be cleaned up.
+    verified: bool
+    paths: Vec<str>
+}
+
+@derive(std.Json, Shaped)
+priv struct DuplicatesSaid {
+    path: str
+    groups: Vec<CopiesSaid>
+    /// Bytes in extra verified copies.
+    wasted: u64
+    /// Cloud placeholders never read, so unverified.
+    not_downloaded: Vec<str>
+    unreadable: Vec<str>
+    /// More groups than limit.
+    truncated: bool
+    /// It stopped early.
+    partial: bool
+}
+
+/// How many of a group's copies the text names.
+priv const COPIES_NAMED: u64 = 20
+
+fn duplicates_tool() -> ToolSpec {
+    ToolSpec {
+        after: "storage_scan", profile: .Core, hints: READS
+        input: Shaped.shape<DuplicatesArgs>(), output: Shaped.shape<DuplicatesSaid>()
+        description: "Find files with identical contents in a folder. Same-size files are candidates; reading them whole verifies them. Hard links are one file and cloud placeholders are never read. Only verified copies can go to cleanup_duplicates."
+    }
+}
+
+fn run_duplicates(args: DuplicatesArgs) -> ToolReply needs { core.Core } fails { ToolError, core.Failure } {
+    let folder = OwnTool.Duplicates.local([args.path.clone()])?[0].clone()
+    defer core.forget_scan()?
+    let met = core.meet_files(folder, .Some(args.timeout_seconds))?
+    let found = core.find_copies(met, args.min_size, .None)?
+    let said = DuplicatesSaid {
+        path: met.path.clone(), groups: [], wasted: 0, not_downloaded: found.not_downloaded.clone(), unreadable: found.unreadable.clone()
+        truncated: found.groups.len() > args.limit, partial: found.stopped.is_some()
+    }
+    for i in 0..found.groups.len() {
+        let group = found.groups[i]
+        if group.matched == .Content { said.wasted += group.wasted() }
+        if i < args.limit { said.groups.push(CopiesSaid { size: group.size, verified: group.matched == .Content, paths: group.members.map { copy => copy.path.clone() } }) }
+    }
+    ToolReply.new(duplicates_text(met, found, args, said.wasted), said)
+}
+
+/// Verified groups and then candidates, each a header and its paths.
+priv fn duplicates_text(met: core.Met, found: core.Duplicates, args: DuplicatesArgs, wasted: u64) -> str {
+    let verified = 0u64
+    for group in found.groups { if group.matched == .Content { verified += 1 } }
+    let groups = found.groups.len()
+    let out = "${met.path}/\n$verified verified, ${groups - verified} candidates; $wasted bytes in extra verified copies\n"
+    for i in 0..std.num.min(groups, args.limit) {
+        let group = found.groups[i]
+        let what = match group.matched {
+            .Content => "verified"
+            .Sample => "candidate, same size, start, middle and end"
+            .Size => "candidate, same size"
+        }
+        out.push("$what: ${group.members.len()} copies of ${group.size} bytes\n")
+        for m in 0..std.num.min(group.members.len(), COPIES_NAMED) {
+            let copy = group.members[m]
+            out.push("${copy.path}${if copy.unshared < copy.on_disk { "  (${copy.unshared} unshared; a clone or snapshot shares the rest)" } else { "" }}\n")
+        }
+        if group.members.len() > COPIES_NAMED { out.push("(${group.members.len() - COPIES_NAMED} more copies)\n") }
+    }
+    if groups > args.limit { out.push("(${groups - args.limit} more; pass a larger limit)\n") }
+    if groups > verified { out.push("(Candidates aren't verified; only verified copies can be cleaned up.)\n") }
+    out.push(left_out("not downloaded", found.not_downloaded, "the size of another file but never read, so unverified; download them to check"))
+    out.push(left_out("unreadable", found.unreadable, "left out of the groups"))
+    out.push(stopped_said(found.stopped, args.timeout_seconds, met.most))
+    out
+}
+
+@derive(std.Json, Shaped)
+priv struct CleanupDuplicatesArgs {
+    /// The folder duplicates scanned.
+    path: Option<str> = .None
+    /// Verified copies to move to the Trash.
+    @Shaped(default: "[]") trash: Vec<str> = []
+    dry_run: bool = false
+    /// A dry run's token: trashes exactly its plan.
+    confirm: Option<str> = .None
+    timeout_seconds: u64 = 30
+    request_id: Option<str> = .None
+}
+
+@derive(std.Json, Shaped)
+priv struct CleanupSaid {
+    keep: Vec<str>
+    trash: Vec<str>
+    /// Bytes freed once the Trash is emptied, at least.
+    frees: u64
+}
+
+fn cleanup_duplicates_tool() -> ToolSpec {
+    ToolSpec {
+        after: "archive_extract", profile: .Core, hints: CHANGES
+        input: Shaped.shape<CleanupDuplicatesArgs>(), output: Shaped.shape<PlannedSaid<CleanupSaid>>()
+        description: "Move chosen duplicate copies to the Trash. dry_run: true with path and trash scans again, verifies those copies, and returns what's kept and trashed with a token; it refuses a copy that isn't verified and trashing every copy of a group. confirm: token trashes exactly that, once, within 10 minutes; copies that changed since stay."
+    }
+}
+
+fn run_cleanup_duplicates(args: CleanupDuplicatesArgs) -> ToolReply needs { core.Core } fails { ToolError, core.Failure } {
+    let tool = OwnTool.CleanupDuplicates
+    if args.confirm is .Some(token) { return tool.confirm(token, args.request_id)? }
+    if args.path is .Some(path) && args.dry_run {
+        let named = core.items_at(tool.local(args.trash)?)?
+        let folder = tool.local([path.clone()])?[0].clone()
+        defer core.forget_scan()?
+        let met = core.meet_files(folder, .Some(args.timeout_seconds))?
+        let found = core.find_copies(met, 1, .Some(named.map { item => item.size }))?
+        let plan = try { core.plan_cleanup(found.groups, named.map { item => item.path.clone() })? } catch {
+            core.Failure.Said(why) => {
+                let stopped = stopped_said(found.stopped, args.timeout_seconds, met.most)
+                fail core.Failure.Said(if stopped == "" { why } else { "$why\n$stopped" })
+            }
+            core.Failure.Cancelled => fail core.Failure.Cancelled
+        }
+        core.hold_cleanup(.None, plan)?
+        return tool.planned(cleanup_text(plan), cleanup_said(plan))?
+    }
+    fail ToolError.new(.InvalidArgument, "Dry run first with path, trash and dry_run: true, then confirm its token.")
+}
+
+priv fn cleanup_said(plan: core.Cleanup) -> CleanupSaid {
+    let said = CleanupSaid { keep: [], trash: [], frees: plan.frees }
+    for copies in plan.groups {
+        for copy in copies.keep { said.keep.push(copy.path.clone()) }
+        for copy in copies.trash { said.trash.push(copy.path.clone()) }
+    }
+    said
+}
+
+/// Each group a copy a line, kept or trashed, then what it frees.
+priv fn cleanup_text(plan: core.Cleanup) -> str {
+    let out = ""
+    let (kept, trashed) = (0u64, 0u64)
+    for copies in plan.groups {
+        for copy in copies.keep { out.push("keep: ${copy.path}\n") }
+        for copy in copies.trash { out.push("trash: ${copy.path}\n") }
+        kept += copies.keep.len()
+        trashed += copies.trash.len()
+    }
+    out.push("$trashed to trash, $kept kept; frees at least ${plan.frees} bytes once the Trash is emptied. Undo puts them back.\n")
+    out
+}

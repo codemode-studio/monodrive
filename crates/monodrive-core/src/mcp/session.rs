@@ -8,10 +8,13 @@ use crate::disk::FileId;
 use crate::entries::{self, Entry};
 use crate::index::{self, Index, Status};
 use crate::localsend::{self, Device};
-use crate::ops::{self, Job, Request, organize, rename};
+#[cfg(feature = "rules")]
+use crate::ops::organize;
+use crate::ops::{self, Job, Request, rename};
 use crate::places;
 use crate::remote::{self, Connection, Connections, RemoteError, RemotePath};
-use crate::storage::{Cleanup, Summary};
+#[cfg(feature = "rules")]
+use crate::storage::Cleanup;
 use crate::user_commands::Run;
 #[cfg(feature = "rules")]
 use crate::volumes::{self, Volume};
@@ -47,8 +50,6 @@ pub struct Session {
     /// The volumes the Overview reads.
     #[cfg(feature = "rules")]
     pub(super) volumes: Box<dyn Fn() -> Vec<Volume> + Send>,
-    /// What storage_scan last scanned, which the Overview keeps of a drive.
-    pub(super) scanned: Option<Summary>,
     /// Found on the first Git tool, and again until one is found.
     git: Option<Git>,
     /// What dry runs planned, oldest first, so a confirm runs only that.
@@ -92,8 +93,15 @@ pub(super) enum Preview {
         fingerprint: rename::Fingerprint,
         skip_problems: bool,
     },
+    #[cfg(feature = "rules")]
     Cleanup(Cleanup),
+    #[cfg(feature = "rules")]
     Organize(Vec<organize::Group>),
+    /// What the dry run of `tool`, which Blood answers, would do.
+    Held {
+        tool: String,
+        request: Request,
+    },
     Command {
         name: String,
         paths: Vec<PathBuf>,
@@ -115,7 +123,6 @@ impl Session {
             home: std::env::var_os("HOME").map(Into::into).unwrap_or_default(),
             #[cfg(feature = "rules")]
             volumes: Box::new(volumes::list),
-            scanned: None,
             previews: Vec::new(),
             git: None,
             localsend: None,
@@ -134,11 +141,6 @@ impl Session {
     pub fn call(&mut self, name: &str, arguments: Value) -> Option<Value> {
         let tool = tools::TOOLS.iter().find(|tool| tool.name == name)?;
         Some(tools::answer(tool.run(self, arguments)))
-    }
-
-    /// What the last call scanned, for whoever keeps the Overview.
-    pub fn take_scanned(&mut self) -> Option<Summary> {
-        self.scanned.take()
     }
 
     /// Whether this session has the SSH server `id` open.
@@ -434,6 +436,33 @@ impl Session {
                 .for_each(|kept| kept.ran = Some(id.to_owned())),
             None => self.previews.retain(|kept| kept.token != token),
         }
+    }
+
+    /// Keeps what the dry run of `tool`, which Blood answers, would do, for
+    /// the one `confirm` that gives the token back.
+    pub fn hold(&mut self, tool: String, request: Request) -> String {
+        self.keep(Preview::Held { tool, request })
+    }
+
+    /// Carries out what the dry run of `tool` held under `token`, and says so
+    /// in words and as data. It stays held when the owner refuses it whole,
+    /// such as while agents may not change files.
+    pub fn confirm(
+        &mut self,
+        tool: &str,
+        token: &str,
+        request_id: Option<&str>,
+    ) -> Result<(String, contract::Change), ToolError> {
+        let request = match self.kept(token, request_id)? {
+            Preview::Held {
+                tool: held,
+                request,
+            } if held == tool => request,
+            _ => return Err(ToolError::invalid("That token is another tool's plan.")),
+        };
+        let done = self.change(request, request_id)?;
+        self.spent(token, request_id);
+        Ok((done.text, done.data))
     }
 
     pub(super) fn localsend(&mut self) -> Result<Arc<crate::localsend::Identity>, ToolError> {

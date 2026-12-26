@@ -1,0 +1,58 @@
+namespace monodrive.core
+
+/// Where each file goes, a folder at a time, by the names of `files` in order.
+/// `mark` ends the name of a screenshot, `lost` one whose state isn't known.
+priv fn sorted(folders: Vec<str>, files: Vec<str>) -> (Vec<str>, u64) {
+    let loose = files.map { name => Loose { name: name.replace("*", ""), screenshot: name.ends_with("*"), movable: !name.starts_with("lost") } }
+    let proposal = propose("/in", Sortable { folders: folders.clone(), files: move loose }) { names => names.map { name => if name == "Bad" { Option.Some("no") } else { .None } } }
+    (proposal.groups.map { group => "${group.folder}: ${std.text.join(group.items, " ")}" }, proposal.unplaced)
+}
+
+test "each rule places files, most first, and the rest stay" {
+    let (groups, unplaced) = sorted([], [
+        "IMG_1.jpg", "IMG_2.jpg", "IMG_3.jpg", "a.JPG", "invoice-2026-01.pdf", "invoice-2026-02.pdf", "invoice-2026-03.zip", "mystery.xyz", "report.pdf", "setup.dmg", "shot.png*", "two1.txt", "two2.txt"
+    ])
+    assert groups == [
+        "/in/Images: IMG_1.jpg IMG_2.jpg IMG_3.jpg a.JPG", "/in/Documents: report.pdf two1.txt two2.txt", "/in/Invoice: invoice-2026-01.pdf invoice-2026-02.pdf invoice-2026-03.zip"
+        "/in/Installers: setup.dmg", "/in/Screenshots: shot.png"
+    ]
+    assert unplaced == 1
+}
+
+test "an existing folder keeps its spelling, and what can't be moved safely stays" {
+    let (groups, unplaced) = sorted(["images", "caf\u{FFFD}"], ["a.png", "bad1.txt", "bad2.txt", "bad3.txt", "caf\u{FFFD}.png", "lost.png"])
+    assert groups == ["/in/images: a.png"] && unplaced == 5
+}
+
+test "a shared start is its words up to the first digit, unless they're a camera's" {
+    assert series_start("invoice-2026-03.pdf") == .Some("Invoice") && series_start("[clip] 01") == .Some("Clip") && series_start("été 2.txt") == .Some("Été")
+    for none in ["report.pdf", "IMG_0001.jpg", "screenshot 2.png", "a1.txt", "2026.csv", "v.10"] { assert series_start(none).is_none() }
+}
+
+priv fn hyphens(format: TextFormat, text: str) -> str { named_stem(FileSays { title: .None, text: .Some(text.clone()) }, format, .Hyphens) ?? "" }
+
+test "each source of a name is tried in order" {
+    // The format's own title wins over a heading or the first line.
+    assert hyphens(.Markdown, "---\ntitle: \"Quarterly Plan\"\n---\n# Other heading\n") == "quarterly-plan"
+    assert hyphens(.Markdown, "intro\n# Trip Notes\n") == "trip-notes"
+    assert hyphens(.Html, "<html><head><TITLE>Lease Terms</TITLE></head><h1>Other</h1></html>") == "lease-terms"
+    // Then a line that reads as a title, skipping dates and page numbers.
+    assert hyphens(.Text, "Page 1 of 3\nMarch 12, 2026\nInvoice 4471\nAmount due: 300.\n") == "invoice-4471"
+    // Then the start of the first sentence, cut at a word.
+    assert hyphens(.Text, "This agreement is made between the landlord and the tenant named below, in full.\n") == "this-agreement-is-made-between-the-landlord-and"
+    assert hyphens(.Code, "// Parses the budget file.\nfn main() {}\n") == "parses-the-budget-file" && hyphens(.Code, "fn main() {}\n") == ""
+    assert hyphens(.Table, "name,email,total\nAda,a@b.c,3\n") == "name-email-total"
+    let page: Option<str> = .Some("Residential lease\n")
+    assert named_stem(FileSays { title: .Some("Annual Report"), text: page.clone() }, .Pdf, .Hyphens) == .Some("annual-report")
+    assert named_stem(FileSays { title: .Some("Microsoft Word - x.doc"), text: page.clone() }, .Pdf, .Hyphens) == .Some("residential-lease")
+}
+
+test "names are safe whatever the text says" {
+    // A slash can't move the file, or dots leave its folder.
+    assert hyphens(.Text, "../../.ssh/authorized keys\n") == "ssh-authorized-keys"
+    assert named_stem(FileSays { title: .None, text: .Some("Budget FINAL v2 copy\n") }, .Text, .Sentence) == .Some("Budget")
+    let long = hyphens(.Text, std.text.repeat("word ", 40))
+    assert long.len() <= 60 && long.ends_with("word")
+    assert hyphens(.Text, "ΟΔΥΣΣΕΥΣ ΚΑΙ ΣΟΦΙΑ\n") == "οδυσσευς-και-σοφια"
+    for nothing in ["", "$$$$$$ 1234 %%% ### 99\n"] { assert hyphens(.Text, nothing) == "" }
+}

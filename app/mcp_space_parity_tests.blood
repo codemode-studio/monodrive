@@ -1,0 +1,273 @@
+namespace monodrive
+
+/// One step of an agent's session. `TOKEN` in what it says is the token of the
+/// last plan it was shown.
+enum Step {
+    Say(str)
+    /// Another process writes the file `at` meanwhile.
+    Write { at: str, text: str }
+}
+
+fn tool_step(name: str, arguments: str) -> Step { .Say(call_line(name, arguments)) }
+
+/// Starts `mcp_over` over the home `setup` describes.
+priv fn start_over(setup: str, mode: str) -> std.sys.IoChild needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    let server = std.sys.command(std.sys.Env.var("MONODRIVE_MCP_OVER") ?? "mcp_over")
+    for arg in [setup.clone(), mode.clone()] { std.sys.arg(mut server, arg) }
+    std.sys.spawn_io(server, std.sys.SpawnOptions.piped())?
+}
+
+priv fn next_line(mut from: std.sys.IoChild) -> str fails { std.sys.IoError, std.Malformed } {
+    let said = std.bytes.Bytes.new()
+    while said.is_empty() || said.byte(said.len() - 1) != '\n' { if std.sys.IoChild.read_stdout_some(mut from, mut said)? == 0 { break } }
+    said.to_str()?.trim()
+}
+
+/// Adds `reply` with its plan's token written `TOKEN`, and remembers that one.
+priv fn hear(reply: str, mut token: str, mut said: Vec<str>) {
+    let value = std.json.Value.parse(reply) ?? std.json.Value.Null
+    if member(member(member(value, "result"), "structuredContent"), "token").as_str() is .Some(own) {
+        token = own.clone()
+        said.push(reply.replace(own, "TOKEN"))
+    } else { said.push(reply.clone()) }
+}
+
+/// What the Rust server, or Blood's, says at each step, over an operation
+/// owner of its own. The steps leave the files as they found them.
+priv fn MadeUp.session(m: MadeUp, blood: bool, steps: Vec<Step>) -> Vec<str> needs { core.Calls, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { std.sys.IoError, std.Malformed } {
+    let own = MadeUp { state: "${m.state}-${if blood { "blood" } else { "rust" }}-${std.sys.Clock.now()}", ..m.clone() }
+    let setup = "${own.state}.json"
+    std.sys.write_text(setup, std.json.encode(own))?
+    let owner = start_over(setup, "owner")?
+    defer std.sys.IoChild.abort(move owner)
+    let ready = next_line(mut owner)?
+    let token = ""
+    let said: Vec<str> = []
+    if ready != "ready" { said.push("no owner: $ready") }
+    if blood {
+        let desk = core.Calls.open()
+        defer core.Calls.close(desk)
+        core.Calls.begin(desk, 1)
+        provide { MadeUpCore(desk, 1, own) } {
+            let session = McpSession.open(.Some(.All)) ?? { said.push("no session"); return said }
+            for step in steps {
+                match step {
+                    .Write { at, text } => m.file(at, text)?
+                    .Say(line) => {
+                        let reply = session.handle(line.replace("TOKEN", token)) ?? Option.Some("the session ended")
+                        hear(reply ?? "no reply", mut token, mut said)
+                    }
+                }
+            }
+        }
+    } else {
+        let server = start_over(setup, "all")?
+        defer std.sys.IoChild.close(move server)?
+        for step in steps {
+            match step {
+                .Write { at, text } => m.file(at, text)?
+                .Say(line) => {
+                    std.sys.IoChild.write_all(mut server, std.bytes.of_str("${line.replace("TOKEN", token)}\n").view_of())?
+                    hear(next_line(mut server)?, mut token, mut said)
+                }
+            }
+        }
+    }
+    said
+}
+
+/// What Blood's server says at each step, and where the Rust one's differs.
+fn MadeUp.converse(m: MadeUp, steps: Vec<Step>) -> Compared needs { core.Calls, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { std.sys.IoError, std.Malformed } {
+    let rust = m.session(false, steps)?
+    let blood = m.session(true, steps)?
+    Compared { differ: compared(rust, blood), said: move blood }
+}
+
+/// Runs `script` in the made-up folder.
+priv fn MadeUp.shell(m: MadeUp, script: str) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let sh = std.sys.command("sh")
+    for arg in ["-ec", "cd \"$$0\"; $script", m.dir.clone()] { std.sys.arg(mut sh, arg) }
+    let _ = std.sys.Process.run(sh)?
+}
+
+/// `size` bytes whose start, middle and end don't show `mark`.
+priv fn contents(size: u64, mark: u8) -> str {
+    let bytes = Vec.filled(size, 97u8)
+    for i in 0..size { bytes[i] = 97u8 + (i % 23).to_u8() }
+    bytes[size / 4] = mark
+    std.text.from_utf8(bytes) ?? ""
+}
+
+/// Copies of every kind the tools tell apart, in `home/Copies`, on a volume
+/// with a Trash of its own.
+priv fn MadeUp.fill_copies(m: MadeUp) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let at = "home/Copies"
+    m.file("$at/a/photo.jpg", contents(300_000, '1'))?
+    m.file("$at/b/photo.jpg", contents(300_000, '1'))?
+    m.file("$at/b/photo copy.jpg", contents(300_000, '1'))?
+    // Its start, middle and end are the photo's.
+    m.file("$at/other.jpg", contents(300_000, '2'))?
+    m.file("$at/one.txt", "same")?
+    m.file("$at/sub.d/two.txt", "same")?
+    m.file("$at/sub/two.txt", "same")?
+    m.file("$at/size.txt", "diff")?
+    m.file("$at/empty1", "")?
+    m.file("$at/empty2", "")?
+    m.file("$at/solo", "nothing like it")?
+    for i in 0..24 { m.file("$at/many/copy $i", "twenty-four of these")? }
+    for i in 0..3 { m.file("$at/few/$i-a", "pair $i")?; m.file("$at/few/$i-b", "pair $i")? }
+    m.shell("ln home/Copies/one.txt home/Copies/linked.txt; ln -s one.txt home/Copies/soft.txt; mkdir -p \".Trashes/$$(id -u)\"")?
+}
+
+// The owner's socket needs a short path, so these homes are in `/tmp`.
+test "both servers find the same copies and refuse the same cleanups" {
+    provide { std.sys.Host, core.Calls } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "md-")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let m = MadeUp.under(std.sys.Fs.resolve(tmp.path())?)?
+        m.fill_copies()?
+        let at = "${m.home}/Copies"
+        let steps: Vec<Step> = []
+        for args in ["{\"path\":\"$at\"}", "{\"path\":\"$at/\",\"limit\":2}", "{\"path\":\"$at\",\"limit\":0,\"min_size\":0}", "{\"path\":\"$at\",\"min_size\":5}"
+            "{\"path\":\"$at\",\"timeout_seconds\":0}", "{\"path\":\"$at/none\"}", "{\"path\":\"$at/solo\"}", "{\"path\":\"$at/few\",\"min_size\":18446744073709551615}"
+            "{\"path\":\"box:/x\"}", "{\"path\":\"\"}", "{}", "{\"path\":7}", "{\"path\":\"$at\",\"limit\":-1}", "{\"path\":\"$at\",\"limit\":\"2\"}", "{\"path\":\"$at\",\"min_size\":-1}", "{\"path\":\"$at\",\"min\":1}"] {
+            steps.push(tool_step("duplicates", args))
+        }
+        for trash in ["", "\"$at/a/photo.jpg\",\"$at/b/photo.jpg\",\"$at/b/photo copy.jpg\"", "\"$at/other.jpg\"", "\"$at/none\"", "\"$at/a\"", "\"$at/linked.txt\",\"$at/soft.txt\"", "\"/\"", "\"$at/..\""
+            "\"$at/empty1\"", "\"$at/other.jpg\",\"$at/few/0-a\",\"$at/few/0-b\",\"$at/few/1-a\"", "\"box:/x\"", "7"] {
+            steps.push(tool_step("cleanup_duplicates", "{\"path\":\"$at\",\"trash\":[$trash],\"dry_run\":true}"))
+        }
+        for args in ["{}", "{\"path\":\"$at\",\"trash\":[\"$at/one.txt\"]}", "{\"dry_run\":true}", "{\"path\":\"$at\",\"dry_run\":\"yes\"}", "{\"trash\":null}", "{\"trash\":\"x\"}", "{\"confirm\":7}", "{\"confirm\":\"nope\"}", "{\"tokn\":\"x\"}"
+            "{\"path\":\"$at\",\"trash\":[\"$at/a/photo.jpg\"],\"dry_run\":true,\"timeout_seconds\":0}", "{\"path\":\"$at/none\",\"trash\":[\"$at/one.txt\"],\"dry_run\":true}"] {
+            steps.push(tool_step("cleanup_duplicates", args))
+        }
+        let all = m.converse(steps)?
+        assert all.differ == ""
+        assert all.said[0].contains("6 verified, 0 candidates") && !all.said[0].contains("/other.jpg") && !all.said[0].contains("/empty1")
+        assert all.said[17].contains("Keep at least one of $at/a/photo.jpg")
+    }
+}
+
+test "both servers trash only what a dry run showed, once, and refuse what changed since" {
+    provide { std.sys.Host, core.Calls } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "md-")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let m = MadeUp.under(std.sys.Fs.resolve(tmp.path())?)?
+        m.fill_copies()?
+        let at = "${m.home}/Copies"
+        let plan = tool_step("cleanup_duplicates", "{\"path\":\"$at\",\"trash\":[\"$at/b/photo.jpg\",\"$at/few/0-b\"],\"dry_run\":true}")
+        let confirm = tool_step("cleanup_duplicates", "{\"confirm\":\"TOKEN\"}")
+        let on = "{\"agents_change_files\":true}"
+        let all = m.converse([
+            .Say("{\"id\":0,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"parity\"}}}")
+            // 1: the plan. Another tool's token is no plan of this one's.
+            plan.clone(), tool_step("organize", "{\"confirm\":\"TOKEN\"}"), tool_step("rename", "{\"confirm\":\"TOKEN\"}")
+            // 4: refused whole, so still there to confirm.
+            .Write { at: "support/settings.json", text: "{\"agents_change_files\":false}" }, confirm.clone(), .Write { at: "support/settings.json", text: on }
+            confirm.clone(), confirm.clone(), tool_step("undo", "{}")
+            // 8: changed since the dry run: one copy, then every kept one.
+            plan.clone(), .Write { at: "home/Copies/b/photo.jpg", text: "changed" }, confirm.clone()
+            .Write { at: "home/Copies/b/photo.jpg", text: contents(300_000, '1') }, tool_step("undo", "{}")
+            tool_step("cleanup_duplicates", "{\"path\":\"$at\",\"trash\":[\"$at/few/1-a\"],\"dry_run\":true}")
+            .Write { at: "home/Copies/few/1-b", text: "pair x" }, confirm.clone(), .Write { at: "home/Copies/few/1-b", text: "pair 1" }
+            // 13: a retry with the same request id answers what the first did.
+            plan.clone(), tool_step("cleanup_duplicates", "{\"confirm\":\"TOKEN\",\"request_id\":\"one\"}")
+            tool_step("cleanup_duplicates", "{\"confirm\":\"TOKEN\",\"request_id\":\"one\"}"), tool_step("cleanup_duplicates", "{\"confirm\":\"TOKEN\",\"request_id\":\"two\"}"), confirm.clone()
+            tool_step("undo", "{}"), tool_step("rename", "{\"path\":\"$at/solo\",\"paths\":[\"$at/solo\"],\"rule\":{\"type\":\"names\",\"names\":[\"alone\"]},\"dry_run\":true}"), confirm.clone()
+        ])?
+        assert all.differ == ""
+        let said = all.said
+        if said.len() != 21 { std.r#test.fail_msg("${said.len()} replies:\n${std.text.join(said, "\n")}") }
+        assert said[1].contains("trash: $at/b/photo.jpg") && said[1].contains("trash: $at/few/0-b") && said[1].contains("keep: $at/few/0-a") && said[1].contains("keep: $at/a/photo.jpg") && said[1].contains("token: TOKEN")
+        assert said[2].contains("another tool's plan") && said[3].contains("another tool's plan")
+        assert said[4].contains("agents_disabled") && said[5].contains("Trash Duplicates") && said[6].contains("changed_since_preview")
+        assert said[7].contains("Undo Trash Duplicates") && said[9].contains("changed since the scan, so it stays")
+        assert said[12].contains("stays, since no copy kept beside it still opens") && said[12].contains("\"isError\":true")
+        assert said[14] == said[15] && said[16].contains("changed_since_preview") && said[17].contains("changed_since_preview")
+        assert std.sys.Fs.exists("$at/b/photo.jpg")? && std.sys.Fs.exists("$at/few/1-a")?
+    }
+}
+
+test "both servers sort a folder and name files the same way" {
+    provide { std.sys.Host, core.Calls } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "md-")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let m = MadeUp.under(std.sys.Fs.resolve(tmp.path())?)?
+        let at = "${m.home}/Messy"
+        for name in ["a.JPG", "IMG_1.jpg", "IMG_2.jpg", "IMG_3.jpg", "setup.dmg", "invoice-2026-01.pdf", "invoice-2026-02.pdf", "invoice-2026-03.txt", "Année 1.xyz", "année 2.xyz", "Année 3", "año1.md", "ab1.md", "ab2.md", "ab3.md"
+            "report.pdf", "mystery.xyz", ".hidden.jpg", "no extension", "ends.", "x.tar.gz", "2026-01.csv", "[clip] 01.mov", "[clip] 02.mov", "[clip] 03.zip"] {
+            m.file("home/Messy/$name", name)?
+        }
+        // Folders already there, so undoing leaves none for the second session.
+        m.shell("cd home/Messy; mkdir images Archives installers Invoice Documents Videos Ab Clip \"Ann\u{e9}e\" .git nested.pdf; ln -s a.JPG link.png; mkdir ../Empty; mkdir -p \"../../.Trashes/$$(id -u)\"")?
+
+        let says: Vec<(str, str)> = [
+            ("a.md", "---\ntitle: \"Quarterly Plan\"\n---\n# Other heading\n"), ("b.md", "intro\n# Trip Notes\n"), ("c.md", "---\ntitle:\nx: y\n"), ("d.markdown", "\u{a0}---\r\ntitle: 'Já'\r\n---\r\nText that goes on, and on.")
+            ("a.html", "<html><head><TITLE>Lease İ Terms</TITLE></head><h1>Other</h1></html>"), ("b.html", "<title></title><h1>First heading</h1><p>x</p>"), ("c.htm", "<title>open"), ("d.xhtml", "<p>1 < 2 and 3 > 2 is so</p>")
+            ("scan.txt", "Page 1 of 3\nMarch 12, 2026\nInvoice 4471\nAmount due: 300.\n"), ("sentence.txt", "This agreement is made between the landlord and the tenant named below, in full.\n")
+            ("a.rs", "// Parses the budget file.\nfn main() {}\n"), ("b.rs", "fn main() {}\n"), ("c.py", "#!/usr/bin/env python\n\n\"\"\"Loads the sales table\"\"\"\n"), ("d.css", "/** Shared button styles **/"), ("e.sql", "-- 12\n"), ("f.sh", "#!/bin/sh\n")
+            ("a.csv", "name,email,total\nAda,a@b.c,3\n"), ("b.tsv", "\"Año\"\t\tvalor, moeda\tpaís\tuf\n"), ("c.csv", "1,2,3\n"), ("d.csv", "")
+            ("safe.txt", "../../.ssh/authorized keys\n"), ("noise.TXT", "Budget FINAL v2 copy\n"), ("long.txt", std.text.repeat("word ", 40)), ("nothing.txt", "$$$$$$ 1234 %%% ### 99\n"), ("empty.txt", "")
+            ("binary.txt", "a\u{0}b"), ("photo.jpg", "Looks like a title\n"), ("dot.", "Ends in a dot"), ("none", "No extension at all"), ("cut.txt", "Résumé of the year\n${std.text.repeat("é", 4096)}"), ("half.txt", "x${std.text.repeat("é", 4096)}")
+            ("greek.txt", "ΟΔΥΣΣΕΥΣ ΚΑΙ ΣΟΦΙΑ\n"), ("turkish.txt", "İSTANBUL RAPORU\n"), ("sharp.txt", "Straße und mehr\n"), ("spaces.txt", "\u{2003}Wide\u{a0}spaces\u{3000}here\u{2003}\n"), ("japanese.txt", "四半期の報告書\n"), ("arabic.txt", "تقرير الربع ٣\n")
+            ("colon.txt", "Subject: Re: the plan\n"), ("dates.txt", "Dec 12\nPAGE\nof\npage four\nSeptember\nMay 3 2026\nNew v3 draft\n"), ("quote.txt", "'It's' & \"more\" — v10 v1a\n"), ("up.txt", "ONE. two three four\n"), ("dotted.txt", ". .. ...\n. Abc def\n")
+            ("a.${std.text.repeat("x", 200)}", "One title"), ("short.txt", "ab\nabc\n"), ("crlf.txt", "\r\n  Title here  \r\nbody")
+        ]
+        let paths: Vec<str> = []
+        for one in says {
+            m.file("home/Say/${one.0}", one.1)?
+            paths.push("${m.home}/Say/${one.0}")
+        }
+        for pdf in ["titled.pdf", "text-layer.pdf"] { paths.push(std.sys.Fs.resolve("../crates/monodrive-core/tests/fixtures/$pdf")?) }
+        m.file("home/Say/broken.pdf", "not a PDF")?
+        m.shell("printf 'Caf\\351 menu' > home/Say/latin.txt; ln -s a.md home/Say/link.md; printf x > home/a.zip; chmod 000 home/Say/up.txt")?
+        for other in ["${m.home}/Say/broken.pdf", "${m.home}/Say/latin.txt", "${m.home}/Say/link.md", "${m.home}/Say", "${m.home}/Say/", "${m.home}/Say/a.md/", "${m.home}/none.txt", ""] { paths.push(other.clone()) }
+
+        let plan = tool_step("organize", "{\"path\":\"$at\",\"dry_run\":true}")
+        let confirm = tool_step("organize", "{\"confirm\":\"TOKEN\"}")
+        let steps: Vec<Step> = [
+            tool_step("suggest_names", "{\"paths\":${std.json.encode(paths)}}"), tool_step("suggest_names", "{\"paths\":${std.json.encode(paths)},\"style\":\"sentence\"}")
+            // 2: a plan, refused while a file isn't as it was, then run once.
+            plan.clone(), tool_step("cleanup_duplicates", "{\"confirm\":\"TOKEN\"}"), .Write { at: "home/Messy/a.JPG", text: "other" }, confirm.clone(), .Write { at: "home/Messy/a.JPG", text: "a.JPG" }
+            tool_step("organize", "{\"path\":\"$at/\",\"dry_run\":true}"), confirm.clone(), confirm.clone(), tool_step("undo", "{}")
+        ]
+        for args in ["{}", "{\"path\":\"$at\"}", "{\"path\":\"${m.home}/Empty\",\"dry_run\":true}", "{\"path\":\"$at/none\",\"dry_run\":true}", "{\"path\":\"$at/a.JPG\",\"dry_run\":true}", "{\"path\":\"box:\",\"dry_run\":true}"
+            "{\"path\":\"${m.home}/a.zip/in\",\"dry_run\":true}", "{\"dry_run\":1}", "{\"folder\":\"x\"}", "{\"confirm\":\"nope\"}", "{\"confirm\":null}"] { steps.push(tool_step("organize", args)) }
+        for args in ["{}", "{\"paths\":[]}", "{\"paths\":[1]}", "{\"paths\":\"x\"}", "{\"paths\":[\"x\"],\"style\":\"loud\"}", "{\"paths\":[],\"style\":1}", "{\"paths\":[],\"style\":null}", "{\"paths\":[\"$at\",\"box:/a.txt\"]}"
+            "{\"paths\":[\"${m.home}/a.zip/b.txt\"]}", "{\"path\":\"x\"}"] { steps.push(tool_step("suggest_names", args)) }
+        let all = m.converse(steps)?
+        m.shell("chmod 644 home/Say/up.txt")?
+        assert all.differ == ""
+        let said = all.said
+        assert said[0].contains("a.md → quarterly-plan.md") && said[0].contains("greek.txt → οδυσσευς-και-σοφια.txt") && said[0].contains("titled.pdf → annual-report.pdf")
+        assert said[1].contains("noise.TXT → Budget.TXT") && said[0].contains("text-layer.pdf → residential-lease-agreement.pdf")
+        assert said[2].contains("Messy/images/ (Pictures, by their extension)") && said[2].contains("Messy/Invoice/") && said[2].contains("Messy/installers/")
+        assert said[3].contains("another tool's plan") && said[4].contains("changed since the review") && said[6].contains("\"title\":\"Organize\"") && said[7].contains("changed_since_preview")
+        assert std.sys.Fs.exists("$at/a.JPG")? && !std.sys.Fs.exists("$at/Invoice/invoice-2026-01.pdf")?
+    }
+}
+
+test "both servers add folders up the same way" {
+    provide { std.sys.Host, core.Calls } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "md-")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let m = MadeUp.under(std.sys.Fs.resolve(tmp.path())?)?
+        m.fill_copies()?
+        m.shell("cd home/Copies; for i in 1 2 3 4 5 6 7 8 9 10 11 12; do mkdir -p deep/$$i/in/side; printf x > deep/$$i/in/side/f; mkdir locked$$i; chmod 000 locked$$i; done; chmod 000 few/0-a")?
+        let at = "${m.home}/Copies"
+        let steps: Vec<Step> = []
+        for args in ["{\"path\":\"$at\"}", "{\"path\":\"$at/\",\"timeout_seconds\":0}", "{\"path\":\"$at/none\"}", "{\"path\":\"$at/solo\"}", "{\"path\":\"$at/locked1\"}", "{\"path\":\"box:/x\"}", "{}", "{\"path\":[]}", "{\"path\":\"$at\",\"timeout_seconds\":-1}"] {
+            steps.push(tool_step("folder_size", args))
+        }
+        for args in ["{\"path\":\"$at\"}", "{\"path\":\"$at\",\"depth\":3,\"limit\":1,\"largest\":2}", "{\"path\":\"$at\",\"depth\":18446744073709551615,\"limit\":18446744073709551615}", "{\"path\":\"$at\",\"depth\":0,\"largest\":0}", "{\"path\":\"$at\",\"limit\":0}"
+            "{\"path\":\"$at/deep\",\"depth\":4,\"limit\":2}", "{\"path\":\"$at\",\"timeout_seconds\":0}", "{\"path\":\"$at/solo\"}", "{\"path\":\"$at/none\"}", "{\"path\":\"${m.dir}/backup\"}", "{\"path\":\"box:/x\"}", "{\"path\":\"$at\",\"largest\":-1}", "{\"path\":\"$at\",\"depth\":1.5}", "{\"path\":\"$at\",\"levels\":1}"] {
+            steps.push(tool_step("storage_scan", args))
+        }
+        steps.push(tool_step("duplicates", "{\"path\":\"$at\"}"))
+        let all = m.converse(steps)?
+        m.shell("chmod 755 home/Copies/locked*; chmod 644 home/Copies/few/0-a")?
+        assert all.differ == ""
+        assert all.said[0].contains("unreadable folders: 12") && all.said[9].contains("(2 more)") && all.said[10].contains("more; pass a larger limit)")
+        assert all.said[23].contains("few/0-a: Permission denied") && !all.said[23].contains("few/0-b")
+    }
+}

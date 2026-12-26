@@ -137,12 +137,16 @@ test "a stopped scan shows what it found and stays open to review" {
             }
         }
         core.Calls.end(desk, 7)
-        assert last is .Pages { event: .DuplicatesFound { data } } && data.stopped == .Some(.Cancelled)
-            && data.groups.len() == 1 && data.groups[0].matched == .Size
+        let .Pages { event: .DuplicatesFound { data } } = last else { std.r#test.fail_msg("the scan found nothing"); return }
+        assert data.stopped == .Some(.Cancelled) && data.groups.len() == 1 && data.groups[0].matched == .Size
         core.Calls.begin(desk, 8)
         provide { ScratchCore(desk, 8, dir) } {
-            let review = last_answer(.Pages { task: .ReviewDuplicates { token: 7, trash: ["$dir/a.txt"] } })
+            let review = last_answer(.Pages { task: .ReviewDuplicates { token: 7, groups: data.groups.clone(), trash: ["$dir/a.txt"] } })
             assert review is .Failed { error } && error.contains("not a verified duplicate")
+            // Core holds no cleanup of a file it didn't read whole, whatever it's told.
+            let told = DupGroup { matched: .Content, ..data.groups[0].clone() }
+            let forced = last_answer(.Pages { task: .ReviewDuplicates { token: 7, groups: [move told], trash: ["$dir/a.txt"] } })
+            assert forced is .Failed { error } && error.contains("wasn't read whole")
         }
     }
 }

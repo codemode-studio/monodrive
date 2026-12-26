@@ -64,6 +64,11 @@ impl FileId {
         }
     }
 
+    /// The device and the item's number on it, 0 when that isn't known.
+    pub fn parts(self) -> (u64, u64) {
+        (self.dev, self.ino)
+    }
+
     /// Whether it tells items apart, which one from `of` doesn't on Windows.
     pub(crate) fn known(self) -> bool {
         self.ino != 0

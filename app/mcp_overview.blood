@@ -95,7 +95,7 @@ fn run_overview(args: OverviewArgs) -> ToolReply needs { core.Core, std.sys.Cloc
     ToolReply.new(overview_text(about, now), overview_said(about))
 }
 
-/// Keeps a scan another tool made, when it's of a whole drive: it's what the
+/// Keeps a scan storage_scan made, when it's of a whole drive: it's what the
 /// Overview shows for it.
 fn keep_drive_scan(scan: core.ScanSummary) needs { core.Core, std.sys.Clock } fails { core.Failure } {
     if core.volume_at(core.volumes()?, scan.total.path) is .Some(volume) {

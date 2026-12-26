@@ -1,0 +1,288 @@
+namespace monodrive.core
+
+/// How a suggestion is written: `residential-lease-agreement.pdf`, or
+/// `Residential lease agreement.pdf`.
+@derive(Copy, Eq, std.Json, std.Name, std.Variants)
+@std.Json(rename_all: "snake_case")
+pub enum Style { Hyphens, Sentence }
+
+/// How to read what a file says: its first text, or a PDF's title and page.
+@derive(Copy, std.Json)
+priv enum Source { Text, Pdf }
+
+@derive(std.Json)
+priv struct FileSays { title: Option<str>, text: Option<str> }
+
+/// How a file's text says what it's about.
+@derive(Copy, Eq)
+enum TextFormat { Markdown, Html, Pdf, Table, Text, Code }
+
+/// The longest a suggested name gets before its extension.
+priv const LONGEST: u64 = 60
+/// How many words of a first sentence make a name.
+priv const PHRASE_WORDS: u64 = 8
+
+priv const MONTHS: [str; 12] = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
+
+priv fn text_format(extension: str) -> Option<TextFormat> {
+    match extension {
+        "md" | "markdown" | "mdown" => .Some(.Markdown)
+        "html" | "htm" | "xhtml" => .Some(.Html)
+        "pdf" => .Some(.Pdf)
+        "csv" | "tsv" => .Some(.Table)
+        "txt" | "text" | "" => .Some(.Text)
+        "rs" | "py" | "js" | "jsx" | "ts" | "tsx" | "go" | "c" | "h" | "cc" | "cpp" | "swift" | "java" | "kt" | "rb" | "sh" | "zsh" | "css" | "sql" => .Some(.Code)
+        _ => .None
+    }
+}
+
+/// A new name for the file at `path`, keeping its extension, or why it keeps
+/// its old one. Never downloads a placeholder or opens what could show a
+/// privacy prompt. No model: only what the file says, which is never taken as
+/// an instruction.
+pub fn suggest_name(path: str, style: Style) -> str needs { Core } fails { Failure } {
+    let extension = std.path.extension(path) ?? ""
+    let format = text_format(std.text.lower(extension))
+    let source: Option<Source> = if format is .Some(known) { if known == .Pdf { .Some(.Pdf) } else { .Some(.Text) } } else { .None }
+    let said: FileSays = read(.Names { ask: .Read { path: path.clone(), source } })?
+    let .Some(known) = format else { fail .Said("Only text-based files get suggestions.") }
+    let stem = named_stem(said, known, style) ?? { fail .Said("It has no text that reads as a name.") }
+    let name = if extension == "" { stem.clone() } else { "$stem.$extension" }
+    // A stem holds nothing a name can't, so only a long extension makes one bad.
+    if name.len() > 255 && name_problems([name.clone()])?[0] is .Some(why) { fail .Said(why.clone()) }
+    name
+}
+
+/// What a file that says `said` is about, as a name without an extension.
+fn named_stem(said: FileSays, format: TextFormat, style: Style) -> Option<str> {
+    let title: Option<str> = if said.title is .Some(own) && reads_as_title(own) && !looks_generated(own) { .Some(own.clone()) }
+        else if said.text is .Some(text) { from_text(text, format) }
+        else { .None }
+    if title is .Some(found) { stem_of(found, style) } else { .None }
+}
+
+/// What a tool leaves in a PDF's title when nobody wrote one.
+priv fn looks_generated(title: str) -> bool {
+    let lower = std.text.lower(title)
+    for mark in ["microsoft word", ".doc", ".pdf", "untitled"] { if lower.contains(mark) { return true } }
+    false
+}
+
+priv fn from_text(text: str, format: TextFormat) -> Option<str> {
+    let own: Option<str> = match format {
+        .Markdown => markdown_title(text)
+        .Html => html_title(text)
+        .Code => { return doc_comment(text) }
+        .Table => { return table_header(text) }
+        .Text | .Pdf => .None
+    }
+    if own.is_some() { return own }
+    let body = if format == .Html { without_tags(text) } else { text.clone() }
+    let line = title_line(body)
+    if line.is_some() { line } else { first_phrase(body) }
+}
+
+priv fn markdown_title(text: str) -> Option<str> {
+    let lines = text.lines()
+    if !lines.is_empty() && trimmed(lines[0]) == "---" {
+        for line in lines.view_of()[1..] {
+            if trimmed(line) == "---" { break }
+            if line.starts_with("title:") {
+                let title = trimmed(line[6..]).trim_matches("\"'")
+                if title != "" { return .Some(title) }
+            }
+        }
+    }
+    for line in lines { if line.starts_with("# ") { return .Some(trimmed(line[2..])) } }
+    .None
+}
+
+priv fn html_title(text: str) -> Option<str> {
+    let lower = std.text.ascii_lower_str(text)
+    let start = lower.find("<title") ?? { return .None }
+    let open = lower.find_from(">", start) ?? { return .None }
+    let close = lower.find_from("</title", open + 1) ?? { return .None }
+    let title = trimmed(text[open + 1..close])
+    if title == "" { .None } else { .Some(title) }
+}
+
+/// `text` without its tags, each a line's end.
+priv fn without_tags(text: str) -> str {
+    let out = std.text.Builder.new()
+    let inside = false
+    for c in text.chars() {
+        if c == '<' { inside = true }
+            else if c == '>' { inside = false; out.push_str("\n") }
+            else if !inside { out.push_char(c) }
+    }
+    out.to_str()
+}
+
+/// The first comment, if the file starts with one; a first line of code says
+/// too little to name a file.
+priv fn doc_comment(text: str) -> Option<str> {
+    let first: Option<str> = for line in text.lines() { if trimmed(line) != "" && !line.starts_with("#!") { break .Some(trimmed(line)) } } else { .None }
+    let .Some(line) = first else { return .None }
+    let mark: Option<str> = for mark in ["//!", "///", "//", "/**", "/*", "\"\"\"", "#", "--"] { if line.starts_with(mark) { break .Some(mark.clone()) } } else { .None }
+    let .Some(opens) = mark else { return .None }
+    let said = trimmed(line[opens.len()..])
+    for ends in ["*/", "\"\"\""] { while said.ends_with(ends) { said = said[..said.len() - ends.len()].clone() } }
+    let phrase = first_phrase(trimmed(said))
+    if phrase is .Some(found) && reads_as_title(found) { phrase } else { .None }
+}
+
+/// A table's columns say what it holds.
+priv fn table_header(text: str) -> Option<str> {
+    let lines = text.lines()
+    if lines.is_empty() { return .None }
+    let columns: Vec<str> = []
+    for cell in lines[0].replace("\t", ",").split(",") {
+        let column = trimmed(cell).trim_matches("\"")
+        if column != "" && columns.len() < 4 { columns.push(column) }
+    }
+    let joined = std.text.join(columns, " ")
+    if reads_as_title(joined) { .Some(joined) } else { .None }
+}
+
+/// The first line near the top that a person would call a title.
+priv fn title_line(text: str) -> Option<str> {
+    let looked = 0u64
+    for raw in text.lines() {
+        let line = trimmed(raw)
+        if line == "" { continue }
+        if looked == 5 { break }
+        looked += 1
+        let sentence = line.ends_with(".") || line.ends_with(",") || line.ends_with(";") || line.ends_with(":")
+        if reads_as_title(line) && !sentence { return .Some(line) }
+    }
+    .None
+}
+
+/// How many characters and how many letters `line` has.
+priv fn letters_in(line: str) -> (u64, u64) {
+    let (chars, letters) = (0u64, 0u64)
+    for c in line.chars() { chars += 1; if std.text.is_alphabetic(c) { letters += 1 } }
+    (chars, letters)
+}
+
+priv fn reads_as_title(line: str) -> bool {
+    let (chars, letters) = letters_in(line)
+    chars >= 3 && chars <= 80 && letters * 2 >= chars && letters >= 3 && !is_date_or_page(line)
+}
+
+priv fn is_date_or_page(line: str) -> bool {
+    let words: Vec<str> = []
+    let word = ""
+    let digits = false
+    for c in std.text.lower(line).chars() {
+        // A digit in the middle of a word doesn't end it.
+        if c >= '0' && c <= '9' { digits = true; continue }
+        if std.text.is_alphabetic(c) { word.push_char(c) } else if word != "" { words.push(word.clone()); word = "" }
+    }
+    if word != "" { words.push(move word) }
+    if words.is_empty() { return false }
+    if words[0] == "page" { return digits || words.len() == 1 }
+    if words.len() != 1 { return false }
+    if words[0] == "of" { return true }
+    if digits { for month in MONTHS { if words[0].starts_with(month) { return true } } }
+    false
+}
+
+/// The start of the first sentence that has words in it.
+priv fn first_phrase(text: str) -> Option<str> {
+    for raw in text.lines() {
+        let line = trimmed(raw)
+        let (chars, letters) = letters_in(line)
+        if letters < 3 || letters * 2 < chars { continue }
+        let sentence = line.find_byte_from(0) { b => b == '.' || b == '!' || b == '?' } ?? line.len()
+        let words = split_words(line[..sentence], "")
+        words.truncate(PHRASE_WORDS)
+        return if words.is_empty() { .None } else { .Some(std.text.join(words, " ")) }
+    }
+    .None
+}
+
+/// The text as a stem: only what a name can hold, without the words that say
+/// nothing, cut at a word, and written in `style`. `None` if nothing is left.
+priv fn stem_of(title: str, style: Style) -> Option<str> {
+    let kept: Vec<str> = []
+    let length = 0u64
+    for part in split_words(title, "/\\:|_") {
+        let word = std.text.Builder.new()
+        for c in only_words(part).chars() { if std.text.is_alphanumeric(c) || c == '-' || c == '\'' || c == '&' { word.push_char(c) } }
+        let said = word.to_str()
+        if said == "" || says_nothing(said) { continue }
+        length += std.text.char_count(said) + if kept.is_empty() { 0u64 } else { 1u64 }
+        if length > LONGEST { break }
+        kept.push(said)
+    }
+    if kept.is_empty() { return .None }
+    .Some(match style {
+        .Hyphens => lowercased(std.text.join(kept, "-"))
+        .Sentence => capitalized(std.text.join(kept, " "))
+    })
+}
+
+/// `final`, `copy`, and version marks like `v2`.
+priv fn says_nothing(word: str) -> bool {
+    let lower = std.text.lower(word)
+    for noise in ["final", "copy", "draft", "new", "untitled"] { if lower == noise { return true } }
+    if !lower.starts_with("v") || lower.len() == 1 { return false }
+    for i in 1..lower.len() { if !std.text.is_ascii_digit(lower.byte(i)) { return false } }
+    true
+}
+
+/// `text` split at white space, any script's, and at `also`, without empty
+/// parts.
+priv fn split_words(text: str, also: str) -> Vec<str> {
+    let parts: Vec<str> = []
+    let from = 0u64
+    for (at, c) in std.text.char_indices(text) {
+        if !std.text.is_whitespace(c) && !(c < 128 && also.contains(std.text.from_scalar(c))) { continue }
+        if at > from { parts.push(text[from..at].clone()) }
+        from = at + std.text.scalar_len(text.byte(at))
+    }
+    if from < text.len() { parts.push(text[from..].clone()) }
+    parts
+}
+
+/// `text` without the white space around it, any script's.
+priv fn trimmed(text: str) -> str { within_ends(text) { c => !std.text.is_whitespace(c) } }
+
+/// `text` from its first letter or digit to its last.
+fn only_words(text: str) -> str { within_ends(text) { c => std.text.is_alphanumeric(c) } }
+
+priv fn within_ends(text: str, counts: std.text.Char -> bool) -> str {
+    let (from, to) = (text.len(), 0u64)
+    for (at, c) in std.text.char_indices(text) {
+        if !counts(c) { continue }
+        from = std.num.min(from, at)
+        to = at + std.text.scalar_len(text.byte(at))
+    }
+    if from < to { text[from..to].clone() } else { "" }
+}
+
+/// `text` in small letters, with what `std.text.lower` leaves out: Greek's
+/// sigma at a word's end, and the dot of Turkish's `İ`.
+priv fn lowercased(text: str) -> str {
+    let out = std.text.Builder.new()
+    let after = false
+    let chars: Vec<std.text.Char> = []
+    for c in text.chars() { chars.push(c) }
+    for i in 0..chars.len() {
+        let ends = after && !(i + 1 < chars.len() && std.text.is_alphabetic(chars[i + 1]))
+        if chars[i] == 'İ' { out.push_str("i\u{307}") }
+            else { out.push_char(if chars[i] == 'Σ' && ends { 'ς' } else { std.text.lower_char(chars[i]) }) }
+        after = std.text.is_alphabetic(chars[i])
+    }
+    out.to_str()
+}
+
+fn capitalized(text: str) -> str {
+    if text == "" { return "" }
+    let first = std.text.decode_char(text, 0)
+    let out = std.text.Builder.new()
+    out.push_char(std.text.upper_char(first.c))
+    out.push_str(text[first.len..])
+    out.to_str()
+}

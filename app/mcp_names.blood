@@ -1,0 +1,99 @@
+namespace monodrive
+
+@derive(std.Json, Shaped)
+priv struct OrganizeArgs {
+    /// The folder to sort.
+    path: Option<str> = .None
+    dry_run: bool = false
+    /// A dry run's token: runs exactly its plan.
+    confirm: Option<str> = .None
+    request_id: Option<str> = .None
+}
+
+/// Items going into one new or existing folder.
+@derive(std.Json, Shaped)
+priv struct SortedSaid { folder: str, reason: str, items: Vec<str> }
+
+@derive(std.Json, Shaped)
+priv struct OrganizeSaid {
+    groups: Vec<SortedSaid>
+    /// Files no rule placed, which stay.
+    unplaced: u64
+}
+
+fn organize_tool() -> ToolSpec {
+    ToolSpec {
+        after: "edit_video", profile: .All, hints: CHANGES
+        input: Shaped.shape<OrganizeArgs>(), output: Shaped.shape<PlannedSaid<OrganizeSaid>>()
+        description: "Sort one folder's files into folders inside it, by rules: screenshots, installers, a shared name start, then kind. Folders, links and hidden files stay. dry_run: true with path shows the plan and a token; confirm: token runs exactly it as one change undo reverses."
+    }
+}
+
+fn run_organize(args: OrganizeArgs) -> ToolReply needs { core.Core } fails { ToolError, core.Failure } {
+    let tool = OwnTool.Organize
+    if args.confirm is .Some(token) { return tool.confirm(token, args.request_id)? }
+    if args.path is .Some(path) && args.dry_run {
+        let folder = tool.local([path.clone()])?[0].clone()
+        defer core.forget_scan()?
+        let proposal = core.organize(folder)?
+        let text = ""
+        let plan = OrganizeSaid { groups: [], unplaced: proposal.unplaced }
+        for group in proposal.groups {
+            let items = group.items.map { name => std.path.join(folder, name) }
+            text.push("${group.folder}/ (${group.reason})\n")
+            for item in items { text.push("  $item\n") }
+            plan.groups.push(SortedSaid { folder: group.folder.clone(), reason: group.reason.clone(), items: move items })
+        }
+        if proposal.groups.is_empty() {
+            return ToolReply.new("No rule places anything in $folder.\n", PlannedSaid { plan: Option.Some(move plan) })
+        }
+        text.push("left where they are: ${proposal.unplaced}\n")
+        core.hold_organize(proposal.groups)?
+        return tool.planned(text, move plan)?
+    }
+    fail ToolError.new(.InvalidArgument, "Dry run first with path and dry_run: true, then confirm its token.")
+}
+
+impl Shaped for core.Style {
+    fn shape() -> Shape {
+        let of: Vec<str> = []
+        for style in std.Variants.values<core.Style>() { of.push(std.Name.name(style)) }
+        .Choice { about: "How a suggestion is written.", of: move of }
+    }
+}
+
+@derive(std.Json, Shaped)
+priv struct SuggestNamesArgs {
+    paths: Vec<str>
+    @Shaped(default: "\"hyphens\"") style: core.Style = .Hyphens
+}
+
+@derive(std.Json, Shaped)
+priv struct SuggestedSaid {
+    path: str
+    @std.Json(omit_empty: true) name: Option<str> = .None
+    /// Why there's no suggestion.
+    @std.Json(omit_empty: true) why: Option<str> = .None
+}
+
+@derive(std.Json, Shaped)
+priv struct SuggestionsSaid { items: Vec<SuggestedSaid> }
+
+fn suggest_names_tool() -> ToolSpec {
+    ToolSpec {
+        after: "organize", profile: .All, hints: READS
+        input: Shaped.shape<SuggestNamesArgs>(), output: Shaped.shape<SuggestionsSaid>()
+        description: "Suggest names for text-based files from their contents: a format's own title, a line that reads as one, or the first phrase. Uses no model. Pass the names you accept to rename with a names rule."
+    }
+}
+
+fn run_suggest_names(args: SuggestNamesArgs) -> ToolReply needs { core.Core } fails { ToolError, core.Failure } {
+    let text = ""
+    let said = SuggestionsSaid { items: [] }
+    for suggested in suggest_names(OwnTool.SuggestNames.local(args.paths)?, args.style)? {
+        if suggested.name is .Some(name) { text.push("${suggested.path} → $name\n") }
+        if suggested.error is .Some(why) { text.push("${suggested.path} (no suggestion: $why)\n") }
+        said.items.push(SuggestedSaid { path: suggested.path.clone(), name: suggested.name.clone(), why: suggested.error.clone() })
+    }
+    ToolReply.new(text, said)
+}

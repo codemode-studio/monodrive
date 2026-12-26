@@ -12,9 +12,11 @@ use crate::{
     sharing, storage,
 };
 use monodrive_core::{
-    archives, cloud, disk, info, naming, ops, paths,
+    archives, cloud, disk, info,
+    ops::{self, Seen, organize},
+    paths,
     reveal::{self, Asker},
-    storage::{Duplicates, Report},
+    storage::Compare,
     volumes,
 };
 use serde::{Deserialize, Serialize};
@@ -87,19 +89,21 @@ impl Sender {
             .remove(&id)
     }
 
-    pub(crate) fn duplicates(&self, id: u64) -> Option<Arc<Duplicates>> {
+    /// Looks at what's held for `id`, and leaves it held.
+    pub(crate) fn held<T>(&self, id: u64, look: impl FnOnce(&Pending) -> Option<T>) -> Option<T> {
         let reviews = self.reviews.lock().unwrap_or_else(|e| e.into_inner());
-        match reviews.get(&id)? {
-            Pending::Duplicates(found) => Some(Arc::clone(found)),
-            Pending::Operation(_) | Pending::Met(_) => None,
-        }
+        look(reviews.get(&id)?)
     }
 }
 
 pub(crate) enum Pending {
     Operation(ops::Request),
-    Met(Report),
-    Duplicates(Arc<Duplicates>),
+    /// A folder's files, being looked through for copies.
+    Compare(Arc<Compare>),
+    /// The files a cleanup can be made of, by their places in the scan.
+    Verified(HashMap<usize, Seen>),
+    /// What Organize found in the folder.
+    Loose(PathBuf, Vec<Option<organize::Member>>),
 }
 
 #[derive(Serialize)]
@@ -218,11 +222,6 @@ pub(crate) enum Task {
     Edit {
         task: EditTask,
     },
-    Suggest {
-        path: PathBuf,
-        #[serde(default)]
-        sentence_case: bool,
-    },
     Eject {
         mount: PathBuf,
     },
@@ -332,9 +331,6 @@ pub(crate) enum Event {
     },
     Edit {
         event: EditEvent,
-    },
-    Suggested {
-        name: String,
     },
     Changed {
         changed: Changed,
@@ -779,19 +775,6 @@ impl Worker {
                     count,
                     height,
                 } => Event::Picture(Some(edits::filmstrip(&path, count, height)?)),
-            },
-            Task::Suggest {
-                path,
-                sentence_case,
-            } => Event::Suggested {
-                name: naming::suggest(
-                    &path,
-                    if sentence_case {
-                        naming::Style::Sentence
-                    } else {
-                        naming::Style::Hyphens
-                    },
-                )?,
             },
             Task::Eject { mount } => {
                 let result = self

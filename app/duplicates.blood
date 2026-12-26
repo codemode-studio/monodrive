@@ -23,10 +23,9 @@ struct DupGroup {
 
 @derive(std.Json)
 struct DupMember {
-    path: str
+    copy: core.Copy
     name: str
     folder_rel: str
-    unshared: u64 = 0
 }
 
 @derive(std.Json)
@@ -77,7 +76,7 @@ fn DuplicatesState.lines(s: DuplicatesState) -> Vec<DupLine> {
             out.push(.Unverified)
         }
         out.push(.Group(g))
-        if !group.members.is_empty() && s.open.contains(group.members[0].path) {
+        if !group.members.is_empty() && s.open.contains(group.members[0].copy.path) {
             for m in 0..group.members.len() { out.push(.Copy { group: g, member: m }) }
         }
     }
@@ -89,10 +88,10 @@ fn DuplicatesState.choosable(s: DuplicatesState, g: u64, m: u64) -> bool {
     if g >= found.groups.len() || m >= found.groups[g].members.len() { return false }
     let group = found.groups[g]
     if group.matched != .Content { return false }
-    let path = group.members[m].path
+    let path = group.members[m].copy.path
     if s.trash.contains(path) { return true }
     for other in group.members {
-        if other.path != path && !s.trash.contains(other.path) { return true }
+        if other.copy.path != path && !s.trash.contains(other.copy.path) { return true }
     }
     false
 }
@@ -107,7 +106,7 @@ fn DuplicatesState.cleaned(mut s: DuplicatesState) {
         for group in found.groups {
             let left = group.clone()
             left.members = []
-            for member in group.members { if !s.moving.contains(member.path) { left.members.push(member.clone()) } }
+            for member in group.members { if !s.moving.contains(member.copy.path) { left.members.push(member.clone()) } }
             if left.members.len() > 1 { groups.push(move left) }
         }
         found.groups = move groups
@@ -122,9 +121,9 @@ fn DuplicatesState.chosen(s: DuplicatesState) -> (u64, u64) {
     let frees = 0u64
     for group in found.groups {
         for member in group.members {
-            if s.trash.contains(member.path) {
+            if s.trash.contains(member.copy.path) {
                 n += 1
-                frees += member.unshared
+                frees += member.copy.unshared
             }
         }
     }
@@ -203,7 +202,7 @@ fn Browser.toggle_dup_group(mut b: Browser, k: u64, g: u64) {
     if k >= b.tabs[t].panes.len() { return }
     let .Some(found) = b.tabs[t].panes[k].pages.duplicates.found else { return }
     if g >= found.groups.len() || found.groups[g].members.is_empty() { return }
-    let first = found.groups[g].members[0].path.clone()
+    let first = found.groups[g].members[0].copy.path.clone()
     if !b.tabs[t].panes[k].pages.duplicates.open.remove(first) {
         let _ = b.tabs[t].panes[k].pages.duplicates.open.insert(move first)
     }
@@ -214,7 +213,7 @@ fn Browser.toggle_dup_copy(mut b: Browser, k: u64, g: u64, m: u64) {
     if k >= b.tabs[t].panes.len() { return }
     if !b.tabs[t].panes[k].pages.duplicates.choosable(g, m) { return }
     let .Some(found) = b.tabs[t].panes[k].pages.duplicates.found else { return }
-    let path = found.groups[g].members[m].path.clone()
+    let path = found.groups[g].members[m].copy.path.clone()
     if !b.tabs[t].panes[k].pages.duplicates.trash.remove(path) {
         let _ = b.tabs[t].panes[k].pages.duplicates.trash.insert(move path)
     }
@@ -228,7 +227,7 @@ fn Browser.open_duplicate(mut b: Browser) {
         .Some(.Copy { group, member }) => {
             let .Some(found) = b.tabs[t].panes[k].pages.duplicates.found else { return }
             if group < found.groups.len() && member < found.groups[group].members.len() {
-                let path = found.groups[group].members[member].path.clone()
+                let path = found.groups[group].members[member].copy.path.clone()
                 b.visit(Location { path: std.path.parent(path) ?? "/" }, path)
             }
         }
@@ -240,7 +239,7 @@ fn Browser.open_duplicate_group(mut b: Browser) {
     let (t, k) = b.focused()
     if b.tabs[t].panes[k].pages.duplicates.selected is .Some(.Group(g)) {
         let .Some(found) = b.tabs[t].panes[k].pages.duplicates.found else { return }
-        if g < found.groups.len() && !found.groups[g].members.is_empty() && !b.tabs[t].panes[k].pages.duplicates.open.contains(found.groups[g].members[0].path) {
+        if g < found.groups.len() && !found.groups[g].members.is_empty() && !b.tabs[t].panes[k].pages.duplicates.open.contains(found.groups[g].members[0].copy.path) {
             b.toggle_dup_group(k, g)
         }
     }
@@ -260,7 +259,11 @@ fn Browser.review_duplicates(mut b: Browser, k: u64) {
     if dup.trash.is_empty() || dup.scan_token == 0 { return }
     let trash: Vec<str> = []
     for path in dup.trash.items_view() { trash.push(path.clone()) }
-    let req = b.send(.Pages { task: .ReviewDuplicates { token: dup.scan_token, trash: move trash } })
+    let groups: Vec<DupGroup> = []
+    if dup.found is .Some(found) {
+        for group in found.groups { if group.members.any({ member => dup.trash.contains(member.copy.path) }) { groups.push(group.clone()) } }
+    }
+    let req = b.send(.Pages { task: .ReviewDuplicates { token: dup.scan_token, groups: move groups, trash: move trash } })
     b.pages.modal_req = req
 }
 
@@ -387,7 +390,7 @@ fn duplicates_page(mut v: ui.View<Intent>, t: Theme, p: Pane, k: u64, active: bo
                 }
                 .Group(g) => {
                     let group = found.groups[g]
-                    let first_path = group.members[0].path
+                    let first_path = group.members[0].copy.path
                     let open = dup.open.contains(first_path)
                     let selected = dup.selected == .Some(.Group(g))
                     let accented = selected && active
@@ -419,7 +422,8 @@ fn duplicates_page(mut v: ui.View<Intent>, t: Theme, p: Pane, k: u64, active: bo
                 }
                 .Copy { group, member } => {
                     let grp = found.groups[group]
-                    let copy = grp.members[member]
+                    let shown = grp.members[member]
+                    let copy = shown.copy
                     let selected = dup.selected == .Some(.Copy { group, member })
                     let accented = selected && active
                     let trashed = dup.trash.contains(copy.path)
@@ -432,11 +436,11 @@ fn duplicates_page(mut v: ui.View<Intent>, t: Theme, p: Pane, k: u64, active: bo
                     let bt = if accented { t.on_selected() } else { t }
                     v.row("copy-$group-$member", ui.Box { h: .Fixed(DUP_ROW_HEIGHT), pad: ui.Insets { left: DUP_INDENT, right: 8.0 }, align: .Center, gap: 8.0, style: row_st }) { mut v =>
                         v.on_click(.Pages(.DuplicatesSelect { pane: k, line: .Copy { group, member } }))
-                        v.describe(if selected { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, copy.name)
+                        v.describe(if selected { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, shown.name)
                         icon(mut v, "file", .File, 16.0, muted)
                         v.col("text", ui.Box { w: .Fill, justify: .Center }) { mut v =>
-                            fitted(mut v, "name", copy.name, ink, .Fill, TEXT_BODY)
-                            fitted(mut v, "folder", "in ${copy.folder_rel}", muted, .Fill, TEXT_SMALL)
+                            fitted(mut v, "name", shown.name, ink, .Fill, TEXT_BODY)
+                            fitted(mut v, "folder", "in ${shown.folder_rel}", muted, .Fill, TEXT_SMALL)
                         }
                         row_tool(mut v, bt, "reveal", .Folder, "Show in Folder", .Pages(.DuplicatesReveal { pane: k, path: copy.path.clone() }))
                         if verified {

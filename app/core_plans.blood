@@ -2,53 +2,9 @@ namespace monodrive.core
 
 @derive(std.Json)
 pub enum PlansAsk {
-    Meet { folder: str }
-    Duplicates { floor: u64 }
-    Copies { scan: u64, trash: Vec<str> }
-    Organize { folder: str, shown: u64 }
     Rename { paths: Vec<str>, rule: Rule }
-    SuggestName { path: str, style: Style }
     EmptyTrash
 }
-
-@derive(std.Json, Copy, Eq)
-pub enum Stop { Cancelled, Deadline, Budget }
-
-/// How much copies were found to have in common. `Content` was read whole.
-@derive(std.Json, Copy, Eq)
-pub enum Match { Size, Sample, Content }
-
-@derive(std.Json, Copy)
-pub struct Met { files: u64, unreadable: u64, stopped: Option<Stop> = .None }
-
-@derive(std.Json)
-pub struct Copy { path: str, unshared: u64 }
-
-@derive(std.Json)
-pub struct CopyGroup { size: u64, matched: Match, members: Vec<Copy> }
-
-@derive(std.Json)
-pub struct Duplicates {
-    groups: Vec<CopyGroup>
-    unreadable: u64 = 0
-    not_downloaded: u64 = 0
-    stopped: Option<Stop> = .None
-}
-
-@derive(std.Json)
-pub struct Seen { path: str }
-
-@derive(std.Json)
-pub struct Copies { keep: Vec<Seen>, trash: Vec<Seen> }
-
-@derive(std.Json)
-pub struct Cleanup { groups: Vec<Copies>, frees: u64 }
-
-@derive(std.Json)
-pub struct Destination { folder: str, reason: str, shown: Vec<str>, files: u64 }
-
-@derive(std.Json)
-pub struct Proposal { groups: Vec<Destination>, unplaced: u64 }
 
 @derive(Copy, std.Json)
 @std.Json(rename_all: "snake_case")
@@ -71,41 +27,13 @@ pub struct NameRow { path: str, name: str, status: NameStatus }
 @derive(std.Json)
 pub struct NamePlan { rows: Vec<NameRow> }
 
-@derive(Copy, std.Json)
-@std.Json(rename_all: "snake_case")
-pub enum Style { Hyphens, Sentence }
-
 @derive(std.Json, Copy)
 pub struct Trashed { items: u64, hidden: u64 }
 
-/// Meets every file in `folder`, which `duplicates` then compares.
-pub fn meet_files(folder: str) -> Met needs { Core } fails { Failure } {
-    read(.Plans { ask: .Meet { folder: folder.clone() } })?
-}
-
-/// The copies among the files met of `floor` bytes and up. Core keeps the
-/// scan under this request's id, for `copies` to plan from.
-pub fn duplicates(floor: u64) -> Duplicates needs { Core } fails { Failure } {
-    read(.Plans { ask: .Duplicates { floor } })?
-}
-
-/// What moving `trash` to the Trash would do. Core holds that cleanup for a
-/// `Confirm` with this request's id, as it does what the next three answer.
-pub fn copies(scan: u64, trash: Vec<str>) -> Cleanup needs { Core } fails { Failure } {
-    read(.Plans { ask: .Copies { scan, trash: trash.clone() } })?
-}
-
-/// Where `folder`'s files would go, naming the first `shown` for each place.
-pub fn organize(folder: str, shown: u64) -> Proposal needs { Core } fails { Failure } {
-    read(.Plans { ask: .Organize { folder: folder.clone(), shown } })?
-}
-
+/// What renaming `paths` by `rule` would do. Core holds it for a `Confirm` with
+/// this request's id, as it does the items `count_trash` counts.
 pub fn rename_plan(paths: Vec<str>, rule: Rule) -> NamePlan needs { Core } fails { Failure } {
     read(.Plans { ask: .Rename { paths: paths.clone(), rule: rule.clone() } })?
 }
 
 pub fn count_trash() -> Trashed needs { Core } fails { Failure } { read(.Plans { ask: .EmptyTrash })? }
-
-pub fn suggest_name(path: str, style: Style) -> str needs { Core } fails { Failure } {
-    read(.Plans { ask: .SuggestName { path: path.clone(), style } })?
-}

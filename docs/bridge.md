@@ -7,9 +7,10 @@ Folder, Batch Rename, Empty Trash, archives, Settings, onboarding, updates, file
 changes, Activity, sharing and Markdown work this way; the rest of
 `crates/monodrive-desktop` moves over one file at a time.
 
-Core's own logic moves behind the same calls, one area at a time. The Overview
-and the MCP server are Blood; GPUI's app, and so Windows, still runs their Rust,
-which core's `rules` feature holds. `monodrive-desktop` builds core without it.
+Core's own logic moves behind the same calls, one area at a time. The Overview,
+the MCP server, and the rules for duplicates, organizing and suggested names are
+Blood; GPUI's app, and so Windows, still runs their Rust, which core's `rules`
+feature holds. `monodrive-desktop` builds core without it.
 
 A request goes from the window to a lane, a Blood task of its own, through
 `Lanes.send`. The lane runs `answer`, plain code that may block, and posts
@@ -29,7 +30,10 @@ thread waits, decodes or shapes what grows with the user's files.
   `core.Calls.stop` ends it early, and its answer still arrives.
 - **Changing files.** An ask that leads to a change holds the finished
   `ops::Request` in Rust under the request's id and answers with what to show.
-  `Confirm` carries out that copy. Blood never sends one back.
+  `Confirm` carries out that copy. Blood never sends one back. Where Blood
+  decides what the request does, core still holds what it goes by: a cleanup or
+  Organize names files by their places in the scan or list core read, and core
+  adds their stamps as they were then.
 - **What crosses.** JSON, or a frame of bytes where a reply is large. A folder
   crosses as `Listing`'s packed rows, sorted and grouped by core, and Blood
   words a row's kind and date only when it draws it. A pair is
@@ -61,10 +65,16 @@ that haven't moved, and keeps what they share: the index, connections and the
 plans of dry runs. Blood asks it for what a moved tool needs of that, as the
 Overview asks which servers are open.
 
+A dry run in Blood holds its change as a window's review does, then
+`core.keep_plan` moves it to the session's plans and gives its token, and
+`core.confirm_plan` carries it out under the same rules as core's own tools'.
+
 To move a tool: write its arguments and reply as structs that derive `Shaped`,
 which gives their schemas and says what's wrong with an argument in serde's
 words; add a variant to `OwnTool`, which the compiler then wants an entry and a
 `run` for; and put the Rust behind `rules`. `mcp_parity_tests.blood` sends the
 same requests to the Rust server, over the same made-up home, and compares what
-the two say and save: add the tool's requests there. Its contract test holds
+the two say and save: add the tool's requests there. One that changes files
+goes through a whole session with an operation owner of its own, as those in
+`mcp_space_parity_tests.blood` do. Its contract test holds
 `tools/list` to `contract/v1.json`.

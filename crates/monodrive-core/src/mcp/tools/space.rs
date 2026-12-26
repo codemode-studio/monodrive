@@ -173,8 +173,6 @@ impl Call for StorageScan {
             deadline(self.timeout_seconds),
         )?;
         // A whole drive's scan is what the Overview shows for it.
-        session.scanned = Some(report.summary());
-        #[cfg(feature = "rules")]
         super::overview::keep_scan(session, &report);
         let root = report.root();
         let mut folders = Vec::new();

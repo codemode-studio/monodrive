@@ -51,7 +51,7 @@ enum PagesTask {
     AskRemoveWorktree { repo: str, path: str }
     ScanDuplicates { folder: str, smaller: bool }
     StopDuplicates { token: u64 }
-    ReviewDuplicates { token: u64, trash: Vec<str> }
+    ReviewDuplicates { token: u64, groups: Vec<DupGroup>, trash: Vec<str> }
     ProposeOrganize { folder: str }
     PreviewBatch { paths: Vec<str>, rule: core.Rule, folder: str }
     SuggestBatch { paths: Vec<str>, sentence_case: bool }

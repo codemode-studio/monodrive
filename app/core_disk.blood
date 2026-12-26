@@ -11,6 +11,9 @@ pub enum DiskAsk {
     NeedConsent { paths: Vec<str> }
     Resolve { paths: Vec<str> }
     LocalFolders { paths: Vec<str> }
+    Present { paths: Vec<str> }
+    Items { paths: Vec<str> }
+    NameProblems { names: Vec<str> }
     Shared { path: str }
     Replace { path: str, @std.Json(raw: true) was: str, text: str }
 }
@@ -60,6 +63,19 @@ pub fn resolved(paths: Vec<str>) -> Vec<Option<str>> needs { Core } fails { Fail
 /// Whether each path is itself a folder, and downloaded.
 pub fn local_folders(paths: Vec<str>) -> Vec<bool> needs { Core } fails { Failure } { disk(.LocalFolders { paths: paths.clone() })? }
 
+/// Whether anything is at each path itself, a link counting as one.
+pub fn present(paths: Vec<str>) -> Vec<bool> needs { Core } fails { Failure } { disk(.Present { paths: paths.clone() })? }
+
+/// An item by its folder's real path, and its own size.
+@derive(std.Json)
+pub struct Item { path: str, size: u64 }
+
+/// Each of `paths` as a scan names it, or why one isn't there.
+pub fn items_at(paths: Vec<str>) -> Vec<Item> needs { Core } fails { Failure } { disk(.Items { paths: paths.clone() })? }
+
+/// Why each name can't name an item, if it can't.
+pub fn name_problems(names: Vec<str>) -> Vec<Option<str>> needs { Core } fails { Failure } { disk(.NameProblems { names: names.clone() })? }
+
 /// What a file several processes change says, or "" when there's none.
 pub fn shared_text(path: str) -> str needs { Core } fails { Failure } {
     let now: Option<SharedFile> = disk(.Shared { path: path.clone() })?
@@ -84,9 +100,11 @@ pub fn within(path: str, folder: str) -> bool {
 
 /// Paths as their parts order them, which comparing the text would not: `/` comes before any other byte.
 pub fn path_order(a: str, b: str) -> std.Ordering {
-    let shared = std.num.min(a.len(), b.len())
+    let first: [u8] = a
+    let second: [u8] = b
+    let shared = std.num.min(first.len, second.len)
     for i in 0..shared {
-        let (x, y) = (a.byte(i), b.byte(i))
+        let (x, y) = (first[i], second[i])
         if x == y { continue }
         if x == '/' { return .Less }
         if y == '/' { return .Greater }

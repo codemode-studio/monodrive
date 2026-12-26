@@ -30,11 +30,11 @@ fn batch_preview(plan: core.NamePlan, folder: str, home: str) -> BatchPreviewDat
     preview
 }
 
-fn suggest_names(paths: Vec<str>, sentence_case: bool) -> Vec<SuggestedName> needs { core.Core } fails { core.Failure } {
+fn suggest_names(paths: Vec<str>, style: core.Style) -> Vec<SuggestedName> needs { core.Core } fails { core.Failure } {
     let rows: Vec<SuggestedName> = []
     for path in paths {
         rows.push(try {
-            SuggestedName { path: path.clone(), name: .Some(core.suggest_name(path, if sentence_case { .Sentence } else { .Hyphens })?) }
+            SuggestedName { path: path.clone(), name: .Some(core.suggest_name(path, style)?) }
         } catch {
             core.Failure.Said(why) => SuggestedName { path: path.clone(), error: .Some(why) }
             core.Failure.Cancelled => fail core.Failure.Cancelled
@@ -43,11 +43,18 @@ fn suggest_names(paths: Vec<str>, sentence_case: bool) -> Vec<SuggestedName> nee
     rows
 }
 
+fn name_style(sentence_case: bool) -> core.Style { if sentence_case { .Sentence } else { .Hyphens } }
+
 fn propose_folders(folder: str) -> OrganizeData needs { core.Core } fails { core.Failure } {
-    let proposal = core.organize(folder, ORGANIZE_SHOWN)?
-    let groups: Vec<OrganizeGroup> = []
-    for to in move proposal.groups {
-        groups.push(OrganizeGroup { name: path_name(to.folder), folder: to.folder, reason: to.reason, items: to.shown, total: to.files })
+    if !folder.starts_with("/") { fail .Said("$folder: paths must be absolute.") }
+    let proposal = core.organize(folder)?
+    core.hold_organize(proposal.groups)?
+    let data = OrganizeData { unplaced: proposal.unplaced }
+    for to in proposal.groups {
+        data.groups.push(OrganizeGroup {
+            name: path_name(to.folder), folder: to.folder.clone(), reason: to.reason.clone()
+            items: to.items.slice(0, std.num.min(to.items.len(), ORGANIZE_SHOWN)), total: to.items.len()
+        })
     }
-    OrganizeData { unplaced: proposal.unplaced, groups: move groups }
+    data
 }

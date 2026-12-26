@@ -9,9 +9,12 @@ mod git;
 mod jobs;
 mod localsend;
 #[cfg(feature = "rules")]
+mod names;
+#[cfg(feature = "rules")]
 mod overview;
 mod places;
 mod searches;
+#[cfg(feature = "rules")]
 mod space;
 mod updates;
 
@@ -199,7 +202,7 @@ fn locate(path: &str) -> Where {
 }
 
 /// Every path is local, or this tool can't do it here.
-fn local(paths: &[String], tool: &str) -> Result<Vec<PathBuf>, ToolError> {
+pub fn local(paths: &[String], tool: &str) -> Result<Vec<PathBuf>, ToolError> {
     paths
         .iter()
         .map(|path| match locate(path) {
@@ -235,6 +238,7 @@ const fn default_limit() -> usize {
     50
 }
 
+#[cfg(feature = "rules")]
 const fn scan_timeout() -> u64 {
     30
 }
@@ -305,6 +309,7 @@ pub const TOOLS: &[Tool] = &[
         "Whether the index is ready, how far its first build has got, and whether it can see the \
         whole disk. Never starts indexing.",
     ),
+    #[cfg(feature = "rules")]
     tool::<space::FolderSize>(
         "folder_size",
         Core,
@@ -322,6 +327,7 @@ pub const TOOLS: &[Tool] = &[
         the window's Overview shows them. Measures known folders until timeout_seconds and never \
         walks the whole disk. Scan a drive with storage_scan; clean up with trash.",
     ),
+    #[cfg(feature = "rules")]
     tool::<space::StorageScan>(
         "storage_scan",
         Core,
@@ -330,6 +336,7 @@ pub const TOOLS: &[Tool] = &[
         most. on_disk is the blocks files take; unshared is what trashing them frees once the Trash \
         is emptied. Stops at timeout_seconds with partial: true.",
     ),
+    #[cfg(feature = "rules")]
     tool::<space::Duplicates>(
         "duplicates",
         Core,
@@ -426,6 +433,7 @@ pub const TOOLS: &[Tool] = &[
         more than one item at its top. Refuses paths leading out, encrypted entries and zip bombs. \
         list_dir shows what it holds.",
     ),
+    #[cfg(feature = "rules")]
     tool::<space::CleanupDuplicates>(
         "cleanup_duplicates",
         Core,
@@ -490,7 +498,8 @@ pub const TOOLS: &[Tool] = &[
         rotate re-encode and can take minutes. Writes `name edited.ext` beside it unless replace, \
         which trashes the original and takes its name. Undo reverses either. .mkv and .webm fail.",
     ),
-    tool::<edits::Organize>(
+    #[cfg(feature = "rules")]
+    tool::<names::Organize>(
         "organize",
         All,
         Hints::CHANGE,
@@ -498,7 +507,8 @@ pub const TOOLS: &[Tool] = &[
         name start, then kind. Folders, links and hidden files stay. dry_run: true with path shows \
         the plan and a token; confirm: token runs exactly it as one change undo reverses.",
     ),
-    tool::<edits::SuggestNames>(
+    #[cfg(feature = "rules")]
+    tool::<names::SuggestNames>(
         "suggest_names",
         All,
         Hints::READ,

@@ -8,11 +8,13 @@ mod changes;
 mod disk;
 mod markdown;
 mod mcp;
+mod names;
 mod notices;
 mod overview;
 pub(crate) mod plans;
 mod settings;
 mod sharing;
+mod space;
 mod worktrees;
 
 use crate::{
@@ -48,11 +50,13 @@ enum Ask {
     Disk { ask: disk::Ask },
     Markdown { ask: markdown::Ask },
     Mcp { ask: mcp::Ask },
+    Names { ask: names::Ask },
     Notices { ask: notices::Ask },
     Overview { ask: overview::Ask },
     Plans { ask: plans::Ask },
     Settings { ask: settings::Ask },
     Sharing { ask: sharing::Ask },
+    Space { ask: space::Ask },
     Worktrees { ask: worktrees::Ask },
 }
 
@@ -245,11 +249,13 @@ impl Desk {
                 Ask::Disk { ask } => ask.answer(),
                 Ask::Markdown { ask } => ask.answer(&run),
                 Ask::Mcp { ask } => ask.answer(&run),
+                Ask::Names { ask } => ask.answer(&run),
                 Ask::Notices { ask } => ask.answer(),
                 Ask::Overview { ask } => ask.answer(&run),
                 Ask::Plans { ask } => ask.answer(&run),
                 Ask::Settings { ask } => ask.answer(&run),
                 Ask::Sharing { ask } => ask.answer(&run),
+                Ask::Space { ask } => ask.answer(&run),
                 Ask::Worktrees { ask } => ask.answer(&run),
             }
         }))

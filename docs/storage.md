@@ -1,6 +1,6 @@
 # Storage inspection
 
-`storage::scan` adds up a folder the user or agent picks, and `Report::duplicates` finds identical files in it. Neither changes the disk, and neither runs unless asked: opening a folder never starts a scan.
+`storage::scan` adds up a folder the user or agent picks, and `Report::duplicates` finds identical files in it, or `core.find_copies` for the Blood desktop, over the same scan and reads. Neither changes the disk, and neither runs unless asked: opening a folder never starts a scan.
 
 ## What the sizes mean
 
@@ -28,4 +28,4 @@ Stopping keeps each group at the last stage it finished for every member: same s
 
 ## Cleanup
 
-The person or agent names the exact copies to trash. `Duplicates::cleanup` refuses a copy that isn't in a verified group and a plan that would trash every copy of a group, then carries each copy's identity and stamp as verified. The operation owner checks them again (see [operations](operations.md#duplicate-cleanup)). There are no automatic rules: nothing is chosen by age, folder or name.
+The person or agent names the exact copies to trash. `Duplicates::cleanup`, and `core.plan_cleanup` in Blood, refuses a copy that isn't in a verified group and a plan that would trash every copy of a group, then carries each copy's identity and stamp as verified. The operation owner checks them again (see [operations](operations.md#duplicate-cleanup)). There are no automatic rules: nothing is chosen by age, folder or name.

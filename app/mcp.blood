@@ -99,9 +99,7 @@ priv fn McpSession.call(mut session: McpSession, name: str, arguments: str) -> O
     }
     let known = for tool in session.tools()? { if tool.name == name { break session.offers(tool, localsend) } } else { false }
     if !known { return .None }
-    let .Some(called) = core.call_tool(name, arguments)? else { return .None }
-    if called.scanned is .Some(scan) { keep_drive_scan(scan)? }
-    .Some(called.result.clone())
+    core.call_tool(name, arguments)?
 }
 
 priv fn text_at(value: std.json.Value, key: str) -> Option<str> { if value.get_view(key) is .Some(found) { found.as_str() } else { .None } }

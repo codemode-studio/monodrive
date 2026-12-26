@@ -2,7 +2,8 @@
 //! desktop's tests send it the same requests as Blood's server and compare
 //! what the two say (`app/mcp_parity_tests.blood`).
 //!
-//! `mcp_over <setup.json> core|all`
+//! `mcp_over <setup.json> core|all`, or `owner` for the operation owner the
+//! servers over that home share, which goes when the last one does.
 
 use monodrive_core::mcp::{Profile, Server};
 use monodrive_core::ops;
@@ -25,15 +26,20 @@ struct Setup {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let [setup, profile] = args.as_slice() else {
-        return Err("usage: mcp_over <setup.json> core|all".into());
+        return Err("usage: mcp_over <setup.json> core|all|owner".into());
     };
     let setup: Setup = serde_json::from_slice(&std::fs::read(setup)?)?;
-    let profile = Profile::parse(profile).ok_or("the profile is core or all")?;
     let paths = ops::Paths {
         state: setup.state,
         settings: setup.settings.clone(),
         trash: setup.trash,
     };
+    if profile == "owner" {
+        let owner = ops::Owner::bind(paths)?;
+        println!("ready");
+        return Ok(owner.serve()?);
+    }
+    let profile = Profile::parse(profile).ok_or("the profile is core or all")?;
     Server::new(ops::Client::new(paths, None), setup.store, profile)
         .following_settings(setup.settings)
         .over(setup.home, setup.root, setup.volumes)

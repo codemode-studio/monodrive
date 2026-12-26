@@ -2,10 +2,10 @@
 //! over one session that lasts as long as the desk.
 
 use super::{Answer, Run, json, lock};
+use crate::service::Pending;
 use monodrive_core::{
-    mcp::{Profile, Session, TOOLS, code_of},
+    mcp::{Change, Profile, Session, TOOLS, ToolError, code_of, local},
     ops, places,
-    storage::Summary,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -23,6 +23,17 @@ pub(super) enum Ask {
     Tools,
     /// `None` when there's no such tool here.
     Call { name: String, arguments: Value },
+    /// The local files `paths` name, for `tool`, which works on no others.
+    Local { paths: Vec<String>, tool: String },
+    /// Keeps the change this request holds, which a dry run of `tool` showed,
+    /// and answers with its token.
+    Keep { tool: String },
+    /// Carries out what a dry run of `tool` showed.
+    Confirm {
+        tool: String,
+        token: String,
+        request_id: Option<String>,
+    },
     /// Which of these SSH servers the session has open.
     Connected { ids: Vec<String> },
     /// The paths the session's index finds, or `None` when no tool has
@@ -81,12 +92,26 @@ struct Listed {
     entry: Value,
 }
 
+/// What a tool in Blood goes on with, or the error it replies with.
 #[derive(Serialize)]
-struct Called {
-    /// `tools/call`'s result.
-    result: Value,
-    /// A scan it made, which the Overview keeps when it's of a whole drive.
-    scanned: Option<Summary>,
+enum Tried<T> {
+    Done { value: T },
+    Refused { error: ToolError },
+}
+
+impl<T> From<Result<T, ToolError>> for Tried<T> {
+    fn from(result: Result<T, ToolError>) -> Self {
+        match result {
+            Ok(value) => Self::Done { value },
+            Err(error) => Self::Refused { error },
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct Ran {
+    text: String,
+    change: Change,
 }
 
 /// Runs `ask` over the session `Open` started.
@@ -120,11 +145,23 @@ impl Ask {
                     })
                     .collect::<Vec<_>>(),
             ),
-            Self::Call { name, arguments } => with(run, |session| {
-                json(&session.call(&name, arguments).map(|result| Called {
-                    result,
-                    scanned: session.take_scanned(),
-                }))
+            Self::Call { name, arguments } => {
+                with(run, |session| json(&session.call(&name, arguments)))
+            }
+            Self::Local { paths, tool } => json(&Tried::from(local(&paths, &tool))),
+            Self::Keep { tool } => {
+                let Some(Pending::Operation(request)) = run.desk.replies.take(run.id) else {
+                    return Err("There's no plan to keep.".into());
+                };
+                with(run, |session| json(&session.hold(tool, request)))
+            }
+            Self::Confirm {
+                tool,
+                token,
+                request_id,
+            } => with(run, |session| {
+                let ran = session.confirm(&tool, &token, request_id.as_deref());
+                json(&Tried::from(ran.map(|(text, change)| Ran { text, change })))
             }),
             Self::Connected { ids } => with(run, |session| {
                 let open = |id: &String| session.is_connected(id);
