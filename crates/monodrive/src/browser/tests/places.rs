@@ -35,6 +35,8 @@ pub(super) struct Fake {
     /// Folders that would raise a privacy prompt.
     gated: Mutex<Vec<PathBuf>>,
     volumes: Mutex<Vec<Volume>>,
+    /// Mounted too, but not where the sidebar lists volumes.
+    unlisted: Mutex<Vec<Volume>>,
     /// Why the next eject is refused.
     refusal: Mutex<Option<String>>,
     ejected: Mutex<Vec<PathBuf>>,
@@ -56,6 +58,12 @@ pub(super) struct Fake {
 impl Drives for Fake {
     fn list(&self) -> Vec<Volume> {
         self.volumes.lock().unwrap().clone()
+    }
+
+    fn all(&self) -> Vec<Volume> {
+        let mut volumes = self.list();
+        volumes.extend(self.unlisted.lock().unwrap().iter().cloned());
+        volumes
     }
 
     fn eject(&self, mount: &Path, _: &mut ops::Client) -> Result<String, String> {
@@ -319,6 +327,19 @@ fn drives_show_how_full_each_is_with_marks_and_follow_the_watch(cx: &mut TestApp
     cx.run_until_parked();
     assert_eq!(names(&browser, cx), ["Macintosh HD", "Backup"]);
     assert!(!on_screen(cx, "volume-bar-2"));
+}
+
+#[gpui::test]
+fn the_status_line_has_the_space_of_a_volume_the_sidebar_leaves_out(cx: &mut TestAppContext) {
+    let (_dir, project) = folder();
+    let world = world(vec![startup()], cx);
+    let memory = volume("tmp", &project, "T", 100, 12);
+    world.fake.unlisted.lock().unwrap().push(memory);
+    let (browser, cx) = open(&world, &project, cx);
+    let space = in_pane(&browser, cx, |pane, _| pane.chrome.space.clone());
+    assert_eq!(space, Some(format!("{} free", format_bytes(12))));
+    let listed = browser.read_with(cx, |browser, _| browser.sidebar.volumes.len());
+    assert_eq!(listed, 1);
 }
 
 #[cfg(target_os = "macos")]
