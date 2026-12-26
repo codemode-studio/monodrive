@@ -463,7 +463,7 @@ struct Record {
 
 impl Record {
     fn path() -> Option<PathBuf> {
-        Some(monodrive_core::support_dir()?.join("file-chooser"))
+        Some(monodrive_core::support_dir()?.join("file-chooser-blood"))
     }
 
     fn read() -> Option<Self> {

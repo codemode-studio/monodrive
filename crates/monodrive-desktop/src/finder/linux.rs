@@ -7,7 +7,9 @@ use crate::chooser;
 use monodrive_core::apps;
 use std::path::{Path, PathBuf};
 
-const DESKTOP_ID: &str = "monodrive.desktop";
+/// Blood installs beside Monodrive, and each says for itself whether it opens folders.
+const DESKTOP_ID: &str = "monodrive-blood.desktop";
+const NAME: &str = "Monodrive Blood";
 const APP_ID: &str = if monodrive_core::DEV {
     "monodrive-dev"
 } else {
@@ -44,6 +46,7 @@ pub(crate) fn status() -> Status {
 fn desktop_entry() -> Option<apps::App> {
     apps::with_bundle_id(DESKTOP_ID)
         .or_else(|| monodrive_core::appimage().and_then(|_| apps::with_wm_class(APP_ID)))
+        .filter(|app| app.name == NAME)
 }
 
 fn is_ours(app: &apps::App) -> bool {
@@ -139,7 +142,7 @@ pub(crate) fn set(on: bool) -> Status {
 }
 
 fn before_path() -> Option<PathBuf> {
-    Some(monodrive_core::support_dir()?.join("file-browser-before"))
+    Some(monodrive_core::support_dir()?.join("file-browser-before-blood"))
 }
 
 fn remember(id: &str) {

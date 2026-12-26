@@ -51,7 +51,9 @@ case $ID in
     exit 1
     ;;
 esac
-reported=$(monodrive --version)
+app=monodrive
+if compgen -G "$dist/Monodrive-Blood-*" >/dev/null; then app=monodrive-blood; fi
+reported=$("$app" --version)
 echo "$reported"
 
 appimages=("$dist"/Monodrive-*-"$arch".AppImage)
@@ -76,11 +78,11 @@ fi
 folder=$(mktemp -d)
 mkdir "$folder/Projects"
 touch "$folder/notes.txt" "$folder/photo.png"
-export folder out shot=$out/$ID-$arch.png
+export app folder out shot=$out/$ID-$arch.png
 xvfb-run -a -s "-screen 0 1440x900x24" dbus-run-session -- bash -c '
   set -euo pipefail
-  monodrive "$folder" >"$out/app.log" 2>&1 &
-  app=$!
+  "$app" "$folder" >"$out/app.log" 2>&1 &
+  pid=$!
   if ! timeout 60 xdotool search --sync --onlyvisible --name Monodrive >/dev/null; then
     echo "smoke-linux: Monodrive opened no window." >&2
     cat "$out/app.log" >&2
@@ -94,12 +96,12 @@ xvfb-run -a -s "-screen 0 1440x900x24" dbus-run-session -- bash -c '
     ((colors > 100)) && break
     sleep 1
   done
-  if ! kill -0 "$app" 2>/dev/null; then
+  if ! kill -0 "$pid" 2>/dev/null; then
     echo "smoke-linux: Monodrive exited after opening its window." >&2
     cat "$out/app.log" >&2
     exit 1
   fi
-  kill "$app"
+  kill "$pid"
   if ((colors <= 100)); then
     echo "smoke-linux: the window drew nothing; see $shot." >&2
     exit 1

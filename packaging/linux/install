@@ -94,7 +94,7 @@ if [[ "${1:-}" == --uninstall ]]; then
         sed -i --follow-symlinks -e "/^$key=monodrive\$/d" -e "s/^$key=monodrive;/$key=/" "$conf"
       fi
     done
-    rm -f "$data/monodrive/file-chooser"
+    rm -f "$data/monodrive/file-chooser${name#monodrive}"
   fi
   rm -f "$bin" "$entry" "${icons[@]}"
   refresh

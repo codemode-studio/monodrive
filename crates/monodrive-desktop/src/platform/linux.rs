@@ -16,12 +16,12 @@ use zbus::fdo::RequestNameFlags;
 
 static BUS: OnceLock<Connection> = OnceLock::new();
 
-/// Matches `crates/monodrive/src/finder/linux.rs` so launches interoperate on
-/// the same session bus names and object path.
+/// Not Monodrive's own name: a launch hands itself to whichever copy holds
+/// the name, so sharing it would open Blood's window for Monodrive.
 const OWN_NAME: &str = if monodrive_core::DEV {
-    "dev.donnes.Monodrive.Dev"
+    "dev.donnes.Monodrive.Blood.Dev"
 } else {
-    "dev.donnes.Monodrive"
+    "dev.donnes.Monodrive.Blood"
 };
 const FILE_MANAGER: &str = "org.freedesktop.FileManager1";
 const FILE_MANAGER_PATH: &str = "/org/freedesktop/FileManager1";
@@ -127,19 +127,16 @@ fn register_with(
     let flags = RequestNameFlags::DoNotQueue.into();
     match bus.request_name_with_flags(OWN_NAME, flags) {
         Ok(_) => {
-            let portal_flags =
-                RequestNameFlags::ReplaceExisting | RequestNameFlags::AllowReplacement;
+            let flags = RequestNameFlags::ReplaceExisting | RequestNameFlags::AllowReplacement;
             let default = crate::finder::is_default();
             if choosing {
-                bus.request_name_with_flags(chooser::NAME, portal_flags)
+                bus.request_name_with_flags(chooser::NAME, flags)
                     .map_err(|e| {
                         format!("couldn't claim {} on session D-Bus: {e}", chooser::NAME)
                     })?;
             } else if default {
-                let _ = bus.request_name_with_flags(FILE_MANAGER, portal_flags);
-                let _ = bus.request_name_with_flags(chooser::NAME, portal_flags);
-            } else if !monodrive_core::DEV && chooser::registered() {
-                let _ = bus.request_name_with_flags(chooser::NAME, portal_flags);
+                let _ = bus.request_name_with_flags(FILE_MANAGER, flags);
+                let _ = bus.request_name_with_flags(chooser::NAME, flags);
             }
             if !choosing && let Ok(exe) = monodrive_core::current_exe() {
                 std::thread::spawn(move || chooser::reconcile(default, &exe));
@@ -330,22 +327,15 @@ fn hand_off(bus: &Connection, folder: Option<&Path>) -> Result<(), String> {
 }
 
 fn signal_chooser(bus: &Connection) -> Result<(), String> {
-    match bus.call_method(
+    bus.call_method(
         Some(OWN_NAME),
         FILE_MANAGER_PATH,
         Some(LAUNCHES),
         "ClaimChooser",
         &(),
-    ) {
-        Ok(_) => Ok(()),
-        // Another build (e.g. GPUI) may own OWN_NAME without ClaimChooser.
-        Err(zbus::Error::MethodError(name, ..))
-            if name.as_str() == "org.freedesktop.DBus.Error.UnknownMethod" =>
-        {
-            Ok(())
-        }
-        Err(e) => Err(format!("the running Monodrive instance didn't answer: {e}")),
-    }
+    )
+    .map(|_| ())
+    .map_err(|e| format!("the running Monodrive instance didn't answer: {e}"))
 }
 
 pub(super) fn terminal_command(program: &OsStr, folder: &Path) -> Command {
