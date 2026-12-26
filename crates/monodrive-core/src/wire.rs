@@ -40,3 +40,10 @@ pub(crate) fn unnamed<T: Serialize, S: Serializer>(value: &T, to: S) -> Result<S
     fields.serialize_field("0", value)?;
     fields.end()
 }
+
+pub(crate) fn display<T: std::fmt::Display, S: Serializer>(
+    value: &T,
+    to: S,
+) -> Result<S::Ok, S::Error> {
+    to.serialize_str(&value.to_string())
+}

@@ -34,9 +34,10 @@ pub enum Action {
 }
 
 /// How a person adds the server by hand.
+#[derive(serde::Serialize)]
 pub enum Setup {
     /// A command to run in a terminal.
-    Command(String),
+    Command(#[serde(serialize_with = "crate::wire::unnamed")] String),
     /// JSON to merge into a config file.
     Config { file: &'static str, json: String },
 }

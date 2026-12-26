@@ -19,7 +19,7 @@ use std::time::SystemTime;
 pub const VERSION: u32 = 1;
 
 /// Which tools `tools/list` offers.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum Profile {
     /// Finding, reading and changing files, and the jobs that do it.
     Core,

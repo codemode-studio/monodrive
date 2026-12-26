@@ -4,7 +4,7 @@
 
 use crate::disk::Watch;
 use crate::hyprland;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::ffi::OsStr;
 use std::io::{BufRead, BufReader};
 use std::os::unix::net::UnixStream;
@@ -103,7 +103,7 @@ impl Drop for Watching {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Colors {
     mode: Option<Mode>,
     pub background: Color,
@@ -143,7 +143,7 @@ impl Colors {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 enum Mode {
     Light,
@@ -151,7 +151,7 @@ enum Mode {
 }
 
 /// `#rrggbb` as `0xrrggbb`. An alpha after it is dropped.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(try_from = "String")]
 pub struct Color(pub u32);
 

@@ -123,7 +123,7 @@ pub struct Index {
 
 /// How far the name index has got. Content indexing isn't tracked: fsearch
 /// has no reliable total for it, and grep reads files directly until then.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum Progress {
     /// This process hasn't started the index. `saved` says whether one is on
     /// disk to load.
@@ -141,7 +141,7 @@ pub enum Progress {
     },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct Status {
     pub progress: Progress,
     /// Unknown until the index starts.

@@ -50,7 +50,7 @@ impl Default for Channel {
 }
 
 /// What `scripts/release-notes` wrote above the full list.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct Notes {
     /// A paragraph on the new features, in releases from before the list.
     pub highlights: Option<String>,
@@ -62,15 +62,16 @@ pub struct Notes {
 }
 
 /// One bullet of a release's notes.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Change {
     /// The bold lead, such as "Disk overview."
     pub title: Option<String>,
     pub text: String,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Release {
+    #[serde(serialize_with = "crate::wire::display")]
     pub version: Version,
     /// When it was published, as RFC 3339.
     pub published: String,
