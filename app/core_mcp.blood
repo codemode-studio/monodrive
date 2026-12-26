@@ -39,6 +39,13 @@ pub struct ToolListed {
 @derive(std.Json)
 pub enum Tried<T> { Done { value: T }, Refused { error: monodrive.ToolError } }
 
+pub fn settled<T>(move tried: Tried<T>) -> T fails { monodrive.ToolError } {
+    match move tried {
+        .Done { value } => move value
+        .Refused { error } => { fail move error }
+    }
+}
+
 /// What carrying out a dry run's plan did, in words and as a change's data.
 @derive(std.Json)
 pub struct Ran { text: str, @std.Json(raw: true) change: str }

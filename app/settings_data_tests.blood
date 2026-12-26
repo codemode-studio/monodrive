@@ -273,6 +273,8 @@ layer FakeSettingsEnvCore: core.Core {
     }
 }
 
+priv fn index_at(progress: core.IndexProgress) -> IndexState { index_state(core.IndexStatus { progress, full_disk_access: .Some(false) }) }
+
 test "settings meta helpers, terminals, onboarding paths and index status match GPUI rules" {
     assert bundled_icon_for("0.2.1-blood.4", false) == .Some("blood")
     assert bundled_icon_for("0.2.1", true).is_none()
@@ -311,17 +313,16 @@ test "settings meta helpers, terminals, onboarding paths and index status match 
     assert !is_bare_app("/Applications/Monodrive.app")
     assert is_bare_app("/repo/target/debug/monodrive")
 
-    let listing = index_state_from_core(core.IndexStatusReply {
-        status: core.IndexStatus { progress: .Listing { listed: 50, estimate: .Some(100) }, full_disk_access: .Some(false) }
-        progress_text: "Indexing 0.0M of ~0.0M files", fraction: .Some(0.5)
-    })
+    let listing = index_at(.Listing { listed: 50, estimate: .Some(100) })
     assert listing.building && listing.fraction == .Some(0.5) && listing.full_disk_access == .Some(false)
 
-    let ready = index_state_from_core(core.IndexStatusReply {
-        status: core.IndexStatus { progress: .Ready { entries: 42 }, full_disk_access: .Some(true) }
-        progress_text: "42 files indexed", fraction: .Some(1.0)
-    })
-    assert !ready.building && ready.fraction == .Some(1.0)
+    let ready = index_at(.Ready { entries: 8_237_417 })
+    assert !ready.building && ready.fraction == .Some(1.0) && ready.progress == "8,237,417 files indexed"
+    assert index_at(.Ready { entries: 999 }).progress == "999 files indexed" && index_at(.Ready { entries: 1_000_042 }).progress == "1,000,042 files indexed"
+    assert index_at(.Listing { listed: 9_000_000, estimate: .Some(8_000_000) }).fraction == .Some(0.99)
+    for unknown in [core.IndexProgress.Listing { listed: 2_000_000, estimate: .None }, .Listing { listed: 1, estimate: .Some(0) }, .NotStarted { saved: true }, .Following] {
+        assert index_at(unknown).fraction.is_none()
+    }
 }
 
 test "omarchy theme shaping infers lightness and maps all 11 syntax colors with fallbacks" {

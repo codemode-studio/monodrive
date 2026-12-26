@@ -13,9 +13,29 @@ fn utc_offset(seconds: u64) -> i32 needs { std.sys.Clock } {
 priv fn day_of(local: i64) -> i64 { if local >= 0 { local / DAY } else { (local + 1) / DAY - 1 } }
 
 /// Today as days since 1970, where the user is.
-fn local_today() -> i64 needs { std.sys.Clock } {
-    let now = std.num.max(std.sys.Clock.wall().ns, 0).to_u64() / 1_000_000_000
-    day_of(now.to_i64() + utc_offset(now).to_i64())
+fn local_today() -> i64 needs { std.sys.Clock } { local_day(seconds_now().to_i64()) }
+
+fn local_day(seconds: i64) -> i64 needs { std.sys.Clock } { day_of(wall_clock(seconds)) }
+
+/// The local time `seconds` since 1970 is, as if local time were UTC.
+priv fn wall_clock(seconds: i64) -> i64 needs { std.sys.Clock } {
+    let known = std.num.clamp(seconds, 0 - LAST.to_i64(), LAST.to_i64())
+    seconds + (std.sys.Clock.zone_offset(std.time.Timestamp { ns: known * 1_000_000_000 }) ?? 0)
+}
+
+/// When the day that many days after 1970 starts here, in seconds since 1970,
+/// so a day the clocks change in keeps its length. Where they skip midnight, it
+/// starts at one.
+fn local_midnight(day: i64) -> i64 needs { std.sys.Clock } {
+    for wall in [day * DAY, day * DAY + 3600] {
+        let first: Option<i64> = .None
+        for near in [wall - DAY, wall + DAY] {
+            let at = wall - (wall_clock(near) - near)
+            if wall_clock(at) == wall && (first is .None || first is .Some(best) && at < best) { first = .Some(at) }
+        }
+        if first is .Some(at) { return at }
+    }
+    day * DAY
 }
 
 /// A date as a list shows it, or nothing for none.
@@ -28,6 +48,18 @@ fn date_text(seconds: u64, offset: i32, today: i64) -> str {
     if day == today { return "Today at $clock" }
     let date = std.time.civil_from_days(day)
     "${date.day.to_u64()} ${std.time.month_short(date.month)} ${date.year} at $clock"
+}
+
+/// ISO 8601 in UTC, to the second. A date too far out for a calendar shows as
+/// seconds from 1970.
+fn utc_text(seconds: i64) -> str {
+    if seconds > 8_210_266_876_799 || seconds < -8_334_601_228_800 { return "$seconds seconds from 1970-01-01T00:00:00Z" }
+    let day = day_of(seconds)
+    let date = std.time.civil_from_days(day)
+    let left = seconds - day * DAY
+    let year = date.year.to_i64()
+    let shown = if year < 0 { "-${padded((0 - year).to_u64(), 4)}" } else { "${if year > 9999 { "+" } else { "" }}${padded(year.to_u64(), 4)}" }
+    "$shown-${two(date.month.to_i64())}-${two(date.day.to_i64())}T${two(left / 3600)}:${two(left / 60 % 60)}:${two(left % 60)}Z"
 }
 
 priv fn two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }

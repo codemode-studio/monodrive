@@ -125,6 +125,10 @@ test "searches are remembered, saved, renamed and forgotten as they were typed" 
             assert last_answer(.SearchHistory { edit: .Remember { query: typed.clone() } }) is .Done
             assert last_answer(.SearchHistory { edit: .Remember { query: Query { text: " " } } }) is .Failed { .. }
             assert last_answer(.SaveSearch { name: "Code", query: typed.clone() }) is .PlacesChanged
+            // As GPUI's app reads and writes them.
+            let saved = std.sys.Fs.read_text("$dir/state/places.json")?.replace(" ", "").replace("\n", "")
+            assert saved.contains(r#"{"name":"Code","query":"contains:needleext:rs","scope":{"folder":"/work"}}"#)
+            assert saved.contains(r#""recent_searches":[{"query":"contains:needleext:rs","scope":{"folder":"/work"}}]"#)
             assert last_answer(.SearchHistory { edit: .Rename { name: "Code", to: "Rust" } }) is .PlacesChanged
             let kept = read_places()
             assert kept.recent.len() == 1 && kept.recent[0] == typed

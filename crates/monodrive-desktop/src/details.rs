@@ -1,20 +1,17 @@
 use crate::{
-    browse, edits, media,
+    edits, media,
     syntax::{self, MAX_LINE_CHARS, MAX_LINES, StyledLine},
 };
 use monodrive_core::{
     archives,
     cloud::{self, Availability},
-    entries, info, paths,
-    preview::{self, Kind, TEXT_LIMIT},
+    entries, paths,
+    preview::{self, Kind, NoText},
     sizes::{self, FolderSize, Sizes},
     thumbnails::{self, Bitmap},
 };
 use serde::{Deserialize, Serialize};
-use std::{
-    path::Path,
-    time::{SystemTime, UNIX_EPOCH},
-};
+use std::{path::Path, time::UNIX_EPOCH};
 
 /// Upper bound for fit preview and thumbnails; zoomed full-res requests can ask up to `FULL_EDGE`.
 const MAX_EDGE: u32 = 2_048;
@@ -60,21 +57,22 @@ impl From<FolderSize> for FolderSizeDto {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub(crate) enum PreviewBody {
     None,
-    Notice {
-        message: String,
+    /// What the disk or a service said instead.
+    Said {
+        why: String,
     },
-    NotDownloaded {
-        name: String,
-    },
+    NeedsAccess,
+    NotDownloaded,
+    NotText,
+    Unplayable,
     Text {
         lines: Vec<StyledLine>,
-        cut: bool,
-        cut_label: String,
+        cut: Cut,
     },
     Rich {
         source: Vec<StyledLine>,
         is_html: bool,
-        cut: bool,
+        cut: Cut,
     },
     Picture {
         width: u32,
@@ -91,43 +89,54 @@ pub(crate) enum PreviewBody {
         available: bool,
         modified: u64,
     },
-    Archive {
-        summary: String,
-        entries: Vec<String>,
-        cut: bool,
-    },
-    Folder {
-        summary: String,
-        entries: Vec<String>,
+    /// What an archive or a folder holds.
+    Items {
+        archive: bool,
+        total: u64,
+        names: Vec<String>,
         cut: bool,
     },
 }
 
+/// Why a text's end isn't here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub(crate) enum Cut {
+    Whole,
+    /// Past this many bytes the file wasn't read.
+    Read(#[serde(serialize_with = "unnamed")] u64),
+    /// Too many lines, or too long ones.
+    Lines,
+}
+
+/// Blood's JSON names a variant's one value `0`.
+fn unnamed<S: serde::Serializer>(value: &u64, to: S) -> Result<S::Ok, S::Error> {
+    std::collections::BTreeMap::from([("0", value)]).serialize(to)
+}
+
+impl Cut {
+    fn of(file: bool, lines: bool) -> Self {
+        match (file, lines) {
+            (true, _) => Self::Read(preview::TEXT_LIMIT),
+            (false, true) => Self::Lines,
+            (false, false) => Self::Whole,
+        }
+    }
+}
+
+impl From<NoText> for PreviewBody {
+    fn from(why: NoText) -> Self {
+        match why {
+            NoText::Binary => Self::NotText,
+            NoText::Unread(why) => Self::Said { why },
+        }
+    }
+}
+
 #[derive(Serialize)]
-pub(crate) struct Details {
-    pub(crate) kind: String,
-    pub(crate) size_bytes: Option<u64>,
-    pub(crate) dimensions: Option<String>,
-    pub(crate) created: String,
-    pub(crate) modified: String,
-    pub(crate) opened: String,
-    pub(crate) added: String,
-    pub(crate) where_path: String,
-    pub(crate) volume: String,
-    pub(crate) permissions: String,
-    pub(crate) owner: String,
-    pub(crate) mode: String,
-    pub(crate) link: Option<String>,
-    pub(crate) package: bool,
-    pub(crate) in_cloud: bool,
-    pub(crate) availability: String,
-    pub(crate) partly_downloaded: bool,
-    pub(crate) download_error: Option<String>,
-    pub(crate) gated: bool,
+pub(crate) struct Preview {
+    pub(crate) dimensions: Option<(u32, u32)>,
     pub(crate) folder_size: Option<FolderSizeDto>,
     pub(crate) body: PreviewBody,
-    pub(crate) picture: bool,
-    pub(crate) cut: bool,
     pub(crate) control: Option<DetailControl>,
 }
 
@@ -140,374 +149,174 @@ pub(crate) struct Picture {
     pub(crate) rgba: Vec<u8>,
 }
 
-fn format_system_time(time: Option<SystemTime>) -> String {
-    let Some(secs) = time
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_secs())
-    else {
-        return String::new();
-    };
-    browse::date(secs)
-}
-
-fn availability_label(avail: Availability) -> &'static str {
-    match avail {
-        Availability::Local => "local",
-        Availability::Placeholder => "placeholder",
-        Availability::Downloading => "downloading",
-        Availability::Unknown => "unknown",
-    }
-}
-
-fn modified_secs(time: Option<SystemTime>) -> u64 {
-    time.and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map_or(0, |d| d.as_secs())
-}
-
 fn is_pdf(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
         .is_some_and(|e| e.eq_ignore_ascii_case("pdf"))
 }
 
-pub(crate) fn read(path: &Path, mode: DetailMode, sizes: &Sizes) -> Result<Details, String> {
-    if sizes::needs_consent(path) {
-        if mode == DetailMode::Info {
-            return Ok(Details {
-                kind: String::new(),
-                size_bytes: None,
-                dimensions: None,
-                created: String::new(),
-                modified: String::new(),
-                opened: String::new(),
-                added: String::new(),
-                where_path: path.parent().map(paths::abbreviate).unwrap_or_default(),
-                volume: String::new(),
-                permissions: String::new(),
-                owner: String::new(),
-                mode: String::new(),
-                link: None,
-                package: false,
-                in_cloud: false,
-                availability: "local".into(),
-                partly_downloaded: false,
-                download_error: None,
-                gated: true,
-                folder_size: None,
-                body: PreviewBody::None,
-                picture: false,
-                cut: false,
-                control: None,
-            });
-        }
-        return Ok(Details {
-            kind: String::new(),
-            size_bytes: None,
-            dimensions: None,
-            created: String::new(),
-            modified: String::new(),
-            opened: String::new(),
-            added: String::new(),
-            where_path: String::new(),
-            volume: String::new(),
-            permissions: String::new(),
-            owner: String::new(),
-            mode: String::new(),
-            link: None,
-            package: false,
-            in_cloud: false,
-            availability: "local".into(),
-            partly_downloaded: false,
-            download_error: None,
-            gated: true,
-            folder_size: None,
-            body: PreviewBody::Notice {
-                message: "Needs Full Disk Access to preview.".into(),
-            },
-            picture: false,
-            cut: false,
-            control: None,
-        });
-    }
-
-    let info = info::info(path)?;
-    let access = match (info.permissions.readable, info.permissions.writable) {
-        (true, true) => "Read & Write",
-        (true, false) => "Read only",
-        (false, true) => "Write only",
-        (false, false) => "No access",
+/// What `path`, which opens without a privacy prompt, shows in `mode`.
+pub(crate) fn read(path: &Path, mode: DetailMode, sizes: &Sizes) -> Result<Preview, String> {
+    let meta = std::fs::symlink_metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let local = Availability::of(&meta).is_local();
+    let folder_size = meta
+        .is_dir()
+        .then(|| paths::canonical(path).unwrap_or_else(|_| path.to_path_buf()))
+        .and_then(|real| sizes.get(&real))
+        .map(FolderSizeDto::from);
+    let pictured = |kind| {
+        matches!(
+            kind,
+            Kind::Picture | Kind::Animated | Kind::Video | Kind::Unplayable
+        )
     };
-    let mode_oct = format!("{:o}", info.permissions.mode);
-    let permissions = format!("{access} ({mode_oct})");
-    let real = paths::canonical(path).unwrap_or_else(|_| path.to_path_buf());
-    let folder_size = (info.kind == entries::Kind::Dir)
-        .then(|| sizes.get(&real).map(FolderSizeDto::from))
+    let dimensions = (meta.is_file() && local && pictured(preview::classify(path)))
+        .then(|| edits::dimensions(path))
         .flatten();
-    let dims = (info.kind == entries::Kind::File && info.availability.is_local())
-        .then(|| {
-            let k = preview::classify(path);
-            matches!(
-                k,
-                Kind::Picture | Kind::Animated | Kind::Video | Kind::Unplayable
+    let (body, control) = match mode {
+        DetailMode::Info => (PreviewBody::None, None),
+        _ if meta.is_dir() => (folder(path), None),
+        _ if !local => (PreviewBody::NotDownloaded, None),
+        _ => {
+            let modified = meta.modified().ok();
+            let modified = modified.and_then(|at| at.duration_since(UNIX_EPOCH).ok());
+            body(
+                path,
+                mode,
+                dimensions,
+                modified.map_or(0, |at| at.as_secs()),
             )
-            .then(|| edits::dimensions(path))
-            .flatten()
-        })
-        .flatten();
-
-    let mut details = Details {
-        kind: info.kind_name,
-        size_bytes: info.size.map(|s| s.bytes),
-        dimensions: dims.map(|(w, h)| format!("{w} × {h}")),
-        created: format_system_time(info.created),
-        modified: format_system_time(info.modified),
-        opened: format_system_time(info.opened),
-        added: added_date(path),
-        where_path: info
-            .parent
-            .as_deref()
-            .map(paths::abbreviate)
-            .unwrap_or_default(),
-        volume: info.volume.map(|v| v.name).unwrap_or_default(),
-        permissions,
-        owner: info.permissions.owner,
-        mode: mode_oct,
-        link: info.link.as_deref().map(paths::abbreviate),
-        package: info.package,
-        in_cloud: info.in_cloud,
-        availability: availability_label(info.availability).into(),
-        partly_downloaded: info.partly_downloaded,
-        download_error: info.download_error,
-        gated: false,
-        folder_size,
-        body: PreviewBody::None,
-        picture: false,
-        cut: false,
-        control: None,
+        }
     };
+    Ok(Preview {
+        dimensions,
+        folder_size,
+        body,
+        control,
+    })
+}
 
-    if mode == DetailMode::Info {
-        return Ok(details);
+fn folder(path: &Path) -> PreviewBody {
+    let found = entries::list_dir(path, false, entries::Sort::default()).unwrap_or_default();
+    let total = found.len() as u64;
+    let names: Vec<_> = found.into_iter().take(MAX_LINES).map(|e| e.name).collect();
+    PreviewBody::Items {
+        archive: false,
+        total,
+        cut: total > names.len() as u64,
+        names,
     }
+}
 
-    if info.kind == entries::Kind::Dir {
-        let mut names = Vec::new();
-        let mut cut = false;
-        let mut total = 0u64;
-        if let Ok(entries) = entries::list_dir(path, false, entries::Sort::default()) {
-            total = entries.len() as u64;
-            for entry in entries.into_iter().take(MAX_LINES) {
-                names.push(entry.name);
-            }
-            cut = total > names.len() as u64;
-        }
-        let summary = format!("{total} {}", if total == 1 { "item" } else { "items" });
-        details.cut = cut;
-        details.body = PreviewBody::Folder {
-            summary,
-            entries: names,
-            cut,
-        };
-        return Ok(details);
-    }
-
-    if !info.availability.is_local() {
-        details.body = PreviewBody::NotDownloaded { name: info.name };
-        return Ok(details);
-    }
-
-    let modified = modified_secs(info.modified);
+fn body(
+    path: &Path,
+    mode: DetailMode,
+    dimensions: Option<(u32, u32)>,
+    modified: u64,
+) -> (PreviewBody, Option<DetailControl>) {
     let kind = preview::classify(path);
-    match kind {
-        Kind::NeedsAccess => {
-            details.gated = true;
-            details.body = PreviewBody::Notice {
-                message: "Needs Full Disk Access to preview.".into(),
-            };
-        }
-        Kind::NotDownloaded => {
-            details.body = PreviewBody::NotDownloaded { name: info.name };
-        }
-        Kind::Env => match preview::read_text(path) {
+    let mut control = None;
+    let body = match kind {
+        Kind::NeedsAccess => PreviewBody::NeedsAccess,
+        Kind::NotDownloaded => PreviewBody::NotDownloaded,
+        Kind::Env => match preview::text(path) {
             Ok(file) => {
                 let secrets = preview::env_values(&file.text);
                 let has_secrets = secrets.iter().take(MAX_LINES).any(Option::is_some);
                 let reveal = mode == DetailMode::Reveal;
-                if has_secrets {
-                    details.control = Some(if reveal {
-                        DetailControl::Revealed
-                    } else {
-                        DetailControl::Hidden
-                    });
-                }
-                let (lines, lines_cut) =
-                    syntax::env(&file.text, (!reveal).then_some(secrets.as_slice()));
-                let cut = file.cut || lines_cut;
-                details.cut = cut;
-                details.body = PreviewBody::Text {
+                control = has_secrets.then_some(if reveal {
+                    DetailControl::Revealed
+                } else {
+                    DetailControl::Hidden
+                });
+                let (lines, cut) = syntax::env(&file.text, (!reveal).then_some(secrets.as_slice()));
+                PreviewBody::Text {
                     lines,
-                    cut,
-                    cut_label: cut_message(file.cut),
-                };
+                    cut: Cut::of(file.cut, cut),
+                }
             }
-            Err(message) => details.body = PreviewBody::Notice { message },
+            Err(why) => why.into(),
         },
-        Kind::Markdown => match preview::read_text(path) {
+        Kind::Markdown | Kind::Html => match preview::text(path) {
             Ok(file) => {
-                let (source, lines_cut) = syntax::file(&file.text, path);
-                let cut = file.cut || lines_cut;
-                details.cut = cut;
-                details.body = PreviewBody::Rich {
+                let (source, cut) = syntax::file(&file.text, path);
+                PreviewBody::Rich {
                     source,
-                    is_html: false,
-                    cut,
-                };
+                    is_html: kind == Kind::Html,
+                    cut: Cut::of(file.cut, cut),
+                }
             }
-            Err(message) => details.body = PreviewBody::Notice { message },
+            Err(why) => why.into(),
         },
-        Kind::Html => match preview::read_text(path) {
-            Ok(file) => {
-                let (source, lines_cut) = syntax::file(&file.text, path);
-                let cut = file.cut || lines_cut;
-                details.cut = cut;
-                details.body = PreviewBody::Rich {
-                    source,
-                    is_html: true,
-                    cut,
-                };
-            }
-            Err(message) => details.body = PreviewBody::Notice { message },
-        },
-        Kind::Text => match preview::read_text(path) {
+        Kind::Text => match preview::text(path) {
             Ok(file) => {
                 let pretty = preview::prettified(&file, path);
-                let (lines, lines_cut) = match (mode, pretty) {
-                    (DetailMode::Format, Some(formatted)) => {
-                        details.control = Some(DetailControl::Formatted);
-                        syntax::file(&formatted, path)
+                let shown = match &pretty {
+                    Some(formatted) if mode == DetailMode::Format => {
+                        control = Some(DetailControl::Formatted);
+                        formatted
                     }
-                    (_, Some(_)) => {
-                        details.control = Some(DetailControl::Source);
-                        syntax::file(&file.text, path)
+                    Some(_) => {
+                        control = Some(DetailControl::Source);
+                        &file.text
                     }
-                    (_, None) => syntax::file(&file.text, path),
+                    None => &file.text,
                 };
-                let cut = file.cut || lines_cut;
-                details.cut = cut;
-                details.body = PreviewBody::Text {
+                let (lines, cut) = syntax::file(shown, path);
+                PreviewBody::Text {
                     lines,
-                    cut,
-                    cut_label: cut_message(file.cut),
-                };
+                    cut: Cut::of(file.cut, cut),
+                }
             }
-            Err(message) => details.body = PreviewBody::Notice { message },
+            Err(why) => why.into(),
         },
         Kind::Archive => match cloud::without_downloads(|| archives::Archive::open(path)) {
             Ok(archive) => {
-                let mut entries = Vec::new();
+                let mut names = Vec::new();
                 let mut cut = false;
                 for name in archive.names().take(MAX_LINES) {
-                    let printable = archives::printable(name);
-                    let (shown, line_cut) = bounded_str(&printable);
-                    entries.push(shown);
+                    let (shown, line_cut) = bounded_str(&archives::printable(name));
+                    names.push(shown);
                     cut |= line_cut;
                 }
-                cut |= archive.total > entries.len() as u64;
-                let summary = format!(
-                    "{} {}",
-                    archive.total,
-                    if archive.total == 1 { "item" } else { "items" }
-                );
-                details.cut = cut;
-                details.body = PreviewBody::Archive {
-                    summary,
-                    entries,
-                    cut,
-                };
+                PreviewBody::Items {
+                    archive: true,
+                    total: archive.total,
+                    cut: cut || archive.total > names.len() as u64,
+                    names,
+                }
             }
-            Err(message) => details.body = PreviewBody::Notice { message },
+            Err(why) => PreviewBody::Said { why },
         },
-        Kind::Picture | Kind::Animated => {
-            let (width, height) = dims.unwrap_or((0, 0));
-            details.picture = true;
-            details.body = PreviewBody::Picture {
+        Kind::System if is_pdf(path) => PreviewBody::Pdf {
+            pages: pdf_page_count(path).unwrap_or(1).max(1),
+            width: 0,
+            height: 0,
+        },
+        Kind::Picture | Kind::Animated | Kind::System => {
+            let (width, height) = dimensions.unwrap_or((0, 0));
+            PreviewBody::Picture {
                 width,
                 height,
                 modified,
-            };
-        }
-        Kind::Video => {
-            details.picture = true;
-            details.body = PreviewBody::Media {
-                video: true,
-                available: media::available(),
-                modified,
-            };
-        }
-        Kind::Audio => {
-            details.body = PreviewBody::Media {
-                video: false,
-                available: media::available(),
-                modified,
-            };
-        }
-        Kind::Unplayable => {
-            if cfg!(target_os = "linux") && media::available() {
-                details.picture = true;
-                details.body = PreviewBody::Media {
-                    video: true,
-                    available: true,
-                    modified,
-                };
-            } else {
-                details.body = PreviewBody::Notice {
-                    message: if cfg!(target_os = "macos") {
-                        "macOS can't play this format. Use Open With.".into()
-                    } else {
-                        "There's no preview of this kind of file here. Use Open With.".into()
-                    },
-                };
             }
         }
-        Kind::System => {
-            if is_pdf(path) {
-                let pages = pdf_page_count(path).unwrap_or(1).max(1);
-                details.picture = true;
-                details.body = PreviewBody::Pdf {
-                    pages,
-                    width: 0,
-                    height: 0,
-                };
-            } else {
-                details.picture = true;
-                details.body = PreviewBody::Picture {
-                    width: 0,
-                    height: 0,
-                    modified,
-                };
-            }
+        Kind::Unplayable if !(cfg!(target_os = "linux") && media::available()) => {
+            PreviewBody::Unplayable
         }
-    }
-    Ok(details)
-}
-
-fn cut_message(hit_byte_limit: bool) -> String {
-    if hit_byte_limit {
-        format!("Showing the first {} MB.", TEXT_LIMIT / 1024 / 1024)
-    } else {
-        "Preview truncated".into()
-    }
+        Kind::Video | Kind::Audio | Kind::Unplayable => PreviewBody::Media {
+            video: kind != Kind::Audio,
+            available: media::available(),
+            modified,
+        },
+    };
+    (body, control)
 }
 
 fn bounded_str(text: &str) -> (String, bool) {
     let mut chars = text.chars();
     let shown: String = chars.by_ref().take(MAX_LINE_CHARS).collect();
     (shown, chars.next().is_some())
-}
-
-/// Date added (macOS `com.apple.metadata:kMDItemDateAdded` or empty on Linux).
-fn added_date(_path: &Path) -> String {
-    String::new()
 }
 
 /// Decodes a grid thumbnail or preview image for `path`, sized to at most
@@ -854,24 +663,21 @@ mod tests {
         )
         .unwrap();
         let arc = read(&archive, DetailMode::Preview, &sizes).unwrap();
-        let PreviewBody::Archive {
-            summary, entries, ..
+        let PreviewBody::Items {
+            archive: true,
+            total: 2,
+            names,
+            cut: false,
         } = &arc.body
         else {
-            panic!("expected Archive");
+            panic!("{:?}", arc.body);
         };
-        assert_eq!(summary, "2 items");
-        assert_eq!(entries, &["src/main.rs", r"bad\nname.txt"]);
+        assert_eq!(names, &["src/main.rs", r"bad\nname.txt"]);
 
         let pic = dir.path().join("shot.png");
         std::fs::write(&pic, solid_png(32, 16, [1, 2, 3, 255])).unwrap();
         let info = read(&pic, DetailMode::Info, &sizes).unwrap();
-        assert_eq!(info.dimensions.as_deref(), Some("32 × 16"));
-        assert_eq!(
-            info.size_bytes,
-            Some(std::fs::metadata(&pic).unwrap().len())
-        );
-        assert!(info.permissions.contains("Read"));
+        assert_eq!(info.dimensions, Some((32, 16)));
         assert!(matches!(info.body, PreviewBody::None));
     }
 

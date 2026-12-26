@@ -5,8 +5,9 @@ namespace monodrive
 enum Shape {
     Text
     Flag
-    /// A whole number, by the name serde has for its type.
-    Count(str)
+    /// A whole number, by the name serde has for its type, and its limits.
+    /// `most` is 0 for none.
+    Count { of: str, least: u64, most: u64 }
     List(Vec<Shape>)
     /// Left out when there's none.
     Maybe(Vec<Shape>)
@@ -14,8 +15,9 @@ enum Shape {
     Record { about: str, fields: Vec<ShapeField> }
 }
 
-/// `default` is the JSON an absent argument reads as.
-struct ShapeField { name: str, about: str, shape: Shape, default: str = "" }
+/// `default` is the JSON an absent argument reads as. `optional` says it has one
+/// that the schema doesn't.
+struct ShapeField { name: str, about: str, shape: Shape, default: str = "", optional: bool = false }
 
 /// `@derive(Shaped)` reads a struct's fields with their doc comments and
 /// defaults.
@@ -26,22 +28,36 @@ trait Shaped {
 
 /// What `@Shaped(..)` may say of a field.
 struct ShapedAttrs {
-    /// The number is Rust's `usize`, which only its errors tell from a `u64`.
-    size: bool = false
+    /// What serde calls the number's type, which its errors say. Rust's server
+    /// has numbers of other sizes than Blood's `u64`.
+    is: str = ""
+    least: u64 = 0
+    most: u64 = 0
     /// A default that isn't a number or a flag, as JSON.
     default: str = ""
 }
 
 impl Shaped for str { fn shape() -> Shape { .Text } }
 impl Shaped for bool { fn shape() -> Shape { .Flag } }
-impl Shaped for u64 { fn shape() -> Shape { .Count("u64") } }
+impl Shaped for u64 { fn shape() -> Shape { .Count { of: "u64", least: 0, most: 0 } } }
 impl<T: Shaped> Shaped for Vec<T> { fn shape() -> Shape { .List([Shaped.shape<T>()]) } }
 impl<T: Shaped> Shaped for Option<T> { fn shape() -> Shape { .Maybe([Shaped.shape<T>()]) } }
 
-fn size_shape() -> Shape { .Count("usize") }
+fn shape_field(name: str, about: str, move shape: Shape, default: str, optional: bool) -> ShapeField {
+    ShapeField { name: name.clone(), about: doc_line(about), shape: move shape, default: default.clone(), optional }
+}
 
-fn shape_field(name: str, about: str, move shape: Shape, default: str) -> ShapeField {
-    ShapeField { name: name.clone(), about: doc_line(about), shape: move shape, default: default.clone() }
+/// One of an enum's names, as its JSON has them.
+fn shape_choice<T: std.Variants + std.Name>(about: str) -> Shape {
+    .Choice { about: about.clone(), of: std.Variants.values<T>().map { one => std.Name.name(one) } }
+}
+
+/// `shape`, a number, as `@Shaped(..)` counts it.
+fn shape_counted(move shape: Shape, of: str, least: u64, most: u64) -> Shape {
+    match move shape {
+        .Maybe(inner) => .Maybe([shape_counted(inner[0].clone(), of, least, most)])
+        _ => .Count { of: of.clone(), least, most }
+    }
 }
 
 fn shape_record(about: str, move fields: Vec<ShapeField>) -> Shape { .Record { about: doc_line(about), fields: move fields } }
@@ -62,12 +78,20 @@ fn derive_shaped(s: std.meta.Schema) -> std.meta.DerivePlan {
                     std.meta.Default.Literal { value: std.meta.Literal.U64 { value } } => "$value"
                     std.meta.Default.Literal { value: std.meta.Literal.Int { low, .. } } => "$low"
                     std.meta.Default.Literal { value: std.meta.Literal.Bool { value } } => "$value"
+                    std.meta.Default.Literal { value: std.meta.Literal.Str { value } } => std.json.encode(value)
                     _ => ""
                 } }
                 let (key, doc, preset) = (std.meta.str_lit(mut b, field.name), std.meta.str_lit(mut b, field.doc), std.meta.str_lit(mut b, default))
-                let shape = if std.meta.attr_bool(field.attrs, "size") ?? false { quote { monodrive.size_shape() } }
-                    else { std.meta.trait_call_typed(mut b, s.trait_def, "shape", [field.ty], []) }
-                items.push(std.meta.ListItem.Value { expr: quote { monodrive.shape_field($key, $doc, $shape, $preset) } })
+                let shape = std.meta.trait_call_typed(mut b, s.trait_def, "shape", [field.ty], [])
+                let kind = std.meta.attr_str(field.attrs, "is", "") ?? ""
+                if kind != "" {
+                    let least = (std.meta.attr_int(field.attrs, "least", 0) ?? 0).to_u64()
+                    let most = (std.meta.attr_int(field.attrs, "most", 0) ?? 0).to_u64()
+                    let (of, least, most) = (std.meta.str_lit(mut b, kind), std.meta.u64_lit(mut b, least), std.meta.u64_lit(mut b, most))
+                    shape = quote { monodrive.shape_counted($shape, $of, $least, $most) }
+                }
+                let optional = std.meta.bool_lit(mut b, given == "" && field.default is std.meta.Default.Computed)
+                items.push(std.meta.ListItem.Value { expr: quote { monodrive.shape_field($key, $doc, $shape, $preset, $optional) } })
             }
             let list = std.meta.push_expr(mut b, std.meta.ExprNode.List { items: move items, clause: .None })
             std.meta.emit_one(b, "shape", std.meta.OverflowMode.Default, quote { monodrive.shape_record($about, $list) })
@@ -80,7 +104,7 @@ fn derive_shaped(s: std.meta.Schema) -> std.meta.DerivePlan {
 /// instead of quietly doing the default.
 fn input_schema(shape: Shape) -> str {
     let w = std.json.Writer.new()
-    write_schema(mut w, shape, "", "", true, true, false)
+    write_schema(mut w, shape, "", "", true, true)
     std.json.Writer.finish(move w)
 }
 
@@ -94,11 +118,11 @@ fn output_schema(shape: Shape) -> str {
         whole = .Record { about: about.clone(), fields: move all }
     }
     let w = std.json.Writer.new()
-    write_schema(mut w, whole, "", "", true, false, false)
+    write_schema(mut w, whole, "", "", true, false)
     std.json.Writer.finish(move w)
 }
 
-priv fn write_schema(mut w: std.json.Writer, shape: Shape, about: str, default: str, top: bool, input: bool, absent: bool) {
+priv fn write_schema(mut w: std.json.Writer, shape: Shape, about: str, default: str, top: bool, input: bool, maybe: bool = false) {
     if shape is .Maybe(of) { write_schema(mut w, of[0], about, default, top, input, true); return }
     w.begin_object()
     let own = match shape { .Choice { about: doc, .. } | .Record { about: doc, .. } => doc.clone(), _ => "" }
@@ -107,14 +131,17 @@ priv fn write_schema(mut w: std.json.Writer, shape: Shape, about: str, default: 
     match shape {
         .Text => w.field_str("type", "string")
         .Flag => w.field_str("type", "boolean")
-        .Count(_) => { w.field_str("type", "integer"); w.field_u64("minimum", 0) }
-        .List(of) => { w.field_str("type", "array"); w.key("items"); write_schema(mut w, of[0], "", "", false, input, false) }
+        .Count { least, most, .. } => {
+            w.field_str("type", "integer")
+            w.field_u64("minimum", least)
+            if most > 0 { w.field_u64("maximum", most) }
+        }
+        .List(of) => { w.field_str("type", "array"); w.key("items"); write_schema(mut w, of[0], "", "", false, input) }
         .Choice { of, .. } => {
             w.field_str("type", "string")
-            let names = of.map { name => std.json.encode(name) }
-            if absent { names.push("null") }
-            w.key("enum")
-            w.raw("[${std.text.join(names, ",")}]") ?? w.null()
+            let names: Vec<Option<str>> = of.map { name => Option.Some(name.clone()) }
+            if maybe { names.push(.None) }
+            w.field("enum", names)
         }
         .Record { fields, .. } => {
             w.field_str("type", "object")
@@ -123,7 +150,7 @@ priv fn write_schema(mut w: std.json.Writer, shape: Shape, about: str, default: 
             let required: Vec<str> = []
             for field in fields {
                 w.key(field.name)
-                write_schema(mut w, field.shape, field.about, if input { field.default.clone() } else { "" }, false, input, false)
+                write_schema(mut w, field.shape, field.about, if input { field.default.clone() } else { "" }, false, input)
                 if field.needed(input) { required.push(field.name.clone()) }
             }
             w.end_object()
@@ -136,7 +163,7 @@ priv fn write_schema(mut w: std.json.Writer, shape: Shape, about: str, default: 
     w.end_object()
 }
 
-priv fn ShapeField.needed(field: ShapeField, input: bool) -> bool { !(field.shape is .Maybe(_)) && !(input && field.default != "") }
+priv fn ShapeField.needed(field: ShapeField, input: bool) -> bool { !(field.shape is .Maybe(_)) && !(input && (field.default != "" || field.optional)) }
 
 /// Why `value` doesn't fit, in the words agents already get from serde, which
 /// call it `called`.
@@ -144,9 +171,9 @@ fn Shape.misfit(shape: Shape, value: std.json.Value, called: str) -> Option<str>
     match shape {
         .Text => if value.is_str() { .None } else { wrong_type(value, "a string") }
         .Flag => if value.is_bool() { .None } else { wrong_type(value, "a boolean") }
-        .Count(kind) => if value.as_u64().is_some() { .None }
-            else if value.as_i64().is_some() { .Some("invalid value: ${found(value)}, expected $kind") }
-            else { wrong_type(value, kind) }
+        .Count { of: number, .. } => if value.as_u64() is .Some(n) && (number != "u32" || n <= 4_294_967_295) { .None }
+            else if value.as_u64().is_some() || value.as_i64().is_some() { .Some("invalid value: ${found(value)}, expected $number") }
+            else { wrong_type(value, number) }
         .Maybe(of) => if value.is_null() { .None } else { of[0].misfit(value, called) }
         .List(of) => {
             if !value.is_array() { return wrong_type(value, "a sequence") }
@@ -154,6 +181,7 @@ fn Shape.misfit(shape: Shape, value: std.json.Value, called: str) -> Option<str>
             .None
         }
         .Choice { of, .. } => {
+            if value is .Object { keys, .. } && keys.len() != 1 { return .Some("invalid value: map, expected map with a single key") }
             let .Some(name) = value.as_str() else { return wrong_type(value, "string or map") }
             if of.contains(name) { .None } else { .Some("unknown variant `$name`, ${expected(of)}") }
         }

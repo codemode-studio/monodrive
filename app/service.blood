@@ -296,7 +296,7 @@ struct Details {
     link: Option<str> = .None
     package: bool = false
     in_cloud: bool = false
-    availability: str = "local"
+    availability: core.Availability = .Local
     partly_downloaded: bool = false
     download_error: Option<str> = .None
     gated: bool = false

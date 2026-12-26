@@ -193,17 +193,33 @@ pub struct TextFile {
     pub cut: bool,
 }
 
-/// Reads up to `TEXT_LIMIT`, refusing what isn't text, off the UI thread.
+/// Why a preview has no text to show.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NoText {
+    Binary,
+    Unread(String),
+}
+
+/// `text`, or why there's none, in words.
+#[cfg(feature = "rules")]
 pub fn read_text(path: &Path) -> Result<TextFile, String> {
+    text(path).map_err(|why| match why {
+        NoText::Binary => "This file isn't text.".to_string(),
+        NoText::Unread(why) => why,
+    })
+}
+
+/// Reads up to `TEXT_LIMIT`, refusing what isn't text, off the UI thread.
+pub fn text(path: &Path) -> Result<TextFile, NoText> {
     cloud::without_downloads(|| {
         let mut bytes = Vec::new();
         std::fs::File::open(path)
             .and_then(|file| file.take(TEXT_LIMIT + 1).read_to_end(&mut bytes))
-            .map_err(|e| cloud::read_error(path, &e))?;
+            .map_err(|e| NoText::Unread(cloud::read_error(path, &e)))?;
         let cut = bytes.len() as u64 > TEXT_LIMIT;
         bytes.truncate(TEXT_LIMIT as usize);
         if bytes.iter().take(8192).any(|byte| *byte == 0) {
-            return Err("This file isn't text.".to_string());
+            return Err(NoText::Binary);
         }
         Ok(TextFile {
             text: String::from_utf8_lossy(&bytes).into_owned(),

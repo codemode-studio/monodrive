@@ -190,7 +190,7 @@ fn Browser.reply(mut b: Browser, id: u64, move event: Event) {
     }
     match move event {
         .Updates { event: ev } => b.updates_reply(move ev)
-        .Onboarding { event: .IndexStatus { status } } => b.index_status = move status
+        .Onboarding { event: .IndexStatus { status } } => b.index_status = if status is .Some(now) { .Some(index_state(now)) } else { .None }
         .Finder { event: .Status { status } } => {
             b.settings_ui.finder = .Some(move status)
             b.settings_ui.finder_req = 0

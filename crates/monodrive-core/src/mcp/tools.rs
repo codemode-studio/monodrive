@@ -4,6 +4,7 @@
 mod changes;
 mod commands;
 mod edits;
+#[cfg(feature = "rules")]
 mod files;
 mod git;
 mod jobs;
@@ -155,7 +156,7 @@ pub(super) fn answer(answered: Result<Answer, ToolError>) -> Value {
 }
 
 /// Where a path argument points.
-enum Where {
+pub(super) enum Where {
     Local(PathBuf),
     /// `id:/path` on a saved SSH server, or `id:` for where it starts.
     Remote(String),
@@ -169,7 +170,7 @@ enum Where {
 /// Local paths start with `/` or `~`, or a drive on Windows (`C:\`);
 /// anything else with a colon names a server. A local path that runs
 /// through an archive, such as a `.zip`, is inside it.
-fn locate(path: &str) -> Where {
+pub(super) fn locate(path: &str) -> Where {
     let local = path.starts_with('/') || path.starts_with('~') || Path::new(path).is_absolute();
     if !local && path.contains(':') {
         return Where::Remote(path.to_owned());
@@ -230,10 +231,12 @@ pub fn local(paths: &[String], tool: &str) -> Result<Vec<PathBuf>, ToolError> {
         .collect()
 }
 
-fn local_one(path: &str, tool: &str) -> Result<PathBuf, ToolError> {
+/// `path`, when it's on this computer, or why `tool` can't take it.
+pub fn local_one(path: &str, tool: &str) -> Result<PathBuf, ToolError> {
     local(&[path.to_owned()], tool).map(|mut paths| paths.remove(0))
 }
 
+#[cfg(feature = "rules")]
 const fn default_limit() -> usize {
     50
 }
@@ -251,6 +254,7 @@ use Profile::{All, Core};
 
 pub const TOOLS: &[Tool] = &[
     // Core: find and read.
+    #[cfg(feature = "rules")]
     tool::<files::FindFiles>(
         "find_files",
         Core,
@@ -261,6 +265,7 @@ pub const TOOLS: &[Tool] = &[
         in:~/Work, globs such as src/**/*.ts, and !node_modules/. Repeated kind: and ext: widen; \
         other filters narrow. Best matches first.",
     ),
+    #[cfg(feature = "rules")]
     tool::<files::Grep>(
         "grep",
         Core,
@@ -269,6 +274,7 @@ pub const TOOLS: &[Tool] = &[
         (where a name is defined). path limits it to a folder, filters picks files in find_files \
         syntax. Prints path:line: text, at most 5 lines a file.",
     ),
+    #[cfg(feature = "rules")]
     tool::<files::ListDir>(
         "list_dir",
         Core,
@@ -279,6 +285,7 @@ pub const TOOLS: &[Tool] = &[
         cloud placeholders. Names sort as people read them; sort by modified or size with \
         descending: true for newest or largest first.",
     ),
+    #[cfg(feature = "rules")]
     tool::<files::Stat>(
         "stat",
         Core,
@@ -287,6 +294,7 @@ pub const TOOLS: &[Tool] = &[
         target, and whether a cloud item is downloaded. Works on id:/path too. A folder's size comes \
         from folder_size.",
     ),
+    #[cfg(feature = "rules")]
     tool::<files::ReadFile>(
         "read_file",
         Core,
@@ -294,6 +302,7 @@ pub const TOOLS: &[Tool] = &[
         "Read part of a text file, on this Mac or a saved server (id:/path): limit bytes from \
         offset, 64 KB by default, 1 MB at most. Says so for binary files.",
     ),
+    #[cfg(feature = "rules")]
     tool::<files::Thumbnail>(
         "thumbnail",
         Core,
@@ -302,6 +311,7 @@ pub const TOOLS: &[Tool] = &[
         Finder uses. side is the longer edge, 16 to 1024 pixels. Refuses cloud placeholders; .avi, \
         .mkv and .webm fail.",
     ),
+    #[cfg(feature = "rules")]
     tool::<files::IndexStatus>(
         "index_status",
         Core,
@@ -582,6 +592,7 @@ pub const TOOLS: &[Tool] = &[
         Hints::READ,
         "The sidebar's saved searches, in order. Runs none of them.",
     ),
+    #[cfg(feature = "rules")]
     tool::<searches::SaveSearch>(
         "save_search",
         All,

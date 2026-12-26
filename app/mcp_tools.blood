@@ -3,12 +3,24 @@ namespace monodrive
 /// The tools Blood answers itself, by their names in snake_case. One that's
 /// listed here has an entry and runs.
 @derive(Copy, Eq, std.Variants, std.Name, std.FromName)
-enum OwnTool { FolderSize, Overview, StorageScan, Duplicates, CleanupDuplicates, Organize, SuggestNames }
+enum OwnTool {
+    FindFiles, Grep, ListDir, Stat, ReadFile, Thumbnail, IndexStatus
+    FolderSize, Overview, StorageScan, Duplicates, CleanupDuplicates, Organize, SuggestNames
+    SaveSearch
+}
 
 fn OwnTool.spec(tool: OwnTool) -> ToolSpec {
     match tool {
-        .FolderSize => folder_size_tool()
+        .FindFiles => find_files_tool()
+        .Grep => grep_tool()
+        .ListDir => list_dir_tool()
+        .Stat => stat_tool()
+        .ReadFile => read_file_tool()
+        .Thumbnail => thumbnail_tool()
+        .IndexStatus => index_status_tool()
         .Overview => overview_tool()
+        .SaveSearch => save_search_tool()
+        .FolderSize => folder_size_tool()
         .StorageScan => storage_scan_tool()
         .Duplicates => duplicates_tool()
         .CleanupDuplicates => cleanup_duplicates_tool()
@@ -19,8 +31,19 @@ fn OwnTool.spec(tool: OwnTool) -> ToolSpec {
 
 fn OwnTool.run(tool: OwnTool, arguments: std.json.Value) -> ToolReply needs { core.Core, std.sys.Clock } fails { ToolError, core.Failure } {
     match tool {
-        .FolderSize => run_folder_size(arguments_as(tool, arguments)?)?
+        .FindFiles => run_find_files(arguments_as(tool, arguments)?)?
+        .Grep => run_grep(arguments_as(tool, arguments)?)?
+        .ListDir => run_list_dir(arguments_as(tool, arguments)?)?
+        .Stat => run_stat(arguments_as(tool, arguments)?)?
+        .ReadFile => run_read_file(arguments_as(tool, arguments)?)?
+        .Thumbnail => run_thumbnail(arguments_as(tool, arguments)?)?
+        .IndexStatus => {
+            let _: IndexStatusArgs = arguments_as(tool, arguments)?
+            run_index_status()?
+        }
         .Overview => run_overview(arguments_as(tool, arguments)?)?
+        .SaveSearch => run_save_search(arguments_as(tool, arguments)?)?
+        .FolderSize => run_folder_size(arguments_as(tool, arguments)?)?
         .StorageScan => run_storage_scan(arguments_as(tool, arguments)?)?
         .Duplicates => run_duplicates(arguments_as(tool, arguments)?)?
         .CleanupDuplicates => run_cleanup_duplicates(arguments_as(tool, arguments)?)?
@@ -29,7 +52,8 @@ fn OwnTool.run(tool: OwnTool, arguments: std.json.Value) -> ToolReply needs { co
     }
 }
 
-/// How agents see a tool. `after` is the tool that `tools/list` has before it.
+/// How agents see a tool. `after` is the tool that `tools/list` has before it,
+/// or "" for the first.
 struct ToolSpec {
     after: str
     profile: core.McpProfile
@@ -80,15 +104,15 @@ fn mcp_tools() -> Vec<core.ToolListed> needs { core.Core } fails { core.Failure 
     let tools = core.tools_in_core()?
     for own in std.Variants.values<OwnTool>() {
         let after = own.spec().after
-        let at = for i in 0..tools.len() { if tools[i].name == after { break i + 1 } } else { tools.len() }
+        let at = if after == "" { 0u64 } else { for i in 0..tools.len() { if tools[i].name == after { break i + 1 } } else { tools.len() } }
         tools.insert(at, own.listed()) ?? {}
     }
     tools
 }
 
 /// A tool's answer: the terse text a model reads, and the same as typed data
-/// for `structuredContent`.
-struct ToolReply { text: str, data: str }
+/// for `structuredContent`. `jpeg`, in base64, shows in place of the text.
+struct ToolReply { text: str, data: str, jpeg: str = "" }
 
 fn ToolReply.new<T: std.Json>(text: str, data: T) -> ToolReply { ToolReply { text: text.clone(), data: std.json.encode(data) } }
 
@@ -153,17 +177,14 @@ priv fn type_name(name: str) -> str {
 
 /// `arguments` as a tool's own type. What doesn't fit is the agent's to fix,
 /// so it's an error it reads, not a protocol error.
-fn arguments_as<T: std.Json + Shaped>(tool: OwnTool, arguments: std.json.Value) -> T fails { ToolError } {
-    if Shaped.shape<T>().misfit(arguments, type_name(std.Name.name(tool))) is .Some(why) { fail ToolError.new(.InvalidArgument, why) }
+fn arguments_as<T: std.Json>(tool: OwnTool, arguments: std.json.Value) -> T fails { ToolError } {
+    if tool.spec().input.misfit(arguments, type_name(std.Name.name(tool))) is .Some(why) { fail ToolError.new(.InvalidArgument, why) }
     std.json.decode<T>(arguments.encode()) ?? { fail ToolError.new(.InvalidArgument, "The arguments don't fit this tool.") }
 }
 
 /// The local files `paths` name. A server's or an archive's are refused.
 fn OwnTool.local(tool: OwnTool, paths: Vec<str>) -> Vec<str> needs { core.Core } fails { ToolError, core.Failure } {
-    match core.local_paths(paths, std.Name.name(tool))? {
-        .Done { value } => value.clone()
-        .Refused { error } => { fail error.clone() }
-    }
+    core.settled(core.local_paths(paths, std.Name.name(tool))?)?
 }
 
 /// One item a change was asked about: where it is now, or why it didn't change.
@@ -223,8 +244,11 @@ fn OwnTool.confirm(tool: OwnTool, token: str, request_id: Option<str>) -> ToolRe
 priv struct TextContent { @std.Json(rename: "type") kind: str = "text", text: str }
 
 @derive(std.Json)
+priv struct ImageContent { @std.Json(rename: "type") kind: str = "image", data: str, @std.Json(rename: "mimeType") mime: str = "image/jpeg" }
+
+@derive(std.Json)
 priv struct ToolResult {
-    content: Vec<TextContent>
+    @std.Json(raw: true) content: str
     @std.Json(raw: true, rename: "structuredContent") data: str
     @std.Json(rename: "isError") failed: bool
 }
@@ -233,11 +257,13 @@ priv struct ToolResult {
 priv struct FailedData { error: ToolError }
 
 /// A `tools/call` result: the text, the typed data, and whether it failed.
-fn ToolReply.result(reply: ToolReply) -> str {
-    let text = if reply.text == "" { "No results." } else { reply.text.clone() }
-    std.json.encode(ToolResult { content: [TextContent { text }], data: reply.data.clone(), failed: false })
+fn ToolReply.result(move reply: ToolReply) -> str {
+    let ToolReply { text, data, jpeg } = move reply
+    if text == "" { text = "No results." }
+    let content = if jpeg == "" { std.json.encode(TextContent { text: move text }) } else { std.json.encode(ImageContent { data: move jpeg }) }
+    std.json.encode(ToolResult { content: "[$content]", data: move data, failed: false })
 }
 
 fn ToolError.result(e: ToolError) -> str {
-    std.json.encode(ToolResult { content: [TextContent { text: e.text() }], data: std.json.encode(FailedData { error: e.clone() }), failed: true })
+    std.json.encode(ToolResult { content: "[${std.json.encode(TextContent { text: e.text() })}]", data: std.json.encode(FailedData { error: e.clone() }), failed: true })
 }

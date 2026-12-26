@@ -116,10 +116,10 @@ test "Show Welcome opens onboarding without hiding browsers and notifications na
 
 test "index status bar reflects Full Disk Access notice and building progress" {
     let a = App { windows: [browser(1, "/home", "/home", Settings {})], started: true }
-    a.apply(Reply { id: 0, event: .Onboarding { event: .IndexStatus { status: .Some(IndexState {
-        building: true, progress: "Indexing 12,000 files…", fraction: .Some(0.45), full_disk_access: .Some(false)
+    a.apply(Reply { id: 0, event: .Onboarding { event: .IndexStatus { status: .Some(core.IndexStatus {
+        progress: .Listing { listed: 3_140_000, estimate: .Some(8_237_417) }, full_disk_access: .Some(false)
     }) } } })
-    assert a.windows[0].index_status is .Some(st) && st.full_disk_access == .Some(false)
+    assert a.windows[0].index_status is .Some(st) && st.building && st.full_disk_access == .Some(false) && st.progress == "Indexing 3.1M of ~8.2M files"
 
     let cmds = ui.Cmds.new<Msg>()
     window_update(mut a, .Update { id: 1, intent: .Onboarding(.Show(.Checklist)) }, mut cmds)

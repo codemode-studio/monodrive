@@ -39,8 +39,8 @@ impl Ask {
         match self {
             Self::Registered { store } => json(&store.repositories()?),
             Self::Scan { store, suggested } => {
-                json(&worktrees::scan(&Git::find()?, &store, |query, limit| {
-                    let mut found = run.desk.find(query, limit).unwrap_or(Ok(Vec::new()))?;
+                json(&worktrees::scan(&Git::find()?, &store, |words, limit| {
+                    let mut found = run.desk.find(words, limit).unwrap_or(Ok(Vec::new()))?;
                     let own = suggested
                         .iter()
                         .map(|path| entries::entry_at(&path.join(".git")));

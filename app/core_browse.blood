@@ -8,9 +8,8 @@ pub enum BrowseAsk {
     Trash { trash: str, volumes: Vec<Volume>, sort: monodrive.Order, group: Option<str> }
     Recents { store: Store, group: Option<str> }
     Indexing
-    Search { query: monodrive.Query, limit: u64 }
-    Find { text: str, limit: u64 }
-    Stored { query: monodrive.Query }
+    Search { text: Option<str>, wanted: Wanted, limit: u64, caps: Caps }
+    Find { wanted: Wanted, limit: u64 }
     UserDirs { home: str }
     Ejects { volume: Volume }
     ReportsSpace { folder: CloudFolder }
@@ -31,10 +30,10 @@ pub enum PlacesAsk {
     Unpin { path: str, volumes: Vec<Volume> }
     Searches
     RecentSearches
-    SaveSearch { name: str, query: monodrive.Query }
+    SaveSearch { name: str, query: str, @std.Json(raw: true) scope: str, at: Option<u64> }
     RenameSearch { name: str, to: str }
     RemoveSearch { name: str }
-    Searched { query: monodrive.Query }
+    Searched { query: str, @std.Json(raw: true) scope: str }
     ClearSearches
     ClearRecents
     Remotes
@@ -58,6 +57,39 @@ pub enum ServerAsk {
 
 @derive(std.Json)
 pub struct RemotePath { source: str, path: str }
+
+/// A search worked out: what the index tests each entry for, with ages and
+/// dates already seconds since 1970 and both ends of a range included.
+@derive(std.Json)
+pub struct Wanted {
+    /// For fsearch's own parser: fuzzy words, `'exact`, `!not` and globs.
+    words: str = ""
+    kinds: Vec<monodrive.FilterKind> = []
+    /// Lowercase and without the dot.
+    exts: Vec<str> = []
+    size: Option<Pair<u64, u64>> = .None
+    modified: Option<Pair<u64, u64>> = .None
+    /// The folder to search under. Absolute, or from `~`.
+    folder: Option<str> = .None
+}
+
+/// How much a search inside files returns: lines are counted in each file and
+/// in all.
+@derive(std.Json, Copy)
+pub struct Caps { files: u64 = 50, per_file: u64 = 5, lines: u64 = 250 }
+
+/// A search as places.json keeps it, a recent one without a name.
+@derive(std.Json)
+pub struct KeptSearch { name: str = "", query: str, @std.Json(raw: true) scope: str = "\"everywhere\"" }
+
+@derive(std.Json)
+priv struct FolderScope { folder: Option<str> = .None }
+
+/// The folder it searches, when it searches one.
+pub fn KeptSearch.folder(kept: KeptSearch) -> Option<str> { (std.json.decode<FolderScope>(kept.scope) ?? FolderScope {}).folder.clone() }
+
+/// `folder` as places.json writes where a search looks.
+pub fn search_scope(folder: Option<str>) -> str { if folder.is_some() { std.json.encode(FolderScope { folder: folder.clone() }) } else { "\"everywhere\"" } }
 
 /// A listing as core packed it: `base` is where the table of rows starts in
 /// `block`. `Listing` reads the rows.
@@ -134,18 +166,17 @@ pub fn recents(store: Store, group: Option<str>) -> Packed needs { Core } fails 
     packed(.Recents { store: store.clone(), group: group.clone() })?
 }
 
-/// How far the index is from ready, or nothing once it is. Starts it.
-pub fn indexing() -> Option<str> needs { Core } fails { Failure } { browse(.Indexing)? }
+/// Where the index is. Starts it.
+pub fn indexing() -> IndexStatus needs { Core } fails { Failure } { browse(.Indexing)? }
 
-pub fn search(query: monodrive.Query, limit: u64) -> Packed needs { Core } fails { Failure } {
-    packed(.Search { query: query.clone(), limit })?
+/// Up to `limit` names, or with `text` each file that has it, whose head has
+/// the lines that do.
+pub fn search(text: Option<str>, wanted: Wanted, limit: u64) -> Packed needs { Core } fails { Failure } {
+    packed(.Search { text: text.clone(), wanted: wanted.clone(), limit, caps: Caps {} })?
 }
 
 /// What the index finds by name if it's running already.
-pub fn find(text: str, limit: u64) -> Packed needs { Core } fails { Failure } { packed(.Find { text: text.clone(), limit })? }
-
-/// `query` as it's kept, which says what's wrong with one that can't run.
-pub fn stored(query: monodrive.Query) -> str needs { Core } fails { Failure } { browse(.Stored { query: query.clone() })? }
+pub fn find(wanted: Wanted, limit: u64) -> Packed needs { Core } fails { Failure } { packed(.Find { wanted: wanted.clone(), limit })? }
 
 pub fn user_dirs(home: str) -> Vec<Pair<str, str>> needs { Core } fails { Failure } { browse(.UserDirs { home: home.clone() })? }
 

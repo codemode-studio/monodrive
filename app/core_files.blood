@@ -1,0 +1,155 @@
+namespace monodrive.core
+
+@derive(std.Json)
+pub enum FilesAsk {
+    Info { path: str }
+    Status
+    Find { wanted: Wanted, limit: u64 }
+    Grep { pattern: str, mode: monodrive.GrepMode, wanted: Wanted, caps: Caps }
+    List { path: str, hidden: bool, sort: monodrive.Order, offset: u64, limit: u64 }
+    Stat { paths: Vec<str> }
+    Read { path: str, offset: u64, limit: u64 }
+    Thumbnail { path: str, side: u64 }
+}
+
+@derive(std.Json, Copy, Eq)
+@std.Json(rename_all: "lowercase")
+pub enum EntryKind { File, Dir, Link, Other }
+
+/// Whether an item's contents are on this computer.
+@derive(std.Json, Copy, Eq)
+@std.Json(rename_all: "lowercase")
+pub enum Availability { Local, Placeholder, Downloading, Unknown }
+
+/// What the system says about an item itself, never a link's target.
+@derive(std.Json)
+pub struct Info {
+    path: str
+    name: str
+    kind: EntryKind
+    /// Empty when the system has no name for it.
+    kind_name: str = ""
+    /// A file's.
+    size: Option<InfoSize> = .None
+    parent: Option<str> = .None
+    volume: Option<OnVolume> = .None
+    /// In seconds since 1970, as the other dates are.
+    created: Option<i64> = .None
+    modified: Option<i64> = .None
+    opened: Option<i64> = .None
+    permissions: Permissions
+    /// It opens as one item instead of being entered.
+    package: bool = false
+    /// Where a link points, as written in it.
+    link: Option<str> = .None
+    availability: Availability = .Local
+    in_cloud: bool = false
+    partly_downloaded: bool = false
+    download_error: Option<str> = .None
+}
+
+/// What an item is called when the system has no name for its kind.
+pub fn Info.called(info: Info) -> str {
+    if info.kind_name != "" { return info.kind_name.clone() }
+    match info.kind { .Dir => "Folder", .Link => "Alias", .File => "Document", .Other => "Item" }
+}
+
+@derive(std.Json, Copy)
+pub struct InfoSize { bytes: u64, on_disk: u64 }
+
+@derive(std.Json)
+pub struct OnVolume { name: str, mount: str }
+
+/// `mode` is the permission bits; the last two are what this user may do.
+@derive(std.Json)
+pub struct Permissions { owner: str, group: str, mode: u64, readable: bool, writable: bool }
+
+@derive(std.Json)
+pub struct FoundName { path: str, kind: EntryKind }
+
+/// Lines are the first 400 bytes of each.
+@derive(std.Json)
+pub struct FoundFile { path: str, lines: Vec<monodrive.MatchLine> }
+
+/// Incomplete when time or a cap left matches out.
+@derive(std.Json)
+pub struct FoundText { files: Vec<FoundFile>, complete: bool }
+
+@derive(std.Json)
+pub struct ListedItem {
+    name: str
+    kind: EntryKind
+    size: u64 = 0
+    availability: Availability = .Local
+    /// A folder that's here and holds something that isn't.
+    partly: bool = false
+    /// Why an archive's entry can't be extracted.
+    problem: Option<str> = .None
+}
+
+/// What a listing couldn't hold, besides what its next page does.
+@derive(std.Json, Copy)
+pub enum Short {
+    Nothing
+    /// Names on a server that aren't UTF-8, or aren't plain names.
+    Names { @std.Json(rename: "left_out") count: u64 }
+    /// An archive with more entries than Monodrive reads.
+    Archive { total: u64, read: u64 }
+}
+
+@derive(std.Json)
+pub struct ListedPage { path: str, items: Vec<ListedItem>, more: bool, short: Short }
+
+@derive(std.Json)
+pub struct ServerEntry { path: str, kind: EntryKind, size: u64 = 0, modified: u64 = 0, permissions: Option<u64> = .None, link: Option<str> = .None }
+
+/// One path as `stat` sees it.
+@derive(std.Json)
+pub enum Statted { Local { info: Info }, Remote { entry: ServerEntry }, InArchive, Failed { error: monodrive.ToolError } }
+
+/// Where part of a file came from, and the file's whole length.
+@derive(std.Json)
+pub struct FilePart { path: str, size: u64 }
+
+/// What a tool's ask came to, or fails with the error its agent gets.
+priv fn tried<T: std.Json>(move ask: FilesAsk) -> T needs { Core } fails { Failure, monodrive.ToolError } {
+    let done: Tried<T> = read(.Files { ask: move ask })?
+    settled(move done)?
+}
+
+/// What Get Info shows for `path`.
+pub fn info(path: str) -> Info needs { Core } fails { Failure } { read(.Files { ask: .Info { path: path.clone() } })? }
+
+/// Where the session's index is, without starting it.
+pub fn session_status() -> IndexStatus needs { Core } fails { Failure, monodrive.ToolError } { tried(.Status)? }
+
+/// What the session's index finds by name. Starts it.
+pub fn session_names(wanted: Wanted, limit: u64) -> Vec<FoundName> needs { Core } fails { Failure, monodrive.ToolError } {
+    tried(.Find { wanted: wanted.clone(), limit })?
+}
+
+/// The files that have `pattern`, of those `wanted` picks. Starts the index.
+pub fn session_lines(pattern: str, mode: monodrive.GrepMode, wanted: Wanted, caps: Caps) -> FoundText needs { Core } fails { Failure, monodrive.ToolError } {
+    tried(.Grep { pattern: pattern.clone(), mode, wanted: wanted.clone(), caps })?
+}
+
+/// A page of the folder at `path`, wherever an agent may name one.
+pub fn session_list(path: str, hidden: bool, sort: monodrive.Order, offset: u64, limit: u64) -> ListedPage needs { Core } fails { Failure, monodrive.ToolError } {
+    tried(.List { path: path.clone(), hidden, sort: sort.clone(), offset, limit })?
+}
+
+pub fn session_stat(paths: Vec<str>) -> Vec<Statted> needs { Core } fails { Failure } { read(.Files { ask: .Stat { paths: paths.clone() } })? }
+
+/// Up to `limit` bytes of a file from `offset`, or `None` for one inside an
+/// archive.
+pub fn session_read(path: str, offset: u64, limit: u64) -> Option<(FilePart, Vec<u8>)> needs { Core } fails { Failure, monodrive.ToolError } {
+    let answer = Core.ask(.Files { ask: .Read { path: path.clone(), offset, limit } })?
+    let reader = std.bytes.Reader.new(answer.view_of())
+    let head = reader.u64_le().unwrap_or(0)
+    let done: Tried<Option<FilePart>> = decoded(reader.take(head).get() ?? { fail Failure.Said(UNREADABLE) })?
+    let part = settled(move done)?.get() ?? { return .None }
+    .Some((move part, answer.view_of()[8 + head..].to_vec()))
+}
+
+/// A JPEG of what's at `path`, its longer edge up to `side` pixels.
+pub fn picture_of(path: str, side: u64) -> Vec<u8> needs { Core } fails { Failure } { Core.ask(.Files { ask: .Thumbnail { path: path.clone(), side } })? }

@@ -8,7 +8,8 @@ changes, Activity, sharing and Markdown work this way; the rest of
 `crates/monodrive-desktop` moves over one file at a time.
 
 Core's own logic moves behind the same calls, one area at a time. The Overview,
-the MCP server, and the rules for duplicates, organizing and suggested names are
+the MCP server, the search language, the tools that find and read files, and the
+rules for duplicates, organizing and suggested names are
 Blood; GPUI's app, and so Windows, still runs their Rust, which core's `rules`
 feature holds. `monodrive-desktop` builds core without it.
 
@@ -45,6 +46,9 @@ thread waits, decodes or shapes what grows with the user's files.
   processes change goes through `change_shared`: core holds the file's lock only
   while one write replaces the one it was made from, and `change` runs again on
   what another process wrote first. Nothing in Blood holds a lock.
+- **Searching.** `search_terms.blood` turns what's typed into a `core.Wanted`,
+  whose ages, days and bounds are already numbers, and the index is asked once.
+  Rust only maps it onto fsearch's fields, so nothing in Blood runs per entry.
 - **Changing files by a rule.** The rule's check and its request are in one
   function, `core.clean`'s way, with nothing read earlier passed in.
 - **Testing.** Logic that only shapes takes core's types and is tested without
@@ -76,5 +80,6 @@ words; add a variant to `OwnTool`, which the compiler then wants an entry and a
 same requests to the Rust server, over the same made-up home, and compares what
 the two say and save: add the tool's requests there. One that changes files
 goes through a whole session with an operation owner of its own, as those in
-`mcp_space_parity_tests.blood` do. Its contract test holds
-`tools/list` to `contract/v1.json`.
+`mcp_space_parity_tests.blood` do. Its contract test holds `tools/list` to
+`contract/v1.json`. An index can't start in a test, so
+`search_parity_tests.blood` compares what the two would ask one for.

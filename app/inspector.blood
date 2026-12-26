@@ -525,12 +525,12 @@ priv fn inspector_where(mut v: ui.View<Intent>, t: Theme, shown: str, parent: st
 }
 
 priv fn inspector_cloud_chip(mut v: ui.View<Intent>, t: Theme, path: str, d: Details) {
-    if !d.in_cloud && d.availability == "local" { return }
-    let (glyph, said, look, action): (Glyph, str, Button, Option<bool>) = if d.availability == "downloading" {
+    if !d.in_cloud && d.availability == .Local { return }
+    let (glyph, said, look, action): (Glyph, str, Button, Option<bool>) = if d.availability == .Downloading {
         (.CloudDownloading, "Downloading…", .Disabled, .None)
     } else if d.download_error.is_some() {
         (.CloudAlert, "Couldn’t download", .Caution, .Some(true))
-    } else if d.availability == "placeholder" {
+    } else if d.availability == .Placeholder {
         (.CloudDownload, "In the cloud", .Plain, .Some(true))
     } else if d.partly_downloaded {
         (.CloudDownload, "Partly in the cloud", .Plain, .Some(true))

@@ -2,15 +2,20 @@
 //! fsearch's name matching plus typed filters, such as
 //! `report kind:document size:>1mb modified:7d in:~/Work`. A `Query` prints
 //! back as the text it parsed from, so a kept search reads back as typed.
-//! `index` runs one; docs/search.md has the rules. A `Search` is one as the
-//! window runs it: what's typed, whether it looks at names or inside files,
-//! and where.
+//! `wanted` is what the index is asked for it; docs/search.md has the rules. A
+//! `Search` is one as the window runs it: what's typed, whether it looks at
+//! names or inside files, and where.
+//!
+//! The Blood desktop has these rules in `app/search_terms.blood`.
 
 use crate::expand_home;
-use serde::{Deserialize, Serialize};
+use crate::index::Wanted;
 use std::fmt;
 use std::ops::Range;
 use std::path::PathBuf;
+
+pub use crate::index::KindFilter as Kind;
+pub use crate::places::Scope;
 
 mod typing;
 pub use typing::{
@@ -40,24 +45,6 @@ pub enum Term {
     /// Text to look for inside files, as `grep` does, which makes the rest of
     /// the query pick the files read. It's how a kept content search says so.
     Contains(String),
-}
-
-/// What `kind:` names. The groups are fsearch's `type:` extension lists,
-/// since the index holds names and a UTType per file would cost a Launch
-/// Services lookup per hit. Folder, file and link are the entry's own kind.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Kind {
-    Image,
-    Video,
-    Audio,
-    Document,
-    Code,
-    Archive,
-    Font,
-    App,
-    Folder,
-    File,
-    Link,
 }
 
 /// A comparison as typed: `>x`, `>=x`, `<x`, `<=x`, `a..b` with both ends
@@ -188,7 +175,7 @@ impl Search {
     /// The text to look for inside files, if this looks inside files and has
     /// any, and the query that's left to pick files with. Without any, it's
     /// a name search, so filters alone still find something.
-    pub(crate) fn parts(&self) -> Result<(Option<String>, Query), String> {
+    pub fn parts(&self) -> Result<(Option<String>, Query), String> {
         let query = Query::parse(&self.text)?;
         if let Some(text) = query.contains() {
             let pattern = text.to_string();
@@ -215,17 +202,6 @@ impl Search {
             Query { terms },
         ))
     }
-}
-
-/// Where a search looks when its query has no `in:`.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Scope {
-    /// Every local folder the index holds.
-    #[default]
-    Everywhere,
-    /// Everything under this folder.
-    Folder(PathBuf),
 }
 
 const KIND_HELP: &str = "kinds are image, video, audio, document, code, archive, font, app, \
@@ -318,6 +294,39 @@ impl Query {
                 typed.display()
             )
         })
+    }
+}
+
+impl Query {
+    /// The query worked out at `now`, in seconds from the epoch.
+    pub fn wanted(&self, scope: &Scope, now: i64) -> Result<Wanted, String> {
+        self.check()?;
+        let mut wanted = Wanted::default();
+        let mut words = Vec::new();
+        for term in &self.terms {
+            match term {
+                Term::Word(_) => words.push(term.to_string()),
+                Term::Kind(kinds) => wanted.kinds.extend(kinds),
+                Term::Ext(exts) => wanted.exts.extend(exts.iter().cloned()),
+                Term::Size(size) => {
+                    let (first, last) = size.bytes();
+                    let bytes = |n: i64| u64::try_from(n).unwrap_or(0);
+                    wanted.size = Some((bytes(first), bytes(last)));
+                }
+                Term::Modified(modified) => {
+                    let (first, last) = modified.seconds(now);
+                    let second = |n: i64| u32::try_from(n.clamp(0, u32::MAX.into())).unwrap_or(0);
+                    wanted.modified = Some((second(first), second(last)));
+                }
+                Term::In(_) => {}
+                Term::Contains(_) => {
+                    return Err(format!("{term}: that looks inside files; use grep"));
+                }
+            }
+        }
+        wanted.words = words.join(" ");
+        wanted.folder = self.folder(scope)?;
+        Ok(wanted)
     }
 }
 

@@ -1,11 +1,12 @@
 //! The sidebar's saved searches: list_searches, save_search, rename_search
 //! and remove_search. None of them runs a search.
 
-use super::{Call, local_one};
+use super::Call;
+#[cfg(feature = "rules")]
+use super::local_one;
 use crate::mcp::contract::{Reply, ToolError, shown};
 use crate::mcp::session::Session;
-use crate::places::SavedSearch;
-use crate::search::Scope;
+use crate::places::{SavedSearch, Scope};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -63,6 +64,7 @@ impl Call for ListSearches {
     }
 }
 
+#[cfg(feature = "rules")]
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SaveSearch {
@@ -74,6 +76,7 @@ pub struct SaveSearch {
     at: Option<usize>,
 }
 
+#[cfg(feature = "rules")]
 impl Call for SaveSearch {
     type Out = Search;
 

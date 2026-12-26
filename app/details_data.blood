@@ -1,0 +1,82 @@
+namespace monodrive
+
+/// `n` in octal, in at least `width` digits.
+fn octal(n: u64, width: u64 = 1) -> str {
+    let digits = ""
+    let left = n
+    while left > 0 || digits.len() < width {
+        digits = "${left % 8}$digits"
+        left = left / 8
+    }
+    move digits
+}
+
+/// What Get Info says about `path`, and in the other modes its preview, but for
+/// a document's blocks.
+fn file_details(path: str, mode: DetailMode) -> Details needs { core.Core, std.sys.Clock } fails { core.Failure } {
+    let home = core.env()?.home
+    if core.needs_consent(path)? {
+        return Details {
+            gated: true
+            where_path: if mode == .Info { abbreviate_path(std.path.parent(path) ?? "", home) } else { "" }
+            body: if mode == .Info { .None } else { .Notice { message: NEEDS_ACCESS } }
+        }
+    }
+    let info = core.info(path)?
+    let shown = core.preview(path, mode)?
+    let body = std.mem.replace(mut shown.body, .None)
+    let access = match (info.permissions.readable, info.permissions.writable) {
+        (true, true) => "Read & Write"
+        (true, false) => "Read only"
+        (false, true) => "Write only"
+        (false, false) => "No access"
+    }
+    let bits = octal(info.permissions.mode)
+    let today = local_today()
+    Details {
+        kind: info.called(), size_bytes: if info.size is .Some(size) { .Some(size.bytes) } else { .None }
+        dimensions: if shown.dimensions is .Some(size) { .Some("${size.a} × ${size.b}") } else { .None }
+        created: opened_text(info.created, today), modified: opened_text(info.modified, today), opened: opened_text(info.opened, today)
+        where_path: if info.parent is .Some(parent) { abbreviate_path(parent, home) } else { "" }
+        volume: if info.volume is .Some(volume) { volume.name.clone() } else { "" }
+        permissions: "$access ($bits)", owner: info.permissions.owner.clone(), mode: bits
+        link: if info.link is .Some(target) { .Some(abbreviate_path(target, home)) } else { .None }
+        package: info.package, in_cloud: info.in_cloud, availability: info.availability
+        partly_downloaded: info.partly_downloaded, download_error: info.download_error.clone()
+        gated: body is .NeedsAccess, folder_size: shown.folder_size, control: shown.control
+        picture: body is .Picture { .. } | .Pdf { .. } | .Media { video: true, .. }
+        cut: match body { .Text { cut, .. } | .Rich { cut, .. } => !(cut is .Whole), .Items { cut, .. } => cut, _ => false }
+        body: preview_body(move body, info.name)
+    }
+}
+
+priv const NEEDS_ACCESS: str = "Needs Full Disk Access to preview."
+
+/// A date from before 1970, or none, shows as nothing.
+priv fn opened_text(at: Option<i64>, today: i64) -> str needs { std.sys.Clock } {
+    let seconds = std.num.max(at ?? 0, 0).to_u64()
+    date_text(seconds, utc_offset(seconds), today)
+}
+
+priv fn preview_body(move body: core.PreviewBody, name: str) -> PreviewBody {
+    match move body {
+        .None => .None
+        .Said { why } => .Notice { message: move why }
+        .NeedsAccess => .Notice { message: NEEDS_ACCESS }
+        .NotDownloaded => .NotDownloaded { name: name.clone() }
+        .NotText => .Notice { message: "This file isn't text." }
+        .Unplayable => .Notice { message: if std.os.target() is .MacOs { "macOS can't play this format. Use Open With." } else { "There's no preview of this kind of file here. Use Open With." } }
+        .Text { lines, cut } => .Text {
+            lines: move lines, cut: !(cut is .Whole)
+            cut_label: if cut is .Read(bytes) { "Showing the first ${bytes / 1_048_576} MB." } else { "Preview truncated" }
+        }
+        .Rich { source, is_html, cut } => .Rich { source: move source, is_html, cut: !(cut is .Whole) }
+        .Picture { width, height, modified } => .Picture { width, height, modified }
+        .Pdf { pages, width, height } => .Pdf { pages, width, height }
+        .Media { video, available, modified } => .Media { video, available, modified }
+        .Items { archive, total, names, cut } => {
+            let summary = "$total ${if total == 1 { "item" } else { "items" }}"
+            if archive { .Archive { summary, entries: move names, cut } } else { .Folder { summary, entries: move names, cut } }
+        }
+    }
+}

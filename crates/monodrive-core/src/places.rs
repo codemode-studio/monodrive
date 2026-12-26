@@ -6,7 +6,8 @@
 //! settings.json.
 
 use crate::disk;
-use crate::search::{Query, Scope};
+#[cfg(feature = "rules")]
+use crate::search::Query;
 use crate::user_commands::Definition;
 use crate::volumes::{self, Volume, VolumeId};
 use serde::{Deserialize, Serialize};
@@ -107,6 +108,17 @@ pub struct Source {
     /// Where browsing starts; the server's default folder without one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start: Option<String>,
+}
+
+/// Where a search looks when its query has no `in:`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Scope {
+    /// Every local folder the index holds.
+    #[default]
+    Everywhere,
+    /// Everything under this folder.
+    Folder(PathBuf),
 }
 
 /// A search kept by name. Saving one never runs it.
@@ -353,16 +365,28 @@ impl Store {
         Ok(self.saved()?.searches)
     }
 
-    /// Saves `search` at position `at`, or last, and returns it as saved,
-    /// its query reprinted. One already saved under its name is replaced
-    /// where it is, or moved to `at`.
+    /// `keep_search`, with the query reprinted, or why it can't run.
+    #[cfg(feature = "rules")]
     pub fn save_search(
         &self,
         search: SavedSearch,
         at: Option<usize>,
     ) -> Result<SavedSearch, String> {
-        let name = named(&search.name)?;
+        named(&search.name)?;
         let query = Query::parse(&search.query)?.to_string();
+        self.keep_search(SavedSearch { query, ..search }, at)
+    }
+
+    /// Saves `search`, whose query is as `Query` prints it, at position `at`,
+    /// or last, and returns it as saved. One already saved under its name is
+    /// replaced where it is, or moved to `at`.
+    pub fn keep_search(
+        &self,
+        search: SavedSearch,
+        at: Option<usize>,
+    ) -> Result<SavedSearch, String> {
+        let name = named(&search.name)?;
+        let query = search.query;
         if query.is_empty() {
             return Err(format!("{name}: type something to search for."));
         }

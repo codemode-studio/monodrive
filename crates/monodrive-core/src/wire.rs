@@ -4,6 +4,7 @@
 use serde::Serialize;
 use serde::ser::{SerializeStruct, Serializer};
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 /// A path as it shows. serde refuses one that isn't UTF-8, and one odd name
 /// would fail the whole reply.
@@ -35,4 +36,21 @@ pub(crate) fn display<T: std::fmt::Display, S: Serializer>(
 /// `path` for a variant that doesn't name it.
 pub(crate) fn unnamed_path<S: Serializer>(value: &Path, to: S) -> Result<S::Ok, S::Error> {
     unnamed(&value.to_string_lossy(), to)
+}
+
+/// Whole seconds from the epoch, negative before it.
+pub(crate) fn seconds(time: SystemTime) -> i64 {
+    match time.duration_since(SystemTime::UNIX_EPOCH) {
+        Ok(since) => i64::try_from(since.as_secs()).unwrap_or(i64::MAX),
+        Err(before) => 0i64
+            .checked_sub_unsigned(before.duration().as_secs())
+            .unwrap_or(i64::MIN),
+    }
+}
+
+pub(crate) fn some_seconds<S: Serializer>(
+    time: &Option<SystemTime>,
+    to: S,
+) -> Result<S::Ok, S::Error> {
+    time.map(seconds).serialize(to)
 }

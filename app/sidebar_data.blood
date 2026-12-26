@@ -43,9 +43,9 @@ fn read_sidebar() -> Sidebar needs { core.Core } fails { core.Failure } {
         }
         s.favorites.push(Place { name: path_name(path), path, available: place.availability is .Available(_), reason })
     }
-    let searches: Vec<core.Pair<str, Query>> = core.places(env.store, .Searches)?
-    for saved in searches { s.searches.push(NamedSearch { name: saved.a.clone(), query: saved.b.clone() }) }
-    s.recent = core.places(env.store, .RecentSearches)?
+    let (searches, recent): (Vec<core.KeptSearch>, Vec<core.KeptSearch>) = (core.places(env.store, .Searches)?, core.places(env.store, .RecentSearches)?)
+    s.searches = searches.map { kept => NamedSearch { name: kept.name.clone(), query: reopened_search(kept.query, kept.folder()) } }
+    s.recent = recent.map { kept => reopened_search(kept.query, kept.folder()) }
     for source in s.remote_sources { s.remotes.push(source.id.clone()) }
     let saved = core.sidebar_preferences()?
     for drive in hidden_drives(saved) { s.hidden.push(HiddenPlace { id: drive.drive.id(), name: drive.name.clone() }) }
@@ -163,8 +163,8 @@ fn pin_folder(path: str, add: bool) needs { core.Core } fails { core.Failure } {
 fn edit_searches(edit: SearchEdit) -> Event needs { core.Core } fails { core.Failure } {
     match edit {
         .Remember { query } => {
-            let ran = runnable(query)?
-            let _ = try core.change_places(core.env()?.store, .Searched { query: move ran })
+            let kept = runnable(query)?.kept
+            let _ = try core.change_places(core.env()?.store, .Searched { query: move kept, scope: core.search_scope(query.folder) })
             return .Done
         }
         .ClearRecent => core.change_places(core.env()?.store, .ClearSearches)?

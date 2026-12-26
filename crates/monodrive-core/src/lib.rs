@@ -26,6 +26,7 @@ pub mod places;
 pub mod preview;
 pub mod remote;
 pub mod reveal;
+#[cfg(feature = "rules")]
 pub mod search;
 pub mod servers;
 pub mod sizes;

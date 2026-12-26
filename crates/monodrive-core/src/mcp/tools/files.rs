@@ -1,24 +1,22 @@
 //! Finding and reading: find_files, grep, list_dir, stat, read_file,
 //! thumbnail and index_status.
 
-use super::{Call, Where, default_limit, local_one, locate};
-use crate::archives::{self, Archive};
+use super::{Call, default_limit, local_one};
 use crate::cloud;
 use crate::entries;
-use crate::index::{Caps, GrepMode, Progress, Status};
-use crate::info::{self, Info};
+use crate::index::{self, Caps, GrepMode, Progress, Status};
+use crate::info::Info;
 use crate::mcp::contract::{
     Code, Kind, Page, Reply, ToolError, more_line, shown, suffix, utc, utc_seconds,
 };
+use crate::mcp::reading::{self, Seen, Short};
 use crate::mcp::session::Session;
-use crate::remote::{self, RemoteEntry};
+use crate::remote::RemoteEntry;
 use crate::search::{Query, Scope};
 use crate::thumbnails;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::fmt::Write as _;
-use std::io::{Read, Seek, SeekFrom};
-use std::path::Path;
 
 #[derive(Serialize, JsonSchema)]
 pub struct Hit {
@@ -78,9 +76,8 @@ impl Call for FindFiles {
     fn run(self, session: &mut Session) -> Result<Reply<Hits>, ToolError> {
         let page = Page::new(self.cursor.as_deref(), self.limit)?;
         let query = Query::parse(&self.query).map_err(ToolError::invalid)?;
-        let hits = session
-            .index()?
-            .search(&query, &Scope::Everywhere, page.wanted())?;
+        let wanted = query.wanted(&Scope::Everywhere, index::now())?;
+        let hits = session.find_files(&wanted, page.wanted())?;
         let (hits, next) = page.take(hits);
         let mut text = String::new();
         for hit in &hits {
@@ -153,9 +150,8 @@ impl Call for Grep {
             files: page.wanted(),
             ..Caps::default()
         };
-        let found = session
-            .index()?
-            .grep(&self.pattern, self.mode, &filters, &scope, caps)?;
+        let wanted = filters.wanted(&scope, index::now())?;
+        let found = session.grep(&self.pattern, self.mode, &wanted, caps)?;
         let (files, next) = page.take(found.files);
         let items: Vec<Line> = files
             .iter()
@@ -217,37 +213,17 @@ impl Call for ListDir {
 
     fn run(self, session: &mut Session) -> Result<Reply<Listing>, ToolError> {
         let page = Page::new(self.cursor.as_deref(), self.limit)?;
-        let (path, items, next, note) = match locate(&self.path) {
-            Where::Remote(path) => remote_list(session, &path, &page)?,
-            Where::Archive { archive, inside } => archive_list(&archive, &inside, &page)?,
-            Where::Local(folder) if is_zip(&folder) => archive_list(&folder, "", &page)?,
-            Where::Local(folder) => {
-                let order = entries::Sort {
-                    by: self.sort,
-                    descending: self.descending,
-                    folders_first: self.folders_first,
-                };
-                let (list, next) = session
-                    .listed_page(&folder, self.show_hidden, order, &page)
-                    .map_err(|e| ToolError::from(e).at(self.path.clone()))?;
-                let partly = entries::partly_downloaded(&list);
-                let items = list
-                    .into_iter()
-                    .map(|e| Item {
-                        availability: if partly.contains(&e.path) {
-                            Some("partly_downloaded".into())
-                        } else {
-                            availability(e.availability)
-                        },
-                        size: (e.kind == entries::Kind::File).then_some(e.size),
-                        name: e.name,
-                        kind: e.kind.into(),
-                        problem: None,
-                    })
-                    .collect();
-                (shown(&folder), items, next, String::new())
-            }
+        let order = entries::Sort {
+            by: self.sort,
+            descending: self.descending,
+            folders_first: self.folders_first,
         };
+        let listed = session.list(&self.path, self.show_hidden, order, &page)?;
+        let next = listed
+            .more
+            .then(|| (page.offset + listed.items.len()).to_string());
+        let note = note(listed.short);
+        let items: Vec<Item> = listed.items.into_iter().map(Item::from).collect();
         let mut text = String::new();
         for item in &items {
             let name = &item.name;
@@ -273,7 +249,7 @@ impl Call for ListDir {
         Ok(Reply::new(
             text,
             Listing {
-                path,
+                path: listed.path,
                 items,
                 truncated: next.is_some(),
                 next_cursor: next,
@@ -282,95 +258,33 @@ impl Call for ListDir {
     }
 }
 
-fn is_zip(path: &Path) -> bool {
-    archives::named_archive(path) && path.is_file()
-}
-
-fn availability(availability: cloud::Availability) -> Option<String> {
-    match availability {
-        cloud::Availability::Placeholder => Some("not_downloaded".into()),
-        cloud::Availability::Downloading => Some("downloading".into()),
-        cloud::Availability::Local | cloud::Availability::Unknown => None,
-    }
-}
-
-/// The folder's path, a page of its items, the next page's cursor, and a
-/// note for the text.
-type Listed = (String, Vec<Item>, Option<String>, String);
-
-fn remote_list(session: &Session, path: &str, page: &Page) -> Result<Listed, ToolError> {
-    let (open, at) = session.remote_at(path)?;
-    let listed = open.list(&at, page.offset, page.limit)?;
-    let next = listed
-        .more
-        .then(|| (page.offset + listed.entries.len()).to_string());
-    let items = listed.entries.iter().map(remote_item).collect();
-    let note = if listed.left_out > 0 {
-        format!(
-            "({} names left out: not UTF-8, or not plain names)\n",
-            listed.left_out
-        )
-    } else {
-        String::new()
-    };
-    Ok((at.to_string(), items, next, note))
-}
-
-fn remote_item(entry: &RemoteEntry) -> Item {
-    Item {
-        name: entry.name.clone(),
-        kind: entry.kind.into(),
-        size: (entry.kind == entries::Kind::File).then_some(entry.size),
-        availability: None,
-        problem: None,
-    }
-}
-
-/// One folder of an archive, read without extracting anything.
-fn archive_list(archive: &Path, inside: &str, page: &Page) -> Result<Listed, ToolError> {
-    let opened = Archive::open(archive).map_err(|e| ToolError::from(e).at(shown(archive)))?;
-    let folder = inside.trim_matches('/');
-    let depth = folder.split('/').filter(|part| !part.is_empty()).count();
-    // Its own items, not theirs: a folder's show when it's listed. An
-    // archive may name a folder only through the paths inside it.
-    let mut items: Vec<Item> = Vec::new();
-    for entry in opened.under(folder) {
-        let name = archives::printable(&entry.name);
-        let parts: Vec<&str> = name.split('/').filter(|part| !part.is_empty()).collect();
-        let Some(&own) = parts.get(depth) else {
-            continue;
-        };
-        if items.iter().any(|item| item.name == own) {
-            continue;
-        }
-        let deeper = parts.len() > depth + 1;
-        items.push(Item {
-            name: own.to_owned(),
-            kind: if deeper {
-                Kind::Folder
-            } else {
-                entry.kind.into()
+impl From<reading::Item> for Item {
+    fn from(item: reading::Item) -> Self {
+        Self {
+            availability: match item.availability {
+                _ if item.partly => Some("partly_downloaded".into()),
+                cloud::Availability::Placeholder => Some("not_downloaded".into()),
+                cloud::Availability::Downloading => Some("downloading".into()),
+                cloud::Availability::Local | cloud::Availability::Unknown => None,
             },
-            size: (!deeper && entry.kind == entries::Kind::File).then_some(entry.size),
-            availability: None,
-            problem: if deeper { None } else { entry.problem() },
-        });
+            size: (item.kind == entries::Kind::File).then_some(item.size),
+            name: item.name,
+            kind: item.kind.into(),
+            problem: item.problem,
+        }
     }
-    let (items, next) = page.take(items);
-    let note = if opened.total > opened.listed() as u64 {
-        format!(
-            "(the archive lists {} entries; Monodrive read the first {})\n",
-            opened.total,
-            opened.listed()
-        )
-    } else {
-        String::new()
-    };
-    let path = match folder {
-        "" => shown(archive),
-        folder => format!("{}/{folder}", archive.display()),
-    };
-    Ok((path, items, next, note))
+}
+
+fn note(short: Short) -> String {
+    match short {
+        Short::Nothing => String::new(),
+        Short::Names { left_out } => {
+            format!("({left_out} names left out: not UTF-8, or not plain names)\n")
+        }
+        Short::Archive { total, read } => {
+            format!("(the archive lists {total} entries; Monodrive read the first {read})\n")
+        }
+    }
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -434,16 +348,14 @@ impl Call for Stat {
         let mut items = Vec::new();
         let mut first_error = None;
         for path in &self.paths {
-            let found = match locate(path) {
-                Where::Local(at) => info::info(&at)
-                    .map(|about| (stat_text(&about), local_about(&about)))
-                    .map_err(ToolError::from),
-                Where::Remote(qualified) => session
-                    .remote_at(&qualified)
-                    .and_then(|(open, at)| open.metadata(&at))
-                    .map(|entry| (remote_text(&entry), remote_about(&entry)))
-                    .map_err(ToolError::from),
-                Where::Archive { .. } => Err(ToolError::new(
+            let found = match session.see(path) {
+                Seen::Local { info } => {
+                    let about = info.named();
+                    Ok((stat_text(&about), local_about(&about)))
+                }
+                Seen::Remote { entry } => Ok((remote_text(&entry), remote_about(&entry))),
+                Seen::Failed { error } => Err(error),
+                Seen::InArchive => Err(ToolError::new(
                     Code::UnsupportedOnSource,
                     format!(
                         "{path}: stat can't reach inside an archive; list_dir shows its entries."
@@ -635,27 +547,16 @@ impl Call for ReadFile {
     type Out = Chunk;
 
     fn run(self, session: &mut Session) -> Result<Reply<Chunk>, ToolError> {
-        let limit = self.limit.min(remote::MOST_READ);
-        let (path, data, size) = match locate(&self.path) {
-            Where::Remote(qualified) => {
-                let (open, at) = session.remote_at(&qualified)?;
-                let (data, size) = open.read(&at, self.offset, limit)?;
-                (at.to_string(), data, size)
-            }
-            Where::Local(path) => {
-                let (data, size) = read_local(&path, self.offset, limit)
-                    .map_err(|e| ToolError::from(e).at(self.path.clone()))?;
-                (shown(&path), data, size)
-            }
-            Where::Archive { .. } => {
-                return Err(ToolError::new(
-                    Code::UnsupportedOnSource,
-                    format!(
-                        "{}: read_file can't reach inside an archive; archive_extract takes it out.",
-                        self.path
-                    ),
-                ));
-            }
+        let Some(reading::Part { path, size, data }) =
+            session.read(&self.path, self.offset, self.limit)?
+        else {
+            return Err(ToolError::new(
+                Code::UnsupportedOnSource,
+                format!(
+                    "{}: read_file can't reach inside an archive; archive_extract takes it out.",
+                    self.path
+                ),
+            ));
         };
         let text = match std::str::from_utf8(&data) {
             Ok(text) if !text.contains('\0') => Some(text.to_owned()),
@@ -687,15 +588,6 @@ impl Call for ReadFile {
             },
         ))
     }
-}
-
-fn read_local(path: &Path, offset: u64, limit: u32) -> std::io::Result<(Vec<u8>, u64)> {
-    let mut file = std::fs::File::open(path)?;
-    let size = file.metadata()?.len();
-    file.seek(SeekFrom::Start(offset))?;
-    let mut data = Vec::new();
-    file.take(u64::from(limit)).read_to_end(&mut data)?;
-    Ok((data, size))
 }
 
 const fn side() -> u32 {

@@ -1,0 +1,42 @@
+namespace monodrive
+
+@derive(std.Json, Shaped)
+priv struct SaveSearchArgs {
+    name: str
+    query: str
+    /// A folder to search in.
+    path: Option<str> = .None
+    /// Its position; 0 is first.
+    @Shaped(is: "usize") at: Option<u64> = .None
+}
+
+@derive(std.Json, Shaped)
+priv struct SearchSaid {
+    name: str
+    /// In find_files syntax.
+    query: str
+    /// The folder it searches, when it searches one.
+    @std.Json(omit_empty: true) path: Option<str>
+}
+
+fn save_search_tool() -> ToolSpec {
+    ToolSpec {
+        after: "list_searches", profile: .All, hints: ToolHints { idempotent: true }
+        input: Shaped.shape<SaveSearchArgs>(), output: Shaped.shape<SearchSaid>()
+        description: "Save a search in find_files syntax to the sidebar without running it. A taken name is replaced; at moves it (0 is first)."
+    }
+}
+
+/// Keeps a search by name. Saving one never runs it.
+fn run_save_search(args: SaveSearchArgs) -> ToolReply needs { core.Core } fails { ToolError, core.Failure } {
+    let folder: Option<str> = if args.path is .Some(path) { .Some(OwnTool.SaveSearch.local([path.clone()])?[0].clone()) } else { .None }
+    if args.name.trim() == "" { fail ToolError.from_service("Name the search.")? }
+    let query = try { terms_text(parse_terms(args.query)?) } catch { BadSearch { why } => fail ToolError.from_service(why)? }
+    let store = core.env()?.store
+    let kept: core.KeptSearch = try { core.places(store, .SaveSearch { name: args.name.clone(), query, scope: core.search_scope(folder), at: args.at })? } catch {
+        core.Failure.Said(why) => fail ToolError.from_service(why)?
+        core.Failure.Cancelled => fail core.Failure.Cancelled
+    }
+    let place = if folder is .Some(path) { " (in $path)" } else { "" }
+    ToolReply.new("${kept.name}: ${kept.query}$place\n", SearchSaid { name: kept.name.clone(), query: kept.query.clone(), path: move folder })
+}

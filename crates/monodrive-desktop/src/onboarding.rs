@@ -3,7 +3,7 @@
 //! index until the access is granted or onboarding closes, and reports live
 //! index progress for the sidebar foot's status bar.
 
-use monodrive_core::index::{self, Index, Progress};
+use monodrive_core::index::{self, Index, Status};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -15,14 +15,6 @@ pub(crate) const VERSION: u64 = 3;
 /// Why a search has no answer yet, for windows opened during onboarding.
 pub(crate) const WAITING: &str = "Search starts when you finish setting up Monodrive.";
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub(crate) struct IndexState {
-    pub(crate) building: bool,
-    pub(crate) progress: String,
-    pub(crate) fraction: Option<f32>,
-    pub(crate) full_disk_access: Option<bool>,
-}
-
 #[derive(Serialize)]
 pub(crate) enum Event {
     Launch {
@@ -33,7 +25,7 @@ pub(crate) enum Event {
         bare: bool,
     },
     IndexStatus {
-        status: Option<IndexState>,
+        status: Option<Status>,
     },
 }
 
@@ -187,22 +179,8 @@ impl IndexGate {
         self.setup.app()
     }
 
-    pub(crate) fn raw_status(&self) -> Option<index::Status> {
-        Some(self.index.get()?.as_ref().ok()?.status())
-    }
-
-    pub(crate) fn status(&self) -> Option<IndexState> {
-        let status = self.raw_status()?;
-        let building = matches!(
-            status.progress,
-            Progress::Listing { .. } | Progress::Following
-        );
-        Some(IndexState {
-            building,
-            progress: status.progress.to_string(),
-            fraction: status.fraction(),
-            full_disk_access: status.full_disk_access,
-        })
+    pub(crate) fn status(&self) -> Option<Status> {
+        Some(self.running()?.status())
     }
 
     /// Starts the index on a background thread once the gate is open, unless

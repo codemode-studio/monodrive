@@ -1,33 +1,100 @@
 namespace monodrive
 
-test "search filter parser lifts tokens, toggles kinds, completes values, and catches typos" {
-    // Lifting valid leading filters into chips stops at words
+priv fn lone(word: str) -> Term { parse_term(word) ?? .Word("") }
+
+priv fn canonical(text: str) -> str { try { terms_text(parse_terms(text)?) } catch { BadSearch { why } => why } }
+
+test "a search prints back as its canonical text, or says which word stops it and why" {
+    for (typed, kept) in [
+        ("report kind:image,video ext:.JPG,png size:>=1.5MB modified:<7d in:\"~/My Photos\" !draft", "report kind:image,video ext:jpg,png size:>=1.5mb modified:7d in:\"~/My Photos\" !draft")
+        ("type:doc", "kind:document"), ("kind:dir", "kind:folder"), ("size:<=1g", "size:<=1gb"), ("size:>100", "size:>100b"), ("mtime:>1y", "modified:>1y"), ("modified:>=Yesterday", "modified:>=yesterday")
+        ("modified:2026-01-01..2026-01-31", "modified:2026-01-01..2026-01-31"), ("  spaced    out  ", "spaced out"), ("\"two words\" re:^a", "\"two words\" re:^a"), ("Kind:image", "Kind:image")
+        ("size:10000000000000000", "size:10000000000000000b"), ("size:0.00001tb", "size:0.00001tb")
+        ("kind:bogus", "kind:bogus: kinds are image, video, audio, document, code, archive, font, app, folder, file and link"), ("ext:rs,", "ext:rs,: give extensions such as rs or jpg,png")
+        ("size:big", "size:big: give a size such as >10mb, <=1gb or 1mb..10mb"), ("in:", "in:: give a folder such as ~/Work"), ("contains:", "contains:: give the text to look for inside files")
+        ("modified:2026-02-29", "modified:2026-02-29: give an age such as 7d or >1y, or days such as today, yesterday, >=2026-01-01 or 2026-01-01..2026-01-31")
+        ("size:>1mb size:<10mb", "size:<10mb: a search takes one; give a range such as size:1mb..10mb"), ("in:~/a in:~/b", "in:~/b: a search takes one; search one folder"), ("kind:image kind:folder", "kind:folder: can't be combined with another kind")
+    ] { assert canonical(typed) == kept }
+}
+
+test "what the index is asked for has ages, days and folders worked out" {
+    provide { std.sys.Host } {
+        let now = 1_800_000_000u64
+        let plain = terms_wanted(parse_terms("'a \"b c\" kind:doc,image ext:.RS size:>1mb modified:2h")?, .None, now)?
+        assert plain.words == "'a \"b c\"" && plain.kinds == [.Document, .Image] && plain.exts == ["rs"] && plain.folder.is_none()
+        assert plain.size is .Some(size) && size.a == 1_000_001 && size.b == 9_223_372_036_854_775_807
+        assert plain.modified is .Some(age) && age.a == now - 7200 && age.b == 4_294_967_295
+
+        // The day's midnight here, whatever the clocks do.
+        let day = local_day(now.to_i64())
+        let midnight = local_midnight(day)
+        assert midnight <= now.to_i64() && now.to_i64() < local_midnight(day + 1)
+        let today = terms_wanted([lone("modified:today")], .None, now)?
+        assert today.modified is .Some(one) && one.a.to_i64() == midnight && one.b.to_i64() == local_midnight(day + 1) - 1
+        let before = terms_wanted([lone("modified:<=yesterday")], .None, now)?
+        assert before.modified is .Some(old) && old.a == 0 && old.b.to_i64() == midnight - 1
+
+        for (text, folder) in [("a", "/work"), ("in:src", "/work/src"), ("in:/tmp", "/tmp"), ("in:~/Pictures", "~/Pictures")] {
+            assert terms_wanted(parse_terms(text)?, .Some("/work"), now)?.folder == .Some(folder.clone())
+        }
+        for (text, why) in [("in:src", "in:src: give a full path or one starting with ~"), ("contains:todo", "contains:todo: that looks inside files; use grep")] {
+            assert (try terms_wanted(parse_terms(text)?, .None, now)) is .Err(BadSearch { why: said }) && said == why
+        }
+    }
+}
+
+test "a kept search reopens as the same search, in plain words where they'd mean the same" {
+    for (text, contents, kept, again) in [
+        ("fix me kind:code", true, "contains:\"fix me\" kind:code", "fix me kind:code"), ("contains:todo notes", true, "contains:todo notes", "contains:todo notes"), ("contains:\"fix in:~/Work\"", false, "contains:\"fix in:~/Work\"", "contains:\"fix in:~/Work\"")
+        ("contains:size:big", true, "contains:size:big", "contains:size:big"), ("contains:\"two  spaces\"", true, "contains:\"two  spaces\"", "contains:\"two  spaces\""), ("Report   kind:doc", false, "Report kind:document", "Report kind:document")
+    ] {
+        let query = Query { text: text.clone(), contents }
+        let back = reopened_search(query.kept()?, .Some("/work"))
+        assert query.kept()? == kept && back.text == again && back.contents == kept.contains("contains:") && back.folder == .Some("/work")
+        assert back.parts()? == query.parts()?
+    }
+    // Filters alone have nothing to look for, so they find by name.
+    let (text, filters) = Query { text: "kind:image", contents: true }.parts()?
+    assert text.is_none() && terms_text(filters) == "kind:image"
+}
+
+test "finished filters lift into chips, the one being typed stays, and chips read as words" {
+    assert search_lift([], "report kind:image", 17).is_none() && search_lift([], "notes kind:doc", 0).is_none()
+    assert search_lift([], "size:>1gb a b modified:7d c", 11) is .Some(l) && terms_text(l.terms) == "size:>1gb modified:7d" && l.text == "a b c" && l.caret == 1
+    let had: Vec<Term> = [lone("kind:image"), lone("size:>1gb")]
+    assert search_lift(had, "kind:folder size:huge x", 99).is_none()
+    assert search_lift(had, "kind:video size:<1mb ", 21) is .Some(l) && terms_text(l.terms) == "kind:image,video size:<1mb" && l.text == ""
     let (lifted, rest) = search_split("kind:image size:>10mb report kind:pdf")
-    assert lifted.len() == 2 && rest == "report kind:pdf"
-    assert compose_search_text(lifted, rest) == "kind:image size:>10mb report kind:pdf"
+    assert compose_search_text(lifted, rest) == "kind:image size:>10mb report kind:pdf" && rest == "report kind:pdf"
 
-    // Multi-toggle kinds vs alone kinds
-    let ks = toggle_filter_kind([.Image], .Video)
-    assert ks.len() == 2
-    let alone = toggle_filter_kind(ks, .Folder)
-    assert alone == [.Folder]
+    for (word, said) in [
+        ("kind:image,video", "Images, Videos"), ("ext:rs,toml", ".rs, .toml"), ("size:>10mb", "Over 10 MB"), ("size:<=100", "100 bytes or less"), ("size:1.5kb..2gb", "1.5 KB to 2 GB")
+        ("modified:1d", "Last day"), ("modified:30d", "Last 30 days"), ("modified:>1h", "Over an hour ago"), ("modified:>2y", "Over 2 years ago"), ("modified:today", "Today")
+        ("modified:>=2026-01-01", "Jan 1, 2026 or later"), ("modified:<yesterday", "Before yesterday"), ("in:~/Work", "In Work"), ("contains:a", "Contains “a”")
+    ] { assert lone(word).label() == said }
 
-    // Value completions after kind:, size:, modified: and comma-chained kind:
-    let c_kind = search_complete([], "kind:", 5)
-    assert c_kind.items.len() == 11 && c_kind.items[0].text == "kind:image"
-    let c_comma = search_complete([], "kind:image,v", 12)
-    assert c_comma.items.len() == 1 && c_comma.items[0].text == "kind:image,video"
-    let c_size = search_complete([], "size:", 5)
-    assert c_size.items.len() == 4
-    let c_mod = search_complete([], "modified:", 9)
-    assert c_mod.items.len() == 6
+    assert toggle_filter_kind([.Image], .Video) == [.Image, .Video] && toggle_filter_kind([.Image, .Video], .Image) == [.Video]
+    assert toggle_filter_kind([.Image, .Video], .Folder) == [.Folder] && toggle_filter_kind([.Folder], .Image) == [.Image]
+}
 
-    // Bad filter token detection & did-you-mean suggestion
-    let bad_toks = search_tokens("kind:img ")
-    let has_bad = for tok in bad_toks { if tok.mark is .Invalid(_) { break true } } else { false }
-    assert has_bad
-    let dym = search_did_you_mean("kind:img")
-    assert dym is .Some(s) && s.suggested == "kind:image"
+test "the field offers values only for a filter it knows, and says what's wrong with a bad one" {
+    for (chips, text, first, count) in [
+        ("", "kind:", "kind:image", 11u64), ("", "kind:image,v", "kind:image,video", 1u64), ("", "size:", "size:>1mb", 4u64), ("", "mtime:y", "modified:yesterday", 1u64), ("kind:image", "kind:a", "kind:audio", 2u64)
+        ("", "invoice", "", 0u64), ("", "ext:", "", 0u64), ("", "modified:today", "", 0u64), ("", "contains:\"daily kind:i", "", 0u64), ("kind:folder", "kind:", "", 0u64), ("", "Kind:", "", 0u64)
+    ] {
+        let list = search_complete(parse_terms(chips)?, text, text.len())
+        assert list.items.len() == count && (count == 0 || list.items[0].text == first)
+    }
+    assert search_complete([], "invoice kind:d report", 14).accept("invoice kind:d report", 0) == .Some(("invoice kind:document report", 22u64))
+    for (text, group, next, caret) in [
+        ("invoice ", FilterGroup.Modified, "invoice modified:", 17u64), ("kind:image invoice", .Kind, "kind:image, invoice", 11u64), ("kind:folder invoice", .Kind, "kind: invoice", 5u64), ("a \"size:>1gb\" b", .Size, "a size: b", 7u64)
+    ] { assert search_start_filter(text, group) == (next.clone(), caret) }
+
+    let marks = search_tokens("report kind:image \"two words\" size:huge kind:app,code")
+    assert marks[0].mark == .Word && marks[1].mark == .Filter { key_len: 5 } && marks[2].mark == .Word && marks[2].start == 18 && marks[2].end == 29
+    assert marks[3].mark is .Invalid(why) && why.starts_with("size:huge: give a size") && marks[4].mark is .Invalid(_)
+    assert search_did_you_mean("kind:img") is .Some(s) && s.suggested == "kind:image"
+    assert search_did_you_mean("Kind:image") is .Some(s) && s.suggested == "kind:image" && s.bad == "Kind:image"
 }
 
 test "search chips keyboard flow, chip menu, did-you-mean, and search options menu" {

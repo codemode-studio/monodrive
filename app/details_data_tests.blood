@@ -1,0 +1,60 @@
+namespace monodrive
+
+test "Get Info and a preview say what the disk says of a file" {
+    provide { std.sys.Host, Native, core.Calls } {
+        let tmp = std.r#test.TempDir.with_prefix("monodrive-")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let dir = std.sys.Fs.resolve(tmp.path())?
+        std.sys.Fs.make_dir_all("$dir/home/sub")?
+        std.sys.write_text("$dir/home/notes.txt", "hello")?
+        std.sys.write_text("$dir/home/nul.txt", "a\u{0}b")?
+        std.sys.write_text("$dir/home/big.txt", std.text.repeat("0123456789abcde\n", 330_000))?
+        let sh = std.sys.command("sh")
+        for arg in ["-ec", "cd \"$$0/home\"; chmod 640 notes.txt; chmod 555 nul.txt; ln -s \"$$0/home/sub\" link; touch -t 202603040506.07 notes.txt", dir.clone()] { std.sys.arg(mut sh, arg) }
+        let _ = std.sys.Process.run(sh)?
+        let d = Desktop.open()
+        defer d.close()
+        core.Calls.begin(d.desk, 7)
+        provide { ScratchCore(d.desk, 7, dir) } {
+            let info = read_details("$dir/home/notes.txt", .Info)?
+            assert info.size_bytes == .Some(5) && info.permissions == "Read & Write (640)" && info.mode == "640" && info.where_path == "~"
+            assert info.modified == "4 Mar 2026 at 05:06" && info.opened == "" && info.owner != "" && info.volume != ""
+            assert info.availability == .Local && !info.gated && info.body is .None && info.link.is_none() && info.kind != ""
+            assert read_details("$dir/home/nul.txt", .Info)?.permissions == "Read only (555)"
+            let link = read_details("$dir/home/link", .Info)?
+            assert link.kind == "Alias" && link.link == .Some("~/sub") && link.size_bytes.is_none()
+
+            assert read_details("$dir/home/nul.txt", .Preview)?.body is .Notice { message } && message == "This file isn't text."
+            let folder = read_details("$dir/home", .Preview)?
+            assert folder.kind == "Folder" && folder.body is .Folder { summary, entries, cut: false } && summary == "5 items" && entries[0] == "sub"
+            let empty = read_details("$dir/home/sub", .Preview)?
+            assert empty.body is .Folder { summary, .. } && summary == "0 items"
+            let big = read_details("$dir/home/big.txt", .Preview)?
+            assert big.cut && big.body is .Text { cut: true, cut_label, .. } && cut_label == "Showing the first 5 MB."
+            assert (try read_details("$dir/home/none", .Info)) is .Err(core.Failure.Said(why)) && why == "$dir/home/none: No such file or directory (os error 2)"
+        }
+    }
+}
+
+/// Core on a Mac where everything needs consent, which says no to being asked
+/// for anything but that.
+priv layer Gated: core.Core {
+    fn ask(ask: core.Ask) -> Vec<u8> fails { core.Failure } {
+        match ask {
+            .Overview { ask: .Env } => std.bytes.of_str(std.json.encode(core.Env { home: "/Users/me", root: "/", trash: "/Users/me/.Trash", store: core.Store { places: "", recents: "" } }))
+            .Browse { ask: .NeedsConsent { .. } } => std.bytes.of_str("true")
+            _ => fail core.Failure.Said("Something was read behind the privacy prompt.")
+        }
+    }
+}
+
+test "nothing is read behind a privacy prompt" {
+    provide { std.sys.Host, Gated } {
+        let info = read_details("/Users/me/Documents/a.txt", .Info)?
+        assert info.gated && info.where_path == "~/Documents" && info.body is .None
+        for mode in [DetailMode.Preview, .Reveal, .Format] {
+            let shown = read_details("/Users/me/Documents/a.txt", mode)?
+            assert shown.gated && shown.where_path == "" && shown.body is .Notice { message } && message == "Needs Full Disk Access to preview."
+        }
+    }
+}

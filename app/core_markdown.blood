@@ -8,15 +8,50 @@ pub struct FenceInput {
 
 @derive(std.Json)
 pub enum MarkdownAsk {
-    Details { path: str, mode: monodrive.DetailMode }
+    Preview { path: str, mode: monodrive.DetailMode }
     MarkdownEvents { path: str }
     ReadText { path: str }
     HighlightFences { blocks: Vec<FenceInput> }
     IsPreviewImages { paths: Vec<str> }
 }
 
-pub fn details(path: str, mode: monodrive.DetailMode) -> monodrive.Details needs { Core } fails { Failure } {
-    read(.Markdown { ask: .Details { path: path.clone(), mode } })?
+/// What a preview shows, and why when it's not the file itself.
+@derive(std.Json)
+pub enum PreviewBody {
+    None
+    /// What the disk or a service said instead.
+    Said { why: str }
+    NeedsAccess
+    NotDownloaded
+    NotText
+    Unplayable
+    Text { lines: Vec<monodrive.StyledLine>, cut: Cut }
+    Rich { source: Vec<monodrive.StyledLine>, is_html: bool, cut: Cut }
+    Picture { width: u64, height: u64, modified: u64 }
+    Pdf { pages: u64, width: u64, height: u64 }
+    Media { video: bool, available: bool, modified: u64 }
+    /// What an archive or a folder holds.
+    Items { archive: bool, total: u64, names: Vec<str>, cut: bool }
+}
+
+/// Why a text's end isn't here: past `Read` bytes the file wasn't read, and
+/// `Lines` means too many, or too long ones.
+@derive(std.Json, Copy)
+pub enum Cut { Whole, Read(u64), Lines }
+
+@derive(std.Json)
+pub struct Preview {
+    /// A picture's or a video's.
+    dimensions: Option<Pair<u64, u64>> = .None
+    /// A folder's, when it's measured already.
+    folder_size: Option<monodrive.FolderSizeDto> = .None
+    body: PreviewBody = .None
+    control: Option<monodrive.DetailControl> = .None
+}
+
+/// What `path`, which opens without a privacy prompt, shows in `mode`.
+pub fn preview(path: str, mode: monodrive.DetailMode) -> Preview needs { Core } fails { Failure } {
+    read(.Markdown { ask: .Preview { path: path.clone(), mode } })?
 }
 
 pub fn markdown_events(path: str) -> Vec<u8> needs { Core } fails { Failure } {

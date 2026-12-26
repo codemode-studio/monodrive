@@ -3,6 +3,7 @@
 //! `docs/mcp.md` says which of these may change without a new version.
 
 use crate::Origin;
+#[cfg(feature = "rules")]
 use crate::entries;
 use crate::ops::{self, Done, Job};
 use crate::remote::RemoteError;
@@ -12,6 +13,7 @@ use schemars::generate::SchemaSettings;
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::path::Path;
+#[cfg(feature = "rules")]
 use std::time::SystemTime;
 
 /// What `initialize` reports as `monodrive/contract`. It counts breaking
@@ -283,6 +285,7 @@ impl<T> Reply<T> {
     }
 }
 
+#[cfg(feature = "rules")]
 /// What an item is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -293,6 +296,7 @@ pub enum Kind {
     Other,
 }
 
+#[cfg(feature = "rules")]
 impl From<entries::Kind> for Kind {
     fn from(kind: entries::Kind) -> Self {
         match kind {
@@ -304,6 +308,7 @@ impl From<entries::Kind> for Kind {
     }
 }
 
+#[cfg(feature = "rules")]
 /// `ls -F` markers, so agents can tell folders and links from files.
 pub fn suffix(kind: entries::Kind) -> &'static str {
     match kind {
@@ -812,6 +817,7 @@ impl Page {
     }
 }
 
+#[cfg(feature = "rules")]
 /// Where a list goes on, said once at the end of its text.
 pub fn more_line(next: Option<&String>) -> String {
     next.map_or(String::new(), |next| {
@@ -825,19 +831,16 @@ pub fn shown(path: &Path) -> String {
 
 /// ISO 8601 in UTC, to the second. A date too far out for a calendar year
 /// prints as seconds from the epoch.
+#[cfg(feature = "rules")]
 pub fn utc(time: SystemTime) -> String {
-    let seconds = match time.duration_since(SystemTime::UNIX_EPOCH) {
-        Ok(since) => i64::try_from(since.as_secs()).unwrap_or(i64::MAX),
-        Err(before) => 0i64
-            .checked_sub_unsigned(before.duration().as_secs())
-            .unwrap_or(i64::MIN),
-    };
+    let seconds = crate::wire::seconds(time);
     match chrono::DateTime::from_timestamp(seconds, 0) {
         Some(t) => t.format("%Y-%m-%dT%H:%M:%SZ").to_string(),
         None => format!("{seconds} seconds from 1970-01-01T00:00:00Z"),
     }
 }
 
+#[cfg(feature = "rules")]
 pub fn utc_seconds(seconds: u64) -> String {
     utc(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(seconds))
 }

@@ -6,6 +6,7 @@ pub(crate) mod archives;
 mod browse;
 mod changes;
 mod disk;
+mod files;
 mod markdown;
 mod mcp;
 mod names;
@@ -48,6 +49,7 @@ enum Ask {
     Browse { ask: browse::Ask },
     Changes { ask: changes::Ask },
     Disk { ask: disk::Ask },
+    Files { ask: files::Ask },
     Markdown { ask: markdown::Ask },
     Mcp { ask: mcp::Ask },
     Names { ask: names::Ask },
@@ -220,12 +222,12 @@ impl Desk {
         Arc::clone(lock(&self.scans).entry(run).or_insert_with(start))
     }
 
-    /// What the index finds by name if it's running: the agent's own in its
-    /// session, the window's anywhere else.
-    fn find(&self, name: &str, limit: usize) -> Option<Result<Vec<Entry>, String>> {
+    /// What the index finds by name, in fsearch's own language, if it's
+    /// running: the agent's own in its session, the window's anywhere else.
+    fn find(&self, words: &str, limit: usize) -> Option<Result<Vec<Entry>, String>> {
         match lock(&self.session).as_ref() {
-            Some(session) => Some(session.started_index()?.find(name, limit)),
-            None => Some(self.gate.running()?.find(name, limit)),
+            Some(session) => Some(session.started_index()?.named(words, limit)),
+            None => Some(self.gate.running()?.named(words, limit)),
         }
     }
 
@@ -247,6 +249,7 @@ impl Desk {
                 Ask::Browse { ask } => ask.answer(&run),
                 Ask::Changes { ask } => ask.answer(&run),
                 Ask::Disk { ask } => ask.answer(),
+                Ask::Files { ask } => ask.answer(&run),
                 Ask::Markdown { ask } => ask.answer(&run),
                 Ask::Mcp { ask } => ask.answer(&run),
                 Ask::Names { ask } => ask.answer(&run),

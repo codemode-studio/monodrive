@@ -7,13 +7,51 @@
 use crate::cloud::Availability;
 use crate::entries;
 use crate::entries::{Entry, Kind};
-use crate::search::{self, Query, Scope, Search, Term};
+#[cfg(feature = "rules")]
+use crate::search::{Query, Scope, Search};
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "rules")]
 use std::fmt;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
+#[cfg(feature = "rules")]
 use std::time::SystemTime;
+
+/// What `kind:` names. The groups are fsearch's `type:` extension lists,
+/// since the index holds names and a UTType per file would cost a Launch
+/// Services lookup per hit. Folder, file and link are the entry's own kind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum KindFilter {
+    Image,
+    Video,
+    Audio,
+    Document,
+    Code,
+    Archive,
+    Font,
+    App,
+    Folder,
+    File,
+    Link,
+}
+
+/// A search worked out: what fsearch tests each entry for, with ages and
+/// dates already seconds from the epoch and both ends of a range included.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Wanted {
+    /// For fsearch's own parser: fuzzy words, `'exact`, `!not` and globs.
+    pub words: String,
+    /// Any of these.
+    pub kinds: Vec<KindFilter>,
+    /// Any of these, lowercase and without the dot.
+    pub exts: Vec<String>,
+    pub size: Option<(u64, u64)>,
+    pub modified: Option<(u32, u32)>,
+    /// The folder to search under. Absolute, or from `~`.
+    pub folder: Option<PathBuf>,
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
@@ -36,8 +74,10 @@ pub struct LineMatch {
 
 /// How much of a matching line a row shows before the first match, past
 /// which the start is cut so the match stays in view.
+#[cfg(feature = "rules")]
 const LEAD: usize = 24;
 
+#[cfg(feature = "rules")]
 impl LineMatch {
     /// The line as a row shows it: without its indent, cut at the start if
     /// the first match is far in, and with `matches` moved to suit. A range
@@ -69,6 +109,7 @@ impl LineMatch {
 
 #[derive(Clone, Debug, Serialize)]
 pub struct GrepFile {
+    #[serde(serialize_with = "crate::wire::path")]
     pub path: PathBuf,
     pub lines: Vec<LineMatch>,
 }
@@ -97,7 +138,7 @@ pub struct Found {
 }
 
 /// How much a content search returns.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Deserialize)]
 pub struct Caps {
     pub files: usize,
     pub per_file: usize,
@@ -105,6 +146,7 @@ pub struct Caps {
     pub lines: usize,
 }
 
+#[cfg(feature = "rules")]
 impl Default for Caps {
     fn default() -> Self {
         Self {
@@ -157,6 +199,7 @@ impl Status {
     }
 
     /// How full a progress bar is, when that can be told.
+    #[cfg(feature = "rules")]
     pub fn fraction(&self) -> Option<f32> {
         match self.progress {
             Progress::Ready { .. } => Some(1.),
@@ -171,6 +214,7 @@ impl Status {
 }
 
 /// One line for people and agents, such as "Indexing 3.1M of ~8.2M files".
+#[cfg(feature = "rules")]
 impl fmt::Display for Progress {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match *self {
@@ -196,11 +240,13 @@ impl fmt::Display for Progress {
     }
 }
 
+#[cfg(feature = "rules")]
 fn millions(n: usize) -> String {
     format!("{:.1}M", n as f64 / 1e6)
 }
 
-pub(crate) fn thousands(n: usize) -> String {
+#[cfg(feature = "rules")]
+fn thousands(n: usize) -> String {
     let digits = n.to_string();
     let mut out = String::new();
     for (i, c) in digits.chars().enumerate() {
@@ -315,14 +361,22 @@ impl Index {
         }
     }
 
-    /// Name search for what was typed, everywhere. See `search`.
-    pub fn find(&self, query: &str, limit: usize) -> Result<Vec<Entry>, String> {
-        self.search(&Query::parse(query)?, &Scope::Everywhere, limit)
+    /// What fsearch finds by name for `words` in its own language, best
+    /// matches first.
+    pub fn named(&self, words: &str, limit: usize) -> Result<Vec<Entry>, String> {
+        let words = words.to_string();
+        self.names(
+            &Wanted {
+                words,
+                ..Wanted::default()
+            },
+            limit,
+        )
     }
 
     /// Name search, best matches first.
-    pub fn search(&self, query: &Query, scope: &Scope, limit: usize) -> Result<Vec<Entry>, String> {
-        let mut q = fsearch_query(query, scope, self.engine.home(), now())?;
+    pub fn names(&self, wanted: &Wanted, limit: usize) -> Result<Vec<Entry>, String> {
+        let mut q = fsearch_query(wanted, self.engine.home())?;
         q.limit = limit;
         Ok(self
             .engine
@@ -347,32 +401,16 @@ impl Index {
             .collect())
     }
 
-    /// What the window shows for `search`: names, best first, up to `limit`,
-    /// or each file with the lines that match, within `caps`. Reads the disk,
-    /// so call it off the UI thread.
-    pub fn run(&self, search: &Search, limit: usize, caps: Caps) -> Result<Found, String> {
-        let (pattern, filters) = search.parts()?;
-        let Some(pattern) = pattern else {
-            return Ok(Found {
-                hits: still_there(self.search(&filters, &search.scope, limit)?),
-                complete: true,
-            });
-        };
-        let found = self.grep(&pattern, GrepMode::Literal, &filters, &search.scope, caps)?;
-        Ok(found_in_files(found))
-    }
-
     /// Content search, smart-case, ranked by how likely each file is wanted.
-    /// `filters` picks the files read, with the same meaning as in `search`.
-    pub fn grep(
+    /// `wanted` picks the files read.
+    pub fn lines(
         &self,
         pattern: &str,
         mode: GrepMode,
-        filters: &Query,
-        scope: &Scope,
+        wanted: &Wanted,
         caps: Caps,
     ) -> Result<GrepResults, String> {
-        let mut q = fsearch_query(filters, scope, self.engine.home(), now())?;
+        let mut q = fsearch_query(wanted, self.engine.home())?;
         // One more of each than the caps take, so a cut shows.
         q.limit = caps.files + 1;
         let mode = match mode {
@@ -385,70 +423,91 @@ impl Index {
         let (result, _indexed) = self.engine.grep(&q, &grep)?;
         Ok(bounded(result, caps))
     }
+
+    /// What the window shows: names, best first, up to `limit`, or with
+    /// `text` each file that has it and the lines that match, within `caps`.
+    /// Reads the disk, so call it off the UI thread.
+    pub fn rows(
+        &self,
+        text: Option<&str>,
+        wanted: &Wanted,
+        limit: usize,
+        caps: Caps,
+    ) -> Result<Found, String> {
+        Ok(match text {
+            None => Found {
+                hits: still_there(self.names(wanted, limit)?),
+                complete: true,
+            },
+            Some(text) => found_in_files(self.lines(text, GrepMode::Literal, wanted, caps)?),
+        })
+    }
 }
 
-/// `query` as fsearch's own at `now`, in seconds from the epoch: the words
-/// through fsearch's parser, and each filter onto the field fsearch tests.
-pub(crate) fn fsearch_query(
-    query: &Query,
-    scope: &Scope,
-    home: &str,
-    now: i64,
-) -> Result<fsearch::Query, String> {
-    query.check()?;
-    let words: Vec<String> = query
-        .terms
-        .iter()
-        .filter(|term| matches!(term, Term::Word(_)))
-        .map(Term::to_string)
-        .collect();
-    let mut q = fsearch::Query::parse(&words.join(" "), home)?;
-    let mut kind_exts: Option<Vec<Vec<u8>>> = None;
-    let mut exts: Option<Vec<Vec<u8>>> = None;
-    for term in &query.terms {
-        match term {
-            Term::Word(_) | Term::In(_) => {}
-            Term::Contains(_) => return Err(format!("{term}: that looks inside files; use grep")),
-            Term::Kind(kinds) => {
-                for kind in kinds {
-                    let entry = match kind {
-                        search::Kind::Folder => Some("dir"),
-                        search::Kind::File => Some("file"),
-                        search::Kind::Link => Some("link"),
-                        _ => None,
-                    };
-                    if let Some(entry) = entry {
-                        q.filter("kind", entry, home)?;
-                        continue;
-                    }
-                    let group = match kind {
-                        search::Kind::Document => "doc",
-                        group => group.name(),
-                    };
-                    // On a query of its own, so its extensions narrow the
-                    // words' instead of joining them.
-                    let mut types = fsearch::Query::default();
-                    types.filter("type", group, home)?;
-                    (q.kind, q.apps) = (types.kind.or(q.kind), q.apps || types.apps);
-                    kind_exts.get_or_insert_default().extend(types.exts);
-                }
-            }
-            Term::Ext(list) => exts
-                .get_or_insert_default()
-                .extend(list.iter().map(|ext| ext.as_bytes().to_vec())),
-            Term::Size(size) => {
-                let (first, last) = size.bytes();
-                let bytes = |n: i64| u64::try_from(n).unwrap_or(0);
-                q.size = (bytes(first), bytes(last));
-            }
-            Term::Modified(modified) => {
-                let (first, last) = modified.seconds(now);
-                let second = |n: i64| u32::try_from(n.clamp(0, u32::MAX.into())).unwrap_or(0);
-                q.mtime = (second(first), second(last));
-            }
-        }
+/// The same for what's typed.
+#[cfg(feature = "rules")]
+impl Index {
+    /// Name search for what was typed, everywhere. See `search`.
+    pub fn find(&self, query: &str, limit: usize) -> Result<Vec<Entry>, String> {
+        self.search(&Query::parse(query)?, &Scope::Everywhere, limit)
     }
-    for wanted in [kind_exts, exts].into_iter().flatten() {
+
+    /// Name search, best matches first.
+    pub fn search(&self, query: &Query, scope: &Scope, limit: usize) -> Result<Vec<Entry>, String> {
+        self.names(&query.wanted(scope, now())?, limit)
+    }
+
+    /// What the window shows for `search`. See `rows`.
+    pub fn run(&self, search: &Search, limit: usize, caps: Caps) -> Result<Found, String> {
+        let (pattern, filters) = search.parts()?;
+        let wanted = filters.wanted(&search.scope, now())?;
+        self.rows(pattern.as_deref(), &wanted, limit, caps)
+    }
+
+    /// Content search, where `filters` picks the files read, with the same
+    /// meaning as in `search`. See `lines`.
+    pub fn grep(
+        &self,
+        pattern: &str,
+        mode: GrepMode,
+        filters: &Query,
+        scope: &Scope,
+        caps: Caps,
+    ) -> Result<GrepResults, String> {
+        self.lines(pattern, mode, &filters.wanted(scope, now())?, caps)
+    }
+}
+
+/// `wanted` as fsearch's own query: the words through fsearch's parser, and
+/// each filter onto the field fsearch tests.
+fn fsearch_query(wanted: &Wanted, home: &str) -> Result<fsearch::Query, String> {
+    let mut q = fsearch::Query::parse(&wanted.words, home)?;
+    let mut kind_exts: Vec<Vec<u8>> = Vec::new();
+    for kind in &wanted.kinds {
+        // The groups go on a query of their own, so their extensions narrow
+        // the words' instead of joining them.
+        let mut types = fsearch::Query::default();
+        match kind {
+            KindFilter::Folder => types.filter("kind", "dir", home)?,
+            KindFilter::File => types.filter("kind", "file", home)?,
+            KindFilter::Link => types.filter("kind", "link", home)?,
+            KindFilter::Image => types.filter("type", "image", home)?,
+            KindFilter::Video => types.filter("type", "video", home)?,
+            KindFilter::Audio => types.filter("type", "audio", home)?,
+            KindFilter::Document => types.filter("type", "doc", home)?,
+            KindFilter::Code => types.filter("type", "code", home)?,
+            KindFilter::Archive => types.filter("type", "archive", home)?,
+            KindFilter::Font => types.filter("type", "font", home)?,
+            KindFilter::App => types.filter("type", "app", home)?,
+        };
+        (q.kind, q.apps) = (types.kind.or(q.kind), q.apps || types.apps);
+        kind_exts.extend(types.exts);
+    }
+    let exts = wanted.exts.iter().map(|ext| ext.as_bytes().to_vec());
+    for wanted in [kind_exts, exts.collect()] {
+        if wanted.is_empty() {
+            continue;
+        }
         if q.exts.is_empty() {
             q.exts = wanted;
         } else {
@@ -459,12 +518,16 @@ pub(crate) fn fsearch_query(
             }
         }
     }
-    if let Some(folder) = query.folder(scope)? {
+    q.size = wanted.size.unwrap_or(q.size);
+    q.mtime = wanted.modified.unwrap_or(q.mtime);
+    if let Some(folder) = &wanted.folder {
+        let folder = crate::expand_home(&folder.to_string_lossy());
         q.filter("in", &folder.to_string_lossy(), home)?;
     }
     Ok(q)
 }
 
+#[cfg(feature = "rules")]
 pub(crate) fn now() -> i64 {
     SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
@@ -542,14 +605,19 @@ fn bounded(result: fsearch::GrepResult, caps: Caps) -> GrepResults {
 mod tests {
     use super::*;
 
+    use crate::search::Term;
     use fsearch::walk::{KIND_DIR, KIND_FILE, KIND_LINK};
 
     const NOW: i64 = 1_800_000_000;
 
+    fn asked(text: &str, scope: &Scope, home: &str) -> Result<fsearch::Query, String> {
+        fsearch_query(&Query::parse(text)?.wanted(scope, NOW)?, home)
+    }
+
     /// Whether fsearch's own matcher takes an entry for `text` in `scope`.
     fn takes(text: &str, scope: &Scope, (path, kind, size, mtime): (&str, u8, u64, i64)) -> bool {
         let home = std::env::var("HOME").unwrap();
-        let q = fsearch_query(&Query::parse(text).unwrap(), scope, &home, NOW).unwrap();
+        let q = asked(text, scope, &home).unwrap();
         let mtime = u32::try_from(mtime).unwrap();
         q.match_path(path.as_bytes(), kind, size, mtime).is_some()
     }
@@ -623,8 +691,7 @@ mod tests {
 
     #[test]
     fn a_name_search_refuses_a_content_token_rather_than_matching_nothing() {
-        let query = Query::parse("contains:todo").unwrap();
-        let refused = fsearch_query(&query, &Scope::Everywhere, "/h", NOW).map(|_| ());
+        let refused = asked("contains:todo", &Scope::Everywhere, "/h").map(|_| ());
         assert_eq!(
             refused,
             Err("contains:todo: that looks inside files; use grep".to_string())
@@ -723,15 +790,7 @@ mod tests {
         assert!(!takes("in:src", &work, file("/nonexistent/Work/a.rs")));
         assert!(takes("in:/elsewhere", &work, file("/elsewhere/a.txt")));
         let home = std::env::var("HOME").unwrap();
-        assert!(
-            fsearch_query(
-                &Query::parse("in:src").unwrap(),
-                &Scope::Everywhere,
-                &home,
-                NOW
-            )
-            .is_err()
-        );
+        assert!(asked("in:src", &Scope::Everywhere, &home).is_err());
     }
 
     #[test]
@@ -853,8 +912,8 @@ mod tests {
         };
         let live = Live::new(Names::build(vec![listing], 0, 0, b"/h"));
 
-        let query = Query::parse("one two three four five six seven eight").unwrap();
-        let mut q = fsearch_query(&query, &Scope::Everywhere, "/h", NOW).unwrap();
+        let words = "one two three four five six seven eight";
+        let mut q = asked(words, &Scope::Everywhere, "/h").unwrap();
         q.limit = names.len();
         assert_eq!(Searcher { live: &live }.search(&q).len(), matches);
     }

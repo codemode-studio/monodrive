@@ -50,8 +50,8 @@ priv struct PendingFence {
     text: str
 }
 
-fn read_details(path: str, mode: DetailMode) -> Details needs { core.Core } fails { core.Failure } {
-    let details = core.details(path, mode)?
+fn read_details(path: str, mode: DetailMode) -> Details needs { core.Core, std.sys.Clock } fails { core.Failure } {
+    let details = file_details(path, mode)?
     let body = std.mem.replace(mut details.body, .None)
     details.body = match move body {
         .Rich { source, is_html, cut, .. } => {

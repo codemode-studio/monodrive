@@ -36,8 +36,8 @@ pub(super) enum Ask {
     },
     /// Which of these SSH servers the session has open.
     Connected { ids: Vec<String> },
-    /// The paths the session's index finds, or `None` when no tool has
-    /// started one.
+    /// The paths the session's index finds by name, in fsearch's own
+    /// language, or `None` when no tool has started one.
     Find { name: String, limit: usize },
     /// The code an error from a service has.
     Code { message: String },
@@ -94,7 +94,7 @@ struct Listed {
 
 /// What a tool in Blood goes on with, or the error it replies with.
 #[derive(Serialize)]
-enum Tried<T> {
+pub(super) enum Tried<T> {
     Done { value: T },
     Refused { error: ToolError },
 }
@@ -115,7 +115,7 @@ struct Ran {
 }
 
 /// Runs `ask` over the session `Open` started.
-fn with(run: &Run, ask: impl FnOnce(&mut Session) -> Answer) -> Answer {
+pub(super) fn with(run: &Run, ask: impl FnOnce(&mut Session) -> Answer) -> Answer {
     ask(lock(&run.desk.session)
         .as_mut()
         .ok_or("No MCP session is open.")?)
@@ -171,7 +171,7 @@ impl Ask {
                 let Some(index) = session.started_index() else {
                     return json(&None::<()>);
                 };
-                let found = index.find(&name, limit)?;
+                let found = index.named(&name, limit)?;
                 let paths = found.iter().filter_map(|entry| entry.path.to_str());
                 json(&Some(paths.collect::<Vec<_>>()))
             }),

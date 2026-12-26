@@ -37,23 +37,11 @@ fn open_privacy_settings() needs { core.Core } fails { core.Failure } {
     }
 }
 
-fn index_state_from_core(reply: core.IndexStatusReply) -> IndexState {
-    let building = match reply.status.progress {
-        .Listing { .. } | .Following => true
-        _ => false
-    }
+fn index_state(status: core.IndexStatus) -> IndexState {
     IndexState {
-        building
-        progress: reply.progress_text.clone()
-        fraction: reply.fraction
-        full_disk_access: reply.status.full_disk_access
+        building: status.progress is .Listing { .. } | .Following
+        progress: status.progress.text(), fraction: status.progress.fraction(), full_disk_access: status.full_disk_access
     }
 }
 
-fn read_index_status() -> OnboardingEvent needs { core.Core } fails { core.Failure } {
-    let status: Option<IndexState> = match core.index_status()? {
-        .Some(reply) => .Some(index_state_from_core(reply))
-        .None => .None
-    }
-    .IndexStatus { status: move status }
-}
+fn read_index_status() -> OnboardingEvent needs { core.Core } fails { core.Failure } { .IndexStatus { status: core.index_status()? } }

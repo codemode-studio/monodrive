@@ -5,19 +5,17 @@ use monodrive_core::{
     cloud::{self, Availability, CloudFolder},
     disk,
     entries::{self, Entry, Kind, Sort, groups::GroupBy},
-    index::{Caps, LineMatch, Progress},
+    index::{Caps, LineMatch, Wanted},
     ops,
-    places::{Favorite, RecentSearch, SavedSearch, Store},
+    places::{Favorite, RecentSearch, SavedSearch, Scope, Store},
     remote::{
         self, Connection, Connections, Preview, Previews, RemoteEntry, RemoteError, RemotePath,
     },
-    search::{Looks, Scope, Search},
     servers, sizes,
     volumes::Volume,
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    ops::Range,
     path::PathBuf,
     sync::{Mutex, OnceLock},
 };
@@ -48,19 +46,19 @@ pub(super) enum Ask {
         store: Store,
         group: Option<GroupBy>,
     },
-    /// How far the index is from ready, starting it if it may start.
+    /// Where the index is, starting it if it may start.
     Indexing,
+    /// Names, or the files that have `text` with the lines that do.
     Search {
-        query: Query,
+        text: Option<String>,
+        wanted: Wanted,
         limit: usize,
+        caps: Caps,
     },
     /// Never starts the index.
     Find {
-        text: String,
+        wanted: Wanted,
         limit: usize,
-    },
-    Stored {
-        query: Query,
     },
     #[cfg(target_os = "linux")]
     UserDirs {
@@ -122,9 +120,12 @@ pub(super) enum PlacesAsk {
     },
     Searches,
     RecentSearches,
+    /// `query` as a kept search is written.
     SaveSearch {
         name: String,
-        query: Query,
+        query: String,
+        scope: Scope,
+        at: Option<usize>,
     },
     RenameSearch {
         name: String,
@@ -134,7 +135,8 @@ pub(super) enum PlacesAsk {
         name: String,
     },
     Searched {
-        query: Query,
+        query: String,
+        scope: Scope,
     },
     ClearSearches,
     ClearRecents,
@@ -187,49 +189,6 @@ pub(super) enum ServerAsk {
         at: RemotePath,
         name: String,
     },
-}
-
-/// A `Search` as the window's field holds it.
-#[derive(Deserialize, Serialize)]
-pub(super) struct Query {
-    text: String,
-    contents: bool,
-    folder: Option<PathBuf>,
-}
-
-impl Query {
-    /// The text and scope a kept search has.
-    fn stored(self) -> Result<(String, Scope), String> {
-        let search = Search::from(self);
-        Ok((search.stored()?, search.scope))
-    }
-}
-
-impl From<Query> for Search {
-    fn from(query: Query) -> Self {
-        Self {
-            text: query.text,
-            looks: if query.contents {
-                Looks::Contents
-            } else {
-                Looks::Names
-            },
-            scope: query.folder.map_or(Scope::Everywhere, Scope::Folder),
-        }
-    }
-}
-
-impl From<Search> for Query {
-    fn from(search: Search) -> Self {
-        Self {
-            text: search.text,
-            contents: search.looks == Looks::Contents,
-            folder: match search.scope {
-                Scope::Everywhere => None,
-                Scope::Folder(path) => Some(path),
-            },
-        }
-    }
 }
 
 /// The desktop's connections to servers, and the files it opened from them.
@@ -307,27 +266,9 @@ struct Head {
     heads: Vec<(usize, String)>,
     #[serde(skip_serializing_if = "Option::is_none")]
     complete: Option<bool>,
-    lines: Vec<Vec<Line>>,
+    lines: Vec<Vec<LineMatch>>,
     path: String,
     refused: Option<(&'static str, String)>,
-}
-
-#[derive(Serialize)]
-struct Line {
-    line: usize,
-    text: String,
-    matches: Vec<Range<usize>>,
-}
-
-impl From<LineMatch> for Line {
-    fn from(line: LineMatch) -> Self {
-        let (text, matches) = line.preview();
-        Self {
-            line: line.line,
-            text,
-            matches,
-        }
-    }
 }
 
 struct Row<'a> {
@@ -482,19 +423,21 @@ impl Ask {
                 let (head, found) = listed(existing(store.recents()?.into_iter()), group);
                 pack(&head, found.iter().map(|entry| row(entry, false)))
             }
-            Self::Indexing => json(&match desk.gate.for_search()?.status().progress {
-                Progress::Ready { .. } => None,
-                progress => Some(progress.to_string()),
-            }),
-            Self::Search { query, limit } => {
+            Self::Indexing => json(&desk.gate.for_search()?.status()),
+            Self::Search {
+                text,
+                wanted,
+                limit,
+                caps,
+            } => {
                 let found = desk
                     .gate
                     .for_search()?
-                    .run(&query.into(), limit, Caps::default())?;
-                let (entries, lines): (Vec<_>, Vec<Vec<Line>>) = found
+                    .rows(text.as_deref(), &wanted, limit, caps)?;
+                let (entries, lines): (Vec<_>, Vec<_>) = found
                     .hits
                     .into_iter()
-                    .map(|hit| (hit.entry, hit.lines.into_iter().map(Line::from).collect()))
+                    .map(|hit| (hit.entry, hit.lines))
                     .unzip();
                 let head = Head {
                     complete: Some(found.complete),
@@ -503,18 +446,17 @@ impl Ask {
                 };
                 pack(&head, entries.iter().map(|entry| row(entry, false)))
             }
-            Self::Find { text, limit } => {
+            Self::Find { wanted, limit } => {
                 let found = desk
                     .gate
                     .running()
-                    .and_then(|index| index.find(&text, limit).ok())
+                    .and_then(|index| index.names(&wanted, limit).ok())
                     .unwrap_or_default();
                 pack(
                     &Head::default(),
                     found.iter().map(|entry| row(entry, false)),
                 )
             }
-            Self::Stored { query } => json(&query.stored()?.0),
             #[cfg(target_os = "linux")]
             Self::UserDirs { home } => json(
                 &disk::user_dirs(&home)
@@ -550,31 +492,17 @@ impl PlacesAsk {
             }
             Self::MoveFavorite { favorite, at } => json(&store.move_favorite(&favorite, at)?),
             Self::Unpin { path, volumes } => json(&store.unpin(&path, &volumes)?),
-            Self::Searches => json(
-                &store
-                    .searches()?
-                    .into_iter()
-                    .map(|saved| {
-                        let search = Search::from_stored(&saved.query, saved.scope);
-                        (saved.name, Query::from(search))
-                    })
-                    .collect::<Vec<_>>(),
-            ),
-            Self::RecentSearches => json(
-                &store
-                    .recent_searches()?
-                    .into_iter()
-                    .map(|saved| Search::from_stored(&saved.query, saved.scope).into())
-                    .collect::<Vec<Query>>(),
-            ),
-            Self::SaveSearch { name, query } => {
-                let (query, scope) = query.stored()?;
-                json(&store.save_search(SavedSearch { name, query, scope }, None)?)
-            }
+            Self::Searches => json(&store.searches()?),
+            Self::RecentSearches => json(&store.recent_searches()?),
+            Self::SaveSearch {
+                name,
+                query,
+                scope,
+                at,
+            } => json(&store.keep_search(SavedSearch { name, query, scope }, at)?),
             Self::RenameSearch { name, to } => json(&store.rename_search(&name, &to)?),
             Self::RemoveSearch { name } => json(&store.remove_search(&name)?),
-            Self::Searched { query } => {
-                let (query, scope) = query.stored()?;
+            Self::Searched { query, scope } => {
                 json(&store.searched(RecentSearch { query, scope })?)
             }
             Self::ClearSearches => json(&store.clear_recent_searches()?),

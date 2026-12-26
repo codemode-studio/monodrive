@@ -8,32 +8,40 @@ use crate::entries::Kind;
 use crate::os_ext::MetadataExt;
 #[cfg(unix)]
 use crate::os_ext::OsStrExt;
+use serde::Serialize;
 #[cfg(unix)]
 use std::ffi::CString;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Info {
+    #[serde(serialize_with = "crate::wire::path")]
     pub path: PathBuf,
     pub name: String,
     pub kind: Kind,
     /// What Finder calls it, such as "Plain Text Document" or "Folder".
+    /// Empty from `read` when the system has no name for it.
     pub kind_name: String,
     /// Files only. A folder's size is `sizes::measure`'s to find.
     pub size: Option<Size>,
     /// The folder it's in; `None` for `/`.
+    #[serde(serialize_with = "crate::wire::some_path")]
     pub parent: Option<PathBuf>,
     pub volume: Option<OnVolume>,
+    #[serde(serialize_with = "crate::wire::some_seconds")]
     pub created: Option<SystemTime>,
+    #[serde(serialize_with = "crate::wire::some_seconds")]
     pub modified: Option<SystemTime>,
     /// When it was last opened through LaunchServices, as Finder, the Dock
     /// and `open` do. `None` if never, and for most folders.
+    #[serde(serialize_with = "crate::wire::some_seconds")]
     pub opened: Option<SystemTime>,
     pub permissions: Permissions,
     /// An app or document package, which opens instead of being entered.
     pub package: bool,
     /// Where a symbolic link points, as written in the link.
+    #[serde(serialize_with = "crate::wire::some_path")]
     pub link: Option<PathBuf>,
     /// Never `Unknown`.
     pub availability: Availability,
@@ -47,19 +55,20 @@ pub struct Info {
     pub download_error: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct Size {
     pub bytes: u64,
     pub on_disk: u64,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct OnVolume {
     pub name: String,
+    #[serde(serialize_with = "crate::wire::path")]
     pub mount: PathBuf,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Permissions {
     pub owner: String,
     pub group: String,
@@ -70,9 +79,32 @@ pub struct Permissions {
     pub writable: bool,
 }
 
-/// What Get Info shows for `path`. Fails only when the item can't be
-/// stat'ed, with the path and macOS's reason.
+#[cfg(feature = "rules")]
+impl Info {
+    /// Called what it is when the system has no name for it.
+    pub(crate) fn named(mut self) -> Self {
+        if self.kind_name.is_empty() {
+            self.kind_name = match self.kind {
+                Kind::Dir => "Folder",
+                Kind::Link => "Alias",
+                Kind::File => "Document",
+                Kind::Other => "Item",
+            }
+            .into();
+        }
+        self
+    }
+}
+
+/// What Get Info shows for `path`. See `read`.
+#[cfg(feature = "rules")]
 pub fn info(path: &Path) -> Result<Info, String> {
+    read(path).map(Info::named)
+}
+
+/// What the system says about `path`. Fails only when the item can't be
+/// stat'ed, with the path and macOS's reason.
+pub fn read(path: &Path) -> Result<Info, String> {
     let fail = |e: std::io::Error| format!("{}: {e}", path.display());
     let meta = std::fs::symlink_metadata(path).map_err(fail)?;
     let kind = Kind::of(meta.file_type());
@@ -88,15 +120,7 @@ pub fn info(path: &Path) -> Result<Info, String> {
     Ok(Info {
         name: crate::paths::name(path),
         kind,
-        kind_name: known.kind_name.unwrap_or_else(|| {
-            match kind {
-                Kind::Dir => "Folder",
-                Kind::Link => "Alias",
-                Kind::File => "Document",
-                Kind::Other => "Item",
-            }
-            .into()
-        }),
+        kind_name: known.kind_name.unwrap_or_default(),
         size: (kind == Kind::File).then(|| Size {
             bytes: meta.len(),
             on_disk: meta.blocks() * 512,

@@ -78,6 +78,10 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png"]
 name = "mcp_over"
 required-features = ["rules", "test-support"]
 
+[[example]]
+name = "search_over"
+required-features = ["rules"]
+
 [target.'cfg(windows)'.dependencies]
 # Decodes pictures for thumbnails and previews.
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp", "bmp", "tiff", "ico"] }

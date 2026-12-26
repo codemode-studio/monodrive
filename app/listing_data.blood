@@ -70,19 +70,28 @@ priv fn InPlace.add(mut all: InPlace, found: core.Packed, under: str, browse: Br
     }
 }
 
+/// A search that can run.
+struct Runnable { query: Query, kept: str }
+
 /// `query` as it can run, or why it can't.
-fn runnable(query: Query) -> Query needs { core.Core } fails { core.Failure } {
+fn runnable(query: Query) -> Runnable fails { core.Failure } {
     if query.folder is .Some(folder) && !folder.starts_with("/") { fail .Said("Search needs an absolute folder path.") }
-    let trimmed = Query { text: query.text.trim().clone(), ..query.clone() }
-    if core.stored(trimmed)? == "" { fail .Said("Enter a name, text or filter to search for.") }
-    move trimmed
+    let trimmed = Query { text: query.text.trim(), ..query.clone() }
+    let kept = try { trimmed.kept()? } catch { BadSearch { why } => fail core.Failure.Said(why) }
+    if kept == "" { fail .Said("Enter a name, text or filter to search for.") }
+    Runnable { query: move trimmed, kept: move kept }
 }
 
 fn search_page(typed: Query, limit: u64) -> Event needs { core.Core, std.sys.Clock } fails { core.Failure } {
-    let query = runnable(typed)?
-    if core.indexing()? is .Some(progress) { return .Indexing { progress } }
+    let query = runnable(typed)?.query
+    let (text, wanted) = try {
+        let (text, terms) = query.parts()?
+        (move text, terms_wanted(terms, query.folder, seconds_now())?)
+    } catch { BadSearch { why } => fail core.Failure.Said(why) }
+    let index = core.indexing()?
+    if !(index.progress is .Ready { .. }) { return .Indexing { progress: index.progress.text() } }
     let most = std.num.clamp(limit, FIRST_RESULTS, MOST_RESULTS)
-    .Listed { listing: results(core.search(query, most + 1)?, most) }
+    .Listed { listing: results(core.search(text, wanted, most + 1)?, most) }
 }
 
 /// Up to `most` of what a search found, each with the lines that match.
@@ -92,17 +101,38 @@ fn results(move found: core.Packed, most: u64) -> Listing needs { std.sys.Clock 
     let rows = listing.entries(most)
     for i in 0..rows.len() {
         if i >= lines.len() || lines[i].is_empty() { continue }
-        rows[i].detail = "${lines[i][0].line}  ${lines[i][0].text}"
-        rows[i].lines = lines[i].clone()
+        let shown = lines[i].map { line => line.shown() }
+        rows[i].detail = "${shown[0].line}  ${shown[0].text}"
+        rows[i].lines = shown
     }
     Listing { rows: move rows, complete: listing.complete && listing.count <= most }
 }
 
+/// How much of a matching line shows before the first match, past which the
+/// start is cut so the match stays in view.
+priv const LEAD: u64 = 24
+
+/// The line as a row shows it: without its indent, cut at the start if the
+/// first match is far in, and with `matches` moved to suit. One that core's
+/// 400-byte cut left outside the text or inside a character is dropped.
+fn MatchLine.shown(m: MatchLine) -> MatchLine {
+    let indent = m.text.len() - m.text.trim_start().len()
+    let first = if m.matches.is_empty() { indent } else { m.matches[0].start }
+    let start = if first > indent + LEAD { m.text.floor_char_boundary(first - LEAD) } else { indent }
+    let lead = if start > indent { "…" } else { "" }
+    let matches: Vec<MatchSpan> = []
+    for at in m.matches {
+        if at.start < start || at.start >= at.end || at.end > m.text.len() || !m.text.is_char_boundary(at.start) || !m.text.is_char_boundary(at.end) { continue }
+        matches.push(MatchSpan { start: at.start - start + lead.len(), end: at.end - start + lead.len() })
+    }
+    MatchLine { line: m.line, text: "$lead${m.text[start..]}", matches: move matches }
+}
+
 fn palette_files(query: str) -> Event needs { core.Core, std.sys.Clock } fails { core.Failure } {
-    let text = query.trim()
+    let wanted: Option<core.Wanted> = try { .Some(terms_wanted(parse_terms(query)?, .None, seconds_now())?) } catch { BadSearch { .. } => .None }
     .PaletteFiles {
         query: query.clone()
-        rows: if text == "" { [] } else { listing_of(core.find(text, PALETTE_FILES)?).entries(PALETTE_FILES) }
+        rows: if query.trim() != "" && wanted is .Some(names) { listing_of(core.find(names, PALETTE_FILES)?).entries(PALETTE_FILES) } else { [] }
     }
 }
 

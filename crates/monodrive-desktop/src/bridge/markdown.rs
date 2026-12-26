@@ -1,12 +1,12 @@
-use super::{Answer, Run, json};
+use super::{Answer, Run, allowed, json};
 use crate::{
     details::{self, DetailMode},
     syntax,
 };
-use monodrive_core::preview::{self, Kind};
+use monodrive_core::preview::{self, Kind, NoText};
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use serde::Deserialize;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 const OP_START_CODE_BLOCK: u8 = 1;
 const OP_END_CODE_BLOCK: u8 = 2;
@@ -41,11 +41,23 @@ pub(super) struct FenceInput {
 
 #[derive(Deserialize)]
 pub(super) enum Ask {
-    Details { path: PathBuf, mode: DetailMode },
-    MarkdownEvents { path: PathBuf },
-    ReadText { path: PathBuf },
-    HighlightFences { blocks: Vec<FenceInput> },
-    IsPreviewImages { paths: Vec<PathBuf> },
+    /// What Get Info and a preview show of a file besides what `Files` says.
+    Preview {
+        path: PathBuf,
+        mode: DetailMode,
+    },
+    MarkdownEvents {
+        path: PathBuf,
+    },
+    ReadText {
+        path: PathBuf,
+    },
+    HighlightFences {
+        blocks: Vec<FenceInput>,
+    },
+    IsPreviewImages {
+        paths: Vec<PathBuf>,
+    },
 }
 
 fn push_str(out: &mut Vec<u8>, s: &str) {
@@ -136,15 +148,23 @@ fn encode_fences(blocks: &[FenceInput]) -> Vec<u8> {
     out
 }
 
+/// A file's text, empty once it stops being text.
+fn text(path: &Path) -> Result<String, String> {
+    match preview::text(path) {
+        Ok(file) => Ok(file.text),
+        Err(NoText::Binary) => Ok(String::new()),
+        Err(NoText::Unread(why)) => Err(why),
+    }
+}
+
 impl Ask {
     pub(super) fn answer(self, run: &Run) -> Answer {
         match self {
-            Self::Details { path, mode } => json(&details::read(&path, mode, &run.desk.sizes)?),
-            Self::MarkdownEvents { path } => {
-                let file = preview::read_text(&path)?;
-                Ok(encode_markdown_events(&file.text))
+            Self::Preview { path, mode } => {
+                json(&details::read(allowed(&path)?, mode, &run.desk.sizes)?)
             }
-            Self::ReadText { path } => Ok(preview::read_text(&path)?.text.into_bytes()),
+            Self::MarkdownEvents { path } => Ok(encode_markdown_events(&text(&path)?)),
+            Self::ReadText { path } => Ok(text(&path)?.into_bytes()),
             Self::HighlightFences { blocks } => Ok(encode_fences(&blocks)),
             Self::IsPreviewImages { paths } => {
                 let ok: Vec<bool> = paths

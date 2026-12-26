@@ -129,7 +129,7 @@ test "only a search that can run reaches the index, and the palette never starts
                 assert refused is .Failed { error } && error.starts_with(why)
             }
             let ran = runnable(Query { text: "  budget ext:pdf  ", contents: true })?
-            assert ran.text == "budget ext:pdf" && ran.contents
+            assert ran.query.text == "budget ext:pdf" && ran.query.contents && ran.kept == "contains:budget ext:pdf"
             assert last_answer(.PaletteFiles { query: "report" }) is .PaletteFiles { rows, query } && rows.is_empty() && query == "report"
         }
     }
@@ -159,6 +159,17 @@ test "search results show their first match, keep every line and say when there 
             assert results(move found, 3).complete
         }
     }
+}
+
+test "a matching line drops its indent and keeps a far match in view" {
+    let near = MatchLine { line: 7, text: "    let todo = 1;", matches: [MatchSpan { start: 8, end: 12 }] }.shown()
+    assert near.line == 7 && near.text == "let todo = 1;" && near.text[near.matches[0].start..near.matches[0].end] == "todo"
+    // Far in, the start goes; the cut lands between characters.
+    let far = MatchLine { line: 1, text: "${std.text.repeat("é", 40)}TODO: end", matches: [MatchSpan { start: 80, end: 84 }] }.shown()
+    assert far.text.starts_with("…") && far.text.len() < 80 && far.text[far.matches[0].start..far.matches[0].end] == "TODO"
+    // Past the cut text or inside a character is no match.
+    let odd = MatchLine { line: 1, text: "é todo", matches: [MatchSpan { start: 1, end: 2 }, MatchSpan { start: 3, end: 7 }, MatchSpan { start: 40, end: 44 }] }.shown()
+    assert odd.text == "é todo" && odd.matches.len() == 1 && odd.matches[0].start == 3 && odd.matches[0].end == 7
 }
 
 test "a dismissed listing says nothing" {

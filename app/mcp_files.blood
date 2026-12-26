@@ -1,0 +1,489 @@
+namespace monodrive
+
+@derive(std.Json, Shaped)
+priv struct FindFilesArgs { query: str, @Shaped(is: "usize", least: 1) limit: u64 = 50, cursor: Option<str> = .None }
+
+@derive(std.Json, Shaped)
+priv struct GrepArgs {
+    pattern: str
+    mode: GrepMode = .Literal
+    /// A folder to search in.
+    path: Option<str> = .None
+    /// find_files filters picking the files to search.
+    filters: str = ""
+    /// Files, not lines.
+    @Shaped(is: "usize", least: 1) limit: u64 = 50
+    cursor: Option<str> = .None
+}
+
+@derive(std.Json, Shaped)
+priv struct ListDirArgs {
+    path: str
+    show_hidden: bool = false
+    @Shaped(default: "\"name\"") sort: SortBy = .Name
+    descending: bool = false
+    folders_first: bool = true
+    @Shaped(is: "usize", least: 1) limit: u64 = 200
+    cursor: Option<str> = .None
+}
+
+@derive(std.Json, Shaped)
+priv struct StatArgs { paths: Vec<str> }
+
+@derive(std.Json, Shaped)
+priv struct ReadFileArgs {
+    path: str
+    offset: u64 = 0
+    /// Bytes, at most 1 MB.
+    @Shaped(is: "u32", least: 1, most: 1048576) limit: u64 = 65_536
+}
+
+@derive(std.Json, Shaped)
+priv struct ThumbnailArgs {
+    path: str
+    /// The longer edge in pixels.
+    @Shaped(is: "u32", least: 16, most: 1024) side: u64 = 256
+}
+
+@derive(std.Json, Shaped, Copy)
+priv struct IndexStatusArgs {}
+
+@derive(std.Json, std.Name, std.Variants, Copy, Eq)
+@std.Json(rename_all: "lowercase")
+enum GrepMode { Literal, Regex, Symbol }
+
+@derive(std.Json, std.Name, std.Variants, Copy, Eq)
+@std.Json(rename_all: "lowercase")
+priv enum SortBy { Name, Modified, Size, Kind }
+
+@derive(std.Json, std.Name, std.Variants, Copy, Eq)
+@std.Json(rename_all: "lowercase")
+priv enum ItemKind { File, Folder, Link, Other }
+
+impl Shaped for GrepMode { fn shape() -> Shape { shape_choice<GrepMode>("") } }
+impl Shaped for SortBy { fn shape() -> Shape { shape_choice<SortBy>("") } }
+impl Shaped for ItemKind { fn shape() -> Shape { shape_choice<ItemKind>("What an item is.") } }
+
+@derive(std.Json, Shaped)
+priv struct HitSaid { path: str, kind: ItemKind }
+
+@derive(std.Json, Shaped)
+priv struct HitsSaid {
+    items: Vec<HitSaid>
+    @std.Json(omit_empty: true) next_cursor: Option<str>
+    /// More exist than are here: pass next_cursor, or narrow the call.
+    truncated: bool
+}
+
+@derive(std.Json, Shaped)
+priv struct LineSaid { path: str, line: u64, text: str }
+
+@derive(std.Json, Shaped)
+priv struct LinesSaid {
+    items: Vec<LineSaid>
+    @std.Json(omit_empty: true) next_cursor: Option<str>
+    /// More files match than are here, or the search stopped early.
+    truncated: bool
+}
+
+/// One item in a folder. Some clients show models this, not the text, so it holds what the text does: a name, not a path, and no dates.
+@derive(std.Json, Shaped)
+priv struct ItemSaid {
+    name: str
+    kind: ItemKind
+    @std.Json(omit_empty: true) size: Option<u64>
+    /// not_downloaded, partly_downloaded or downloading, for cloud items.
+    @std.Json(omit_empty: true) availability: Option<str>
+    /// Why an archive entry can't be extracted.
+    @std.Json(omit_empty: true) problem: Option<str>
+}
+
+@derive(std.Json, Shaped)
+priv struct ListingSaid {
+    /// The folder; each item's path is this, a slash, and its name.
+    path: str
+    items: Vec<ItemSaid>
+    @std.Json(omit_empty: true) next_cursor: Option<str>
+    /// More exist than are here: pass next_cursor.
+    truncated: bool
+}
+
+@derive(std.Json, Shaped)
+priv struct AboutSaid {
+    path: str
+    @std.Json(omit_empty: true) kind: Option<ItemKind> = .None
+    /// What Finder calls it, such as "Plain Text Document".
+    @std.Json(omit_empty: true) kind_name: Option<str> = .None
+    @std.Json(omit_empty: true) size: Option<u64> = .None
+    @std.Json(omit_empty: true) on_disk: Option<u64> = .None
+    @std.Json(omit_empty: true) availability: Option<str> = .None
+    @std.Json(omit_empty: true) download_error: Option<str> = .None
+    @std.Json(omit_empty: true) volume: Option<str> = .None
+    @std.Json(omit_empty: true) created: Option<str> = .None
+    @std.Json(omit_empty: true) modified: Option<str> = .None
+    @std.Json(omit_empty: true) opened: Option<str> = .None
+    /// Octal, such as "644".
+    @std.Json(omit_empty: true) mode: Option<str> = .None
+    @std.Json(omit_empty: true) owner: Option<str> = .None
+    @std.Json(omit_empty: true) group: Option<str> = .None
+    @std.Json(omit_empty: true) writable: Option<bool> = .None
+    @std.Json(omit_empty: true) package: Option<bool> = .None
+    /// Where a link points, as written in it.
+    @std.Json(omit_empty: true) link: Option<str> = .None
+    @std.Json(omit_empty: true) error: Option<str> = .None
+}
+
+@derive(std.Json, Shaped)
+priv struct AboutsSaid { items: Vec<AboutSaid> }
+
+@derive(std.Json, Shaped)
+priv struct ChunkSaid {
+    path: str
+    offset: u64
+    /// The file's whole length.
+    size: u64
+    /// Absent for a binary file.
+    @std.Json(omit_empty: true) text: Option<str>
+    /// Where the next read starts, when there's more.
+    @std.Json(omit_empty: true) next_offset: Option<u64>
+}
+
+@derive(std.Json, Shaped)
+priv struct PictureSaid { path: str, mime_type: str }
+
+@derive(std.Json, Shaped)
+priv struct IndexSaid {
+    /// not_started, following (another app builds it), indexing or ready.
+    state: str
+    /// When not started: whether a saved index will load.
+    @std.Json(omit_empty: true) saved: Option<bool> = .None
+    @std.Json(omit_empty: true) entries: Option<u64> = .None
+    @std.Json(omit_empty: true) estimate: Option<u64> = .None
+    /// Unknown until the index starts. Without it, consent-gated folders are skipped.
+    @std.Json(omit_empty: true) full_disk_access: Option<bool> = .None
+}
+
+fn find_files_tool() -> ToolSpec {
+    ToolSpec {
+        after: "", profile: .Core, hints: READS
+        input: Shaped.shape<FindFilesArgs>(), output: Shaped.shape<HitsSaid>()
+        description: "Find files and folders by name anywhere on disk. Words are fuzzy and typo-tolerant. Filters go inline: kind:image (or video, audio, document, code, archive, font, app, folder, file, link), ext:rs, size:>5mb or 1mb..10mb, modified:7d, >1y, today or >=2026-01-01, in:~/Work, globs such as src/**/*.ts, and !node_modules/. Repeated kind: and ext: widen; other filters narrow. Best matches first."
+    }
+}
+
+fn grep_tool() -> ToolSpec {
+    ToolSpec {
+        after: "find_files", profile: .Core, hints: READS
+        input: Shaped.shape<GrepArgs>(), output: Shaped.shape<LinesSaid>()
+        description: "Search inside files with the content index. Smart case. mode is literal, regex, or symbol (where a name is defined). path limits it to a folder, filters picks files in find_files syntax. Prints path:line: text, at most 5 lines a file."
+    }
+}
+
+fn list_dir_tool() -> ToolSpec {
+    ToolSpec {
+        after: "grep", profile: .Core, hints: ToolHints { open_world: true, ..READS }
+        input: Shaped.shape<ListDirArgs>(), output: Shaped.shape<ListingSaid>()
+        description: "List one folder: on this Mac, on a saved SSH server (id:/path, or id: where it starts), or inside a ZIP, 7z or tar archive (~/a.zip or ~/a.tar.gz/docs). Folders end in /, links in @; (not downloaded) marks cloud placeholders. Names sort as people read them; sort by modified or size with descending: true for newest or largest first."
+    }
+}
+
+fn stat_tool() -> ToolSpec {
+    ToolSpec {
+        after: "list_dir", profile: .Core, hints: ToolHints { open_world: true, ..READS }
+        input: Shaped.shape<StatArgs>(), output: Shaped.shape<AboutsSaid>()
+        description: "Get Info for each path: kind, size, where, volume, dates (UTC), permissions, a link's target, and whether a cloud item is downloaded. Works on id:/path too. A folder's size comes from folder_size."
+    }
+}
+
+fn read_file_tool() -> ToolSpec {
+    ToolSpec {
+        after: "stat", profile: .Core, hints: ToolHints { open_world: true, ..READS }
+        input: Shaped.shape<ReadFileArgs>(), output: Shaped.shape<ChunkSaid>()
+        description: "Read part of a text file, on this Mac or a saved server (id:/path): limit bytes from offset, 64 KB by default, 1 MB at most. Says so for binary files."
+    }
+}
+
+fn thumbnail_tool() -> ToolSpec {
+    ToolSpec {
+        after: "read_file", profile: .Core, hints: READS
+        input: Shaped.shape<ThumbnailArgs>(), output: Shaped.shape<PictureSaid>()
+        description: "A JPEG picture of a file: a video's frame, a HEIC or a PDF's first page, from the generator Finder uses. side is the longer edge, 16 to 1024 pixels. Refuses cloud placeholders; .avi, .mkv and .webm fail."
+    }
+}
+
+fn index_status_tool() -> ToolSpec {
+    ToolSpec {
+        after: "thumbnail", profile: .Core, hints: READS
+        input: Shaped.shape<IndexStatusArgs>(), output: Shaped.shape<IndexSaid>()
+        description: "Whether the index is ready, how far its first build has got, and whether it can see the whole disk. Never starts indexing."
+    }
+}
+
+/// A page of a long list. Cursors are opaque to agents; here they're the
+/// offset of the next item.
+@derive(Copy)
+struct ToolPage { offset: u64, limit: u64 }
+
+fn ToolPage.new(cursor: Option<str>, limit: u64) -> ToolPage fails { ToolError } {
+    let offset = if cursor is .Some(at) { std.num.parse_u64(at) ?? { fail ToolError.new(.InvalidArgument, "$at isn't a cursor from this tool.") } } else { 0u64 }
+    ToolPage { offset, limit: std.num.max(limit, 1) }
+}
+
+/// How many to ask for, to know whether there's more.
+fn ToolPage.wanted(page: ToolPage) -> u64 { page.offset.saturating_add(page.limit).saturating_add(1) }
+
+/// This page of `all`, and the cursor for the next one.
+fn ToolPage.of<T>(page: ToolPage, move all: Vec<T>) -> (Vec<T>, Option<str>) {
+    let end = page.offset.saturating_add(page.limit)
+    let next: Option<str> = if all.len() > end { .Some("$end") } else { .None }
+    let here: Vec<T> = []
+    let at = 0u64
+    for one in move all {
+        if at >= page.offset && at < end { here.push(move one) }
+        at += 1
+    }
+    (move here, move next)
+}
+
+/// Where a list goes on, said once at the end of its text.
+fn more_line(next: Option<str>) -> str { if next is .Some(cursor) { "(more; pass cursor $cursor for the next page)\n" } else { "" } }
+
+/// The terms an agent typed, whose mistakes are its own to fix.
+priv fn typed_terms(text: str) -> Vec<Term> fails { ToolError } {
+    try { parse_terms(text)? } catch { BadSearch { why } => fail ToolError.new(.InvalidArgument, why) }
+}
+
+priv fn agent_wanted(terms: Vec<Term>, folder: Option<str>) -> core.Wanted needs { core.Core, std.sys.Clock } fails { ToolError, core.Failure } {
+    try { terms_wanted(terms, folder, seconds_now())? } catch { BadSearch { why } => fail ToolError.from_service(why)? }
+}
+
+/// `ls -F` markers, so agents can tell folders and links from files.
+priv fn mark(kind: core.EntryKind) -> str { match kind { .Dir => "/", .Link => "@", .File | .Other => "" } }
+
+priv fn item_kind(kind: core.EntryKind) -> ItemKind { match kind { .File => .File, .Dir => .Folder, .Link => .Link, .Other => .Other } }
+
+fn run_find_files(args: FindFilesArgs) -> ToolReply needs { core.Core, std.sys.Clock } fails { ToolError, core.Failure } {
+    let page = ToolPage.new(args.cursor, args.limit)?
+    let wanted = agent_wanted(typed_terms(args.query)?, .None)?
+    let (hits, next) = page.of(core.session_names(wanted, page.wanted())?)
+    let text = ""
+    for hit in hits { text.push(hit.path); text.push(mark(hit.kind)); text.push("\n") }
+    text.push(more_line(next))
+    ToolReply.new(text, HitsSaid {
+        items: hits.map { hit => HitSaid { path: hit.path.clone(), kind: item_kind(hit.kind) } }
+        truncated: next.is_some(), next_cursor: next.clone()
+    })
+}
+
+fn run_grep(args: GrepArgs) -> ToolReply needs { core.Core, std.sys.Clock } fails { ToolError, core.Failure } {
+    let page = ToolPage.new(args.cursor, args.limit)?
+    let folder: Option<str> = if args.path is .Some(path) { .Some(OwnTool.Grep.local([path.clone()])?[0].clone()) } else { .None }
+    let wanted = agent_wanted(typed_terms(args.filters)?, folder)?
+    let found = core.session_lines(args.pattern, args.mode, wanted, core.Caps { files: page.wanted() })?
+    let (files, next) = page.of(found.files.clone())
+    let items: Vec<LineSaid> = []
+    for file in files { for line in file.lines { items.push(LineSaid { path: file.path.clone(), line: line.line, text: line.text.clone() }) } }
+    let text = ""
+    for item in items { text.push("${item.path}:${item.line}: ${item.text}\n") }
+    if !found.complete { text.push("(search stopped early; narrow it with path or filters)\n") }
+    text.push(more_line(next))
+    ToolReply.new(text, LinesSaid { items: move items, truncated: next.is_some() || !found.complete, next_cursor: next.clone() })
+}
+
+fn run_list_dir(args: ListDirArgs) -> ToolReply needs { core.Core } fails { ToolError, core.Failure } {
+    let page = ToolPage.new(args.cursor, args.limit)?
+    let order = Order { by: std.Name.name(args.sort), descending: args.descending, folders_first: args.folders_first }
+    let listed = core.session_list(args.path, args.show_hidden, order, page.offset, page.limit)?
+    let next: Option<str> = if listed.more { .Some("${page.offset.saturating_add(listed.items.len())}") } else { .None }
+    let text = ""
+    let items = Vec.with_capacity<ItemSaid>(listed.items.len())
+    for item in listed.items {
+        text.push(item.name)
+        text.push(mark(item.kind))
+        let state: Option<(str, str)> = if item.partly { .Some(("partly_downloaded", "not all downloaded")) } else {
+            match item.availability {
+                .Placeholder => .Some(("not_downloaded", "not downloaded"))
+                .Downloading => .Some(("downloading", "downloading"))
+                .Local | .Unknown => .None
+            }
+        }
+        if state is .Some(cloud) { text.push(" (${cloud.1})") }
+        if item.problem is .Some(why) { text.push(" (can't extract: $why)") }
+        text.push("\n")
+        items.push(ItemSaid {
+            name: item.name.clone(), kind: item_kind(item.kind), size: if item.kind == .File { .Some(item.size) } else { .None }
+            availability: if state is .Some(cloud) { .Some(cloud.0.clone()) } else { .None }, problem: item.problem.clone()
+        })
+    }
+    match listed.short {
+        .Nothing => {}
+        .Names { count } => text.push("($count names left out: not UTF-8, or not plain names)\n")
+        .Archive { total, read } => text.push("(the archive lists $total entries; Monodrive read the first $read)\n")
+    }
+    text.push(more_line(next))
+    ToolReply.new(text, ListingSaid { path: listed.path.clone(), items: move items, truncated: next.is_some(), next_cursor: next.clone() })
+}
+
+fn run_stat(args: StatArgs) -> ToolReply needs { core.Core } fails { ToolError, core.Failure } {
+    let blocks: Vec<str> = []
+    let items: Vec<AboutSaid> = []
+    let refused: Option<ToolError> = .None
+    let seen = core.session_stat(args.paths)?
+    for i in 0..seen.len() {
+        let path = args.paths[i]
+        let error = match seen[i] {
+            .Local { info } => { blocks.push(info_text(info)); items.push(info_said(info)); continue }
+            .Remote { entry } => { blocks.push(server_text(entry)); items.push(server_said(entry)); continue }
+            .InArchive => ToolError.new(.UnsupportedOnSource, "$path: stat can't reach inside an archive; list_dir shows its entries.")
+            .Failed { error } => error.clone()
+        }
+        blocks.push("${error.message}\n")
+        items.push(AboutSaid { path: path.clone(), error: .Some(error.message.clone()) })
+        if refused.is_none() { refused = .Some(ToolError { path: .Some(path.clone()), ..error }) }
+    }
+    let text = std.text.join(blocks, "\n")
+    let any = for item in items { if item.error.is_none() { break true } } else { false }
+    if refused is .Some(first) && !any { fail ToolError { message: move text, ..first.clone() } }
+    ToolReply.new(text, AboutsSaid { items: move items })
+}
+
+/// How much of a cloud item is here, in words.
+priv fn cloud_said(info: core.Info) -> str {
+    match info.availability {
+        .Local => if info.partly_downloaded { "partly downloaded" } else if info.in_cloud { "downloaded" } else { "" }
+        .Placeholder => "not downloaded"
+        .Downloading => "downloading"
+        .Unknown => ""
+    }
+}
+
+priv fn utc_date(at: Option<i64>) -> Option<str> { if at is .Some(seconds) { .Some(utc_text(seconds)) } else { .None } }
+
+priv fn info_said(info: core.Info) -> AboutSaid {
+    let cloud = cloud_said(info)
+    let access = info.permissions
+    AboutSaid {
+        path: info.path.clone(), kind: .Some(item_kind(info.kind)), kind_name: .Some(info.called())
+        size: if info.size is .Some(size) { .Some(size.bytes) } else { .None }
+        on_disk: if info.size is .Some(size) { .Some(size.on_disk) } else { .None }
+        availability: if cloud == "" { .None } else { .Some(cloud.replace(" ", "_")) }
+        download_error: info.download_error.clone()
+        volume: if info.volume is .Some(volume) { .Some(volume.mount.clone()) } else { .None }
+        created: utc_date(info.created), modified: utc_date(info.modified), opened: utc_date(info.opened)
+        mode: .Some(octal(access.mode, 3)), owner: .Some(access.owner.clone()), group: .Some(access.group.clone()), writable: .Some(access.writable)
+        package: if info.package { .Some(true) } else { .None }, link: info.link.clone()
+    }
+}
+
+/// One item's Get Info, a field a line after its path. Opened appears only when
+/// the system recorded it.
+priv fn info_text(info: core.Info) -> str {
+    let out = "${info.path}${mark(info.kind)}\nkind: ${info.called()}\n"
+    if info.size is .Some(size) { out.push("size: ${size.bytes} bytes (${size.on_disk} on disk)\n") }
+    let cloud = cloud_said(info)
+    if cloud != "" { out.push("availability: $cloud\n") }
+    if info.download_error is .Some(why) { out.push("download failed: $why\n") }
+    if info.parent is .Some(parent) { out.push("where: $parent\n") }
+    if info.volume is .Some(volume) { out.push("volume: ${volume.name} at ${volume.mount}\n") }
+    if info.created is .Some(at) { out.push("created: ${utc_text(at)}\n") }
+    if info.modified is .Some(at) { out.push("modified: ${utc_text(at)}\n") }
+    if info.opened is .Some(at) { out.push("opened: ${utc_text(at)}\n") }
+    let may = info.permissions
+    let access = match (may.readable, may.writable) {
+        (true, true) => "you can read and write"
+        (true, false) => "you can read, not write"
+        (false, true) => "you can write, not read"
+        (false, false) => "you can't read or write"
+    }
+    out.push("permissions: ${octal(may.mode, 3)}, owner ${may.owner}, group ${may.group}, $access\n")
+    if info.package { out.push("package: yes, opens as one item\n") }
+    if info.link is .Some(target) { out.push("link to: $target\n") }
+    move out
+}
+
+priv fn server_said(entry: core.ServerEntry) -> AboutSaid {
+    AboutSaid {
+        path: entry.path.clone(), kind: .Some(item_kind(entry.kind)), size: if entry.kind == .File { .Some(entry.size) } else { .None }
+        modified: if entry.modified > 0 { .Some(utc_text(entry.modified.to_i64())) } else { .None }
+        mode: if entry.permissions is .Some(mode) { .Some(octal(mode)) } else { .None }, link: entry.link.clone()
+    }
+}
+
+priv fn server_text(entry: core.ServerEntry) -> str {
+    let out = "${entry.path}${mark(entry.kind)}\n"
+    if entry.kind == .File { out.push("size: ${entry.size} bytes\n") }
+    if entry.modified > 0 { out.push("modified: ${utc_text(entry.modified.to_i64())}\n") }
+    if entry.permissions is .Some(mode) { out.push("permissions: ${octal(mode)}\n") }
+    if entry.link is .Some(link) { out.push("link to: ${escaped(link)}\n") }
+    move out
+}
+
+/// A server's text in printable ASCII, since a link may say anything.
+priv fn escaped(text: str) -> str {
+    let out = ""
+    for c in text.chars() {
+        match c {
+            9u32 => out.push("\\t")
+            10u32 => out.push("\\n")
+            13u32 => out.push("\\r")
+            34u32 => out.push("\\\"")
+            39u32 => out.push("\\'")
+            92u32 => out.push("\\\\")
+            _ => if c >= 32u32 && c < 127u32 { std.text.push_scalar(mut out, c) } else {
+                let hex = std.bytes.Bytes.new()
+                hex.push_hex(c.to_u64(), 1, .Lower)
+                out.push("\\u{${hex.to_str() ?? ""}}")
+            }
+        }
+    }
+    move out
+}
+
+fn run_read_file(args: ReadFileArgs) -> ToolReply needs { core.Core } fails { ToolError, core.Failure } {
+    let (part, data) = core.session_read(args.path, args.offset, args.limit)?.get() ?? {
+        fail ToolError.new(.UnsupportedOnSource, "${args.path}: read_file can't reach inside an archive; archive_extract takes it out.")
+    }
+    let more = args.offset.saturating_add(data.len()) < part.size
+    let length = data.len()
+    let text = part_text(move data, more)
+    let end = args.offset.saturating_add(if text is .Some(read) { read.len() } else { length })
+    let said = "${part.path}: bytes ${args.offset} to $end of ${part.size}\n"
+    said.push(if text is .Some(read) { read } else { "(binary, not shown; copy takes it whole)\n" })
+    let next: Option<u64> = if end < part.size { .Some(end) } else { .None }
+    let data = std.json.encode(ChunkSaid { path: part.path.clone(), offset: args.offset, size: part.size, text: move text, next_offset: next })
+    ToolReply { text: move said, data: move data }
+}
+
+/// `data` as text, or `None` when it isn't. With `more` after it, it can end
+/// partway through a character: that character starts the next read. At the end
+/// of the file it never ends.
+fn part_text(move data: Vec<u8>, more: bool) -> Option<str> {
+    if std.bytes.find_byte(data.view_of(), 0, data.len(), 0u8) < data.len() { return .None }
+    if more { data.truncate(std.bytes.utf8_safe_prefix_len(data.view_of(), data.len())) }
+    if (try std.Vec.into_str(move data)) is .Ok(text) { .Some(text) } else { .None }
+}
+
+/// An agent can't watch a video or read a HEIC, and this shows it one. The side
+/// is capped so a reply stays cheap.
+fn run_thumbnail(args: ThumbnailArgs) -> ToolReply needs { core.Core } fails { ToolError, core.Failure } {
+    let path = OwnTool.Thumbnail.local([args.path.clone()])?[0].clone()
+    let jpeg = try { core.picture_of(path, std.num.clamp(args.side, 16, 1024))? } catch {
+        core.Failure.Said(why) => fail ToolError { path: .Some(args.path.clone()), ..ToolError.from_service(why)? }
+        core.Failure.Cancelled => fail core.Failure.Cancelled
+    }
+    let reply = ToolReply.new("", PictureSaid { path, mime_type: "image/jpeg" })
+    ToolReply { jpeg: std.enc.base64_str(jpeg.view_of(), .Standard), ..reply }
+}
+
+fn run_index_status() -> ToolReply needs { core.Core } fails { ToolError, core.Failure } {
+    let status = core.session_status()?
+    let text = "${status.progress.text()}\n"
+    if status.full_disk_access == .Some(false) { text.push("No Full Disk Access: consent-gated folders are skipped.\n") }
+    let said = match status.progress {
+        .NotStarted { saved } => IndexSaid { state: "not_started", saved: .Some(saved) }
+        .Following => IndexSaid { state: "following" }
+        .Listing { listed, estimate } => IndexSaid { state: "indexing", entries: .Some(listed), estimate }
+        .Ready { entries } => IndexSaid { state: "ready", entries: .Some(entries) }
+    }
+    ToolReply.new(text, IndexSaid { full_disk_access: status.full_disk_access, ..said })
+}

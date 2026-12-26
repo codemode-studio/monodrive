@@ -15,7 +15,7 @@ enum OnboardingTask {
     IndexStatus
 }
 
-@derive(std.Json)
+/// What the sidebar's foot shows of the index.
 struct IndexState {
     building: bool = false
     progress: str = ""
@@ -39,7 +39,7 @@ enum OnboardingEvent {
         bare: bool
     }
     IndexStatus {
-        status: Option<IndexState> = .None
+        status: Option<core.IndexStatus> = .None
     }
 }
 

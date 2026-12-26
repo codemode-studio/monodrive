@@ -91,25 +91,46 @@ pub struct UpdateRelease {
     size: u64 = 0
 }
 
+/// How far the name index has got.
 @derive(std.Json, Copy)
 pub enum IndexProgress {
+    /// `saved`: there's one on disk to load.
     NotStarted { saved: bool }
+    /// Another app builds it.
     Following
     Listing { listed: u64, estimate: Option<u64> = .None }
     Ready { entries: u64 }
+}
+
+/// The index's progress in one short line, such as "Indexing 3.1M of ~8.2M
+/// files".
+pub fn IndexProgress.text(progress: IndexProgress) -> str {
+    match progress {
+        .NotStarted { saved: true } => "Saved index, loads on first search"
+        .NotStarted { saved: false } => "No index yet, the first search builds it"
+        .Following => "Another app is building the index"
+        .Listing { listed, estimate: .Some(all) } => "Indexing ${millions(listed)} of ~${millions(all)} files"
+        .Listing { listed, .. } => "Indexing ${millions(listed)} files"
+        .Ready { entries } => "${monodrive.grouped(entries)} files indexed"
+    }
+}
+
+priv fn millions(n: u64) -> str { "${std.text.fmt_f64_fixed_ties_even(n.to_f64() / 1e6, 1)}M" }
+
+/// How full a progress bar is, when that can be told. Listing ends with
+/// building the index, so it stops short of full.
+pub fn IndexProgress.fraction(progress: IndexProgress) -> Option<f32> {
+    match progress {
+        .Ready { .. } => .Some(1.0)
+        .Listing { listed, estimate: .Some(all) } if all > 0 => .Some(std.num.min(listed.to_f64() / all.to_f64(), 0.99).to_f32())
+        _ => .None
+    }
 }
 
 @derive(std.Json, Copy)
 pub struct IndexStatus {
     progress: IndexProgress
     full_disk_access: Option<bool> = .None
-}
-
-@derive(std.Json)
-pub struct IndexStatusReply {
-    status: IndexStatus
-    progress_text: str
-    fraction: Option<f32> = .None
 }
 
 @derive(std.Json, Copy, Eq)
@@ -230,7 +251,8 @@ pub fn index_lacks_access() -> bool needs { Core } fails { Failure } {
     read(.Settings { ask: .IndexLacksAccess })?
 }
 
-pub fn index_status() -> Option<IndexStatusReply> needs { Core } fails { Failure } {
+/// Where the index is, if it runs already.
+pub fn index_status() -> Option<IndexStatus> needs { Core } fails { Failure } {
     read(.Settings { ask: .IndexStatus })?
 }
 

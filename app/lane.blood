@@ -206,7 +206,8 @@ fn answer(task: Task, say: |move Event| -> ()) -> Event needs { core.Core, std.s
             }
             .SearchHistory { edit } => edit_searches(edit)?
             .SaveSearch { name, query } => {
-                core.change_places(core.env()?.store, .SaveSearch { name: name.clone(), query: runnable(query)? })?
+                let kept = runnable(query)?.kept
+                core.change_places(core.env()?.store, .SaveSearch { name: name.clone(), query: move kept, scope: core.search_scope(query.folder), at: .None })?
                 .PlacesChanged
             }
             .ForgetSearch { name } => { core.change_places(core.env()?.store, .RemoveSearch { name: name.clone() })?; .PlacesChanged }

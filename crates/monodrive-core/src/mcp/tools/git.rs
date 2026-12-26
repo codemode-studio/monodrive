@@ -63,7 +63,7 @@ impl Call for ListWorktrees {
                 let places = session.places.clone();
                 let found = match session.index() {
                     Ok(index) => {
-                        worktrees::scan(&git, &places, |query, limit| index.find(query, limit))
+                        worktrees::scan(&git, &places, |words, limit| index.named(words, limit))
                     }
                     Err(e) => worktrees::scan(&git, &places, |_, _| Err(e.message.clone())),
                 };

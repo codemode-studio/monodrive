@@ -48,11 +48,11 @@ priv fn placeholders_said(n: u64) -> str {
 priv struct StorageScanArgs {
     path: str
     /// How many of the largest files.
-    @Shaped(size: true) largest: u64 = 20
+    @Shaped(is: "usize") largest: u64 = 20
     /// Levels of folders.
-    @Shaped(size: true) depth: u64 = 2
+    @Shaped(is: "usize") depth: u64 = 2
     /// Folders a level.
-    @Shaped(size: true) limit: u64 = 10
+    @Shaped(is: "usize") limit: u64 = 10
     timeout_seconds: u64 = 30
 }
 
@@ -168,7 +168,7 @@ priv struct DuplicatesArgs {
     /// Smallest file size to compare, in bytes.
     min_size: u64 = 1
     /// Groups.
-    @Shaped(size: true) limit: u64 = 20
+    @Shaped(is: "usize") limit: u64 = 20
     timeout_seconds: u64 = 30
 }
 

@@ -6,7 +6,7 @@ use crate::{
 };
 use monodrive_core::{
     agents::{self, Action, Harness, Setup},
-    apps, index, support_dir,
+    apps, support_dir,
     updates::{self, Channel, Release},
     usage,
 };
@@ -126,13 +126,6 @@ struct HarnessInfo {
     adds: String,
     then: &'static str,
     setup: Setup,
-}
-
-#[derive(Serialize)]
-struct IndexStatusReply {
-    status: index::Status,
-    progress_text: String,
-    fraction: Option<f32>,
 }
 
 impl Ask {
@@ -302,14 +295,7 @@ impl Ask {
                 json(&true)
             }
             Self::IndexLacksAccess => json(&run.desk.gate.index_lacks_access()),
-            Self::IndexStatus => {
-                let status = run.desk.gate.raw_status().map(|status| IndexStatusReply {
-                    progress_text: status.progress.to_string(),
-                    fraction: status.fraction(),
-                    status,
-                });
-                json(&status)
-            }
+            Self::IndexStatus => json(&run.desk.gate.status()),
             Self::AppExe => json(&run.desk.gate.app_path().to_string_lossy().into_owned()),
             Self::Relaunch => {
                 platform::relaunch(None)?;

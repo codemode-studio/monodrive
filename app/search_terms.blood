@@ -1,0 +1,472 @@
+namespace monodrive
+
+/// What `kind:` names. Core has the extensions each group takes.
+@derive(std.Json, std.Name, std.FromName, std.Variants, Copy, Eq, Show)
+@std.Json(rename_all: "lowercase")
+enum FilterKind { Image, Video, Audio, Document, Code, Archive, Font, App, Folder, File, Link }
+
+fn FilterKind.name(k: FilterKind) -> str { std.Name.name(k) }
+
+fn FilterKind.label(k: FilterKind) -> str {
+    match k {
+        .Image => "Images", .Video => "Videos", .Audio => "Audio", .Document => "Documents"
+        .Code => "Code", .Archive => "Archives", .Font => "Fonts", .App => "Apps"
+        .Folder => "Folders", .File => "Files", .Link => "Links"
+    }
+}
+
+/// Whether it's the entry's own kind, which can't be widened with another: an
+/// app is a folder named `.app`.
+fn FilterKind.alone(k: FilterKind) -> bool { k is .App | .Folder | .File | .Link }
+
+priv fn parse_kind(name: str) -> Option<FilterKind> {
+    match name {
+        "doc" | "docs" => .Some(.Document)
+        "dir" | "directory" => .Some(.Folder)
+        "symlink" => .Some(.Link)
+        _ => std.FromName.from_name(name)
+    }
+}
+
+/// A comparison as typed: `>x`, `>=x`, `<x`, `<=x`, `a..b` with both ends
+/// included, or `x`.
+@derive(Copy, Eq)
+enum Bound<T> { Over(T), AtLeast(T), Under(T), AtMost(T), Between { from: T, to: T }, Is(T) }
+
+@derive(Copy, Eq)
+enum SizeUnit { B, Kb, Mb, Gb, Tb }
+
+/// A size in Finder's decimal units: 1 kb is 1,000 bytes.
+@derive(Copy, Eq)
+struct Amount { n: f64, unit: SizeUnit }
+
+/// A month is 30 days and a year 365, as in fsearch.
+@derive(Copy, Eq)
+enum AgeUnit { Hours, Days, Weeks, Months, Years }
+
+@derive(Copy, Eq)
+struct Age { n: u32, unit: AgeUnit }
+
+@derive(Copy, Eq)
+enum SearchDay { Today, Yesterday, Date(std.time.Date) }
+
+@derive(Copy, Eq)
+enum SearchDate {
+    /// `7d` or `<7d`: in the last 7 days.
+    Within(Age)
+    /// `>7d`: longer ago than that.
+    OlderThan(Age)
+    /// Whole days in local time.
+    Days(Bound<SearchDay>)
+}
+
+/// A piece of a search, in the language the window and `find_files` share
+/// (docs/search.md). `text` prints one back as it's kept.
+@derive(Eq)
+enum Term {
+    /// For fsearch as typed: a fuzzy word, `'exact`, `!not`, a glob or one of
+    /// its other filters.
+    Word(str)
+    /// Any of these kinds.
+    Kind(Vec<FilterKind>)
+    /// Any of these extensions, lowercase and without the dot.
+    Ext(Vec<str>)
+    Size(Bound<Amount>)
+    Modified(SearchDate)
+    /// The folder to search under, as typed.
+    In(str)
+    /// Text to look for inside files, which makes the rest pick the files read.
+    Contains(str)
+}
+
+/// Why a search can't run, naming the word that stops it.
+struct BadSearch { why: str }
+
+priv const KIND_HELP: str = "kinds are image, video, audio, document, code, archive, font, app, folder, file and link"
+
+/// `text` before and after its first `mark`.
+fn split_once(text: str, mark: str) -> Option<(str, str)> {
+    let at = text.find(mark) ?? { return .None }
+    .Some((text[..at].clone(), text[at + mark.len()..].clone()))
+}
+
+fn parse_term(word: str) -> Term fails { BadSearch } {
+    let .Some((key, value)) = split_once(word, ":") else { return .Word(word.clone()) }
+    let lower = std.text.lower(value)
+    let (term, why): (Option<Term>, str) = match key {
+        "kind" | "type" => {
+            let kinds: Vec<FilterKind> = []
+            let known = for name in lower.split(",") { if parse_kind(name) is .Some(kind) { kinds.push(kind) } else { break false } } else { true }
+            (if known { .Some(.Kind(move kinds)) } else { .None }, KIND_HELP)
+        }
+        "ext" => {
+            let exts = lower.split(",").map { ext => ext[std.text.skip_bytes(ext, 0) { b => b == '.' }..].clone() }
+            (if exts.contains("") { .None } else { .Some(.Ext(move exts)) }, "give extensions such as rs or jpg,png")
+        }
+        "size" => (
+            if parse_bound(lower, parse_amount) is .Some(size) { .Some(.Size(size)) } else { .None },
+            "give a size such as >10mb, <=1gb or 1mb..10mb"
+        )
+        "modified" | "mtime" => (
+            if parse_date(lower) is .Some(date) { .Some(.Modified(date)) } else { .None },
+            "give an age such as 7d or >1y, or days such as today, yesterday, >=2026-01-01 or 2026-01-01..2026-01-31"
+        )
+        "in" => (if value == "" { .None } else { .Some(.In(value.clone())) }, "give a folder such as ~/Work")
+        "contains" => (if value == "" { .None } else { .Some(.Contains(value.clone())) }, "give the text to look for inside files")
+        _ => { return .Word(word.clone()) }
+    }
+    let .Some(found) = move term else { fail BadSearch { why: "$word: $why" } }
+    move found
+}
+
+priv fn parse_bound<T>(text: str, value: str -> Option<T>) -> Option<Bound<T>> {
+    if text.starts_with(">=") { return if value(text[2..].clone()) is .Some(x) { .Some(.AtLeast(x)) } else { .None } }
+    if text.starts_with(">") { return if value(text[1..].clone()) is .Some(x) { .Some(.Over(x)) } else { .None } }
+    if text.starts_with("<=") { return if value(text[2..].clone()) is .Some(x) { .Some(.AtMost(x)) } else { .None } }
+    if text.starts_with("<") { return if value(text[1..].clone()) is .Some(x) { .Some(.Under(x)) } else { .None } }
+    if split_once(text, "..") is .Some((a, b)) {
+        return if value(a) is .Some(from) && value(b) is .Some(to) { .Some(.Between { from, to }) } else { .None }
+    }
+    if value(text) is .Some(x) { .Some(.Is(x)) } else { .None }
+}
+
+/// Where the digits `text` starts with end, and the dots among them if `dots`.
+priv fn digits_end(text: str, dots: bool) -> u64 {
+    for i in 0..text.len() { if !std.text.is_ascii_digit(text.byte(i)) && !(dots && text.byte(i) == '.') { break i } } else { text.len() }
+}
+
+priv fn parse_amount(text: str) -> Option<Amount> {
+    let end = digits_end(text, true)
+    let unit: SizeUnit = match text[end..].clone() {
+        "" | "b" => .B
+        "k" | "kb" => .Kb
+        "m" | "mb" => .Mb
+        "g" | "gb" => .Gb
+        "t" | "tb" => .Tb
+        _ => { return .None }
+    }
+    let n = std.num.parse_f64(text[..end].clone()) ?? { return .None }
+    .Some(Amount { n, unit })
+}
+
+priv fn parse_age(text: str) -> Option<Age> {
+    let end = digits_end(text, false)
+    let unit: AgeUnit = match text[end..].clone() {
+        "h" => .Hours
+        "d" => .Days
+        "w" => .Weeks
+        "mo" => .Months
+        "y" => .Years
+        _ => { return .None }
+    }
+    let n = std.num.parse_u32(text[..end].clone()) ?? { return .None }
+    .Some(Age { n, unit })
+}
+
+priv fn parse_day(text: str) -> Option<SearchDay> {
+    if text == "today" { return .Some(.Today) }
+    if text == "yesterday" { return .Some(.Yesterday) }
+    let parts = text.split("-")
+    if parts.len() != 3 || parts[0].len() != 4 || parts[1].len() != 2 || parts[2].len() != 2 { return .None }
+    let year = std.num.parse_u32(parts[0]) ?? { return .None }
+    let month = std.num.parse_u8(parts[1]) ?? { return .None }
+    let day = std.num.parse_u8(parts[2]) ?? { return .None }
+    if month < 1 || month > 12 || day < 1 || day > 31 { return .None }
+    let date = std.time.Date { year: year.to_i32(), month, day }
+    // The thirtieth of February is a day in March.
+    if std.time.civil_from_days(std.time.days_from_civil(date)) == date { .Some(.Date(date)) } else { .None }
+}
+
+priv fn parse_date(text: str) -> Option<SearchDate> {
+    match parse_bound(text, parse_age) {
+        .Some(.Is(age) | .Under(age) | .AtMost(age)) => { return .Some(.Within(age)) }
+        .Some(.Over(age) | .AtLeast(age)) => { return .Some(.OlderThan(age)) }
+        _ => {}
+    }
+    if parse_bound(text, parse_day) is .Some(days) { .Some(.Days(days)) } else { .None }
+}
+
+/// A word of typed text and the bytes it takes, quotes included.
+struct WordSpan { start: u64, end: u64, word: str }
+
+/// The words of `text` as fsearch splits them: at spaces, except inside double
+/// quotes, which are dropped.
+fn search_spans(text: str) -> Vec<WordSpan> {
+    let out: Vec<WordSpan> = []
+    let word = std.bytes.Bytes.new()
+    let start: Option<u64> = .None
+    let quoted = false
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if b == ' ' && !quoted {
+            if start is .Some(s) && !word.is_empty() { out.push(WordSpan { start: s, end: i, word: word.to_str() ?? "" }) }
+            word.clear()
+            start = .None
+            continue
+        }
+        if b == '"' { quoted = !quoted } else { word.push_byte(b) }
+        if start.is_none() { start = .Some(i) }
+    }
+    if start is .Some(s) && !word.is_empty() { out.push(WordSpan { start: s, end: text.len(), word: word.to_str() ?? "" }) }
+    move out
+}
+
+/// Parses what was typed, or says why it can't run.
+fn parse_terms(text: str) -> Vec<Term> fails { BadSearch } {
+    let terms: Vec<Term> = []
+    for span in search_spans(text) { terms.push(parse_term(span.word)?) }
+    if terms_conflict(terms) is .Some(why) { fail BadSearch { why } }
+    move terms
+}
+
+/// Why fsearch couldn't answer `terms` together, if it couldn't: it takes one
+/// `size:`, `modified:` and `in:` at most, and folder, file, link or app only
+/// as the one kind.
+fn terms_conflict(terms: Vec<Term>) -> Option<str> {
+    let (sizes, dates, folders, texts): (Vec<str>, Vec<str>, Vec<str>, Vec<str>) = ([], [], [], [])
+    let kinds: Vec<FilterKind> = []
+    for term in terms {
+        match term {
+            .Size(_) => sizes.push(term.text())
+            .Modified(_) => dates.push(term.text())
+            .In(_) => folders.push(term.text())
+            .Contains(_) => texts.push(term.text())
+            .Kind(more) => kinds.append_copy(more)
+            _ => {}
+        }
+    }
+    if sizes.len() > 1 { return .Some("${sizes[1]}: a search takes one; give a range such as size:1mb..10mb") }
+    if dates.len() > 1 { return .Some("${dates[1]}: a search takes one; give a range such as modified:2026-01-01..2026-01-31") }
+    if folders.len() > 1 { return .Some("${folders[1]}: a search takes one; search one folder") }
+    if texts.len() > 1 { return .Some("${texts[1]}: a search takes one; give one phrase in quotes") }
+    if kinds.len() > 1 { for kind in kinds { if kind.alone() { return .Some("kind:${kind.name()}: can't be combined with another kind") } } }
+    .None
+}
+
+/// `terms` as text that parses back to them.
+fn terms_text(terms: Vec<Term>) -> str { std.text.join(terms.map { term => term.text() }, " ") }
+
+fn Term.text(term: Term) -> str {
+    match term {
+        .Word(word) => quoted("", word)
+        .Kind(kinds) => "kind:${std.text.join(kinds.map { kind => kind.name() }, ",")}"
+        .Ext(exts) => quoted("ext:", std.text.join(exts, ","))
+        .Size(size) => "size:${size.text { amount => amount.text() }}"
+        .Modified(.Within(age)) => "modified:${age.text()}"
+        .Modified(.OlderThan(age)) => "modified:>${age.text()}"
+        .Modified(.Days(days)) => "modified:${days.text { day => day.text() }}"
+        .In(path) => quoted("in:", path)
+        .Contains(text) => quoted("contains:", text)
+    }
+}
+
+/// `value` after `key`, in quotes where a space would split it.
+priv fn quoted(key: str, value: str) -> str { if value.contains(" ") { "$key\"$value\"" } else { "$key$value" } }
+
+priv fn Bound.text<T>(bound: Bound<T>, show: T -> str) -> str {
+    match bound {
+        .Over(x) => ">${show(x)}"
+        .AtLeast(x) => ">=${show(x)}"
+        .Under(x) => "<${show(x)}"
+        .AtMost(x) => "<=${show(x)}"
+        .Between { from, to } => "${show(from)}..${show(to)}"
+        .Is(x) => show(x)
+    }
+}
+
+priv fn Amount.text(a: Amount) -> str {
+    "${plain_number(a.n)}${match a.unit { .B => "b", .Kb => "kb", .Mb => "mb", .Gb => "gb", .Tb => "tb" }}"
+}
+
+priv fn Age.text(age: Age) -> str {
+    "${age.n}${match age.unit { .Hours => "h", .Days => "d", .Weeks => "w", .Months => "mo", .Years => "y" }}"
+}
+
+priv fn SearchDay.text(day: SearchDay) -> str {
+    match day {
+        .Today => "today"
+        .Yesterday => "yesterday"
+        .Date(date) => "${padded(date.year.to_u64(), 4)}-${padded(date.month.to_u64(), 2)}-${padded(date.day.to_u64(), 2)}"
+    }
+}
+
+/// `n` in at least `width` digits.
+fn padded(n: u64, width: u64) -> str {
+    let digits = "$n"
+    "${std.text.repeat("0", width.saturating_sub(digits.len()))}$digits"
+}
+
+/// `x`, which isn't negative, without an exponent, which a size can't have.
+priv fn plain_number(x: f64) -> str {
+    let shown = ""
+    std.text.push_f64_shortest_compact(mut shown, x)
+    let .Some((number, exponent)) = split_once(shown, "e") else { return move shown }
+    let point = number.find(".") ?? number.len()
+    let digits = number.replace(".", "")
+    let at = point.to_i64() + (std.num.parse_i64(exponent) ?? 0)
+    if at <= 0 { return "0.${std.text.repeat("0", (0 - at).to_u64())}$digits" }
+    let whole = at.to_u64()
+    if whole >= digits.len() { "$digits${std.text.repeat("0", whole - digits.len())}" } else { "${digits[..whole]}.${digits[whole..]}" }
+}
+
+/// What it means in a few words, as a token shows it.
+fn Term.label(term: Term) -> str {
+    match term {
+        .Word(word) => word.clone()
+        .Kind(kinds) => std.text.join(kinds.map { kind => kind.label() }, ", ")
+        .Ext(exts) => std.text.join(exts.map { ext => ".$ext" }, ", ")
+        .Size(size) => size.said(["Over", "or more", "Under", "or less"]) { amount => amount.said() }
+        .Modified(.Within(age)) => if age.n == 1 { "Last ${age.unit.said()}" } else { "Last ${age.n} ${age.unit.said()}s" }
+        .Modified(.OlderThan(age)) => {
+            if age.n != 1 { "Over ${age.n} ${age.unit.said()}s ago" }
+            else if age.unit == .Hours { "Over an hour ago" } else { "Over a ${age.unit.said()} ago" }
+        }
+        .Modified(.Days(days)) => {
+            let said = days.said(["After", "or later", "Before", "or earlier"]) { day => day.said() }
+            "${std.text.ascii_upper_str(said[..1].clone())}${said[1..]}"
+        }
+        .In(path) => "In ${std.path.file_name(path) ?? path.clone()}"
+        .Contains(text) => "Contains “$text”"
+    }
+}
+
+/// `words` go with over, at least, under and at most.
+priv fn Bound.said<T>(bound: Bound<T>, words: [str; 4], show: T -> str) -> str {
+    match bound {
+        .Over(x) => "${words[0]} ${show(x)}"
+        .AtLeast(x) => "${show(x)} ${words[1]}"
+        .Under(x) => "${words[2]} ${show(x)}"
+        .AtMost(x) => "${show(x)} ${words[3]}"
+        .Between { from, to } => "${show(from)} to ${show(to)}"
+        .Is(x) => show(x)
+    }
+}
+
+priv fn Amount.said(a: Amount) -> str {
+    "${plain_number(a.n)} ${match a.unit { .B => "bytes", .Kb => "KB", .Mb => "MB", .Gb => "GB", .Tb => "TB" }}"
+}
+
+priv fn AgeUnit.said(unit: AgeUnit) -> str { match unit { .Hours => "hour", .Days => "day", .Weeks => "week", .Months => "month", .Years => "year" } }
+
+priv fn SearchDay.said(day: SearchDay) -> str {
+    match day {
+        .Today => "today"
+        .Yesterday => "yesterday"
+        .Date(date) => "${std.time.month_short(date.month)} ${date.day.to_u64()}, ${date.year}"
+    }
+}
+
+/// `terms` as the index is asked for them at `now`, under `folder` unless they
+/// have an `in:` of their own. A relative one starts from `folder`.
+fn terms_wanted(terms: Vec<Term>, folder: Option<str>, now: u64) -> core.Wanted needs { std.sys.Clock } fails { BadSearch } {
+    let wanted = core.Wanted { folder: folder.clone() }
+    let words: Vec<str> = []
+    for term in terms {
+        match term {
+            .Word(_) => words.push(term.text())
+            .Kind(kinds) => wanted.kinds.append_copy(kinds)
+            .Ext(exts) => wanted.exts.append_cloned(exts)
+            .Size(size) => {
+                let (first, last) = size.span({ a => a.bytes() }, { a => a.bytes() })
+                wanted.size = .Some(core.Pair { a: std.num.max(first, 0).to_u64(), b: std.num.max(last, 0).to_u64() })
+            }
+            .Modified(date) => {
+                let (first, last) = date.seconds(now.to_i64())
+                wanted.modified = .Some(core.Pair { a: std.num.clamp(first, 0, LATEST).to_u64(), b: std.num.clamp(last, 0, LATEST).to_u64() })
+            }
+            .In(typed) => {
+                let whole = typed.starts_with("/") || typed == "~" || typed.starts_with("~/")
+                if !whole && folder.is_none() { fail BadSearch { why: "in:$typed: give a full path or one starting with ~" } }
+                wanted.folder = .Some(if whole { typed.clone() } else { std.path.join(folder ?? "", typed) })
+            }
+            .Contains(_) => { fail BadSearch { why: "${term.text()}: that looks inside files; use grep" } }
+        }
+    }
+    wanted.words = std.text.join(words, " ")
+    move wanted
+}
+
+/// The last second the index can hold.
+priv const LATEST: i64 = 4_294_967_295
+
+/// The first and last values it takes, both included, from the first and last
+/// each `T` covers.
+priv fn Bound.span<T>(bound: Bound<T>, first: T -> i64, last: T -> i64) -> (i64, i64) {
+    match bound {
+        .Over(x) => (last(x).saturating_add(1), std.i64.MAX)
+        .AtLeast(x) => (first(x), std.i64.MAX)
+        .Under(x) => (std.i64.MIN, first(x).saturating_sub(1))
+        .AtMost(x) => (std.i64.MIN, last(x))
+        .Between { from, to } => (first(from), last(to))
+        .Is(x) => (first(x), last(x))
+    }
+}
+
+priv fn Amount.bytes(a: Amount) -> i64 { (a.n * match a.unit { .B => 1.0, .Kb => 1e3, .Mb => 1e6, .Gb => 1e9, .Tb => 1e12 }).to_i64() }
+
+priv fn Age.seconds(age: Age) -> i64 {
+    let hours: i64 = match age.unit { .Hours => 1, .Days => 24, .Weeks => 7 * 24, .Months => 30 * 24, .Years => 365 * 24 }
+    age.n.to_i64() * hours * 3600
+}
+
+/// The first and last second it takes, both included, counted from 1970.
+priv fn SearchDate.seconds(date: SearchDate, now: i64) -> (i64, i64) needs { std.sys.Clock } {
+    match date {
+        .Within(age) => (now - age.seconds(), std.i64.MAX)
+        .OlderThan(age) => (std.i64.MIN, now - age.seconds())
+        .Days(days) => {
+            let today = local_day(now)
+            days.span({ day => local_midnight(day.number(today)) }, { day => local_midnight(day.number(today) + 1) - 1 })
+        }
+    }
+}
+
+/// As days since 1970.
+priv fn SearchDay.number(day: SearchDay, today: i64) -> i64 {
+    match day {
+        .Today => today
+        .Yesterday => today - 1
+        .Date(date) => std.time.days_from_civil(date)
+    }
+}
+
+/// The text `query` looks for inside files, if it does, and the terms that
+/// pick by name. Looking inside files, its plain words are the text, one
+/// phrase. Without any text it's a search by name, so filters alone still find
+/// something.
+fn Query.parts(query: Query) -> (Option<str>, Vec<Term>) fails { BadSearch } {
+    let terms = parse_terms(query.text)?
+    let rest: Vec<Term> = []
+    let text: Option<str> = .None
+    for term in terms { if term is .Contains(phrase) { text = .Some(phrase.clone()) } else { rest.push(term.clone()) } }
+    if text.is_some() || !query.contents { return (move text, move rest) }
+    let words: Vec<str> = []
+    for term in rest { if term is .Word(word) { words.push(word.clone()) } }
+    rest.retain { term => !(term is .Word(_)) }
+    (if words.is_empty() { .None } else { .Some(std.text.join(words, " ")) }, move rest)
+}
+
+/// The text a kept search stores, with `contains:` saying it looks inside files.
+fn Query.kept(query: Query) -> str fails { BadSearch } {
+    let (text, terms) = query.parts()?
+    let all: Vec<Term> = if text is .Some(phrase) { [.Contains(phrase.clone())] } else { [] }
+    all.append_move(move terms)
+    terms_text(all)
+}
+
+/// What `kept` stored, ready to type and run again: plain words where they'd
+/// mean the same, or else as it's written. Words beside a `contains:` pick
+/// files by name, and a phrase can read as a filter, and only the token can
+/// say those.
+fn reopened_search(kept: str, folder: Option<str>) -> Query {
+    let written = Query { text: kept.clone(), contents: true, folder: folder.clone() }
+    let names = Query { text: kept.clone(), contents: false, folder: folder.clone() }
+    let terms = parse_terms(kept) ?? { return names }
+    if (for term in terms { if term is .Contains(_) { break false } } else { true }) { return names }
+    let plain = Query {
+        text: std.text.join(terms.map { term => if term is .Contains(phrase) { phrase.clone() } else { term.text() } }, " ")
+        ..written.clone()
+    }
+    let same = try { plain.parts()? == written.parts()? } catch { BadSearch { .. } => false }
+    if same { plain } else { written }
+}

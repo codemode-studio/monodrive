@@ -1,0 +1,91 @@
+namespace monodrive
+
+priv fn list(parts: Vec<str>) -> str { "[${std.text.join(parts, ",")}]" }
+
+priv fn refused(why: str) -> str { "{\"refused\":${std.json.encode(why)}}" }
+
+/// What the field makes of `text` with the caret at `caret`, as core's
+/// `search_over` example says it.
+priv fn typing(text: str, caret: u64) -> str {
+    let lifted = if search_lift([], text, caret) is .Some(l) { list([std.json.encode(terms_text(l.terms)), std.json.encode(l.text), "${l.caret}"]) } else { "null" }
+    let offered = search_complete([], text, caret)
+    let items = offered.items.map { item => list([std.json.encode(item.text), std.json.encode(item.label)]) }
+    let accepted = if offered.accept(text, 0) is .Some((edited, at)) { list([std.json.encode(edited), "$at"]) } else { "null" }
+    "{\"lifted\":$lifted,\"completions\":${list(items)},\"accepted\":$accepted}"
+}
+
+priv fn asked(query: Query, now: u64, home: str) -> str needs { std.sys.Clock } fails { BadSearch } {
+    let (text, terms) = query.parts()?
+    let wanted = terms_wanted(terms, query.folder, now)?
+    // Core reads `~` as it asks the index, and Rust before.
+    if wanted.folder is .Some(folder) && folder.starts_with("~") { wanted.folder = .Some(if folder == "~" { "$home/" } else { "$home${folder[1..]}" }) }
+    list([std.json.encode(text), std.json.encode(wanted)])
+}
+
+priv fn reopened(query: Query) -> str fails { BadSearch } {
+    let again = reopened_search(query.kept()?, .None)
+    list([std.json.encode(again.text), "${again.contents}"])
+}
+
+priv fn blood_makes(query: Query, now: u64, home: str) -> str needs { std.sys.Clock } {
+    let text = query.text
+    let (terms, words) = search_split(text)
+    let started: Vec<str> = []
+    for group in [FilterGroup.Kind, .Size, .Modified] {
+        let (edited, at) = search_start_filter(text, group)
+        started.push(list([std.json.encode(edited), "$at"]))
+    }
+    let carets: Vec<str> = []
+    for at in 0..=text.len() { if text.is_char_boundary(at) { carets.push(typing(text, at)) } }
+    let kept = try { std.json.encode(query.kept()?) } catch { BadSearch { why } => refused(why) }
+    let asks = try { asked(query, now, home)? } catch { BadSearch { why } => refused(why) }
+    let again = try { reopened(query)? } catch { BadSearch { why } => refused(why) }
+    let labels = try { list(parse_terms(text)?.map { term => std.json.encode(term.label()) }) } catch { BadSearch { why } => refused(why) }
+    "{\"kept\":$kept,\"asked\":$asks,\"reopened\":$again,\"labels\":$labels,\"split\":${list([std.json.encode(terms_text(terms)), std.json.encode(words)])},\"started\":${list(started)},\"typing\":${list(carets)}}"
+}
+
+test "Blood and Rust make the same of any search" {
+    provide { std.sys.Host } {
+        // Each on its own, looking at names and inside files, here and everywhere.
+        let alone: Vec<str> = [
+            "", " ", "report", "Report", "é", "日本 語", "!draft", "'exact", "src/**/*.rs", "a:b", "a:b:c", ":", "::", ":a", "x,y", "\"two words\"", "\"two  spaces\"", "\"", "\"\"", "\"a", "a\"b c\"d", "  spaced    out  "
+            "one two three four five six seven eight nine", "\"in:~/My Work\"", "re:^a", "path:x", "limit:3", "KIND:image", "Kind:image", "SIZE:1", "kind", "kind:"
+            "kind:image", "kind:IMAGE,Video", "type:doc", "kind:docs", "kind:dir", "kind:directory", "kind:symlink", "kind:App", "kind:image,", "kind:,image", "kind:,", "kind:image,image", "kind:img", "kind:app,code", "kind:image kind:folder", "kind:image kind:video", "kind:f", "kind:image,f", "kind:folder,", "kind:folder,i", "type:a"
+            "ext:", "ext:rs", "ext:.JPG,png", "ext:..x", "ext:.", "ext:rs,", "ext:,rs", "ext:Ä", "ext:rs ext:toml ext:rs", "ext:a.b", "\"ext:a b\"", "ext:rs,toml"
+            "size:", "size:>10mb", "size:>=1.5MB", "size:<10kb", "size:<=1g", "size:=1g", "size:>100", "size:512", "size:2tb", "size:.5mb", "size:5.mb", "size:.mb", "size:.", "size:1.2.3", "size:1mb..10mb", "size:10mb..1mb", "size:1mb..", "size:..1mb", "size:1..2..3", "size:>1mb..2mb", "size:>1zb", "size:big", "size:-1", "size:+1", "size:1e3", "size:1 mb", "size:0", "size:00.10k"
+            "size:10000000000000000", "size:123456789012345678901234567890b", "size:9223372036854775807", "size:>9223372036854775807", "size:99999999tb", "size:0.00001tb", "size:0.0000000123gb", "size:0.1234567890123456789mb", "size:>1mb size:<10mb"
+            "modified:", "modified:7d", "modified:<7d", "modified:<=2w", "modified:>7d", "modified:>=1y", "modified:12h", "modified:1h", "modified:>1h", "modified:>1d", "modified:3mo", "modified:1mo", "mtime:>1Y", "modified:007d", "modified:0d", "modified:4294967295y", "modified:4294967296d", "modified:7", "modified:7m", "modified:7d..30d", "modified:-7d"
+            "modified:today", "modified:Today", "modified:yesterday", "modified:<today", "modified:>yesterday", "modified:>=Yesterday", "modified:<=yesterday", "modified:yesterday..today", "modified:today..yesterday", "modified:soon", "modified:tomorrow", "modified:2026"
+            "modified:2026-01-01", "modified:<2026-01-01", "modified:>=2026-01-01", "modified:>2026-01-01", "modified:<=2026-01-31", "modified:2026-01-01..2026-01-31", "modified:2024-02-29", "modified:2026-02-29", "modified:2000-02-29", "modified:1900-02-29", "modified:2026-04-31", "modified:2026-13-01", "modified:2026-00-10", "modified:2026-01-00", "modified:2026-1-1", "modified:2026-01-01-01", "modified:2026/01/01", "modified:0000-01-01", "modified:0026-01-01", "modified:9999-12-31", "modified:1969-12-31", "modified:1970-01-01..1970-01-02", "modified:2106-02-07"
+            // Clocks changed at midnight on these days in some places.
+            "modified:2018-11-04", "modified:2018-02-17", "modified:2018-02-18", "modified:2026-03-08", "modified:2026-03-29", "modified:2026-10-25", "modified:2026-11-01", "modified:2026-04-24", "modified:2026-10-30", "modified:2011-12-30", "modified:today modified:7d"
+            "in:", "in:~", "in:~/Work", "in:~nobody", "in:/tmp", "in:/tmp/", "in:src", "in:./src", "in:..", "in:\"~/My Photos\"", "\"in:~/My Photos\"", "in:~/a in:~/b", "in:/", "in:~/a:b"
+            "contains:", "contains:todo", "contains:\"fix me\"", "contains:\"fix in:~/Work\"", "contains:size:big", "contains:kind:image", "contains:\"two  spaces\"", "contains:todo notes", "contains:a contains:b", "contains:\"a b\" kind:code c", "contains:\"\"", "fix me kind:code", "contains:\" a\""
+            "report kind:image,video ext:.JPG,png size:>=1.5MB modified:<7d in:\"~/My Photos\" !draft", "notes kind:doc \"two words\" size:huge", "kind:folder size:huge x", "size:>1gb a b modified:7d c", "a \"size:>1gb\" b", "kind:\"image\"", "invoice kind:d report", "invoice size:"
+        ]
+        // Pairs of these, run together and apart.
+        let parts = ["report", "é", "!draft", "a:b", "\"two  spaces\"", "\"", "kind:image", "kind:pdf", "type:code,video", "ext:.JPG", "size:>1mb", "size:1kb..2kb", "modified:7d", "modified:>today", "in:~/Work", "in:\"~/My Photos\"", "contains:todo", "contains:\"a b\"", "contains:size:big"]
+        for a in parts { for b in parts { for gap in [" ", "  ", ""] { alone.push("$a$gap$b "); alone.push("$a$gap$b") } } }
+        let queries: Vec<Query> = []
+        for text in alone {
+            for contents in [false, true] {
+                queries.push(Query { text: text.clone(), contents })
+                if queries.len() < 1000 { queries.push(Query { text: text.clone(), contents, folder: .Some("/Volumes/Work") }) }
+            }
+        }
+
+        let tmp = std.r#test.TempDir.with_prefix("monodrive-")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let (now, home) = (seconds_now(), std.sys.Env.var("HOME") ?? "")
+        let file = "${tmp.path()}/searches"
+        std.sys.write_text(file, std.text.join(queries.map { query => std.json.encode(query) }, "\n"))?
+        let rust = std.sys.command(std.sys.Env.var("MONODRIVE_SEARCH_OVER") ?? "search_over")
+        for arg in [file, "$now"] { std.sys.arg(mut rust, arg) }
+        let theirs = std.sys.Process.run(rust)?.stdout.lines()
+        assert theirs.len() >= queries.len()
+        for i in 0..queries.len() {
+            let (rust_says, ours) = (std.json.Value.parse(theirs[i])?, std.json.Value.parse(blood_makes(queries[i], now, home))?)
+            if difference(rust_says, ours, "${std.json.encode(queries[i])}") is .Some(found) { std.r#test.fail_msg(found) }
+        }
+    }
+}

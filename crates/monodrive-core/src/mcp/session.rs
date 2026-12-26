@@ -496,7 +496,7 @@ impl Session {
     }
 
     /// Where the index is, without starting it.
-    pub(super) fn status(&self) -> Result<Status, ToolError> {
+    pub fn status(&self) -> Result<Status, ToolError> {
         match &self.index {
             None => Ok(Status::not_started(index::saved())),
             Some(index) => index
