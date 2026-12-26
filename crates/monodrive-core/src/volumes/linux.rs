@@ -172,12 +172,20 @@ fn is_block(mount: &Mount) -> bool {
     mount.source.starts_with("/dev/")
 }
 
-/// A filesystem that holds files someone keeps: on a disk, or on a share.
+/// A filesystem with files and room of its own: on a disk, on a share, or in
+/// memory, as `/tmp` often is.
 fn real(mount: &Mount) -> bool {
-    (is_block(mount) && mount.kind != "squashfs") || network(mount)
+    (is_block(mount) && mount.kind != "squashfs") || network(mount) || in_memory(mount)
+}
+
+fn in_memory(mount: &Mount) -> bool {
+    mount.kind == "tmpfs"
 }
 
 fn shown(mount: &Mount, home: Option<&Path>) -> bool {
+    if in_memory(mount) {
+        return false;
+    }
     let path = &mount.path;
     path == Path::new("/")
         || network(mount)
@@ -481,9 +489,10 @@ mod tests {
 24 1 0:22 / / rw,noatime - btrfs /dev/mapper/root rw\n\
 25 24 0:22 /@home /home rw,noatime - btrfs /dev/mapper/root rw\n\
 26 24 0:5 / /proc rw - proc proc rw\n\
-27 24 8:17 / /run/media/me/My\\040Drive ro,nosuid shared:1 - exfat /dev/sdb1 ro\n";
+27 24 8:17 / /run/media/me/My\\040Drive ro,nosuid shared:1 - exfat /dev/sdb1 ro\n\
+28 24 0:40 / /tmp rw,nosuid - tmpfs tmpfs rw\n";
         let mounts = parse(table);
-        assert_eq!(mounts.len(), 4);
+        assert_eq!(mounts.len(), 5);
         assert_eq!(mounts[3].path, Path::new("/run/media/me/My Drive"));
         assert!(mounts[3].read_only && !mounts[0].read_only);
         assert_eq!(mounts[1].source, "/dev/mapper/root");
@@ -499,6 +508,8 @@ mod tests {
                 .collect::<Vec<_>>(),
             [Path::new("/"), Path::new("/run/media/me/My Drive")]
         );
+        assert!(real(&mounts[4]), "files in /tmp aren't on the main disk");
+        assert!(!real(&mounts[2]));
     }
 
     /// Azure's runners mount their root from a `/dev/root` node that
