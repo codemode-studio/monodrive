@@ -58,3 +58,10 @@ opt-level = 1
 
 [profile.dev.package.monodrive-core]
 opt-level = 1
+
+# Tests spend minutes compiling and seconds running, so they skip it.
+[profile.test.package.monodrive]
+opt-level = 0
+
+[profile.test.package.monodrive-core]
+opt-level = 0
