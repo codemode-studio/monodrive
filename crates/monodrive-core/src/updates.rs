@@ -26,10 +26,10 @@ pub(crate) const CURL: &str = if cfg!(windows) {
     "/usr/bin/curl"
 };
 
-const RELEASES: &str = "https://github.com/donnes/monodrive/releases";
+const RELEASES: &str = "https://github.com/codemode-studio/monodrive/releases";
 /// Has the notes and sizes, but answers only 60 anonymous requests an hour
 /// for everything on the user's address.
-const API: &str = "https://api.github.com/repos/donnes/monodrive/releases?per_page=100";
+const API: &str = "https://api.github.com/repos/codemode-studio/monodrive/releases?per_page=100";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
@@ -419,22 +419,22 @@ mod tests {
     #[test]
     fn the_feed_and_the_latest_redirect_offer_what_each_channel_should() {
         let feed = r#"
-            <link rel="alternate" href="https://github.com/donnes/monodrive/releases/tag/v0.2.1-blood.2"/>
-            <link rel="alternate" href="https://github.com/donnes/monodrive/releases/tag/v0.2.1-nightly.20261224.330"/>
-            <content>&lt;a href=&quot;https://github.com/donnes/monodrive/releases/tag/v0.2.1-nightly.20261224.330&quot;&gt;</content>
-            <link rel="alternate" href="https://github.com/donnes/monodrive/releases/tag/v0.2.0"/>"#;
+            <link rel="alternate" href="https://github.com/codemode-studio/monodrive/releases/tag/v0.2.1-blood.2"/>
+            <link rel="alternate" href="https://github.com/codemode-studio/monodrive/releases/tag/v0.2.1-nightly.20261224.330"/>
+            <content>&lt;a href=&quot;https://github.com/codemode-studio/monodrive/releases/tag/v0.2.1-nightly.20261224.330&quot;&gt;</content>
+            <link rel="alternate" href="https://github.com/codemode-studio/monodrive/releases/tag/v0.2.0"/>"#;
         let current = Version::parse("0.1.0").unwrap();
         let nightly = newer(announced(feed), Channel::Nightly, &current);
         let tags: Vec<_> = nightly.iter().map(|r| r.version.to_string()).collect();
         assert_eq!(tags, ["0.2.1-nightly.20261224.330", "0.2.0"]);
 
-        let headers = "HTTP/2 302\r\nlocation: https://github.com/donnes/monodrive/releases/tag/v0.2.0\r\nserver: github.com\r\n";
+        let headers = "HTTP/2 302\r\nlocation: https://github.com/codemode-studio/monodrive/releases/tag/v0.2.0\r\nserver: github.com\r\n";
         let stable = newer(announced(headers), Channel::Stable, &current);
         assert_eq!(stable.len(), 1);
         assert_eq!(
             stable[0].download,
             format!(
-                "https://github.com/donnes/monodrive/releases/download/v0.2.0/{}",
+                "https://github.com/codemode-studio/monodrive/releases/download/v0.2.0/{}",
                 platform::asset(&Version::new(0, 2, 0))
             )
         );
