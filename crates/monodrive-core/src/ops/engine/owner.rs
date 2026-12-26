@@ -64,7 +64,10 @@ impl Owner {
                 jobs::start(&self.shared);
                 serde_json::to_string(&outcome)
             }
-            Ok(Message::Jobs) => serde_json::to_string(&Ok::<_, String>(self.shared.lock().jobs())),
+            Ok(Message::Jobs) => {
+                let jobs = self.shared.lock().jobs();
+                serde_json::to_string(&Ok::<_, String>(jobs))
+            }
             Ok(Message::RunCommand {
                 id,
                 origin,
