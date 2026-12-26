@@ -131,7 +131,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+      # The cache ci.yml's macOS job saves.
       - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: macos
+          save-if: "false"
       - name: Design
         run: scripts/check design
       - name: Format
@@ -150,9 +154,12 @@ jobs:
       - uses: actions/checkout@v4
       - uses: EmbarkStudios/cargo-deny-action@v2
 
+  # The builds start beside the checks. Publish needs both, so nothing ships
+  # from a commit that fails one.
   build:
     name: Build
-    needs: [prepare, check, deny]
+    needs: prepare
+    if: needs.prepare.outputs.due == 'true'
     runs-on: namespace-profile-mac
     outputs:
       signed: ${{ steps.signing.outputs.signed }}
@@ -208,7 +215,8 @@ jobs:
 
   build-linux:
     name: Build for Linux (${{ matrix.arch }})
-    needs: [prepare, check, deny]
+    needs: prepare
+    if: needs.prepare.outputs.due == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -276,8 +284,9 @@ jobs:
 
   build-windows:
     name: Build for Windows
-    needs: [prepare, check, deny]
-    runs-on: nscloud-windows-2022-amd64-8x16
+    needs: prepare
+    if: needs.prepare.outputs.due == 'true'
+    runs-on: namespace-profile-win
     defaults:
       run:
         shell: bash
@@ -340,7 +349,7 @@ jobs:
 
   publish:
     name: Publish
-    needs: [prepare, build, build-linux, build-windows, smoke]
+    needs: [prepare, check, deny, build, build-linux, build-windows, smoke]
     runs-on: nscloud-ubuntu-24.04-amd64-2x4
     permissions:
       contents: write

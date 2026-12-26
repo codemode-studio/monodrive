@@ -21,7 +21,7 @@
 
 set -eu
 
-repo=donnes/monodrive
+repo=codemode-studio/monodrive
 command="curl -fsSL https://monodrive.app/install.sh | sh"
 
 fail() {

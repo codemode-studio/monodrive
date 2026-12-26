@@ -27,7 +27,7 @@ Focused fixes are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) before openin
 | Other distros   | —                              | x86_64, ARM64  | `.AppImage`, `.tar.gz`                       |
 | Windows (alpha) | 10, 11                         | x86_64         | `.exe`                                       |
 
-Every package is on the [download page](https://monodrive.app/download) and the [releases](https://github.com/donnes/monodrive/releases). Linux builds run under Wayland or X11. The app updates itself on macOS, on Windows, and on Linux when installed in `~/.local`; the `.deb`, `.rpm`, AUR and `.AppImage` builds update through their package manager or AppImage tool.
+Every package is on the [download page](https://monodrive.app/download) and the [releases](https://github.com/codemode-studio/monodrive/releases). Linux builds run under Wayland or X11. The app updates itself on macOS, on Windows, and on Linux when installed in `~/.local`; the `.deb`, `.rpm`, AUR and `.AppImage` builds update through their package manager or AppImage tool.
 
 <table>
   <tr>

@@ -458,7 +458,7 @@ fn shoot(out: &Path, folder: &Path, made_up: &Path, theme: Theme) -> gpui::Resul
             more: Some("Plus 4 more bug fixes and improvements.".into()),
             stats: Some("12 changes from 2 contributors".into()),
         },
-        page: "https://github.com/donnes/monodrive/releases".into(),
+        page: "https://github.com/codemode-studio/monodrive/releases".into(),
         download: String::new(),
         size: 0,
     };
