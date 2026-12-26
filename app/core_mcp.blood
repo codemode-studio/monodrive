@@ -12,6 +12,13 @@ pub enum McpAsk {
     Confirm { tool: str, token: str, request_id: Option<str> }
     Connected { ids: Vec<str> }
     Find { name: str, limit: u64 }
+    SearchIndex { query: str, limit: u64 }
+    KeepCommand { name: str, paths: Vec<str> }
+    KeptCommand { token: str }
+    StartCommand { name: str, paths: Vec<str> }
+    ConfirmCommand { token: str }
+    LocalsendLook { wait_seconds: u64 }
+    LocalsendSend { device: McpDevice, paths: Option<Vec<str>> = .None, text: Option<str> = .None, pin: Option<str> = .None }
     Code { message: str }
     Misread { line: str }
     May { what: str }
@@ -53,6 +60,52 @@ pub fn settled<T>(move tried: Tried<T>) -> T fails { monodrive.ToolError } {
 /// What carrying out a dry run's plan did, in words and as a change's data.
 @derive(std.Json)
 pub struct Ran { text: str, @std.Json(raw: true) change: str }
+
+@derive(std.Json)
+pub struct KeptCommandValue { name: str, paths: Vec<str> }
+
+@derive(std.Json)
+pub enum WireEnded {
+    Exited { code: i32 }
+    Signaled { signal: i32 }
+    TimedOut
+    Cancelled
+    Failed { message: str }
+}
+
+@derive(std.Json)
+pub struct WireProgress { ended: Option<WireEnded> = .None, millis: u64 = 0 }
+
+@derive(std.Json)
+pub struct WireRun {
+    id: u64
+    by: str
+    state: str
+    invocations: Vec<Vec<str>> = []
+    progress: Vec<WireProgress> = []
+    head: str = ""
+    tail: str = ""
+    total: u64 = 0
+    kept: u64 = 0
+}
+
+@derive(std.Json, Copy, Eq)
+@std.Json(rename_all: "snake_case")
+pub enum McpDeviceKind { Phone, Computer, Browser, Headless, Server }
+
+@derive(std.Json, Eq)
+pub struct McpDevice {
+    alias: str
+    fingerprint: str
+    kind: McpDeviceKind
+    @std.Json(omit_empty: true) model: Option<str> = .None
+    host: str
+    port: u16
+    https: bool
+}
+
+@derive(std.Json, Copy)
+pub struct WireSent { files: u64, bytes: u64, declined: u64 }
 
 priv fn mcp<T: std.Json>(move ask: McpAsk) -> T needs { Core } fails { Failure } { read(.Mcp { ask: move ask })? }
 
@@ -96,6 +149,35 @@ pub fn session_connected(ids: Vec<str>) -> Vec<str> needs { Core } fails { Failu
 /// What the session's index finds by name, or `None` when no tool has started
 /// one.
 pub fn session_find(name: str, limit: u64) -> Option<Vec<str>> needs { Core } fails { Failure } { mcp(.Find { name: name.clone(), limit })? }
+
+/// Searches the session's index, starting it on first use.
+pub fn session_search_index(query: str, limit: u64) -> IndexResult needs { Core } fails { Failure } {
+    mcp(.SearchIndex { query: query.clone(), limit })?
+}
+
+pub fn session_keep_command(name: str, paths: Vec<str>) -> str needs { Core } fails { Failure } {
+    mcp(.KeepCommand { name: name.clone(), paths: paths.clone() })?
+}
+
+pub fn session_kept_command(token: str) -> Tried<KeptCommandValue> needs { Core } fails { Failure } {
+    mcp(.KeptCommand { token: token.clone() })?
+}
+
+pub fn session_start_command(name: str, paths: Vec<str>) -> Tried<WireRun> needs { Core } fails { Failure } {
+    mcp(.StartCommand { name: name.clone(), paths: paths.clone() })?
+}
+
+pub fn session_confirm_command(token: str) -> Tried<WireRun> needs { Core } fails { Failure } {
+    mcp(.ConfirmCommand { token: token.clone() })?
+}
+
+pub fn session_localsend_look(wait_seconds: u64) -> Tried<Vec<McpDevice>> needs { Core } fails { Failure } {
+    mcp(.LocalsendLook { wait_seconds })?
+}
+
+pub fn session_localsend_send(device: McpDevice, paths: Option<Vec<str>>, text: Option<str>, pin: Option<str>) -> Tried<WireSent> needs { Core } fails { Failure } {
+    mcp(.LocalsendSend { device: device.clone(), paths: paths.clone(), text: text.clone(), pin: pin.clone() })?
+}
 
 /// The error code for what a service said.
 pub fn error_code(message: str) -> str needs { Core } fails { Failure } { mcp(.Code { message: message.clone() })? }

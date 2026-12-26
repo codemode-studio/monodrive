@@ -535,7 +535,7 @@ pub fn name_key(name: &str, ignores_case: bool) -> String {
 
 /// Where a test's own Trash goes in `dir`, as a volume's `.Trashes/<uid>`.
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) fn test_trash_in(dir: &Path) -> PathBuf {
+pub fn test_trash_in(dir: &Path) -> PathBuf {
     #[cfg(unix)]
     // SAFETY: geteuid has no preconditions.
     let uid = unsafe { libc::geteuid() };
@@ -707,7 +707,7 @@ pub(crate) fn exited(pid: u32) {
 
 /// Windows runs what its extension says it can.
 #[cfg(windows)]
-pub(crate) fn executable(path: &Path) -> bool {
+pub fn executable(path: &Path) -> bool {
     let runs = path.extension().and_then(OsStr::to_str).is_some_and(|ext| {
         ["exe", "com", "bat", "cmd"]
             .iter()
@@ -717,7 +717,7 @@ pub(crate) fn executable(path: &Path) -> bool {
 }
 
 #[cfg(unix)]
-pub(crate) fn executable(path: &Path) -> bool {
+pub fn executable(path: &Path) -> bool {
     use crate::os_ext::PermissionsExt;
     std::fs::metadata(path)
         .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)

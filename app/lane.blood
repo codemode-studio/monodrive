@@ -55,7 +55,8 @@ fn Lanes.close(move lanes: Lanes) {
 /// False when nothing took `request`.
 fn Lanes.send(lanes: Lanes, request: Request) -> bool needs { Native, core.Calls } {
     match request.task {
-        .Pages { task: .Overview { .. } | .OverviewScan { .. } | .WorktreesScan { .. } | .WorktreeStatus { .. } | .AskRemoveWorktree { .. } } =>
+        .Pages { task: .Overview { .. } | .OverviewScan { .. } | .WorktreesScan { .. } | .WorktreeStatus { .. } | .AskRemoveWorktree { .. } }
+        | .Register { .. } | .ForgetRepo { .. } =>
             queue(lanes.desk, lanes.analysis, request)
         .Notify { task: .CheckStorage } => queue(lanes.desk, lanes.analysis, request)
         .Pages { task: .ScanDuplicates { .. } } => queue(lanes.desk, lanes.scans, request)
@@ -164,6 +165,8 @@ fn answer(task: Task, say: |move Event| -> ()) -> Event needs { core.Core, std.s
                 _ => .Failed { error: "The desktop service is unavailable." }
             }
             .Notify { task: .CheckStorage } => { check_storage()?; .Done }
+            .Register { path } => { let _ = core.register_repo(core.env()?.store, path)?; .Done }
+            .ForgetRepo { path } => { let _ = core.forget_repo(core.env()?.store, path)?; .Done }
             .Settings { settings } => { save_settings(settings)?; .Done }
             .Remember { session } => { remember_session(session)?; .Done }
             .SettingsOp { op } => match op {

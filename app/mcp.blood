@@ -15,6 +15,10 @@ priv const INSTRUCTIONS: str = "Monodrive: an always-current index of this Mac's
 struct McpSession {
     profile: core.McpProfile
     settings: str
+    store: core.Store
+    home: str
+    /// The LocalSend devices this session listed, which it may send to.
+    nearby: Vec<core.McpDevice> = []
     /// Read on the first request that needs them, since their schemas are
     /// worked out each time core lists them.
     tools: Vec<core.ToolListed> = []
@@ -35,9 +39,10 @@ priv fn agent_settings(settings: str) -> AgentSettings needs { core.Core } fails
 /// Starts a session. `profile` is the command line's; without one, Settings says.
 fn McpSession.open(profile: Option<core.McpProfile>) -> McpSession needs { core.Core } fails { core.Failure } {
     let paths = core.mcp_paths()?
+    let home = if core.said(try core.env())? is .Some(env) { env.home.clone() } else { "" }
     core.open_session(paths)?
     let saved: core.McpProfile = if agent_settings(paths.settings)?.agents_all_tools { .All } else { .Core }
-    McpSession { profile: profile ?? saved, settings: paths.settings.clone() }
+    McpSession { profile: profile ?? saved, settings: paths.settings.clone(), store: paths.store.clone(), home }
 }
 
 /// Whether the session offers `tool`: its profile does, this platform has it,
@@ -91,7 +96,7 @@ priv fn McpSession.call(mut session: McpSession, name: str, arguments: str) -> O
     if own is .Some(tool) {
         if !session.offers(tool.listed(), localsend) { return .None }
         let given = std.json.Value.parse(arguments) ?? std.json.Value.Null
-        return .Some(try { tool.run(given)?.result() } catch {
+        return .Some(try { tool.run(mut session, given)?.result() } catch {
             ToolError { code, message, retryable, path } => (ToolError { code, message, retryable, path }).result()
             core.Failure.Said(why) => ToolError.from_service(why)?.result()
             core.Failure.Cancelled => fail core.Failure.Cancelled

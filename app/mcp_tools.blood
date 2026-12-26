@@ -8,6 +8,8 @@ enum OwnTool {
     FolderSize, Overview, StorageScan, Duplicates, CleanupDuplicates, Organize, SuggestNames
     ListPlaces, Pin, Unpin, Eject, Connect, Disconnect, AddServer, ForgetServer
     ListSearches, SaveSearch, RenameSearch, RemoveSearch, CheckUpdates
+    ListWorktrees, WorktreeStatus, RemoveWorktree, ListRepos, RegisterRepo, ForgetRepo
+    ListCommands, RunCommand, LocalsendDevices, LocalsendSend
 }
 
 fn OwnTool.spec(tool: OwnTool) -> ToolSpec {
@@ -39,10 +41,20 @@ fn OwnTool.spec(tool: OwnTool) -> ToolSpec {
         .RenameSearch => rename_search_tool()
         .RemoveSearch => remove_search_tool()
         .CheckUpdates => check_updates_tool()
+        .ListWorktrees => list_worktrees_tool()
+        .WorktreeStatus => worktree_status_tool()
+        .RemoveWorktree => remove_worktree_tool()
+        .ListRepos => list_repos_tool()
+        .RegisterRepo => register_repo_tool()
+        .ForgetRepo => forget_repo_tool()
+        .ListCommands => list_commands_tool()
+        .RunCommand => run_command_tool()
+        .LocalsendDevices => localsend_devices_tool()
+        .LocalsendSend => localsend_send_tool()
     }
 }
 
-fn OwnTool.run(tool: OwnTool, arguments: std.json.Value) -> ToolReply needs { core.Core, std.sys.Clock } fails { ToolError, core.Failure } {
+fn OwnTool.run(tool: OwnTool, mut session: McpSession, arguments: std.json.Value) -> ToolReply needs { core.Core, std.sys.Clock } fails { ToolError, core.Failure } {
     match tool {
         .FindFiles => run_find_files(arguments_as(tool, arguments)?)?
         .Grep => run_grep(arguments_as(tool, arguments)?)?
@@ -74,6 +86,16 @@ fn OwnTool.run(tool: OwnTool, arguments: std.json.Value) -> ToolReply needs { co
         .RenameSearch => run_rename_search(arguments_as(tool, arguments)?)?
         .RemoveSearch => run_remove_search(arguments_as(tool, arguments)?)?
         .CheckUpdates => run_check_updates(arguments_as(tool, arguments)?)?
+        .ListWorktrees => run_list_worktrees(session, arguments_as(tool, arguments)?)?
+        .WorktreeStatus => run_worktree_status(session, arguments_as(tool, arguments)?)?
+        .RemoveWorktree => run_remove_worktree(arguments_as(tool, arguments)?)?
+        .ListRepos => run_list_repos(session, arguments_as(tool, arguments)?)?
+        .RegisterRepo => run_register_repo(session, arguments_as(tool, arguments)?)?
+        .ForgetRepo => run_forget_repo(session, arguments_as(tool, arguments)?)?
+        .ListCommands => run_list_commands(session, arguments_as(tool, arguments)?)?
+        .RunCommand => run_run_command(session, arguments_as(tool, arguments)?)?
+        .LocalsendDevices => run_localsend_devices(mut session, arguments_as(tool, arguments)?)?
+        .LocalsendSend => run_localsend_send(session, arguments_as(tool, arguments)?)?
     }
 }
 
@@ -100,8 +122,14 @@ struct ToolHints {
 }
 
 const READS: ToolHints = ToolHints { read_only: true, idempotent: true }
+/// It can reach another machine: an SSH server, a share, GitHub.
+const READS_NET: ToolHints = ToolHints { read_only: true, idempotent: true, open_world: true }
+const ADDS_IDEMPOTENT: ToolHints = ToolHints { idempotent: true }
+const ADDS_NET: ToolHints = ToolHints { open_world: true }
 /// It moves, renames, replaces or removes something.
 const CHANGES: ToolHints = ToolHints { destructive: true }
+const CHANGES_IDEMPOTENT: ToolHints = ToolHints { destructive: true, idempotent: true }
+const CHANGES_NET: ToolHints = ToolHints { destructive: true, open_world: true }
 
 @derive(std.Json)
 priv struct ToolEntry {
@@ -222,16 +250,17 @@ priv struct ChangedSaid {
     path: str
     to: Option<str>
     error: Option<str>
+    /// How a copy's data was written: clone when it shares blocks with its source on one APFS volume.
     method: Option<CopyMethod>
 }
 
 @derive(std.Json, Copy)
 @std.Json(rename_all: "snake_case")
-priv enum CopyMethod { Clone, Copy }
+enum CopyMethod { Clone, Copy }
 
 impl Shaped for CopyMethod {
     fn shape() -> Shape {
-        .Choice { about: "How a copy's data was written: clone when it shares blocks with its source on one APFS volume.", of: ["clone", "copy"] }
+        .Choice { about: "", of: ["clone", "copy"] }
     }
 }
 

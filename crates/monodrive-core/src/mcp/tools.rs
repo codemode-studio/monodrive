@@ -2,12 +2,15 @@
 //! whose `Call` decodes its arguments, calls one service and replies.
 
 mod changes;
+#[cfg(feature = "rules")]
 mod commands;
 mod edits;
 #[cfg(feature = "rules")]
 mod files;
+#[cfg(feature = "rules")]
 mod git;
 mod jobs;
+#[cfg(feature = "rules")]
 mod localsend;
 #[cfg(feature = "rules")]
 mod names;
@@ -249,6 +252,7 @@ const fn scan_timeout() -> u64 {
     30
 }
 
+#[cfg(feature = "rules")]
 const fn short_timeout() -> u64 {
     10
 }
@@ -627,6 +631,7 @@ pub const TOOLS: &[Tool] = &[
         "Remove a saved search from the sidebar. Changes no files.",
     ),
     // All: Git.
+    #[cfg(feature = "rules")]
     tool::<git::ListWorktrees>(
         "list_worktrees",
         All,
@@ -636,6 +641,7 @@ pub const TOOLS: &[Tool] = &[
         index, and every registered one. Prunable is Git's view, never a sign a folder is safe to \
         delete. Fetches nothing.",
     ),
+    #[cfg(feature = "rules")]
     tool::<git::WorktreeStatus>(
         "worktree_status",
         All,
@@ -643,6 +649,7 @@ pub const TOOLS: &[Tool] = &[
         "One worktree's branch, HEAD and upstream, ahead and behind when fetched, and how many paths \
         are staged, unstaged, conflicted and untracked. Fetches nothing and takes no locks.",
     ),
+    #[cfg(feature = "rules")]
     tool::<git::RemoveWorktree>(
         "remove_worktree",
         All,
@@ -654,18 +661,21 @@ pub const TOOLS: &[Tool] = &[
         token and moves nothing; dry_run: true always does. confirm: token removes it. Pass repo \
         when the folder is gone.",
     ),
+    #[cfg(feature = "rules")]
     tool::<git::ListRepos>(
         "list_repos",
         All,
         Hints::READ,
         "The Git repositories registered in Monodrive, marked when unavailable.",
     ),
+    #[cfg(feature = "rules")]
     tool::<git::RegisterRepo>(
         "register_repo",
         All,
         Hints::ADD.idempotent(),
         "Register the Git repository path is in. Changes nothing in it.",
     ),
+    #[cfg(feature = "rules")]
     tool::<git::ForgetRepo>(
         "forget_repo",
         All,
@@ -674,6 +684,7 @@ pub const TOOLS: &[Tool] = &[
         untouched.",
     ),
     // All: saved commands and the app.
+    #[cfg(feature = "rules")]
     tool::<commands::ListCommands>(
         "list_commands",
         All,
@@ -681,6 +692,7 @@ pub const TOOLS: &[Tool] = &[
         "The commands the user saved in Monodrive: name, program and arguments, what they run on and \
         where. Only the user saves commands.",
     ),
+    #[cfg(feature = "rules")]
     tool::<commands::RunCommand>(
         "run_command",
         All,
@@ -690,6 +702,7 @@ pub const TOOLS: &[Tool] = &[
         token; confirm: token runs exactly that. Not undoable.",
     ),
     // All: LocalSend.
+    #[cfg(feature = "rules")]
     tool::<localsend::LocalsendDevices>(
         "localsend_devices",
         All,
@@ -698,6 +711,7 @@ pub const TOOLS: &[Tool] = &[
         Listens for wait_seconds and asks this Mac's Wi-Fi and Ethernet subnets; never announces \
         this Mac.",
     ),
+    #[cfg(feature = "rules")]
     tool::<localsend::LocalsendSend>(
         "localsend_send",
         All,

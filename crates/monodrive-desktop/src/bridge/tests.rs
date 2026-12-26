@@ -1,7 +1,6 @@
 use super::*;
 use crate::service::Event;
-use monodrive_core::worktrees::Git;
-use std::process::Command;
+use std::path::PathBuf;
 
 pub(super) fn desk() -> Desk {
     Desk::new(
@@ -19,41 +18,31 @@ pub(super) fn begin(desk: &Desk, run: u64) {
 
 #[test]
 fn a_reviewed_removal_is_held_with_its_risk_under_the_requests_id() {
-    let Ok(git) = Git::find() else {
-        return;
-    };
-    let dir = tempfile::tempdir().unwrap();
-    let root = monodrive_core::paths::canonical(dir.path()).unwrap();
-    let (main, linked) = (root.join("app"), root.join("fix"));
-    std::fs::create_dir(&main).unwrap();
-    let run_git = |args: &[&str]| {
-        let out = Command::new(&git.program)
-            .arg("-C")
-            .arg(&main)
-            .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
-            .args(args)
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "{args:?}");
-    };
-    run_git(&["init", "-b", "main"]);
-    run_git(&["commit", "--allow-empty", "-m", "Start"]);
-    run_git(&["worktree", "add", "-b", "fix", linked.to_str().unwrap()]);
-    std::fs::write(linked.join("new.txt"), "x").unwrap();
-
     let desk = desk();
-    let removal = |path: &Path| {
+    let hold = |with_folder: bool| {
         serde_json::to_vec(&serde_json::json!({
-            "Worktrees": { "ask": { "Removal": { "repo": linked, "path": path } } }
+            "Worktrees": {
+                "ask": {
+                    "HoldRemoval": {
+                        "repo": "/tmp/app/.git",
+                        "path": "/tmp/fix",
+                        "confirmed": {
+                            "files": ["? new.txt"],
+                            "paths": 1,
+                            "changed": 42,
+                            "commits": [],
+                            "unpushed": 0,
+                            "detached": false
+                        },
+                        "with_folder": with_folder
+                    }
+                }
+            }
         }))
         .unwrap()
     };
     begin(&desk, 7);
-    desk.answer(7, &removal(&linked)).unwrap().unwrap();
-    begin(&desk, 8);
-    desk.answer(8, &removal(&main)).unwrap().unwrap_err();
-    assert!(desk.replies.take(8).is_none());
-
+    desk.answer(7, &hold(true)).unwrap().unwrap();
     let Some(Pending::Operation(ops::Request::RemoveWorktree {
         repo,
         path,
@@ -63,17 +52,16 @@ fn a_reviewed_removal_is_held_with_its_risk_under_the_requests_id() {
     else {
         panic!("nothing held");
     };
-    assert_eq!((repo, path), (main.join(".git"), linked.clone()));
+    assert_eq!(
+        (repo, path),
+        (PathBuf::from("/tmp/app/.git"), PathBuf::from("/tmp/fix"))
+    );
     assert_eq!(confirmed.files, ["? new.txt"]);
+    assert_eq!(confirmed.changed, 42);
     assert!(with_folder);
 
-    std::fs::rename(&linked, root.join("parked")).unwrap();
     begin(&desk, 9);
-    let gone = serde_json::json!({
-        "Worktrees": { "ask": { "Removal": { "repo": main, "path": linked } } }
-    });
-    let gone = serde_json::to_vec(&gone).unwrap();
-    desk.answer(9, &gone).unwrap().unwrap();
+    desk.answer(9, &hold(false)).unwrap().unwrap();
     assert!(matches!(
         desk.replies.take(9),
         Some(Pending::Operation(ops::Request::RemoveWorktree {

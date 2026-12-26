@@ -4,6 +4,7 @@
 
 use crate::disk::{executable, exited};
 use crate::os_ext::{CommandExt as _, OsStrExt};
+#[cfg(feature = "rules")]
 use crate::places::{self, Registration};
 use serde::{Deserialize, Serialize};
 use std::io::{self, Read};
@@ -150,6 +151,7 @@ pub struct Removal {
 
 /// Every repository a scan found with a worktree besides its own checkout,
 /// and each registered one, with what Git couldn't answer for.
+#[cfg(feature = "rules")]
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Found {
     pub repositories: Vec<Inventory>,
@@ -157,6 +159,7 @@ pub struct Found {
     pub problems: Vec<String>,
 }
 
+#[cfg(feature = "rules")]
 impl Status {
     pub fn is_clean(&self) -> bool {
         self.staged + self.unstaged + self.conflicted + self.untracked == 0
@@ -201,7 +204,7 @@ impl Git {
     /// Runs git in `dir` with `args`, in an environment of Monodrive's own,
     /// and returns what it printed. Stops it when it runs past the timeout
     /// or prints more than Monodrive reads.
-    fn run(&self, dir: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
+    pub fn run(&self, dir: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
         let passed = ["HOME", "XDG_CONFIG_HOME", "DEVELOPER_DIR", "SYSTEMROOT"]
             .into_iter()
             .filter_map(|key| Some((key, std::env::var_os(key)?)));
@@ -333,7 +336,7 @@ fn developer_tools() -> bool {
 }
 
 /// The folder `dir` is checked to be one Git can be asked about.
-fn folder(dir: &Path) -> Result<(), String> {
+pub fn folder(dir: &Path) -> Result<(), String> {
     match std::fs::metadata(dir) {
         Ok(meta) if meta.is_dir() => Ok(()),
         Ok(_) => Err(format!("{} isn't a folder.", dir.display())),
@@ -624,6 +627,7 @@ fn normalized(path: &Path) -> PathBuf {
 /// repository, each listed once by Git. A linked worktree's `.git` is a file
 /// that names its repository, so Git runs once per repository. Fetches and
 /// changes nothing. Runs Git, so call it off the UI thread.
+#[cfg(feature = "rules")]
 pub fn scan(
     git: &Git,
     store: &places::Store,
@@ -669,14 +673,17 @@ pub fn scan(
 }
 
 /// What the index is asked for: files named exactly `.git`.
+#[cfg(feature = "rules")]
 const GIT_FILES: &str = "^.git .git$ kind:file";
 /// The most `.git` files a scan reads.
+#[cfg(feature = "rules")]
 const SCANNED: usize = 20_000;
 
 /// The common Git folder a linked worktree's `.git` file leads to: its
 /// `gitdir` names `worktrees/<name>`, whose `commondir` names the common
 /// folder, relative to it. A submodule's `.git` names a folder under
 /// `modules` instead, which isn't a worktree.
+#[cfg(feature = "rules")]
 fn common_of_link(dot_git: &Path) -> Option<PathBuf> {
     let admin = link(dot_git, b"gitdir: ").ok()??;
     if admin.parent()?.file_name()? != "worktrees" {
@@ -688,6 +695,7 @@ fn common_of_link(dot_git: &Path) -> Option<PathBuf> {
 
 /// Remembers the repository `dir` is in, once however it's reached, and
 /// returns it as registered. Changes nothing in the repository.
+#[cfg(feature = "rules")]
 pub fn register(git: &Git, store: &places::Store, dir: &Path) -> Result<Registration, String> {
     let inventory = list(git, dir)?;
     let path = inventory
@@ -802,6 +810,70 @@ fn link(file: &Path, prefix: &[u8]) -> io::Result<Option<PathBuf>> {
     linked(file, prefix)?
         .map(crate::paths::canonical)
         .transpose()
+}
+
+/// What a safe non-blocking read of a link file (`.git`, `gitdir`, `commondir`) found.
+#[derive(Serialize)]
+pub enum LinkFile {
+    Dir,
+    Regular { text: String },
+    Missing,
+    Err { message: String },
+}
+
+/// Reads a small link file without blocking on a FIFO or filling memory.
+pub fn read_link_file(path: &Path) -> LinkFile {
+    match std::fs::metadata(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return LinkFile::Missing,
+        Err(e) => {
+            return LinkFile::Err {
+                message: e.to_string(),
+            };
+        }
+        Ok(meta) if meta.is_dir() => return LinkFile::Dir,
+        Ok(_) => {}
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NONBLOCK);
+    let opened = match options.open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return LinkFile::Missing,
+        Err(e) => {
+            return LinkFile::Err {
+                message: e.to_string(),
+            };
+        }
+    };
+    let shown = path.display();
+    match opened.metadata() {
+        Ok(meta) if meta.is_file() => {}
+        Ok(_) => {
+            return LinkFile::Err {
+                message: format!("{shown} isn't a regular file."),
+            };
+        }
+        Err(e) => {
+            return LinkFile::Err {
+                message: e.to_string(),
+            };
+        }
+    }
+    let mut bytes = Vec::new();
+    if let Err(e) = opened.take(LINK_LIMIT + 1).read_to_end(&mut bytes) {
+        return LinkFile::Err {
+            message: e.to_string(),
+        };
+    }
+    if bytes.len() as u64 > LINK_LIMIT {
+        return LinkFile::Err {
+            message: format!("{shown} is over {} KB.", LINK_LIMIT >> 10),
+        };
+    }
+    LinkFile::Regular {
+        text: String::from_utf8_lossy(&bytes).into_owned(),
+    }
 }
 
 /// What `link` reads, before following it, so it names a path that may be

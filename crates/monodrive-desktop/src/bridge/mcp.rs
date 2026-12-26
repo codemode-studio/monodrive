@@ -4,12 +4,13 @@
 use super::{Answer, Run, json, lock};
 use crate::service::Pending;
 use monodrive_core::{
-    mcp::{Change, Profile, Session, TOOLS, ToolError, code_of, local},
-    ops, places,
+    Origin, localsend,
+    mcp::{Change, Code, Profile, Session, TOOLS, ToolError, code_of, local},
+    ops, places, user_commands,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::path::PathBuf;
+use std::{path::PathBuf, time::Duration};
 
 #[derive(Deserialize)]
 pub(super) enum Ask {
@@ -39,6 +40,25 @@ pub(super) enum Ask {
     /// The paths the session's index finds by name, in fsearch's own
     /// language, or `None` when no tool has started one.
     Find { name: String, limit: usize },
+    /// Searches the session's index, starting it on first use.
+    SearchIndex { query: String, limit: usize },
+    /// Keeps a dry-run saved command under a session token.
+    KeepCommand { name: String, paths: Vec<PathBuf> },
+    /// Reads the saved command kept under a token without spending it.
+    KeptCommand { token: String },
+    /// Starts a saved command through the owner and returns its Run.
+    StartCommand { name: String, paths: Vec<PathBuf> },
+    /// Runs a previously kept saved command token through the owner.
+    ConfirmCommand { token: String },
+    /// Looks for nearby LocalSend devices using the session's identity.
+    LocalsendLook { wait_seconds: u64 },
+    /// Sends files or text to a LocalSend device using the session's identity.
+    LocalsendSend {
+        device: localsend::Device,
+        paths: Option<Vec<PathBuf>>,
+        text: Option<String>,
+        pin: Option<String>,
+    },
     /// The code an error from a service has.
     Code { message: String },
     /// Why `line` isn't JSON.
@@ -126,6 +146,105 @@ struct Ran {
     change: Change,
 }
 
+#[derive(Serialize)]
+struct SearchHit {
+    name: String,
+    path: String,
+}
+
+#[derive(Serialize)]
+struct SearchResult {
+    entries: Vec<SearchHit>,
+    error: Option<String>,
+}
+
+#[derive(Serialize)]
+struct KeptCommandValue {
+    name: String,
+    paths: Vec<String>,
+}
+
+#[derive(Serialize)]
+struct WireRun {
+    id: u64,
+    by: String,
+    state: user_commands::RunState,
+    invocations: Vec<Vec<String>>,
+    progress: Vec<WireProgress>,
+    head: String,
+    tail: String,
+    total: u64,
+    kept: u64,
+}
+
+#[derive(Serialize)]
+struct WireProgress {
+    ended: Option<WireEnded>,
+    millis: u64,
+}
+
+#[derive(Serialize)]
+enum WireEnded {
+    Exited { code: i32 },
+    Signaled { signal: i32 },
+    TimedOut,
+    Cancelled,
+    Failed { message: String },
+}
+
+impl From<user_commands::Run> for WireRun {
+    fn from(run: user_commands::Run) -> Self {
+        let by = match run.origin {
+            Origin::Window => "window".into(),
+            Origin::Agent { client: Some(name) } => name,
+            Origin::Agent { client: None } => "agent".into(),
+        };
+        let invocations = run
+            .plan
+            .invocations
+            .into_iter()
+            .map(|inv| {
+                inv.argv
+                    .into_iter()
+                    .map(|arg| arg.to_string_lossy().into_owned())
+                    .collect()
+            })
+            .collect();
+        let progress = run
+            .progress
+            .into_iter()
+            .map(|p| WireProgress {
+                ended: p.ended.map(|ended| match ended {
+                    user_commands::Ended::Exited(code) => WireEnded::Exited { code },
+                    user_commands::Ended::Signaled(signal) => WireEnded::Signaled { signal },
+                    user_commands::Ended::TimedOut => WireEnded::TimedOut,
+                    user_commands::Ended::Cancelled => WireEnded::Cancelled,
+                    user_commands::Ended::Failed(message) => WireEnded::Failed { message },
+                }),
+                millis: p.millis,
+            })
+            .collect();
+        Self {
+            id: run.id,
+            by,
+            state: run.state,
+            invocations,
+            progress,
+            head: run.output.head,
+            tail: run.output.tail,
+            total: run.output.total,
+            kept: run.output.kept,
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct WireSent {
+    files: usize,
+    bytes: u64,
+    declined: usize,
+}
+
 /// Runs `ask` over the session `Open` started.
 pub(super) fn with(run: &Run, ask: impl FnOnce(&mut Session) -> Answer) -> Answer {
     ask(lock(&run.desk.session)
@@ -186,6 +305,95 @@ impl Ask {
                 let found = index.named(&name, limit)?;
                 let paths = found.iter().filter_map(|entry| entry.path.to_str());
                 json(&Some(paths.collect::<Vec<_>>()))
+            }),
+            Self::SearchIndex { query, limit } => with(run, |session| {
+                let result = match session.index_find(&query, limit) {
+                    Ok(entries) => SearchResult {
+                        entries: entries
+                            .into_iter()
+                            .map(|(name, path)| SearchHit { name, path })
+                            .collect(),
+                        error: None,
+                    },
+                    Err(error) => SearchResult {
+                        entries: Vec::new(),
+                        error: Some(error),
+                    },
+                };
+                json(&result)
+            }),
+            Self::KeepCommand { name, paths } => {
+                with(run, |session| json(&session.keep_command(name, paths)))
+            }
+            Self::KeptCommand { token } => with(run, |session| {
+                let outcome = session
+                    .kept_command(&token)
+                    .map(|(name, paths)| KeptCommandValue { name, paths });
+                tried(outcome)
+            }),
+            Self::StartCommand { name, paths } => with(run, |session| {
+                tried(session.start_command(&name, paths).map(WireRun::from))
+            }),
+            Self::ConfirmCommand { token } => with(run, |session| {
+                tried(session.confirm_command(&token).map(WireRun::from))
+            }),
+            Self::LocalsendLook { wait_seconds } => with(run, |session| {
+                let outcome = session
+                    .localsend()
+                    .map(|identity| localsend::look(identity, Duration::from_secs(wait_seconds)));
+                tried(outcome)
+            }),
+            Self::LocalsendSend {
+                device,
+                paths,
+                text,
+                pin,
+            } => with(run, |session| {
+                let outcome = (|| -> Result<WireSent, ToolError> {
+                    let outgoing = match (paths, text) {
+                        (Some(paths), None) => localsend::Outgoing::Files(paths),
+                        (None, Some(text)) => localsend::Outgoing::Text(text),
+                        _ => return Err(ToolError::invalid("Pass either paths or text.")),
+                    };
+                    let identity = session.localsend()?;
+                    let sent = localsend::send(
+                        &identity,
+                        &device,
+                        &outgoing,
+                        pin.as_deref(),
+                        |_| {},
+                        &localsend::Cancel::new(),
+                    )
+                    .map_err(|e| {
+                        let code = match &e {
+                            localsend::SendError::Nothing => Code::InvalidArgument,
+                            localsend::SendError::NotFound(_) => Code::NotFound,
+                            localsend::SendError::Declined => Code::PermissionDenied,
+                            localsend::SendError::Pin { .. } => Code::AuthRequired,
+                            localsend::SendError::Busy | localsend::SendError::TooManyTries => {
+                                Code::Busy
+                            }
+                            localsend::SendError::Unreachable(_)
+                            | localsend::SendError::NoAnswer => Code::Unreachable,
+                            localsend::SendError::Cancelled | localsend::SendError::Failed(_) => {
+                                Code::Failed
+                            }
+                        };
+                        let error = ToolError::new(code, e.says(&device.alias));
+                        match e {
+                            localsend::SendError::NotFound(path) => {
+                                error.at(path.display().to_string())
+                            }
+                            _ => error,
+                        }
+                    })?;
+                    Ok(WireSent {
+                        files: sent.files,
+                        bytes: sent.bytes,
+                        declined: sent.declined,
+                    })
+                })();
+                tried(outcome)
             }),
             Self::Code { message } => json(&code_of(&message)),
             Self::Misread { line } => {

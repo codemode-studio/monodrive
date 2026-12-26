@@ -275,7 +275,7 @@ pub fn computer_name() -> String {
 }
 
 /// A device that answered, as LocalSend describes it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Device {
     pub alias: String,
     /// The SHA-256 of its certificate, which every request to it is pinned to.
@@ -291,7 +291,7 @@ pub struct Device {
     pub https: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, schemars::JsonSchema)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
     Phone,

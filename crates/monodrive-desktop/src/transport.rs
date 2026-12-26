@@ -199,9 +199,7 @@ impl Desktop {
             Task::Edit {
                 task: crate::edits::EditTask::Open { .. },
             } => &self.preview,
-            Task::ForgetRepo { .. } | Task::Register { .. } | Task::Dismiss { .. } => {
-                &self.analysis
-            }
+            Task::Dismiss { .. } => &self.analysis,
             _ => &self.operations,
         };
         queue.submit.send(request).is_ok()

@@ -9,7 +9,7 @@ use crate::{
     media::{self, MediaState, MediaTask},
     notify, onboarding, platform, quick_look,
     settings::{self, Settings},
-    sharing, storage,
+    sharing,
 };
 use monodrive_core::{
     archives, cloud, disk, info,
@@ -124,12 +124,6 @@ pub(crate) enum Task {
     },
     QuickLook {
         task: quick_look::Task,
-    },
-    ForgetRepo {
-        path: PathBuf,
-    },
-    Register {
-        path: PathBuf,
     },
     Open {
         path: PathBuf,
@@ -575,14 +569,6 @@ impl Worker {
                     dialogs.cancel(picker);
                 }
                 Event::PickerClosed { picker }
-            }
-            Task::ForgetRepo { path } => {
-                store()?.forget_repository(&path)?;
-                Event::Done
-            }
-            Task::Register { path } => {
-                storage::register(&path)?;
-                Event::Done
             }
             Task::Resolve { path, tab } => {
                 let real = path

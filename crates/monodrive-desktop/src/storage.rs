@@ -1,17 +1,10 @@
-//! Where the user's own things are, and adding a repository.
+//! Where the user's own things are.
 
 use monodrive_core::disk;
 use monodrive_core::paths;
 use monodrive_core::places;
-use monodrive_core::worktrees::{self, Git};
 use serde::Serialize;
-use std::path::{Path, PathBuf};
-
-pub(crate) fn register(folder: &Path) -> Result<(), String> {
-    let store = user_store()?;
-    let git = Git::find()?;
-    worktrees::register(&git, &store, folder).map(|_| ())
-}
+use std::path::PathBuf;
 
 fn user_store() -> Result<places::Store, String> {
     places::Store::user().ok_or_else(|| "Couldn't locate Monodrive's data folder.".to_string())

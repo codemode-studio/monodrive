@@ -7,6 +7,7 @@ use crate::Origin;
 use crate::disk::FileId;
 use crate::entries::{self, Entry};
 use crate::index::{self, Index, Status};
+#[cfg(feature = "rules")]
 use crate::localsend::{self, Device};
 #[cfg(feature = "rules")]
 use crate::ops::organize;
@@ -18,6 +19,7 @@ use crate::storage::Cleanup;
 use crate::user_commands::Run;
 #[cfg(feature = "rules")]
 use crate::volumes::{self, Volume};
+#[cfg(feature = "rules")]
 use crate::worktrees::Git;
 use serde_json::Value;
 use std::hash::{BuildHasher, RandomState};
@@ -40,6 +42,7 @@ pub struct Session {
     ops: ops::Client,
     /// The name the agent's MCP client gave, to attribute its changes.
     pub(super) client: Option<String>,
+    #[cfg(feature = "rules")]
     pub(super) places: places::Store,
     /// Where the startup disk's own folders are, which the Overview measures.
     #[cfg(feature = "rules")]
@@ -51,6 +54,7 @@ pub struct Session {
     #[cfg(feature = "rules")]
     pub(super) volumes: Box<dyn Fn() -> Vec<Volume> + Send>,
     /// Found on the first Git tool, and again until one is found.
+    #[cfg(feature = "rules")]
     git: Option<Git>,
     /// What dry runs planned, oldest first, so a confirm runs only that.
     previews: Vec<Kept>,
@@ -59,6 +63,7 @@ pub struct Session {
     /// This Mac's LocalSend identity, read on the first LocalSend tool.
     localsend: Option<Arc<crate::localsend::Identity>>,
     /// The LocalSend devices this session listed, which it may send to.
+    #[cfg(feature = "rules")]
     nearby: Vec<Device>,
     /// The folder `list_dir` last read whole, for the pages after its first.
     listed: Option<Listed>,
@@ -106,6 +111,7 @@ pub(super) enum Preview {
         name: String,
         paths: Vec<PathBuf>,
     },
+    #[cfg(feature = "rules")]
     Worktree(crate::ops::Request),
 }
 
@@ -116,6 +122,7 @@ impl Session {
             ops,
             client: None,
             remote: Connections::new(places.clone(), remote::ssh::connector()),
+            #[cfg(feature = "rules")]
             places,
             #[cfg(feature = "rules")]
             root: crate::paths::startup_disk(),
@@ -124,8 +131,10 @@ impl Session {
             #[cfg(feature = "rules")]
             volumes: Box::new(volumes::list),
             previews: Vec::new(),
+            #[cfg(feature = "rules")]
             git: None,
             localsend: None,
+            #[cfg(feature = "rules")]
             nearby: Vec::new(),
             listed: None,
         }
@@ -358,6 +367,7 @@ impl Session {
 
     /// Adds what a look found to the devices this session may send to,
     /// each once.
+    #[cfg(feature = "rules")]
     pub(super) fn heard(&mut self, devices: &[Device]) {
         for device in devices {
             match self
@@ -376,6 +386,7 @@ impl Session {
     }
 
     /// A device this session listed, by its fingerprint in any case.
+    #[cfg(feature = "rules")]
     pub(super) fn nearby(&self, fingerprint: &str) -> Option<Device> {
         self.nearby
             .iter()
@@ -479,7 +490,7 @@ impl Session {
         Ok((done.text, done.data))
     }
 
-    pub(super) fn localsend(&mut self) -> Result<Arc<crate::localsend::Identity>, ToolError> {
+    pub fn localsend(&mut self) -> Result<Arc<crate::localsend::Identity>, ToolError> {
         if let Some(identity) = &self.localsend {
             return Ok(identity.clone());
         }
@@ -488,6 +499,7 @@ impl Session {
         Ok(identity)
     }
 
+    #[cfg(feature = "rules")]
     pub(super) fn git(&mut self) -> Result<Git, ToolError> {
         let git = match self.git.take() {
             Some(git) => git,
@@ -495,6 +507,54 @@ impl Session {
         };
         self.git = Some(git.clone());
         Ok(git)
+    }
+
+    /// Searches the session's index, starting it on first use.
+    pub fn index_find(
+        &mut self,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<(String, String)>, String> {
+        let index = self.index().map_err(|e| e.message)?;
+        let entries = index.named(query, limit)?;
+        Ok(entries
+            .into_iter()
+            .map(|entry| (entry.name, entry.path.to_string_lossy().into_owned()))
+            .collect())
+    }
+
+    pub fn keep_command(&mut self, name: String, paths: Vec<PathBuf>) -> String {
+        self.keep(Preview::Command { name, paths })
+    }
+
+    pub fn kept_command(&mut self, token: &str) -> Result<(String, Vec<String>), ToolError> {
+        let Preview::Command { name, paths } = self.kept(token, None)? else {
+            return Err(ToolError::invalid("That token is another tool's plan."));
+        };
+        Ok((
+            name,
+            paths
+                .into_iter()
+                .map(|path| path.to_string_lossy().into_owned())
+                .collect(),
+        ))
+    }
+
+    pub fn start_command(&mut self, name: &str, paths: Vec<PathBuf>) -> Result<Run, ToolError> {
+        let run = self.run_command(name, paths)?;
+        self.runs()?
+            .into_iter()
+            .find(|started| started.id == run)
+            .ok_or_else(|| ToolError::from(format!("No run {run}.")))
+    }
+
+    pub fn confirm_command(&mut self, token: &str) -> Result<Run, ToolError> {
+        let Preview::Command { name, paths } = self.kept(token, None)? else {
+            return Err(ToolError::invalid("That token is another tool's plan."));
+        };
+        let started = self.start_command(&name, paths)?;
+        self.spent(token, None);
+        Ok(started)
     }
 
     #[cfg(feature = "rules")]

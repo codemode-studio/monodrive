@@ -41,6 +41,13 @@ test "a real repository crosses from Git to the page and the removal card" {
             assert dirty is .Pages { event: .WorktreeAsk { ask } } && ask.caution && ask.parts[1].lines == ["? b.txt"]
             let kept = last_answer(.Pages { task: .AskRemoveWorktree { repo: repo.common_dir.clone(), path: main.clone() } })
             assert kept is .Pages { event: .WorktreeAsk { ask } } && ask.refused && ask.title == "\"app\" stays" && !ask.parts[0].text.contains(main)
+
+            assert last_answer(.Register { path: linked.clone() }) is .Done
+            let reg_scan = last_answer(.Pages { task: .WorktreesScan { suggested: [] } })
+            assert reg_scan is .Pages { event: .Worktrees { data: reg_data } } && reg_data.repositories.len() == 1 && reg_data.repositories[0].registered
+            assert last_answer(.ForgetRepo { path: repo.common_dir.clone() }) is .Done
+            let unreg_scan = last_answer(.Pages { task: .WorktreesScan { suggested: [] } })
+            assert unreg_scan is .Pages { event: .Worktrees { data: unreg_data } } && unreg_data.repositories.is_empty()
         }
         for (id, task) in [(8u64, Task.Confirm { token: 9, folders: [] }), (10u64, Task.Dismiss { token: 7 }), (11u64, Task.Confirm { token: 7, folders: [] })] {
             assert submit(Request { id, task: task.clone() })

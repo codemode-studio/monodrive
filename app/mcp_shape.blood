@@ -39,6 +39,7 @@ struct ShapedAttrs {
 
 impl Shaped for str { fn shape() -> Shape { .Text } }
 impl Shaped for bool { fn shape() -> Shape { .Flag } }
+impl Shaped for u16 { fn shape() -> Shape { .Count { of: "u16", least: 0, most: 65_535 } } }
 impl Shaped for u64 { fn shape() -> Shape { .Count { of: "u64", least: 0, most: 0 } } }
 impl<T: Shaped> Shaped for Vec<T> { fn shape() -> Shape { .List([Shaped.shape<T>()]) } }
 impl<T: Shaped> Shaped for Option<T> { fn shape() -> Shape { .Maybe([Shaped.shape<T>()]) } }
@@ -61,6 +62,16 @@ fn shape_counted(move shape: Shape, of: str, least: u64, most: u64) -> Shape {
 }
 
 fn shape_record(about: str, move fields: Vec<ShapeField>) -> Shape { .Record { about: doc_line(about), fields: move fields } }
+
+/// Combines two record shapes' fields, matching serde's `#[serde(flatten)]`.
+fn merged_shape(a: Shape, b: Shape) -> Shape {
+    if a is .Record { about, fields } && b is .Record { fields: more, .. } {
+        let all = fields.clone()
+        all.append_cloned(more)
+        return .Record { about: about.clone(), fields: move all }
+    }
+    a.clone()
+}
 
 priv fn doc_line(doc: str) -> str { doc.replace("\n", " ") }
 

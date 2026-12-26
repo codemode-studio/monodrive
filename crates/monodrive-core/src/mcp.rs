@@ -15,7 +15,7 @@ mod server;
 mod session;
 mod tools;
 
-pub use contract::{Change, Page, Profile, ToolError, code_of};
+pub use contract::{Change, Code, Page, Profile, ToolError, code_of};
 pub use reading::{Item, Listed, Part, Seen, Short};
 #[cfg(feature = "rules")]
 pub use server::{Server, serve_stdio};

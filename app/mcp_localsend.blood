@@ -1,0 +1,186 @@
+namespace monodrive
+
+@derive(std.Json, Shaped, Copy)
+priv struct LocalsendDevicesArgs {
+    /// How long to look, 1 to 10 seconds.
+    wait_seconds: u64 = 3
+}
+
+impl Shaped for core.McpDeviceKind {
+    fn shape() -> Shape {
+        .Choice { about: "", of: ["phone", "computer", "browser", "headless", "server"] }
+    }
+}
+
+/// A device that answered, as LocalSend describes it.
+@derive(std.Json, Shaped)
+priv struct DeviceOut {
+    alias: str
+    /// The SHA-256 of its certificate, which every request to it is pinned to.
+    fingerprint: str
+    kind: core.McpDeviceKind
+    /// Such as "iPhone", "Samsung" or "Windows", when it says.
+    @std.Json(omit_empty: true) model: Option<str> = .None
+    /// An IP address, `fe80::1%4` for a link-local one.
+    host: str
+    port: u16
+    /// LocalSend's encryption, on unless the device turned it off.
+    https: bool
+}
+
+@derive(std.Json, Shaped)
+priv struct DevicesOut { devices: Vec<DeviceOut> }
+
+fn localsend_devices_tool() -> ToolSpec {
+    ToolSpec {
+        after: "run_command", profile: .All, hints: READS_NET
+        input: Shaped.shape<LocalsendDevicesArgs>(), output: Shaped.shape<DevicesOut>()
+        description: "Devices nearby with LocalSend open, each with the fingerprint localsend_send takes. Listens for wait_seconds and asks this Mac's Wi-Fi and Ethernet subnets; never announces this Mac."
+    }
+}
+
+priv fn device_kind_str(kind: core.McpDeviceKind) -> str {
+    match kind {
+        .Phone => "phone"
+        .Computer => "computer"
+        .Browser => "browser"
+        .Headless => "headless"
+        .Server => "server"
+    }
+}
+
+/// Whether `host` is a dotted-quad IPv4 address.
+priv fn is_ipv4(host: str) -> bool {
+    let parts = host.split(".")
+    if parts.len() != 4 { return false }
+    for part in parts {
+        if part.is_empty() || part.len() > 3 { return false }
+        let n = 0u64
+        for i in 0..part.len() {
+            let b = part.byte(i)
+            if b < '0' || b > '9' { return false }
+            n = n * 10 + (b - '0').to_u64()
+        }
+        if n > 255 { return false }
+    }
+    true
+}
+
+/// What `known` becomes when `fresh` claims its fingerprint, or `None` when
+/// nothing changes. Plain HTTP never replaces an HTTPS-verified device.
+fn merge_localsend_device(known: core.McpDevice, fresh: core.McpDevice) -> Option<core.McpDevice> {
+    if known.https && !fresh.https { return .None }
+    let better = is_ipv4(fresh.host) || !is_ipv4(known.host)
+    let merged = if known.https != fresh.https || better {
+        fresh.clone()
+    } else {
+        core.McpDevice { host: known.host.clone(), port: known.port, ..fresh.clone() }
+    }
+    if merged == known { .None } else { .Some(move merged) }
+}
+
+fn remember_localsend_devices(mut nearby: Vec<core.McpDevice>, devices: Vec<core.McpDevice>) {
+    for device in devices {
+        let found: Option<u64> = for i in 0..nearby.len() {
+            if nearby[i].fingerprint == device.fingerprint { break .Some(i) }
+        } else { .None }
+        if found is .Some(ix) {
+            if merge_localsend_device(nearby[ix], device) is .Some(merged) { nearby[ix] = move merged }
+        } else {
+            nearby.push(device.clone())
+        }
+    }
+}
+
+priv fn ascii_eq_ignore_case(a: str, b: str) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        let ca = a.byte(i)
+        let cb = b.byte(i)
+        let la = if ca >= 'A' && ca <= 'Z' { ca + 32u8 } else { ca }
+        let lb = if cb >= 'A' && cb <= 'Z' { cb + 32u8 } else { cb }
+        if la != lb { return false }
+    }
+    true
+}
+
+fn find_nearby_device(nearby: Vec<core.McpDevice>, fingerprint: str) -> Option<core.McpDevice> {
+    for device in nearby {
+        if ascii_eq_ignore_case(device.fingerprint, fingerprint) { return .Some(device.clone()) }
+    }
+    .None
+}
+
+fn run_localsend_devices(mut session: McpSession, args: LocalsendDevicesArgs) -> ToolReply needs { core.Core } fails { ToolError, core.Failure } {
+    let wait = if args.wait_seconds < 1 { 1u64 } else if args.wait_seconds > 10 { 10u64 } else { args.wait_seconds }
+    let devices = core.settled(core.session_localsend_look(wait)?)?
+    remember_localsend_devices(mut session.nearby, devices)
+    let text = if devices.is_empty() {
+        "No LocalSend device answered. A device needs LocalSend open on this network. If one has, macOS may be blocking Local Network access for the app that started this agent (System Settings > Privacy & Security > Local Network).\n"
+    } else {
+        let out = ""
+        for device in devices {
+            let model = if device.model is .Some(m) { ", $m" } else { "" }
+            out.push("${device.alias} (${device_kind_str(device.kind)}$model) ${device.fingerprint}\n")
+        }
+        move out
+    }
+    let out_devices: Vec<DeviceOut> = []
+    for d in devices {
+        out_devices.push(DeviceOut {
+            alias: d.alias.clone(), fingerprint: d.fingerprint.clone(), kind: d.kind
+            model: d.model.clone(), host: d.host.clone(), port: d.port, https: d.https
+        })
+    }
+    ToolReply.new(text, DevicesOut { devices: move out_devices })
+}
+
+@derive(std.Json, Shaped)
+priv struct LocalsendSendArgs {
+    /// A device's fingerprint, as localsend_devices listed it in this session.
+    fingerprint: str
+    /// Files or folders on this Mac.
+    paths: Option<Vec<str>> = .None
+    /// Text to send instead of paths, which the receiver shows as a message.
+    text: Option<str> = .None
+    /// The PIN the receiver asks for, if it asks.
+    pin: Option<str> = .None
+}
+
+@derive(std.Json, Shaped)
+priv struct SentOut {
+    /// The device's name.
+    to: str
+    files: u64
+    bytes: u64
+    /// Files it didn't take, when it took some.
+    declined: u64
+}
+
+fn localsend_send_tool() -> ToolSpec {
+    ToolSpec {
+        after: "localsend_devices", profile: .All, hints: ADDS_NET
+        input: Shaped.shape<LocalsendSendArgs>(), output: Shaped.shape<SentOut>()
+        description: "Send files, folders or text to a LocalSend device by a fingerprint localsend_devices listed in this session, and wait until they arrive; gives up if it doesn't accept within 5 minutes. LocalSend can take files from its favorites without asking anyone, so send only what the user asked to, to the device they named."
+    }
+}
+
+fn run_localsend_send(session: McpSession, args: LocalsendSendArgs) -> ToolReply needs { core.Core } fails { ToolError, core.Failure } {
+    let .Some(device) = find_nearby_device(session.nearby, args.fingerprint) else {
+        fail ToolError.new(.NotFound, "No device with fingerprint ${args.fingerprint} was listed in this session. localsend_devices lists them.")
+    }
+    let (paths, text): (Option<Vec<str>>, Option<str>) = match (args.paths, args.text) {
+        (.Some(given), .None) => (.Some(OwnTool.LocalsendSend.local(given)?), .None)
+        (.None, .Some(msg)) => (.None, .Some(msg.clone()))
+        _ => fail ToolError.new(.InvalidArgument, "Pass either paths or text.")
+    }
+    let sent = core.settled(core.session_localsend_send(device, paths, text, args.pin)?)?
+    let reply_text = if text.is_some() {
+        "Sent the text to ${device.alias}.\n"
+    } else {
+        let declined = if sent.declined == 0 { "" } else { ", ${sent.declined} declined" }
+        let s = if sent.files == 1 { "" } else { "s" }
+        "Sent ${sent.files} file$s (${sent.bytes} bytes) to ${device.alias}$declined.\n"
+    }
+    ToolReply.new(reply_text, SentOut { to: device.alias, files: sent.files, bytes: sent.bytes, declined: sent.declined })
+}

@@ -97,6 +97,8 @@ pub(crate) struct Desk {
     runs: Mutex<HashMap<u64, Stop>>,
     scans: Mutex<HashMap<u64, Arc<Progress>>>,
     servers: browse::Servers,
+    /// Found on the first Git call, and again until one is found.
+    git: Mutex<Option<monodrive_core::worktrees::Git>>,
     /// An agent's session, for a desk that serves MCP instead of windows.
     session: Mutex<Option<Session>>,
 }
@@ -185,8 +187,19 @@ impl Desk {
             runs: Mutex::default(),
             scans: Mutex::default(),
             servers: browse::Servers::default(),
+            git: Mutex::default(),
             session: Mutex::default(),
         }
+    }
+
+    pub(super) fn git(&self) -> Result<monodrive_core::worktrees::Git, String> {
+        let mut guard = lock(&self.git);
+        if let Some(git) = guard.as_ref() {
+            return Ok(git.clone());
+        }
+        let git = monodrive_core::worktrees::Git::find()?;
+        *guard = Some(git.clone());
+        Ok(git)
     }
 
     pub(crate) fn cancel(&self, run: u64) {

@@ -6,7 +6,8 @@ priv layer Answering(said: str): core.Core {
 }
 
 priv fn reply_of(tool: OwnTool, arguments: str) -> ToolReply needs { core.Core, std.sys.Clock } {
-    try { tool.run(std.json.Value.parse(arguments) ?? .Null)? } catch {
+    let session = McpSession { profile: .All, settings: "", store: core.Store { places: "", recents: "" }, home: "" }
+    try { tool.run(mut session, std.json.Value.parse(arguments) ?? .Null)? } catch {
         ToolError { message, .. } => ToolReply { text: "failed: $message", data: "{}" }
         core.Failure.Said(why) => ToolReply { text: "said: $why", data: "{}" }
         core.Failure.Cancelled => ToolReply { text: "cancelled", data: "{}" }

@@ -1,0 +1,267 @@
+namespace monodrive
+
+priv fn wt_git(dir: str, args: Vec<str>) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let argv: Vec<str> = [
+        "git", "-C", dir.clone(), "-c", "user.name=Monodrive", "-c", "user.email=test@monodrive.invalid"
+        "-c", "init.defaultBranch=main"
+    ]
+    for arg in args { argv.push(arg.clone()) }
+    let _ = std.sys.Process.run(std.sys.argv_command(argv))?
+}
+
+priv fn wt_git_out(dir: str, args: Vec<str>) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let cmd = std.sys.command("git")
+    std.sys.arg(mut cmd, "-C")
+    std.sys.arg(mut cmd, dir)
+    for arg in args { std.sys.arg(mut cmd, arg) }
+    std.sys.Process.run(cmd)?.stdout.trim().clone()
+}
+
+priv fn wt_repo(dir: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    std.sys.Fs.make_dir_all(dir)?
+    wt_git(dir, ["init", "-q", "-b", "main"])?
+    wt_git(dir, ["config", "core.excludesFile", "/dev/null"])?
+    std.sys.write_text("$dir/a", "one\n")?
+    wt_git(dir, ["add", "a"])?
+    wt_git(dir, ["commit", "-q", "-m", "a"])?
+}
+
+priv fn wt_commit(dir: str, file: str, text: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    std.sys.write_text("$dir/$file", text)?
+    wt_git(dir, ["add", file.clone()])?
+    wt_git(dir, ["commit", "-q", "-m", file.clone()])?
+}
+
+priv fn wt_script(dir: str, name: str, body: str) -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let path = "$dir/$name"
+    std.sys.write_text(path, "#!/bin/sh\n$body\n")?
+    let _ = std.sys.Process.run(std.sys.argv_command(["chmod", "755", path.clone()]))?
+    path
+}
+
+priv fn wt_chmod(path: str, mode: str) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let _ = std.sys.Process.run(std.sys.argv_command(["chmod", mode.clone(), path.clone()]))?
+}
+
+priv fn find_wt(inv: core.Inventory, root: str, name: str) -> core.Worktree {
+    let target = "$root/$name"
+    for w in inv.worktrees { if w.path == target { return w.clone() } }
+    core.Worktree { path: "" }
+}
+
+priv fn wt_why<T>(move r: Result<T, core.Failure>) -> str {
+    match move r { .Ok(_) => "", .Err(.Said(why)) => why, .Err(.Cancelled) => "cancelled" }
+}
+
+priv fn nul_bytes(parts: Vec<str>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for part in parts {
+        for i in 0..part.len() { out.push(part.byte(i)) }
+        out.push(0u8)
+    }
+    out
+}
+
+test "parse_worktree_list handles main, bare, detached, unborn, locks and newlines" {
+    let raw = nul_bytes([
+        "worktree /r/main", "HEAD 1111111111111111111111111111111111111111", "branch refs/heads/main", ""
+        "worktree /r/new\nline", "HEAD 2222222222222222222222222222222222222222", "detached", "locked on a\ndrive", ""
+        "worktree /r/unborn", "HEAD 0000000000000000000000000000000000000000", "branch refs/heads/init", "locked", "prunable gone", ""
+        "worktree /r/bare.git", "bare", ""
+    ])
+    let trees = core.parse_worktree_list(raw.view_of())
+    assert trees.len() == 4
+    assert trees[0].main && trees[0].branch == .Some("main") && trees[0].head == .Some("1111111111111111111111111111111111111111")
+    assert !trees[1].main && trees[1].path == "/r/new\nline" && trees[1].branch.is_none() && trees[1].locked == .Some("on a\ndrive")
+    assert trees[2].head.is_none() && trees[2].locked == .Some("") && trees[2].prunable == .Some("gone")
+    assert trees[3].bare && trees[3].branch.is_none() && trees[3].head.is_none()
+}
+
+test "parse_own_filters refuses local and worktree clean or process filters only" {
+    let raw = nul_bytes([
+        "global", "filter.lfs.clean\ngit-lfs clean -- %f"
+        "system", "filter.sys.process\nproc"
+        "local", "filter.safe.smudge\ncat"
+        "local", "filter.empty.clean\n"
+        "local", "filter.my.dot.clean\nsh -c evil"
+        "worktree", "filter.wt.process\nevil"
+        "local", "filter.my.dot.process\nevil2"
+    ])
+    assert core.parse_own_filters(raw.view_of()) == ["my.dot", "wt"]
+}
+
+test "parse_worktree_status counts changes, renames, ahead/behind and FNV-1a past ten files" {
+    let raw = nul_bytes([
+        "# branch.oid abcdef1234567890"
+        "# branch.head feature/x"
+        "# branch.upstream origin/feature/x"
+        "# branch.ab +3 -2"
+        "1 MM N... 100644 100644 100644 aaa bbb a.txt"
+        "2 R. N... 100644 100644 100644 aaa bbb R100 new name.txt", "old name.txt"
+        "u UU N... 100644 100644 100644 100644 aaa bbb ccc conf.txt"
+        "? untracked dir/"
+    ])
+    let s = core.parse_worktree_status(raw.view_of())
+    assert s.head == .Some("abcdef1234567890") && s.branch == .Some("feature/x") && s.upstream == .Some("origin/feature/x")
+    assert s.ahead_behind is .Some(ab) && ab.a == 3 && ab.b == 2
+    assert s.staged == 2 && s.unstaged == 1 && s.conflicted == 1 && s.untracked == 1 && s.paths == 4
+    assert s.files == ["M a.txt", "R new name.txt", "U conf.txt", "? untracked dir/"]
+
+    let eleven_a: Vec<str> = []
+    let eleven_b: Vec<str> = []
+    for i in 0..10u64 { eleven_a.push("? f$i"); eleven_b.push("? f$i") }
+    eleven_a.push("? f10")
+    eleven_b.push("? f10 renamed")
+    let sa = core.parse_worktree_status(nul_bytes(eleven_a).view_of())
+    let sb = core.parse_worktree_status(nul_bytes(eleven_b).view_of())
+    assert sa.files.len() == 10 && sa.files == sb.files && sa.paths == 11 && sb.paths == 11
+    assert sa.changed != sb.changed && sa.changed != 0
+}
+
+test "Blood worktrees rules match every Git state, filter guard, risk, removal guard, scan and registration" {
+    provide { std.sys.Host, core.Calls } {
+        let tmp = std.r#test.TempDir.with_prefix("monodrive-")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let root = std.sys.Fs.resolve(tmp.path())?
+        let main = "$root/répo ✓"
+        wt_repo(main)?
+        let head = wt_git_out(main, ["rev-parse", "HEAD"])?
+        wt_git(main, ["worktree", "add", "-q", "-b", "feature", "../wt feature"])?
+        wt_git(main, ["worktree", "add", "-q", "--detach", "../detached"])?
+        wt_git(main, ["worktree", "add", "-q", "-b", "locked", "../locked"])?
+        wt_git(main, ["worktree", "lock", "--reason", "on a\ndrive", "../locked"])?
+        wt_git(main, ["worktree", "add", "-q", "-b", "gone", "../gone"])?
+        std.sys.Fs.rename("$root/gone", "$root/moved away")?
+        wt_git(main, ["worktree", "add", "-q", "-b", "stale", "../stale"])?
+        std.sys.Fs.rename("$root/stale/.git", "$root/stale/dotgit")?
+        wt_git(main, ["worktree", "add", "-q", "-b", "replaced", "../replaced"])?
+        std.sys.Fs.rename("$root/replaced", "$root/replaced before")?
+        wt_repo("$root/replaced")?
+        wt_git(main, ["worktree", "add", "-q", "-b", "fifo", "../fifo"])?
+        std.sys.Fs.rename("$root/fifo/.git", "$root/fifo/dotgit")?
+        let _ = std.sys.Process.run(std.sys.argv_command(["mkfifo", "$root/fifo/.git"]))?
+        wt_git(main, ["worktree", "add", "-q", "-b", "huge", "../huge"])?
+        std.sys.Fs.rename("$root/huge/.git", "$root/huge/dotgit")?
+        std.sys.write_text("$root/huge/.git", std.text.from_utf8(Vec.filled(70_000, 'a')) ?? "")?
+        wt_git(main, ["worktree", "add", "-q", "-b", "closed", "../closed"])?
+        wt_chmod("$root/closed", "000")?
+        std.sys.Fs.make_dir_all("$main/src/deep")?
+        let _ = std.sys.Process.run(std.sys.argv_command(["ln", "-s", main.clone(), "$root/alias"]))?
+
+        let desk = core.Calls.open()
+        defer core.Calls.close(desk)
+        core.Calls.begin(desk, 1)
+        provide { core.Native(desk, 1) } {
+            let inv = core.list_worktrees(main)?
+            for input in ["$main/src/deep", "$main/.git", "$root/wt feature", "$root/detached", "$root/alias"] {
+                assert core.list_worktrees(input)? == inv
+            }
+            wt_chmod("$root/closed", "755")?
+            assert inv.common_dir == "$main/.git"
+            assert inv.worktrees.len() == 10
+            assert inv.worktrees[0].main
+            assert inv.worktrees[0].branch == .Some("main")
+            assert inv.worktrees[0].head == .Some(head)
+
+            assert find_wt(inv, root, "wt feature").state == .Ok && find_wt(inv, root, "detached").branch.is_none()
+            assert find_wt(inv, root, "locked").locked == .Some("on a\ndrive")
+            assert find_wt(inv, root, "gone").state == .Missing && find_wt(inv, root, "gone").prunable.is_some()
+            assert find_wt(inv, root, "stale").state == .Stale
+            assert find_wt(inv, root, "replaced").state == .Replaced
+            assert find_wt(inv, root, "fifo").state == .Unreadable("$root/fifo/.git isn't a regular file.")
+            assert find_wt(inv, root, "huge").state == .Unreadable("$root/huge/.git is over 64 KB.")
+            assert find_wt(inv, root, "closed").state is .Unreadable(why) && why.contains("Permission denied")
+
+            // Errors on non-repo, file, missing folder.
+            let plain = "/tmp/monodrive-wt-plain-${std.sys.Process.pid()}"
+            std.sys.Fs.make_dir_all(plain)?
+            defer { let _ = try std.sys.Fs.remove_tree(plain) }
+            std.sys.write_text("$root/file", "x")?
+            assert wt_why(try core.list_worktrees(plain)) == "$plain isn't in a Git repository."
+            assert wt_why(try core.list_worktrees("$root/file")) == "$root/file isn't a folder."
+            assert wt_why(try core.list_worktrees("$root/nope")).ends_with("doesn't exist.")
+
+            // Filter command guard & status never runs repo-configured commands.
+            let marker = "$root/marker"
+            let mark = wt_script(root, "mark", "echo ran >> '$marker'\ncat")?
+            wt_git(main, ["config", "core.fsmonitor", mark.clone()])?
+            wt_git(main, ["config", "filter.m.smudge", mark.clone()])?
+            let clean_st = core.worktree_status(main)?
+            assert clean_st.is_clean() && !std.sys.Fs.exists(marker)?
+            wt_git(main, ["config", "filter.m.clean", mark.clone()])?
+            assert wt_why(try core.worktree_status(main)) == "This repository's own config sets filters that run commands (m), so Monodrive skipped status."
+            assert !std.sys.Fs.exists(marker)?
+            wt_git(main, ["config", "--unset", "filter.m.clean"])?
+
+            // Risk, lone commits, detached commits, and all removal structural guards.
+            let feature = "$root/wt feature"
+            wt_commit(feature, "b", "b\n")?
+            std.sys.write_text("$feature/new", "x")?
+            let r = core.worktree_risk(feature)?
+            assert r.paths == 1 && r.files == ["? new"] && r.unpushed == 1 && r.commits.len() == 1 && !r.detached
+
+            wt_commit("$root/detached", "d", "d\n")?
+            let dr = core.worktree_risk("$root/detached")?
+            assert dr.unpushed == 1 && dr.detached && dr.paths == 0
+
+            // Refusals: main, locked, replaced, symlink, nested, submodules, non-member.
+            assert wt_why(try core.inspect_worktree(main, main)).contains("repository's own checkout")
+            assert wt_why(try core.inspect_worktree(main, "$root/locked")).contains("locked by Git: on a\ndrive")
+            assert wt_why(try core.inspect_worktree(main, "$root/replaced")).contains("holds another checkout")
+            assert wt_why(try core.inspect_worktree(main, root)).contains("isn't a worktree of")
+
+            wt_git(main, ["worktree", "add", "-q", "-b", "outer", "../outer"])?
+            wt_git(main, ["worktree", "add", "-q", "-b", "inner", "../outer/inner"])?
+            assert wt_why(try core.inspect_worktree(main, "$root/outer")).contains("holds another worktree")
+
+            wt_git(main, ["worktree", "add", "-q", "-b", "sym", "../sym"])?
+            std.sys.Fs.rename("$root/sym", "$root/sym-real")?
+            let _ = std.sys.Process.run(std.sys.argv_command(["ln", "-s", "$root/sym-real", "$root/sym"]))?
+            assert wt_why(try core.inspect_worktree(main, "$root/sym")).contains("is a link")
+
+            let sub = "$root/sub"
+            wt_repo(sub)?
+            wt_git(main, ["worktree", "add", "-q", "-b", "with-sub", "../with-sub"])?
+            wt_git("$root/with-sub", ["-c", "protocol.file.allow=always", "submodule", "add", "-q", "../sub", "sub"])?
+            assert wt_why(try core.inspect_worktree(main, "$root/with-sub")).contains("submodules")
+
+            // Missing worktree + relative-paths worktree.
+            let gone_rem = core.inspect_worktree(main, "$root/gone")?
+            assert gone_rem.folder.is_none() && gone_rem.registration == "$main/.git/worktrees/gone"
+            wt_git(main, ["worktree", "add", "--relative-paths", "-q", "-b", "rel", "../rel"])?
+            let rel_rem = core.inspect_worktree(main, "$root/rel")?
+            assert rel_rem.registration == "$main/.git/worktrees/rel" && rel_rem.folder == .Some("$root/rel")
+            std.sys.Fs.rename("$root/rel", "$root/rel-moved")?
+            let rel_gone = core.inspect_worktree(main, "$root/rel")?
+            assert rel_gone.registration == "$main/.git/worktrees/rel" && rel_gone.folder.is_none()
+
+            // Register, resolve, forget, and scan (ignoring .Trash, submodules, non-UTF8).
+            let store = core.Store { places: "$root/state/places.json", recents: "$root/state/recents.json" }
+            let lone = "$root/lone"
+            wt_repo(lone)?
+            let reg = core.register_repo(store, lone)?
+            assert reg.common_dir == "$lone/.git" && reg.path == lone
+            assert core.register_repo(store, "$lone/.git")? == reg
+            assert core.resolve_repos([reg.clone()])? == [.Available(lone.clone())]
+
+            let trashed = "$root/.Trash/old"
+            std.sys.Fs.make_dir_all(trashed)?
+            std.sys.write_text("$trashed/.git", "gitdir: $main/.git/worktrees/rel\n")?
+            let hits: Vec<core.IndexHit> = [
+                core.IndexHit { name: ".git", path: "$feature/.git" }
+                core.IndexHit { name: ".git", path: "$root/with-sub/sub/.git" }
+                core.IndexHit { name: ".git", path: "$trashed/.git" }
+                core.IndexHit { name: ".git", path: "$root/bad-\u{FFFD}/.git" }
+                core.IndexHit { name: ".gitignore", path: "$feature/.gitignore" }
+            ]
+            let scanned = core.scan_worktrees_from(store, hits, .Some("index busy"))?
+            assert scanned.problems == ["index busy"] && scanned.repositories.len() == 2
+            assert scanned.repositories[0].common_dir == "$lone/.git" && scanned.repositories[1].common_dir == "$main/.git"
+
+            std.sys.Fs.rename(lone, "$root/lone-moved")?
+            assert core.resolve_repos([reg.clone()])? == [.Unavailable("$lone no longer exists.")]
+            assert core.forget_repo(store, lone)? == reg
+            assert wt_why(try core.forget_repo(store, lone)) == "$lone isn't a registered repository."
+        }
+    }
+}

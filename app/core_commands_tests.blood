@@ -1,0 +1,145 @@
+namespace monodrive
+
+priv fn cmd_why<T>(move r: Result<T, core.Failure>) -> str {
+    match move r { .Ok(_) => "", .Err(.Said(why)) => why, .Err(.Cancelled) => "cancelled" }
+}
+
+priv fn base_cmd(program: str, args: Vec<str>) -> core.CommandDef {
+    core.CommandDef { name: "Test", program: program.clone(), args: args.clone() }
+}
+
+test "saved command validation checks names, placeholders, code injection, cwd, env secrets and bounds" {
+    let trimmed = core.validate_command(core.CommandDef { name: "  Spaced  ", ..base_cmd("/bin/sh", [core.CMD_PATHS]) })?
+    assert trimmed.name == "Spaced"
+    for ok in [
+        base_cmd("/bin/sh", ["-c", "for f; do echo \"$$f\"; done", "sh", core.CMD_PATHS])
+        base_cmd("/bin/sh", ["--", core.CMD_PATHS])
+        base_cmd("/bin/sh", [core.CMD_PATH, "-n", core.CMD_PATH])
+        base_cmd("tar", ["-c", "-f", "out.tar", core.CMD_PATHS])
+    ] {
+        let _ = core.validate_command(ok)?
+    }
+
+    let bad_env1: Map<str, str> = Map.new()
+    bad_env1.insert("1X", "")
+    let bad_env2: Map<str, str> = Map.new()
+    bad_env2.insert("GITHUB_TOKEN", "x")
+    let bad_env3: Map<str, str> = Map.new()
+    bad_env3.insert("my_password", "x")
+    let nul_arg = "a"
+    std.text.push_scalar(mut nul_arg, 0u32)
+    nul_arg.push("b")
+
+    let cases: Vec<(core.CommandDef, str)> = [
+        (core.CommandDef { name: " \n ", ..base_cmd("/bin/sh", [core.CMD_PATHS]) }, "Name the command")
+        (base_cmd("", []), "give a program to run")
+        (base_cmd("bin/tool", []), "give the program's absolute path")
+        (base_cmd("/bin/sh", ["--in={path}"]), "must be whole arguments")
+        (base_cmd("/bin/sh", [core.CMD_PATHS, core.CMD_PATHS]), "use {paths} once")
+        (base_cmd("/bin/sh", [core.CMD_PATH, core.CMD_PATHS]), "not both")
+        (base_cmd("/bin/sh", ["-c", core.CMD_PATH]), "would run a selected name as code")
+        (base_cmd("/bin/sh", ["-ec", core.CMD_PATHS]), "would run a selected name as code")
+        (base_cmd("python3", ["-c", core.CMD_PATH]), "would run a selected name as code")
+        (base_cmd("/usr/bin/osascript", ["-e", core.CMD_PATHS]), "would run a selected name as code")
+        (base_cmd("node", ["--eval", core.CMD_PATH]), "would run a selected name as code")
+        (base_cmd("ruby", ["-E", core.CMD_PATH]), "would run a selected name as code")
+        (core.CommandDef { cwd: .Folder("rel"), ..base_cmd("/bin/sh", [core.CMD_PATHS]) }, "give the folder's absolute path")
+        (core.CommandDef { env: move bad_env1, ..base_cmd("/bin/sh", [core.CMD_PATHS]) }, "isn't an environment variable name")
+        (core.CommandDef { env: move bad_env2, ..base_cmd("/bin/sh", [core.CMD_PATHS]) }, "looks like a secret")
+        (core.CommandDef { env: move bad_env3, ..base_cmd("/bin/sh", [core.CMD_PATHS]) }, "looks like a secret")
+        (core.CommandDef { timeout_seconds: 0, ..base_cmd("/bin/sh", [core.CMD_PATHS]) }, "give a timeout")
+        (core.CommandDef { timeout_seconds: 86_401, ..base_cmd("/bin/sh", [core.CMD_PATHS]) }, "give a timeout")
+        (core.CommandDef { output_limit: 10, ..base_cmd("/bin/sh", [core.CMD_PATHS]) }, "give an output limit")
+        (core.CommandDef { output_limit: 2_000_000, ..base_cmd("/bin/sh", [core.CMD_PATHS]) }, "give an output limit")
+        (base_cmd("/bin/sh", [move nul_arg]), "NUL")
+    ]
+    for (def, expected) in cases {
+        let why = cmd_why(try core.validate_command(def))
+        assert why.contains(expected)
+    }
+
+    let env: Map<str, str> = Map.new()
+    env.insert("Z", "1")
+    env.insert("A", "2")
+    assert core.encode_sorted_env(env) == "{\"A\":\"2\",\"Z\":\"1\"}"
+    assert std.json.encode(core.CommandCwd.Selection) == "\"selection\""
+    assert std.json.encode(core.CommandCwd.Home) == "\"home\""
+    assert std.json.encode(core.CommandCwd.Folder("/tmp")) == "{\"folder\":\"/tmp\"}"
+    assert std.json.decode<core.CommandCwd>("{\"folder\":\"/tmp\"}")? == .Folder("/tmp")
+}
+
+test "command preview resolves programs, checks sources, expands placeholders and enforces limits" {
+    provide { std.sys.Host, core.Calls } {
+        let tmp = std.r#test.TempDir.with_prefix("monodrive-")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let dir = std.sys.Fs.resolve(tmp.path())?
+        for folder in ["a", "b", "bin"] { std.sys.Fs.make_dir_all("$dir/$folder")? }
+        let fa = "$dir/a/f.txt"
+        let fb = "$dir/b/f.txt"
+        let odd = "$dir/a/-n $$(touch pwned).txt"
+        for f in [fa.clone(), fb.clone(), odd.clone()] { std.sys.write_text(f, "")? }
+        let tool = "$dir/bin/my-tool"
+        std.sys.write_text(tool, "#!/bin/sh\necho ok\n")?
+        let _ = std.sys.Process.run(std.sys.argv_command(["chmod", "755", tool.clone()]))?
+        let plain = "$dir/plain"
+        std.sys.write_text(plain, "not executable")?
+
+        let desk = core.Calls.open()
+        defer core.Calls.close(desk)
+        core.Calls.begin(desk, 1)
+        provide { core.Native(desk, 1) } {
+            let each = base_cmd(tool, [core.CMD_PATH])
+            let plan = core.preview_command(each, [fa.clone(), fb.clone()], dir)?
+            assert plan.invocations.len() == 2
+            assert plan.invocations[0].cwd == "$dir/a" && plan.invocations[0].argv == [tool.clone(), fa.clone()]
+            assert plan.invocations[1].cwd == "$dir/b" && plan.invocations[1].argv == [tool.clone(), fb.clone()]
+
+            let all = base_cmd(tool, ["--", core.CMD_PATHS])
+            let single = core.preview_command(all, [fa.clone(), odd.clone()], dir)?
+            assert single.invocations.len() == 1 && single.invocations[0].argv == [tool.clone(), "--", fa.clone(), odd.clone()]
+            assert cmd_why(try core.preview_command(all, [fa.clone(), fb.clone()], dir)).contains("more than one folder")
+
+            let home_cmd = core.CommandDef { cwd: .Home, ..base_cmd(tool, []) }
+            let hp = core.preview_command(home_cmd, [], dir)?
+            assert hp.invocations.len() == 1 && hp.invocations[0].cwd == dir && hp.invocations[0].argv == [tool.clone()]
+
+            let by_name = base_cmd("my-tool", [core.CMD_PATH])
+            assert cmd_why(try core.preview_command(by_name, [fa.clone()], dir)).starts_with("my-tool isn't on PATH")
+            by_name.env.insert("PATH", "$dir/bin")
+            assert core.preview_command(by_name, [fa.clone()], dir)?.invocations[0].argv[0] == tool
+
+            let files_only = core.CommandDef { sources: .Files, ..all.clone() }
+            let folders_only = core.CommandDef { sources: .Folders, ..all.clone() }
+            assert cmd_why(try core.preview_command(files_only, ["$dir/a"], dir)).contains("is a folder")
+            assert cmd_why(try core.preview_command(folders_only, [fa.clone()], dir)).contains("isn't a folder")
+            assert cmd_why(try core.preview_command(all, ["a/f.txt"], dir)).contains("a/f.txt: give the absolute path")
+            assert cmd_why(try core.preview_command(all, ["$dir/a/gone"], dir)).contains("doesn't exist")
+            assert cmd_why(try core.preview_command(all, [], dir)).contains("Select something")
+            assert cmd_why(try core.preview_command(base_cmd(plain, [core.CMD_PATHS]), [fa.clone()], dir)).contains("isn't an executable file")
+            assert cmd_why(try core.preview_command(core.CommandDef { cwd: .Folder("$dir/gone"), ..all.clone() }, [fa.clone()], dir)).contains("doesn't exist")
+
+            let too_many: Vec<str> = []
+            for _ in 0..1001u64 { too_many.push(fa.clone()) }
+            assert cmd_why(try core.preview_command(all, too_many, dir)).contains("at most 1000 items")
+        }
+    }
+}
+
+test "LocalSend device merging never downgrades HTTPS and prefers IPv4" {
+    let https_v6 = core.McpDevice { alias: "Phone", fingerprint: "AbCd", kind: .Phone, host: "fe80::1%4", port: 53317, https: true }
+    let http_v4 = core.McpDevice { alias: "Fake", fingerprint: "AbCd", kind: .Phone, host: "192.168.1.5", port: 53317, https: false }
+    let https_v4 = core.McpDevice { alias: "Phone 2", fingerprint: "AbCd", kind: .Phone, host: "192.168.1.5", port: 53317, https: true }
+
+    assert merge_localsend_device(https_v6, http_v4).is_none()
+    assert merge_localsend_device(https_v6, https_v4) == .Some(https_v4.clone())
+    assert merge_localsend_device(http_v4, https_v6) == .Some(https_v6.clone())
+    assert merge_localsend_device(https_v4, https_v4).is_none()
+
+    let nearby: Vec<core.McpDevice> = []
+    remember_localsend_devices(mut nearby, [http_v4.clone()])
+    remember_localsend_devices(mut nearby, [https_v6.clone()])
+    remember_localsend_devices(mut nearby, [http_v4.clone()])
+    assert nearby.len() == 1 && nearby[0].https
+    assert find_nearby_device(nearby, "abcd") == .Some(https_v6)
+    assert find_nearby_device(nearby, "nope").is_none()
+}

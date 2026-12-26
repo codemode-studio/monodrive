@@ -1,0 +1,351 @@
+namespace monodrive
+
+@derive(std.Json, Shaped)
+priv struct ListWorktreesArgs {
+    /// Any folder or worktree of the repository. Left out, every repository
+    /// on the disk with a linked worktree, found through the index, and
+    /// every registered one.
+    path: Option<str> = .None
+}
+
+@derive(std.Json, Shaped)
+priv struct TreeOut {
+    path: str
+    /// Absent when detached or bare.
+    @std.Json(omit_empty: true) branch: Option<str> = .None
+    @std.Json(omit_empty: true) head: Option<str> = .None
+    main: bool
+    bare: bool
+    /// Git's lock and its reason, maybe empty.
+    @std.Json(omit_empty: true) locked: Option<str> = .None
+    /// Why Git would prune it. Never a sign the folder is safe to delete.
+    @std.Json(omit_empty: true) prunable: Option<str> = .None
+    /// ok, missing, stale, replaced or unreadable.
+    state: str
+}
+
+@derive(std.Json, Shaped)
+priv struct TreesOut {
+    worktrees: Vec<TreeOut>
+    /// Repositories, or the index, that couldn't be read, with why.
+    @std.Json(omit_empty: true) problems: Option<Vec<str>> = .None
+}
+
+fn list_worktrees_tool() -> ToolSpec {
+    ToolSpec {
+        after: "remove_search", profile: .All, hints: READS
+        input: Shaped.shape<ListWorktreesArgs>(), output: Shaped.shape<TreesOut>()
+        description: "The Git worktrees of the repository path is in, the main one first, with branch, HEAD and state. Without path, every repository on the disk with a linked worktree, found through the index, and every registered one. Prunable is Git's view, never a sign a folder is safe to delete. Fetches nothing."
+    }
+}
+
+priv fn short_oid(head: str) -> str {
+    let pos = 0u64
+    let seen = 0u64
+    while pos < head.len() && seen < 7 {
+        let d = std.text.decode_char(head, pos)
+        pos += if d.len == 0 { 1u64 } else { d.len }
+        seen += 1
+    }
+    head[0..pos].clone()
+}
+
+priv fn worktree_line(wt: core.Worktree) -> str {
+    let about: Vec<str> = [if wt.branch is .Some(branch) { branch.clone() } else if wt.bare { "bare" } else { "detached" }]
+    if wt.head is .Some(head) { about.push(short_oid(head)) }
+    else if !wt.bare { about.push("no commits") }
+    if wt.main { about.push("main worktree") }
+    if wt.locked is .Some(why) {
+        about.push(if why == "" { "locked" } else { "locked: ${why.replace("\n", " ")}" })
+    }
+    match wt.state {
+        .Ok => {}
+        .Missing => about.push("missing")
+        .Stale => about.push("stale")
+        .Replaced => about.push("replaced")
+        .Unreadable(why) => about.push("unreadable: $why")
+    }
+    if wt.prunable is .Some(why) { about.push("prunable: ${why.replace("\n", " ")}") }
+    "${wt.path} (${std.text.join(about, ", ")})\n"
+}
+
+fn run_list_worktrees(session: McpSession, args: ListWorktreesArgs) -> ToolReply needs { core.Core } fails { ToolError, core.Failure } {
+    let repositories: Vec<core.Inventory> = []
+    let problems: Vec<str> = []
+    if args.path is .Some(path) {
+        let dir = OwnTool.ListWorktrees.local([path.clone()])?[0].clone()
+        repositories.push(core.list_worktrees(dir)?)
+    } else {
+        let hits = core.session_search_index(core.GIT_FILES_QUERY, core.WORKTREE_SCANNED)?
+        let found = core.scan_worktrees_from(session.store, hits.entries, hits.error)?
+        repositories = found.repositories
+        problems = found.problems
+    }
+    let blocks: Vec<str> = []
+    for repo in repositories {
+        let block = ""
+        for wt in repo.worktrees { block.push(worktree_line(wt)) }
+        blocks.push(move block)
+    }
+    let text = std.text.join(blocks, "\n")
+    if repositories.is_empty() { text.push("No worktrees found.\n") }
+    for problem in problems { text.push("Couldn't read: $problem\n") }
+    let worktrees: Vec<TreeOut> = []
+    for repo in repositories {
+        for wt in repo.worktrees {
+            let state = match wt.state {
+                .Ok => "ok"
+                .Missing => "missing"
+                .Stale => "stale"
+                .Replaced => "replaced"
+                .Unreadable(_) => "unreadable"
+            }
+            worktrees.push(TreeOut {
+                path: wt.path.clone(), branch: wt.branch.clone(), head: wt.head.clone()
+                main: wt.main, bare: wt.bare, locked: wt.locked.clone(), prunable: wt.prunable.clone(), state
+            })
+        }
+    }
+    ToolReply.new(text, TreesOut {
+        worktrees: move worktrees
+        problems: if problems.is_empty() { .None } else { .Some(move problems) }
+    })
+}
+
+@derive(std.Json, Shaped)
+priv struct WorktreeStatusArgs {
+    path: str
+    timeout_seconds: u64 = 10
+}
+
+@derive(std.Json, Shaped)
+priv struct TreeStatusOut {
+    @std.Json(omit_empty: true) branch: Option<str> = .None
+    @std.Json(omit_empty: true) head: Option<str> = .None
+    @std.Json(omit_empty: true) upstream: Option<str> = .None
+    /// Absent when the upstream isn't fetched.
+    @std.Json(omit_empty: true) ahead: Option<u64> = .None
+    @std.Json(omit_empty: true) behind: Option<u64> = .None
+    staged: u64
+    unstaged: u64
+    conflicted: u64
+    untracked: u64
+}
+
+fn worktree_status_tool() -> ToolSpec {
+    ToolSpec {
+        after: "list_worktrees", profile: .All, hints: READS
+        input: Shaped.shape<WorktreeStatusArgs>(), output: Shaped.shape<TreeStatusOut>()
+        description: "One worktree's branch, HEAD and upstream, ahead and behind when fetched, and how many paths are staged, unstaged, conflicted and untracked. Fetches nothing and takes no locks."
+    }
+}
+
+priv fn status_reply_text(status: core.Status) -> str {
+    let head = if status.head is .Some(h) { "at ${short_oid(h)}" } else { "no commits" }
+    let out = if status.branch is .Some(branch) { "$branch $head" } else { "detached $head" }
+    if status.upstream is .Some(upstream) {
+        if status.ahead_behind is .Some(ab) {
+            out.push(", tracking $upstream: ${ab.a} ahead, ${ab.b} behind\n")
+        } else {
+            out.push(", tracking $upstream, which isn't fetched, so ahead and behind are unknown\n")
+        }
+    } else if status.branch.is_some() {
+        out.push(", no upstream\n")
+    } else {
+        out.push("\n")
+    }
+    if status.is_clean() { out.push("clean\n") } else {
+        let counts: Vec<str> = []
+        for (n, label) in [(status.staged, "staged"), (status.unstaged, "unstaged"), (status.conflicted, "conflicted"), (status.untracked, "untracked")] {
+            if n > 0 { counts.push("$n $label") }
+        }
+        out.push("${std.text.join(counts, ", ")}\n")
+    }
+    out
+}
+
+fn run_worktree_status(session: McpSession, args: WorktreeStatusArgs) -> ToolReply needs { core.Core } fails { ToolError, core.Failure } {
+    let dir = OwnTool.WorktreeStatus.local([args.path.clone()])?[0].clone()
+    let status = core.worktree_status(dir, .Some(args.timeout_seconds))?
+    let ahead: Option<u64> = if status.ahead_behind is .Some(ab) { .Some(ab.a) } else { .None }
+    let behind: Option<u64> = if status.ahead_behind is .Some(ab) { .Some(ab.b) } else { .None }
+    ToolReply.new(status_reply_text(status), TreeStatusOut {
+        branch: status.branch.clone(), head: status.head.clone(), upstream: status.upstream.clone()
+        ahead, behind, staged: status.staged, unstaged: status.unstaged, conflicted: status.conflicted, untracked: status.untracked
+    })
+}
+
+@derive(std.Json, Shaped)
+priv struct RemoveWorktreeArgs {
+    /// The worktree, as list_worktrees gives it.
+    path: Option<str> = .None
+    /// Any folder of its repository, when the worktree's folder is gone.
+    repo: Option<str> = .None
+    dry_run: bool = false
+    /// A dry run's token: removes exactly what it showed.
+    confirm: Option<str> = .None
+    request_id: Option<str> = .None
+}
+
+/// What only the worktree holds, which would go to the Trash with it.
+@derive(std.Json, Shaped)
+priv struct AtRiskOut {
+    path: str
+    /// Uncommitted changes, and the first few paths.
+    uncommitted: u64
+    files: Vec<str>
+    /// Commits no other branch, tag or remote has, and the first few.
+    unpushed: u64
+    commits: Vec<str>
+    /// HEAD is on no branch, so Git may drop those commits at its next
+    /// cleanup, and undo can't bring them back after that.
+    detached: bool
+    /// The folder is gone, so only Git's registration goes.
+    folder_gone: bool
+    /// It stays.
+    @std.Json(omit_empty: true) branch: Option<str> = .None
+}
+
+fn remove_worktree_tool() -> ToolSpec {
+    ToolSpec {
+        after: "worktree_status", profile: .All, hints: CHANGES
+        input: Shaped.shape<RemoveWorktreeArgs>()
+        output: Shaped.shape<PlannedSaid<AtRiskOut>>()
+        description: "Move a linked worktree's folder to the Trash, then the folder Git keeps for it, so Git forgets it; undo brings both back and the branch stays. Refuses the main worktree, a locked one, one with submodules checked out, a link and one holding another worktree. When uncommitted changes or commits nothing else has would go with it, it returns them and a token and moves nothing; dry_run: true always does. confirm: token removes it. Pass repo when the folder is gone."
+    }
+}
+
+priv fn risk_reply_text(removal: core.Removal) -> str {
+    let risk = removal.risk
+    let out = if risk.is_empty() {
+        "${removal.worktree.path} holds nothing that isn't elsewhere.\n"
+    } else {
+        "${removal.worktree.path} holds work nothing else does.\n"
+    }
+    if risk.paths > 0 {
+        let changes = if risk.paths == 1 { "change" } else { "changes" }
+        out.push("${risk.paths} uncommitted $changes:\n")
+        for file in risk.files { out.push("  $file\n") }
+        if risk.paths > risk.files.len() { out.push("  and ${risk.paths - risk.files.len()} more\n") }
+    }
+    if risk.unpushed > 0 {
+        let on = if removal.worktree.branch is .Some(branch) {
+            "on $branch that no other branch, tag or remote has"
+        } else {
+            "on no branch, tag or remote"
+        }
+        let commits = if risk.unpushed == 1 { "commit" } else { "commits" }
+        out.push("${risk.unpushed} $commits $on:\n")
+        for commit in risk.commits { out.push("  ${short_oid(commit.hash)} ${commit.subject}\n") }
+        if risk.detached {
+            out.push("Git may drop them at its next cleanup; undo can't bring them back after that.\n")
+        }
+    }
+    if removal.folder.is_none() {
+        out.push("Its folder isn't where Git expects it, so only Git's registration goes.\n")
+    }
+    if removal.worktree.branch is .Some(branch) { out.push("The branch $branch stays.\n") }
+    out
+}
+
+fn run_remove_worktree(args: RemoveWorktreeArgs) -> ToolReply needs { core.Core } fails { ToolError, core.Failure } {
+    let tool = OwnTool.RemoveWorktree
+    if args.confirm is .Some(token) { return tool.confirm(token, args.request_id)? }
+    let .Some(given) = args.path else { fail ToolError.new(.InvalidArgument, "Give the worktree's path, or confirm a dry run's token.") }
+    let path = tool.local([given.clone()])?[0].clone()
+    let repo = if args.repo is .Some(repo) { tool.local([repo.clone()])?[0].clone() } else { path.clone() }
+    let removal = core.worktree_removal(repo, path)?
+    let token = core.keep_plan(std.Name.name(tool))?
+    let risk = removal.risk
+    if risk.is_empty() && !args.dry_run { return tool.confirm(token, args.request_id)? }
+    let plan = AtRiskOut {
+        path: removal.worktree.path.clone(), uncommitted: risk.paths, files: risk.files.clone(), unpushed: risk.unpushed
+        commits: risk.commits.map { commit => "${short_oid(commit.hash)} ${commit.subject}" }, detached: risk.detached
+        folder_gone: removal.folder.is_none(), branch: removal.worktree.branch.clone()
+    }
+    let text = "${risk_reply_text(removal)}Confirm with token $token within 10 minutes to move it to the Trash. undo brings it back.\n"
+    ToolReply.new(text, PlannedSaid { plan: Option.Some(move plan), token: .Some(move token) })
+}
+
+@derive(std.Json, Shaped, Copy)
+priv struct ListReposArgs {}
+
+@derive(std.Json, Shaped)
+priv struct RepoOut {
+    path: str
+    @std.Json(omit_empty: true) unavailable: Option<str> = .None
+}
+
+@derive(std.Json, Shaped)
+priv struct ReposOut { repos: Vec<RepoOut> }
+
+fn list_repos_tool() -> ToolSpec {
+    ToolSpec {
+        after: "remove_worktree", profile: .All, hints: READS
+        input: Shaped.shape<ListReposArgs>(), output: Shaped.shape<ReposOut>()
+        description: "The Git repositories registered in Monodrive, marked when unavailable."
+    }
+}
+
+fn run_list_repos(session: McpSession, _args: ListReposArgs) -> ToolReply needs { core.Core } fails { core.Failure } {
+    let saved = core.registered(session.store)?
+    let resolved = core.resolve_repos(saved)?
+    let repos: Vec<RepoOut> = []
+    for avail in resolved {
+        match avail {
+            .Available(path) => repos.push(RepoOut { path: path.clone() })
+            .Unavailable(why) => {
+                let path = saved[repos.len()].path.clone()
+                repos.push(RepoOut { path, unavailable: .Some(why.clone()) })
+            }
+        }
+    }
+    let text = if repos.is_empty() {
+        "No registered repositories.\n"
+    } else {
+        let out = ""
+        for repo in repos {
+            if repo.unavailable is .Some(why) { out.push("${repo.path} (unavailable: $why)\n") }
+            else { out.push("${repo.path}\n") }
+        }
+        move out
+    }
+    ToolReply.new(text, ReposOut { repos: move repos })
+}
+
+@derive(std.Json, Shaped)
+priv struct RegisterRepoArgs { path: str }
+
+@derive(std.Json, Shaped)
+priv struct RegisteredOut { path: str }
+
+fn register_repo_tool() -> ToolSpec {
+    ToolSpec {
+        after: "list_repos", profile: .All, hints: ADDS_IDEMPOTENT
+        input: Shaped.shape<RegisterRepoArgs>(), output: Shaped.shape<RegisteredOut>()
+        description: "Register the Git repository path is in. Changes nothing in it."
+    }
+}
+
+fn run_register_repo(session: McpSession, args: RegisterRepoArgs) -> ToolReply needs { core.Core } fails { ToolError, core.Failure } {
+    let dir = OwnTool.RegisterRepo.local([args.path.clone()])?[0].clone()
+    let repo = core.register_repo(session.store, dir)?
+    ToolReply.new("${repo.path}\n", RegisteredOut { path: repo.path })
+}
+
+@derive(std.Json, Shaped)
+priv struct ForgetRepoArgs { path: str }
+
+fn forget_repo_tool() -> ToolSpec {
+    ToolSpec {
+        after: "register_repo", profile: .All, hints: CHANGES_IDEMPOTENT
+        input: Shaped.shape<ForgetRepoArgs>(), output: Shaped.shape<RegisteredOut>()
+        description: "Forget a registered repository, by the path list_repos gives. Git and the files are untouched."
+    }
+}
+
+fn run_forget_repo(session: McpSession, args: ForgetRepoArgs) -> ToolReply needs { core.Core } fails { ToolError, core.Failure } {
+    let dir = OwnTool.ForgetRepo.local([args.path.clone()])?[0].clone()
+    let repo = core.forget_repo(session.store, dir)?
+    ToolReply.new("Forgot ${repo.path}; the repository is untouched.\n", RegisteredOut { path: repo.path })
+}

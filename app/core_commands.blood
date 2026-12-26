@@ -1,0 +1,355 @@
+namespace monodrive.core
+
+/// An argument that stands for every selected path, each its own argument.
+pub const CMD_PATHS: str = "{paths}"
+/// An argument that stands for one selected path; the command runs once per path.
+pub const CMD_PATH: str = "{path}"
+
+priv const CMD_TIMEOUT_MIN: u64 = 1
+priv const CMD_TIMEOUT_MAX: u64 = 86_400
+priv const CMD_OUTPUT_MIN: u64 = 1024
+priv const CMD_OUTPUT_MAX: u64 = 1_048_576
+priv const CMD_MOST_PATHS: u64 = 1000
+priv const CMD_DEFAULT_PATH: str = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+priv const CMD_SECRETS: [str; 7] = ["TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL", "API_KEY", "PRIVATE_KEY"]
+
+/// The folder a command runs in, matching `user_commands::Cwd` in `places.json`.
+@derive(Eq)
+pub enum CommandCwd {
+    Selection
+    Home
+    Folder(str)
+}
+
+impl std.Json for CommandCwd {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let raw = match x {
+            .Selection => "\"selection\""
+            .Home => "\"home\""
+            .Folder(dir) => "{\"folder\":${std.json.encode(dir)}}"
+        }
+        for i in 0..raw.len() {
+            if at < out.len { out[at] = raw.byte(i) }
+            at += 1
+        }
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> CommandCwd fails { std.json.Bad } {
+        std.Json.from_json_at(bytes, mut at, 0)?
+    }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> CommandCwd fails { std.json.Bad } {
+        while at < bytes.len && (bytes[at] == ' ' || bytes[at] == '\t' || bytes[at] == '\n' || bytes[at] == '\r') { at += 1 }
+        if at >= bytes.len { fail std.json.Bad { at, expected: "cwd", found: .Missing } }
+        if bytes[at] == '"' {
+            let name: str = std.Json.from_json_at(bytes, mut at, depth + 1)?
+            if name == "selection" { return .Selection }
+            if name == "home" { return .Home }
+            fail std.json.Bad { at, expected: "selection or home", found: .Other }
+        }
+        let obj: FolderCwd = std.Json.from_json_at(bytes, mut at, depth + 1)?
+        .Folder(obj.folder)
+    }
+    fn absent() -> CommandCwd fails { std.json.Bad } { .Selection }
+}
+
+@derive(std.Json)
+priv struct FolderCwd { folder: str }
+
+/// What a command runs on, matching `user_commands::Sources` in `places.json`.
+@derive(std.Json, Copy, Eq)
+@std.Json(rename_all: "snake_case")
+pub enum CommandSources { Files, Folders, Both }
+
+/// A command the user saved in `places.json`.
+@derive(std.Json, Eq)
+pub struct CommandDef {
+    name: str
+    program: str
+    args: Vec<str> = []
+    cwd: CommandCwd = .Selection
+    sources: CommandSources = .Both
+    env: Map<str, str> = Map.new()
+    timeout_seconds: u64 = 60
+    output_limit: u64 = 65_536
+}
+
+@derive(Eq)
+pub struct CommandInvocation { argv: Vec<str>, cwd: str }
+
+@derive(Eq)
+pub struct CommandPlan {
+    name: str
+    invocations: Vec<CommandInvocation>
+    env: Map<str, str>
+    timeout_seconds: u64
+    output_limit: u64
+}
+
+pub fn saved_commands(store: Store) -> Vec<CommandDef> needs { Core } fails { Failure } {
+    read(.Worktrees { ask: .Commands { store: store.clone() } })?
+}
+
+pub fn saved_command(store: Store, name: str) -> CommandDef needs { Core } fails { Failure } {
+    read(.Worktrees { ask: .Command { store: store.clone(), name: name.clone() } })?
+}
+
+pub fn command_takes(sources: CommandSources) -> str {
+    match sources {
+        .Files => "files"
+        .Folders => "folders"
+        .Both => "files and folders"
+    }
+}
+
+pub fn command_cwd_label(cwd: CommandCwd) -> str {
+    match cwd {
+        .Selection => "the selection's folder"
+        .Home => "home"
+        .Folder(dir) => dir.clone()
+    }
+}
+
+/// ASCII-only uppercasing, so byte lengths never change.
+priv fn ascii_upper(s: str) -> str {
+    let out = ""
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let ch = if b >= 'a' && b <= 'z' { b - 32u8 } else { b }
+        std.text.push_scalar(mut out, ch.to_u32())
+    }
+    move out
+}
+
+priv fn is_ascii_alpha(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') }
+priv fn is_ascii_digit(b: u8) -> bool { b >= '0' && b <= '9' }
+
+/// Trailing segment of `program`, matching `Path::file_name`.
+priv fn program_name(program: str) -> str {
+    let trimmed = program.clone()
+    while trimmed.len() > 1 && trimmed.ends_with("/") { trimmed = trimmed[..trimmed.len() - 1].clone() }
+    if trimmed == "/" { return "" }
+    let slash: Option<u64> = .None
+    for i in 0..trimmed.len() { if trimmed.byte(i) == '/' { slash = .Some(i) } }
+    if slash is .Some(at) { trimmed[at + 1..].clone() } else { trimmed }
+}
+
+/// Whether `program` runs the argument after `flag` as code, as `sh -c` does.
+pub fn runs_code(program: str, flag: str) -> bool {
+    let name = program_name(program)
+    match name {
+        "sh" | "bash" | "zsh" | "dash" | "ksh" | "fish" | "csh" | "tcsh" =>
+            return flag.starts_with("-") && !flag.starts_with("--") && flag.contains("c")
+        _ => {}
+    }
+    let end = name.len()
+    while end > 0 && (is_ascii_digit(name.byte(end - 1)) || name.byte(end - 1) == '.') { end -= 1 }
+    let stem = name[..end].clone()
+    match stem {
+        "python" => flag == "-c"
+        "perl" | "ruby" => flag == "-e" || flag == "-E"
+        "node" => flag == "-e" || flag == "--eval" || flag == "-p" || flag == "--print"
+        "osascript" => flag == "-e"
+        _ => false
+    }
+}
+
+priv fn contains_nul(s: str) -> bool {
+    for i in 0..s.len() { if s.byte(i) == 0u8 { return true } }
+    false
+}
+
+/// Sorted keys of `map`, matching Rust's `BTreeMap` order.
+pub fn sorted_keys(map: Map<str, str>) -> Vec<str> {
+    let keys = map.keys()
+    keys.sort()
+    keys
+}
+
+/// Encodes `env` as a JSON object with keys in alphabetical order, matching `BTreeMap`.
+pub fn encode_sorted_env(env: Map<str, str>) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    for key in sorted_keys(env) {
+        if env.lookup(key) is .Some(val) { w.field_str(key, val) }
+    }
+    w.end_object()
+    std.json.Writer.finish(move w)
+}
+
+/// Validates a saved command definition, returning it with its name trimmed.
+pub fn validate_command(def: CommandDef) -> CommandDef fails { Failure } {
+    let out = def.clone()
+    out.name = out.name.trim().clone()
+    if out.name.is_empty() || out.name.contains("\n") {
+        fail .Said("Name the command, on one line.")
+    }
+    try { check_command(out)? } catch {
+        Failure.Said(why) => fail .Said("${out.name}: $why")
+        Failure.Cancelled => fail Failure.Cancelled
+    }
+    out
+}
+
+priv fn check_command(def: CommandDef) fails { Failure } {
+    if def.program.is_empty() { fail .Said("give a program to run.") }
+    if !def.program.starts_with("/") && def.program.contains("/") {
+        fail .Said("give the program's absolute path, or a name to look up on PATH.")
+    }
+    if contains_nul(def.program) {
+        fail .Said("the program, arguments and environment can't hold a NUL byte.")
+    }
+    for arg in def.args {
+        if contains_nul(arg) { fail .Said("the program, arguments and environment can't hold a NUL byte.") }
+    }
+    for (_, val) in def.env.entries() {
+        if contains_nul(val) { fail .Said("the program, arguments and environment can't hold a NUL byte.") }
+    }
+    let path_count = 0u64
+    let paths_count = 0u64
+    for arg in def.args {
+        let is_ph = arg == CMD_PATH || arg == CMD_PATHS
+        if !is_ph && (arg.contains(CMD_PATH) || arg.contains(CMD_PATHS)) {
+            fail .Said("$arg: $CMD_PATH and $CMD_PATHS must be whole arguments, so a name is never split or joined.")
+        }
+        if arg == CMD_PATH { path_count += 1 }
+        if arg == CMD_PATHS { paths_count += 1 }
+    }
+    if path_count > 0 && paths_count > 0 { fail .Said("use $CMD_PATH or $CMD_PATHS, not both.") }
+    if paths_count > 1 { fail .Said("use $CMD_PATHS once.") }
+    for i in 0..def.args.len() {
+        if i + 1 < def.args.len() {
+            let next = def.args[i + 1]
+            if (next == CMD_PATH || next == CMD_PATHS) && runs_code(def.program, def.args[i]) {
+                fail .Said("$next after ${def.args[i]} would run a selected name as code. Pass the names after the script, as $$1 and on.")
+            }
+        }
+    }
+    if def.cwd is .Folder(dir) && !dir.starts_with("/") {
+        fail .Said("$dir: give the folder's absolute path.")
+    }
+    for key in sorted_keys(def.env) {
+        let valid = !key.is_empty()
+        for i in 0..key.len() {
+            let b = key.byte(i)
+            if !(b == '_' || is_ascii_alpha(b) || (i > 0 && is_ascii_digit(b))) { valid = false; break }
+        }
+        if !valid { fail .Said("$key isn't an environment variable name.") }
+        let upper = ascii_upper(key)
+        for word in CMD_SECRETS {
+            if upper.contains(word) {
+                fail .Said("$key looks like a secret. Commands are saved in plain text, so keep secrets where the program reads its own.")
+            }
+        }
+    }
+    if def.timeout_seconds < CMD_TIMEOUT_MIN || def.timeout_seconds > CMD_TIMEOUT_MAX {
+        fail .Said("give a timeout from $CMD_TIMEOUT_MIN to $CMD_TIMEOUT_MAX seconds.")
+    }
+    if def.output_limit < CMD_OUTPUT_MIN || def.output_limit > CMD_OUTPUT_MAX {
+        fail .Said("give an output limit from ${CMD_OUTPUT_MIN / 1024} KB to ${CMD_OUTPUT_MAX / 1_048_576} MB.")
+    }
+}
+
+priv fn resolve_program(program: str, search: str) -> str needs { Core } fails { Failure } {
+    if program.starts_with("/") {
+        if executable_paths([program.clone()])?[0] { return program.clone() }
+        fail .Said("$program isn't an executable file.")
+    }
+    let candidates: Vec<str> = []
+    for dir in search.split(":") {
+        if dir.starts_with("/") { candidates.push(join_path(dir, program)) }
+    }
+    if !candidates.is_empty() {
+        let ok = executable_paths(candidates)?
+        for i in 0..candidates.len() { if ok[i] { return candidates[i].clone() } }
+    }
+    fail .Said("$program isn't on PATH ($search).")
+}
+
+/// What running `definition` on `paths` would start, read from the disk now.
+pub fn preview_command(definition: CommandDef, paths: Vec<str>, home: str) -> CommandPlan needs { Core } fails { Failure } {
+    let def = validate_command(definition)?
+    let name = def.name.clone()
+    if paths.len() > CMD_MOST_PATHS {
+        fail .Said("Run $name on at most $CMD_MOST_PATHS items at once.")
+    }
+    let computer = if std.os.target() is .MacOs { "this Mac" } else { "this computer" }
+    for path in paths {
+        if !path.starts_with("/") {
+            fail .Said("$path: give the absolute path of an item on $computer; commands run on local items only.")
+        }
+    }
+    let probed = probe_paths(paths)?
+    for i in 0..paths.len() {
+        let shown = paths[i]
+        let is_dir = match probed[i].kind {
+            .Folder => true
+            .File | .Other => false
+            .Missing { .. } => fail .Said("$shown doesn't exist.")
+            .Err { message } => fail .Said("$shown: $message")
+        }
+        if def.sources == .Files && is_dir {
+            fail .Said("$shown is a folder, and this command runs on files only.")
+        }
+        if def.sources == .Folders && !is_dir {
+            fail .Said("$shown isn't a folder, and this command runs on folders only.")
+        }
+    }
+    let each = def.args.contains(CMD_PATH)
+    if paths.is_empty() && (each || def.args.contains(CMD_PATHS)) {
+        fail .Said("Select something for $name to run on.")
+    }
+    let search = def.env.lookup("PATH") ?? CMD_DEFAULT_PATH
+    let program = resolve_program(def.program, search)?
+
+    let groups: Vec<Vec<str>> = []
+    if each {
+        for path in paths { groups.push([path.clone()]) }
+    } else {
+        groups.push(paths.clone())
+    }
+
+    // Work out each invocation's cwd first, then probe all unique folders at once.
+    let cwds: Vec<str> = []
+    let unique: Vec<str> = []
+    for group in groups {
+        let dir = match def.cwd {
+            .Home => if home == "" { fail .Said("No home folder.") } else { home.clone() }
+            .Folder(d) => d.clone()
+            .Selection => {
+                if group.is_empty() { fail .Said("Select something; this command runs in the selection's folder.") }
+                let first = parent_dir(group[0])
+                for j in 1..group.len() {
+                    if parent_dir(group[j]) != first {
+                        fail .Said("The selection is in more than one folder, so there's no one folder to run in. Give the command a fixed folder or home.")
+                    }
+                }
+                move first
+            }
+        }
+        if !unique.contains(dir) { unique.push(dir.clone()) }
+        cwds.push(move dir)
+    }
+    let checked = probe_paths(unique)?
+    for i in 0..unique.len() {
+        let dir = unique[i]
+        match checked[i].kind {
+            .Folder => {}
+            .Missing { .. } => fail .Said("$dir doesn't exist.")
+            .Err { message } => fail .Said("$dir: $message")
+            .File | .Other => fail .Said("$dir isn't a folder.")
+        }
+    }
+
+    let invocations: Vec<CommandInvocation> = []
+    for i in 0..groups.len() {
+        let argv: Vec<str> = [program.clone()]
+        for arg in def.args {
+            if arg == CMD_PATH || arg == CMD_PATHS { argv.append_cloned(groups[i]) }
+            else { argv.push(arg.clone()) }
+        }
+        invocations.push(CommandInvocation { argv: move argv, cwd: cwds[i].clone() })
+    }
+    CommandPlan {
+        name: def.name, invocations: move invocations, env: def.env
+        timeout_seconds: def.timeout_seconds, output_limit: def.output_limit
+    }
+}

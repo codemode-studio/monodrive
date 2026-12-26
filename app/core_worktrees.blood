@@ -1,19 +1,68 @@
 namespace monodrive.core
 
+/// How many changed files or commits a confirmation lists.
+pub const WORKTREE_SHOWN: u64 = 10
+
+/// What the index is asked for: files named exactly `.git`.
+pub const GIT_FILES_QUERY: str = "^.git .git$ kind:file"
+
+/// The most `.git` files a scan reads.
+pub const WORKTREE_SCANNED: u64 = 20_000
+
 @derive(std.Json)
 pub enum WorktreesAsk {
+    GitRun { dir: str, args: Vec<str>, timeout_seconds: Option<u64> = .None }
+    Canonical { paths: Vec<str> }
+    Probe { paths: Vec<str> }
+    ReadLinks { paths: Vec<str> }
+    DirEntries { dir: str }
+    Executable { paths: Vec<str> }
+    IndexGitFiles { query: str, limit: u64, suggested: Vec<str> }
     Registered { store: Store }
-    Scan { store: Store, suggested: Vec<str> }
-    Status { path: str }
-    CommonDir { path: str }
-    Inspect { repo: str, path: str }
-    Removal { repo: str, path: str }
+    Register { store: Store, repo: Registration }
+    ForgetRepo { store: Store, path: str }
+    Commands { store: Store }
+    Command { store: Store, name: str }
+    HoldRemoval { repo: str, path: str, confirmed: Risk, with_folder: bool }
+}
+
+@derive(std.Json, Eq)
+pub enum Canon {
+    Ok { path: str }
+    NotFound { message: str }
+    Err { message: str }
+}
+
+@derive(std.Json, Eq)
+pub enum ProbeKind {
+    Folder
+    File
+    Other
+    Missing { message: str }
+    Err { message: str }
+}
+
+@derive(std.Json, Eq)
+pub struct Probed { kind: ProbeKind, symlink: bool }
+
+@derive(std.Json, Eq)
+pub enum LinkFile {
+    Dir
+    Regular { text: str }
+    Missing
+    Err { message: str }
 }
 
 @derive(std.Json)
-pub enum State { Ok, Missing, Stale, Replaced, Unreadable(str) }
+pub struct IndexHit { name: str, path: str }
 
 @derive(std.Json)
+pub struct IndexResult { entries: Vec<IndexHit> = [], error: Option<str> = .None }
+
+@derive(std.Json, Eq)
+pub enum State { Ok, Missing, Stale, Replaced, Unreadable(str) }
+
+@derive(std.Json, Eq)
 pub struct Worktree {
     path: str
     head: Option<str> = .None
@@ -21,64 +70,758 @@ pub struct Worktree {
     main: bool = false
     bare: bool = false
     locked: Option<str> = .None
+    prunable: Option<str> = .None
     state: State = .Ok
 }
 
-@derive(std.Json)
+@derive(std.Json, Eq)
 pub struct Inventory { common_dir: str, worktrees: Vec<Worktree> }
 
-@derive(std.Json)
+@derive(std.Json, Eq)
 pub struct Found { repositories: Vec<Inventory> = [], problems: Vec<str> = [] }
 
-@derive(std.Json)
+@derive(std.Json, Eq)
 pub struct Registration { common_dir: str, path: str }
+
+@derive(Eq)
+pub enum RepoAvailability { Available(str), Unavailable(str) }
 
 @derive(std.Json)
 pub struct Status {
+    head: Option<str> = .None
+    branch: Option<str> = .None
+    upstream: Option<str> = .None
     ahead_behind: Option<Pair<u64, u64>> = .None
+    staged: u64 = 0
+    unstaged: u64 = 0
     conflicted: u64 = 0
     untracked: u64 = 0
+    files: Vec<str> = []
     paths: u64 = 0
+    changed: u64 = 0
 }
 
-@derive(std.Json)
+@derive(std.Json, Eq)
 pub struct Commit { hash: str, subject: str }
 
-@derive(std.Json)
+@derive(std.Json, Eq)
 pub struct Risk {
     files: Vec<str> = []
     paths: u64 = 0
+    changed: u64 = 0
     commits: Vec<Commit> = []
     unpushed: u64 = 0
+    detached: bool = false
 }
 
-@derive(std.Json)
-pub struct Removal { worktree: Worktree, folder: Option<str> = .None, risk: Risk = Risk {} }
+@derive(std.Json, Eq)
+pub struct Removal {
+    worktree: Worktree
+    registration: str = ""
+    folder: Option<str> = .None
+    risk: Risk = Risk {}
+}
+
+pub fn Status.is_clean(s: Status) -> bool { s.staged + s.unstaged + s.conflicted + s.untracked == 0 }
+
+pub fn Risk.is_empty(r: Risk) -> bool { r.paths == 0 && r.unpushed == 0 }
+
+priv fn wt<T: std.Json>(move ask: WorktreesAsk) -> T needs { Core } fails { Failure } { read(.Worktrees { ask: move ask })? }
+
+pub fn git_run(dir: str, args: Vec<str>, timeout_seconds: Option<u64> = .None) -> Vec<u8> needs { Core } fails { Failure } {
+    Core.ask(.Worktrees { ask: .GitRun { dir: dir.clone(), args: args.clone(), timeout_seconds } })?
+}
+
+pub fn canonical_paths(paths: Vec<str>) -> Vec<Canon> needs { Core } fails { Failure } {
+    if paths.is_empty() { return [] }
+    wt(.Canonical { paths: paths.clone() })?
+}
+
+pub fn probe_paths(paths: Vec<str>) -> Vec<Probed> needs { Core } fails { Failure } {
+    if paths.is_empty() { return [] }
+    wt(.Probe { paths: paths.clone() })?
+}
+
+pub fn read_links(paths: Vec<str>) -> Vec<LinkFile> needs { Core } fails { Failure } {
+    if paths.is_empty() { return [] }
+    wt(.ReadLinks { paths: paths.clone() })?
+}
+
+pub fn executable_paths(paths: Vec<str>) -> Vec<bool> needs { Core } fails { Failure } {
+    if paths.is_empty() { return [] }
+    wt(.Executable { paths: paths.clone() })?
+}
+
+pub fn dir_entries(dir: str) -> Vec<str> needs { Core } fails { Failure } { wt(.DirEntries { dir: dir.clone() })? }
 
 pub fn registered(store: Store) -> Vec<Registration> needs { Core } fails { Failure } {
-    read(.Worktrees { ask: .Registered { store: store.clone() } })?
+    wt(.Registered { store: store.clone() })?
 }
 
-/// Every repository the index, `suggested` or the user's own list leads to.
-pub fn scan_worktrees(store: Store, suggested: Vec<str>) -> Found needs { Core } fails { Failure } {
-    read(.Worktrees { ask: .Scan { store: store.clone(), suggested: suggested.clone() } })?
+pub fn forget_repo(store: Store, path: str) -> Registration needs { Core } fails { Failure } {
+    wt(.ForgetRepo { store: store.clone(), path: path.clone() })?
 }
 
-pub fn worktree_status(path: str) -> Status needs { Core } fails { Failure } {
-    read(.Worktrees { ask: .Status { path: path.clone() } })?
+/// Joins `child` onto `base`, keeping `child` when it's already absolute.
+pub fn join_path(base: str, child: str) -> str {
+    if child.starts_with("/") { child.clone() } else { std.path.join(base, child) }
 }
 
-/// The common Git folder of the repository `path` is in, the same for each of
-/// its worktrees.
-pub fn common_dir(path: str) -> str needs { Core } fails { Failure } { read(.Worktrees { ask: .CommonDir { path: path.clone() } })? }
+/// Parent folder, matching Rust's `Path::parent().unwrap_or(path)` for `"/"`.
+pub fn parent_dir(path: str) -> str { std.path.parent(path) ?? path.clone() }
 
-/// What removing the worktree would take, with nothing kept to confirm.
+/// `path` with `.` and `..` worked out by name, for a path that may not exist.
+pub fn normalize_path(path: str) -> str {
+    let abs = path.starts_with("/")
+    let parts: Vec<str> = []
+    for part in path.split("/") {
+        if part == "" || part == "." { continue }
+        if part == ".." {
+            if !parts.is_empty() && parts[parts.len() - 1] != ".." { parts.truncate(parts.len() - 1) }
+            else if !abs { parts.push("..") }
+        } else { parts.push(part.clone()) }
+    }
+    let joined = std.text.join(parts, "/")
+    if abs { "/$joined" } else { joined }
+}
+
+/// Decodes UTF-8 lossily, replacing invalid sequences with U+FFFD as Rust does.
+pub fn utf8_lossy(bytes: [u8]) -> str {
+    if (try std.text.from_utf8_slice(bytes)) is .Ok(text) { return move text }
+    let out = ""
+    let i = 0u64
+    while i < bytes.len {
+        let b0 = bytes[i]
+        if b0 < 0x80u8 {
+            std.text.push_scalar(mut out, b0.to_u32())
+            i += 1
+        } else {
+            let need = if b0 >= 0xC2u8 && b0 <= 0xDFu8 { 2u64 }
+                else if b0 >= 0xE0u8 && b0 <= 0xEFu8 { 3u64 }
+                else if b0 >= 0xF0u8 && b0 <= 0xF4u8 { 4u64 }
+                else { 0u64 }
+            if need > 0 && i + need <= bytes.len && (try std.text.from_utf8_slice(bytes[i..i + need])) is .Ok(part) {
+                out.push(part)
+                i += need
+            } else {
+                out.push("\u{FFFD}")
+                i += 1
+            }
+        }
+    }
+    move out
+}
+
+/// Splits `bytes` on NUL (`0u8`), returning slices just like Rust's `split(|b| *b == 0)`.
+priv fn split_nul(bytes: [u8]) -> Vec<(u64, u64)> {
+    let parts: Vec<(u64, u64)> = []
+    let start = 0u64
+    for i in 0..bytes.len {
+        if bytes[i] == 0u8 {
+            parts.push((start, i))
+            start = i + 1
+        }
+    }
+    parts.push((start, bytes.len))
+    parts
+}
+
+/// `git worktree list --porcelain -z`: attributes end in NUL, and an empty one
+/// ends each worktree, so reasons and paths may hold newlines.
+pub fn parse_worktree_list(out: [u8]) -> Vec<Worktree> {
+    let worktrees: Vec<Worktree> = []
+    let current: Option<Worktree> = .None
+    for (start, end) in split_nul(out) {
+        if start == end {
+            if current.take() is .Some(wt) { worktrees.push(move wt) }
+            continue
+        }
+        let field = out[start..end]
+        let space = for i in 0..field.len { if field[i] == ' ' { break i } } else { field.len }
+        let key = utf8_lossy(field[0..space])
+        let value = if space < field.len { utf8_lossy(field[space + 1..field.len]) } else { "" }
+        if key == "worktree" {
+            if current.take() is .Some(wt) { worktrees.push(move wt) }
+            current = .Some(Worktree { path: value })
+            continue
+        }
+        let .Some(wt) = current.take() else { continue }
+        match key {
+            "HEAD" => {
+                let nonzero = for i in 0..value.len() { if value.byte(i) != '0' { break true } } else { false }
+                wt.head = if nonzero { .Some(value) } else { .None }
+            }
+            "branch" => wt.branch = .Some(std.text.strip_prefix(value, "refs/heads/") ?? value)
+            "bare" => wt.bare = true
+            "locked" => wt.locked = .Some(value)
+            "prunable" => wt.prunable = .Some(value)
+            _ => {}
+        }
+        current = .Some(move wt)
+    }
+    if current.take() is .Some(wt) { worktrees.push(move wt) }
+    if !worktrees.is_empty() { worktrees[0].main = true }
+    worktrees
+}
+
+/// The filters the repository's config, not the user's own, gives a clean or
+/// process command, from `git config --list --show-scope -z`.
+pub fn parse_own_filters(config: [u8]) -> Vec<str> {
+    let fields = split_nul(config)
+    let names: Vec<str> = []
+    let i = 0u64
+    while i + 1 < fields.len() {
+        let scope = utf8_lossy(config[fields[i].0..fields[i].1])
+        let entry = utf8_lossy(config[fields[i + 1].0..fields[i + 1].1])
+        i += 2
+        if scope != "local" && scope != "worktree" { continue }
+        let nl = entry.find("\n") ?? entry.len()
+        let key = entry[..nl].clone()
+        let value = if nl < entry.len() { entry[nl + 1..].clone() } else { "" }
+        if value == "" { continue }
+        let .Ok(rest) = try std.text.strip_prefix(key, "filter.") else { continue }
+        let dot: Option<u64> = .None
+        for j in 0..rest.len() { if rest.byte(j) == '.' { dot = .Some(j) } }
+        let .Some(at) = dot else { continue }
+        let name = rest[..at].clone()
+        let var = rest[at + 1..].clone()
+        if (var == "clean" || var == "process") && !names.contains(name) { names.push(move name) }
+    }
+    names
+}
+
+/// The tail of `line` after `spaces` space bytes, matching Rust's `splitn(spaces + 1, ' ').last()`.
+priv fn after_spaces(line: str, spaces: u64) -> str {
+    let seen = 0u64
+    for i in 0..line.len() {
+        if line.byte(i) == ' ' {
+            seen += 1
+            if seen == spaces { return line[i + 1..].clone() }
+        }
+    }
+    ""
+}
+
+priv fn parse_u64_ascii(s: str) -> Option<u64> {
+    if s.is_empty() { return .None }
+    let n = 0u64
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b < '0' || b > '9' { return .None }
+        n = n * 10 + (b - '0').to_u64()
+    }
+    .Some(n)
+}
+
+/// Counts a changed path, hashes it with FNV-1a as Rust does, and keeps the first `WORKTREE_SHOWN`.
+priv fn listed_change(mut status: Status, letter: u8, path: str) {
+    let ch = ""
+    std.text.push_scalar(mut ch, letter.to_u32())
+    let line = "$ch $path"
+    status.paths += 1
+    if status.changed == 0 { status.changed = 0xcbf2_9ce4_8422_2325u64 }
+    for i in 0..line.len() {
+        status.changed = std.u64.wrapping_mul(status.changed ^ line.byte(i).to_u64(), 0x100_0000_01b3u64)
+    }
+    status.changed = std.u64.wrapping_mul(status.changed ^ 0u64, 0x100_0000_01b3u64)
+    if status.files.len() < WORKTREE_SHOWN { status.files.push(move line) }
+}
+
+/// `git status --porcelain=v2 -z --branch`: headers, then a record per changed path.
+pub fn parse_worktree_status(out: [u8]) -> Status {
+    let status = Status {}
+    let fields = split_nul(out)
+    let i = 0u64
+    while i < fields.len() {
+        let line = utf8_lossy(out[fields[i].0..fields[i].1])
+        i += 1
+        if line.is_empty() { continue }
+        let words = line.split(" ")
+        match words[0] {
+            "#" => if words.len() >= 3 {
+                match words[1] {
+                    "branch.oid" => if words[2] != "(initial)" { status.head = .Some(words[2].clone()) }
+                    "branch.head" => if words[2] != "(detached)" { status.branch = .Some(line[14..].clone()) }
+                    "branch.upstream" => status.upstream = .Some(line[18..].clone())
+                    "branch.ab" => if words.len() >= 4 {
+                        let a = parse_u64_ascii(std.text.strip_prefix(words[2], "+") ?? words[2].clone())
+                        let b = parse_u64_ascii(std.text.strip_prefix(words[3], "-") ?? words[3].clone())
+                        if a is .Some(ahead) && b is .Some(behind) { status.ahead_behind = .Some(Pair { a: ahead, b: behind }) }
+                    }
+                    _ => {}
+                }
+            }
+            "1" | "2" => {
+                let kind = words[0].clone()
+                let xy = if words.len() >= 2 { words[1].clone() } else { "" }
+                if xy.len() >= 1 && xy.byte(0) != '.' { status.staged += 1 }
+                if xy.len() >= 2 && xy.byte(1) != '.' { status.unstaged += 1 }
+                let letter: u8 = if xy.len() >= 2 && xy.byte(1) != '.' { xy.byte(1) }
+                    else if xy.len() >= 1 { xy.byte(0) }
+                    else { 'M' }
+                let path = after_spaces(line, if kind == "2" { 9u64 } else { 8u64 })
+                listed_change(mut status, letter, path)
+                if kind == "2" { i += 1 }
+            }
+            "u" => {
+                status.conflicted += 1
+                listed_change(mut status, 'U', after_spaces(line, 10u64))
+            }
+            "?" => {
+                status.untracked += 1
+                listed_change(mut status, '?', if line.len() >= 2 { line[2..].clone() } else { "" })
+            }
+            _ => {}
+        }
+    }
+    status
+}
+
+/// The common Git folder of the repository `path` is in, past any links.
+pub fn common_dir(path: str) -> str needs { Core } fails { Failure } {
+    let out = git_run(path, ["rev-parse", "--path-format=absolute", "--git-common-dir"])?
+    let trimmed = if !out.is_empty() && out[out.len() - 1] == '\n' { out.view_range(0, out.len() - 1) } else { out.view_of() }
+    let common = utf8_lossy(trimmed)
+    match canonical_paths([common.clone()])?[0] {
+        .Ok { path: real } => real.clone()
+        .NotFound { message } | .Err { message } => fail .Said("$common: $message")
+    }
+}
+
+priv fn strip_trailing_nl(text: str) -> str { std.text.strip_suffix(text, "\n") ?? text.clone() }
+
+/// What a one-line link file names after `prefix`, joined onto its folder.
+priv fn link_target(file: str, text: str, prefix: str) -> Option<str> {
+    let clean = strip_trailing_nl(text)
+    let .Ok(to) = try std.text.strip_prefix(clean, prefix) else { return .None }
+    .Some(join_path(parent_dir(file), to))
+}
+
+/// Computes `State` and `is_checkout` for every worktree in `worktrees` using
+/// batched disk asks so repositories with many worktrees stay fast.
+priv fn check_worktree_states(worktrees: Vec<Worktree>, common: str) -> (Vec<State>, Vec<bool>) needs { Core } fails { Failure } {
+    let n = worktrees.len()
+    let states: Vec<State> = []
+    let checkouts: Vec<bool> = []
+    for _ in 0..n { states.push(.Ok); checkouts.push(false) }
+
+    let active_ix: Vec<u64> = []
+    let active_paths: Vec<str> = []
+    for i in 0..n {
+        if worktrees[i].bare { checkouts[i] = true; continue }
+        active_ix.push(i)
+        active_paths.push(worktrees[i].path.clone())
+    }
+    if active_ix.is_empty() { return (move states, move checkouts) }
+
+    let probed = probe_paths(active_paths)?
+    let dot_ix: Vec<u64> = []
+    let dot_paths: Vec<str> = []
+    for j in 0..active_ix.len() {
+        let i = active_ix[j]
+        match probed[j].kind {
+            .Missing { .. } => states[i] = .Missing
+            .Err { message } => states[i] = .Unreadable(message.clone())
+            .Folder | .File | .Other => {
+                dot_ix.push(i)
+                dot_paths.push(join_path(worktrees[i].path, ".git"))
+            }
+        }
+    }
+    if dot_ix.is_empty() { return (move states, move checkouts) }
+
+    let dot_files = read_links(dot_paths)?
+    let canon_targets: Vec<str> = []
+    let canon_for: Vec<u64> = []
+    let dot_canon_slot: Vec<Option<u64>> = Vec.filled(n, .None)
+    let target_slot: Vec<Option<u64>> = Vec.filled(n, .None)
+    for j in 0..dot_ix.len() {
+        let i = dot_ix[j]
+        let dot_git = dot_paths[j]
+        match dot_files[j] {
+            .Missing => states[i] = .Stale
+            .Err { message } => states[i] = .Unreadable(message.clone())
+            .Dir => {
+                target_slot[i] = .Some(canon_targets.len())
+                canon_targets.push(dot_git.clone())
+                canon_for.push(i)
+            }
+            .Regular { text } => {
+                if link_target(dot_git, text, "gitdir: ") is .Some(target) {
+                    target_slot[i] = .Some(canon_targets.len())
+                    canon_targets.push(move target)
+                    canon_for.push(i)
+                    if !worktrees[i].main {
+                        dot_canon_slot[i] = .Some(canon_targets.len())
+                        canon_targets.push(dot_git.clone())
+                    }
+                } else {
+                    states[i] = .Replaced
+                }
+            }
+        }
+    }
+    let resolved_targets = canonical_paths(canon_targets)?
+    let admin_root = join_path(common, "worktrees")
+    let back_ix: Vec<u64> = []
+    let back_files: Vec<str> = []
+    let back_dot_real: Vec<str> = []
+    for j in 0..dot_ix.len() {
+        let i = dot_ix[j]
+        let .Some(slot) = target_slot[i] else { continue }
+        let git_dir = match resolved_targets[slot] {
+            .Ok { path } => path.clone()
+            .NotFound { .. } => { states[i] = .Stale; continue }
+            .Err { message } => { states[i] = .Unreadable(message.clone()); continue }
+        }
+        if worktrees[i].main {
+            let ok = git_dir == common
+            checkouts[i] = ok
+            states[i] = if ok { if worktrees[i].prunable.is_none() { .Ok } else { .Stale } } else { .Replaced }
+            continue
+        }
+        if parent_dir(git_dir) != admin_root {
+            states[i] = .Replaced
+            continue
+        }
+        let dot_real = match dot_canon_slot[i] {
+            .Some(ds) => match resolved_targets[ds] {
+                .Ok { path } => path.clone()
+                .NotFound { .. } => { states[i] = .Stale; continue }
+                .Err { message } => { states[i] = .Unreadable(message.clone()); continue }
+            }
+            .None => git_dir.clone()
+        }
+        back_ix.push(i)
+        back_files.push(join_path(git_dir, "gitdir"))
+        back_dot_real.push(move dot_real)
+    }
+    if back_ix.is_empty() { return (move states, move checkouts) }
+
+    let gitdir_links = read_links(back_files)?
+    let back_targets: Vec<str> = []
+    let back_slot: Vec<Option<u64>> = Vec.filled(back_ix.len(), .None)
+    for j in 0..back_ix.len() {
+        let i = back_ix[j]
+        match gitdir_links[j] {
+            .Missing => states[i] = .Stale
+            .Dir => states[i] = .Unreadable("${back_files[j]} isn't a regular file.")
+            .Err { message } => states[i] = .Unreadable(message.clone())
+            .Regular { text } => {
+                if link_target(back_files[j], text, "") is .Some(target) {
+                    back_slot[j] = .Some(back_targets.len())
+                    back_targets.push(move target)
+                } else {
+                    states[i] = .Replaced
+                }
+            }
+        }
+    }
+    let back_resolved = canonical_paths(back_targets)?
+    for j in 0..back_ix.len() {
+        let i = back_ix[j]
+        let .Some(slot) = back_slot[j] else { continue }
+        match back_resolved[slot] {
+            .Ok { path } => {
+                let ok = path == back_dot_real[j]
+                checkouts[i] = ok
+                states[i] = if ok { if worktrees[i].prunable.is_none() { .Ok } else { .Stale } } else { .Replaced }
+            }
+            .NotFound { .. } => states[i] = .Stale
+            .Err { message } => states[i] = .Unreadable(message.clone())
+        }
+    }
+    (move states, move checkouts)
+}
+
+/// The worktrees of the repository `dir` is in, main first, with their states.
+pub fn list_worktrees(dir: str) -> Inventory needs { Core } fails { Failure } {
+    let common = common_dir(dir)?
+    let out = git_run(common, ["worktree", "list", "--porcelain", "-z"])?
+    let worktrees = parse_worktree_list(out.view_of())
+    let (states, _) = check_worktree_states(worktrees, common)?
+    for i in 0..worktrees.len() { worktrees[i].state = states[i].clone() }
+    Inventory { common_dir: move common, worktrees: move worktrees }
+}
+
+/// The changes in the worktree at `path`, read without taking Git's locks.
+/// Refuses a repository whose own config gives a filter a clean or process command.
+pub fn worktree_status(path: str, timeout_seconds: Option<u64> = .None) -> Status needs { Core } fails { Failure } {
+    let config = git_run(path, ["config", "--list", "--show-scope", "-z"], timeout_seconds)?
+    let filters = parse_own_filters(config.view_of())
+    if !filters.is_empty() {
+        fail .Said("This repository's own config sets filters that run commands (${std.text.join(filters, ", ")}), so Monodrive skipped status.")
+    }
+    let out = git_run(path, [
+        "status", "--porcelain=v2", "-z", "--branch", "--untracked-files=normal", "--ignore-submodules=dirty"
+    ], timeout_seconds)?
+    parse_worktree_status(out.view_of())
+}
+
+/// How many commits `head` reaches that no branch but `branch`, no tag and no
+/// remote does, and the newest `WORKTREE_SHOWN` of them.
+priv fn lone_commits(dir: str, head: str, branch: Option<str>) -> (u64, Vec<Commit>) needs { Core } fails { Failure } {
+    let only: Vec<str> = [head.clone(), "--not"]
+    if branch is .Some(name) { only.push("--exclude=$name") }
+    only.push("--branches")
+    only.push("--tags")
+    only.push("--remotes")
+
+    let count_args: Vec<str> = ["rev-list", "--count"]
+    count_args.append_cloned(only)
+    let raw_count = utf8_lossy(git_run(dir, count_args)?.view_of()).trim().clone()
+    let .Some(count) = parse_u64_ascii(raw_count) else { fail .Said("git rev-list didn't print a count.") }
+    if count == 0 { return (0u64, []) }
+
+    let log_args: Vec<str> = ["log", "--format=%H %s", "-n", "$WORKTREE_SHOWN"]
+    log_args.append_cloned(only)
+    let raw_log = utf8_lossy(git_run(dir, log_args)?.view_of())
+    let commits: Vec<Commit> = []
+    for line in raw_log.lines() {
+        if line.is_empty() { continue }
+        let sp = line.find(" ") ?? line.len()
+        let hash = line[..sp].clone()
+        let subject = if sp < line.len() { line[sp + 1..].clone() } else { "" }
+        commits.push(Commit { hash: move hash, subject: move subject })
+    }
+    (count, move commits)
+}
+
+/// What removing the worktree at `dir` would put at risk.
+pub fn worktree_risk(dir: str) -> Risk needs { Core } fails { Failure } {
+    let status = worktree_status(dir)?
+    let (unpushed, commits): (u64, Vec<Commit>) = if status.head is .Some(head) {
+        lone_commits(dir, head, status.branch)?
+    } else { (0u64, []) }
+    Risk {
+        files: status.files, paths: status.paths, changed: status.changed
+        commits: move commits, unpushed, detached: status.branch.is_none()
+    }
+}
+
+/// The folder in `common/worktrees` registering the worktree at `path`.
+priv fn find_registration(common: str, path: str) -> str needs { Core } fails { Failure } {
+    let admin = join_path(common, "worktrees")
+    let dot_git = join_path(path, ".git")
+    if read_links([dot_git.clone()])?[0] is .Regular { text } {
+        if link_target(dot_git, text, "gitdir: ") is .Some(target) {
+            if canonical_paths([target])?[0] is .Ok { path: real } && parent_dir(real) == admin {
+                return real.clone()
+            }
+        }
+    }
+    let dirs = dir_entries(admin)?
+    let gitdirs = dirs.map { dir => join_path(dir, "gitdir") }
+    let links = read_links(gitdirs)?
+    for i in 0..dirs.len() {
+        if links[i] is .Regular { text } {
+            if link_target(gitdirs[i], text, "") is .Some(dot) && parent_dir(normalize_path(dot)) == path {
+                return dirs[i].clone()
+            }
+        }
+    }
+    fail .Said("Git keeps no registration for $path.")
+}
+
+/// Checks the structural guards for removal without reading changes or commits.
+priv fn removal_registration(inventory: Inventory, worktree: Worktree, still_checkout: bool) -> str needs { Core } fails { Failure } {
+    let shown = worktree.path.clone()
+    if !whole(shown) { fail .Said("$shown can't be removed safely.") }
+    if worktree.main || worktree.bare {
+        fail .Said("$shown is the repository's own checkout. Monodrive removes only linked worktrees.")
+    }
+    if worktree.locked is .Some(reason) {
+        let why = if reason == "" { "" } else { ": $reason" }
+        fail .Said("$shown is locked by Git$why. Unlock it with git worktree unlock once nothing uses it.")
+    }
+    if probe_paths([shown.clone()])?[0].symlink {
+        fail .Said("$shown is a link to another folder, so Monodrive leaves it alone.")
+    }
+    for other in inventory.worktrees {
+        if other.path != worktree.path && within(other.path, worktree.path) {
+            fail .Said("$shown holds another worktree, ${other.path}, so it stays.")
+        }
+    }
+    let reg = find_registration(inventory.common_dir, worktree.path)?
+    if !whole(reg) { fail .Said("$reg can't be removed safely.") }
+    let modules = probe_paths([join_path(reg, "modules")])?[0].kind
+    if !(modules is .Missing { .. }) {
+        fail .Said("$shown has submodules checked out, which Monodrive can't look into, so it stays. Git's worktree remove refuses it too.")
+    }
+    match worktree.state {
+        .Stale => if still_checkout {
+            fail .Said("$shown is still linked to its repository, though Git would prune it, so Monodrive leaves it alone. git worktree repair can fix the link.")
+        }
+        .Replaced => fail .Said("$shown holds another checkout now, so Monodrive leaves it alone.")
+        .Unreadable(why) => fail .Said("$shown: $why")
+        .Ok | .Missing => {}
+    }
+    reg
+}
+
+/// What removing the worktree at `path` (of repository `repo`) would take,
+/// with nothing kept to confirm.
 pub fn inspect_worktree(repo: str, path: str) -> Removal needs { Core } fails { Failure } {
-    read(.Worktrees { ask: .Inspect { repo: repo.clone(), path: path.clone() } })?
+    let common = common_dir(repo)?
+    let out = git_run(common, ["worktree", "list", "--porcelain", "-z"])?
+    let worktrees = parse_worktree_list(out.view_of())
+    let (states, checkouts) = check_worktree_states(worktrees, common)?
+    for i in 0..worktrees.len() { worktrees[i].state = states[i].clone() }
+    let inventory = Inventory { common_dir: common.clone(), worktrees: move worktrees }
+
+    let found_ix: Option<u64> = for i in 0..inventory.worktrees.len() {
+        if inventory.worktrees[i].path == path { break .Some(i) }
+    } else { .None }
+    if found_ix.is_none() {
+        let wanted = canonical_paths([path.clone()])?[0]
+        if wanted is .Ok { path: real } {
+            let wt_reals = canonical_paths(inventory.worktrees.map { w => w.path.clone() })?
+            found_ix = for i in 0..wt_reals.len() {
+                if wt_reals[i] is .Ok { path: wt_real } && wt_real == real { break .Some(i) }
+            } else { .None }
+        }
+    }
+    let .Some(ix) = found_ix else { fail .Said("$path isn't a worktree of $repo.") }
+    let worktree = inventory.worktrees[ix].clone()
+    let reg = removal_registration(inventory, worktree, checkouts[ix])?
+    let (folder, risk): (Option<str>, Risk) = if worktree.state == .Ok {
+        (.Some(worktree.path.clone()), worktree_risk(worktree.path)?)
+    } else {
+        let (unpushed, commits): (u64, Vec<Commit>) = if worktree.head is .Some(head) {
+            lone_commits(common, head, worktree.branch)?
+        } else { (0u64, []) }
+        (.None, Risk { commits: move commits, unpushed, detached: worktree.branch.is_none() })
+    }
+    Removal { worktree: move worktree, registration: move reg, folder: move folder, risk: move risk }
 }
 
-/// What removing the worktree would do. Core keeps the removal itself, which
-/// a `Confirm` with this request's id carries out exactly as reviewed.
+/// What removing the worktree would do. Core keeps the removal itself under
+/// this request's id, which `Confirm` carries out exactly as reviewed.
 pub fn worktree_removal(repo: str, path: str) -> Removal needs { Core } fails { Failure } {
-    read(.Worktrees { ask: .Removal { repo: repo.clone(), path: path.clone() } })?
+    let removal = inspect_worktree(repo, path)?
+    let p1 = parent_dir(removal.registration)
+    let p2 = parent_dir(p1)
+    let common = if p1 != removal.registration && p2 != p1 && p2.starts_with("/") { p2 } else { repo.clone() }
+    let _: bool = wt(.HoldRemoval {
+        repo: move common, path: removal.worktree.path.clone()
+        confirmed: removal.risk.clone(), with_folder: removal.folder.is_some()
+    })?
+    removal
+}
+
+/// Whether `path` has a `.Trash` or `.Trashes` path component.
+pub fn in_trash_component(path: str) -> bool {
+    for part in path.split("/") { if part == ".Trash" || part == ".Trashes" { return true } }
+    false
+}
+
+/// Resolves the common Git folders that linked worktree `.git` files point to,
+/// skipping submodules (`modules/...`) and unreadable links, in batches.
+priv fn commons_of_links(dot_gits: Vec<str>) -> Vec<str> needs { Core } fails { Failure } {
+    if dot_gits.is_empty() { return [] }
+    let links = read_links(dot_gits)?
+    let admin_targets: Vec<str> = []
+    for i in 0..dot_gits.len() {
+        if links[i] is .Regular { text } && link_target(dot_gits[i], text, "gitdir: ") is .Some(target) {
+            if whole(target) { admin_targets.push(move target) }
+        }
+    }
+    if admin_targets.is_empty() { return [] }
+    let admin_reals = canonical_paths(admin_targets)?
+    let commondir_files: Vec<str> = []
+    for canon in admin_reals {
+        if canon is .Ok { path: admin } && whole(admin) {
+            let parent = parent_dir(admin)
+            if monodrive.path_name(parent) == "worktrees" {
+                commondir_files.push(join_path(admin, "commondir"))
+            }
+        }
+    }
+    if commondir_files.is_empty() { return [] }
+    let common_links = read_links(commondir_files)?
+    let common_targets: Vec<str> = []
+    for i in 0..commondir_files.len() {
+        if common_links[i] is .Regular { text } && link_target(commondir_files[i], text, "") is .Some(target) {
+            if whole(target) { common_targets.push(move target) }
+        }
+    }
+    if common_targets.is_empty() { return [] }
+    let commons: Vec<str> = []
+    for canon in canonical_paths(common_targets)? {
+        if canon is .Ok { path } && whole(path) && !commons.contains(path) { commons.push(path.clone()) }
+    }
+    commons
+}
+
+/// Orders two inventories by their main worktree's path, as `PathBuf::cmp` does.
+priv fn inventory_order(a: Inventory, b: Inventory) -> std.Ordering {
+    match (a.worktrees.is_empty(), b.worktrees.is_empty()) {
+        (true, true) => .Equal
+        (true, false) => .Less
+        (false, true) => .Greater
+        (false, false) => path_order(a.worktrees[0].path, b.worktrees[0].path)
+    }
+}
+
+/// Every repository from index hits `entries` and registered repositories in `store`,
+/// each listed once by Git, sorted by main worktree path.
+pub fn scan_worktrees_from(store: Store, entries: Vec<IndexHit>, index_error: Option<str>) -> Found needs { Core } fails { Failure } {
+    let problems: Vec<str> = []
+    if index_error is .Some(why) { problems.push(why.clone()) }
+    let dot_gits: Vec<str> = []
+    for entry in entries {
+        if entry.name == ".git" && whole(entry.path) && !in_trash_component(entry.path) {
+            dot_gits.push(entry.path.clone())
+        }
+    }
+    let commons = commons_of_links(dot_gits)?
+    for repo in said(try registered(store))? ?? [] {
+        if whole(repo.common_dir) && !commons.contains(repo.common_dir) { commons.push(repo.common_dir.clone()) }
+    }
+    let repositories: Vec<Inventory> = []
+    for common in commons {
+        try { repositories.push(list_worktrees(common)?) } catch {
+            Failure.Said(why) => problems.push("$common: $why")
+            Failure.Cancelled => fail Failure.Cancelled
+        }
+    }
+    repositories.sort_by { a, b => inventory_order(a, b) }
+    Found { repositories: move repositories, problems: move problems }
+}
+
+/// Every repository the already-running index, `suggested` or the user's own list leads to.
+pub fn scan_worktrees(store: Store, suggested: Vec<str>) -> Found needs { Core } fails { Failure } {
+    let found: IndexResult = wt(.IndexGitFiles { query: GIT_FILES_QUERY, limit: WORKTREE_SCANNED, suggested: suggested.clone() })?
+    scan_worktrees_from(store, found.entries, found.error)?
+}
+
+/// Remembers the repository `dir` is in, once however it's reached.
+pub fn register_repo(store: Store, dir: str) -> Registration needs { Core } fails { Failure } {
+    let inventory = list_worktrees(dir)?
+    let path = if inventory.worktrees.is_empty() { inventory.common_dir.clone() } else { inventory.worktrees[0].path.clone() }
+    if !whole(inventory.common_dir) || !whole(path) { fail .Said("$dir isn't a valid UTF-8 path.") }
+    let reg = Registration { common_dir: inventory.common_dir.clone(), path: move path }
+    let _: bool = wt(.Register { store: store.clone(), repo: reg.clone() })?
+    reg
+}
+
+/// Whether each registered repository is still there, without running Git.
+pub fn resolve_repos(repos: Vec<Registration>) -> Vec<RepoAvailability> needs { Core } fails { Failure } {
+    if repos.is_empty() { return [] }
+    let dirs = probe_paths(repos.map { r => r.common_dir.clone() })?
+    let heads = probe_paths(repos.map { r => join_path(r.common_dir, "HEAD") })?
+    let out: Vec<RepoAvailability> = []
+    for i in 0..repos.len() {
+        let shown = repos[i].path.clone()
+        out.push(match dirs[i].kind {
+            .Missing { .. } => .Unavailable("$shown no longer exists.")
+            .Err { message } => .Unavailable("$shown: $message")
+            .Folder | .File | .Other => if heads[i].kind == .File {
+                .Available(shown)
+            } else {
+                .Unavailable("$shown is no longer a Git repository.")
+            }
+        })
+    }
+    out
 }
