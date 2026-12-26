@@ -277,7 +277,7 @@ jobs:
   build-windows:
     name: Build for Windows
     needs: [prepare, check, deny]
-    runs-on: nscloud-windows-2022-amd64-8x16
+    runs-on: namespace-profile-win
     defaults:
       run:
         shell: bash
