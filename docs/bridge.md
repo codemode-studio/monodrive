@@ -3,9 +3,10 @@
 The window is Blood: its pages, selection, shortcuts, previews and settings.
 What Monodrive does to files belongs in `monodrive-core`, which GPUI's app, and so
 Windows, runs too. The operation owner, with its journal, undo, jobs, Trash,
-archives and batch renames, is there (see [operations](operations.md)).
+archives and batch renames, is there (see [operations](operations.md)), and so
+are the connections to servers (see [remote](remote.md)).
 
-The MCP server, SFTP, LocalSend, Git and worktrees, places, folder scans, edits
+The MCP server, LocalSend, Git and worktrees, places, folder scans, edits
 and Linux's desktop integration still decide things in Blood and ask Rust one
 system or library call at a time. They're moving back to core an area at a time,
 so add no new rules to them in Blood. Until an area has moved, core holds a copy
@@ -31,11 +32,11 @@ thread waits, decodes or shapes what grows with the user's files.
   `owner.Request` under the request's id (`core.hold`) and answers with what to
   show. `Confirm` carries out that copy, which the window never gets to send back.
 - **Running a program.** `core_proc.blood` starts, reads, signals and reaps one.
-  Git, SSH and saved commands go through it, and Blood decides what they mean.
+  Git and updates go through it, and Blood decides what they mean.
 - **Linux.** `core.native` asks `core_linux.blood` first, which answers what
   Linux needs from files, D-Bus and Wayland; Rust there only makes those calls.
-- **State lanes share.** What outlives one request, such as open SFTP
-  connections, sits in `LaneMemory`. LocalSend's is an actor on a lane of its own.
+- **State lanes share.** What outlives one request sits in
+  `LaneMemory`. LocalSend's is an actor on a lane of its own.
 - **What crosses.** JSON, or a frame of bytes where a reply is large. A folder
   crosses as `Listing`'s packed rows, sorted and grouped by core, and Blood
   words a row's kind and date only when it draws it. A pair is

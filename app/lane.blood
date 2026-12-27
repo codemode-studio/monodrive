@@ -147,12 +147,11 @@ struct LaneMemory {
 }
 
 fn work_lane(desk: u64, memory: std.sync.Mutex<LaneMemory>, requests: std.sync.Channel<Request>, replies: std.sync.Channel<Reply>) needs { core.Calls, std.sys.Clock } {
-    let remotes = core.Remotes.new()
     loop {
         let request = try { requests.recv()? } catch { std.sync.ChannelClosed => return }
         let id = request.id
         provide { core.Native(desk, id) } {
-            let last = answer_with(memory, request.task, mut remotes) { move event =>
+            let last = answer_with(memory, request.task) { move event =>
                 let to = if event.for_all() { 0u64 } else { id }
                 post(desk, replies, to, move event)
             }
@@ -165,14 +164,13 @@ fn work_lane(desk: u64, memory: std.sync.Mutex<LaneMemory>, requests: std.sync.C
 /// Like `work_lane`, forwarding settings updates and dialog/clipboard results
 /// to the LocalSend actor task.
 fn work_lane_ls(desk: u64, memory: std.sync.Mutex<LaneMemory>, requests: std.sync.Channel<Request>, replies: std.sync.Channel<Reply>, move to_localsend: std.sync.Sink<LocalSendActorMsg>) needs { core.Calls, std.sys.Clock } {
-    let remotes = core.Remotes.new()
     loop {
         let request = try { requests.recv()? } catch { std.sync.ChannelClosed => break }
         let id = request.id
         provide { core.Native(desk, id) } {
             let last = match request.task {
                 .Settings { settings } => {
-                    let res = answer_with(memory, .Settings { settings: settings.clone() }, mut remotes) { move event =>
+                    let res = answer_with(memory, .Settings { settings: settings.clone() }) { move event =>
                         let to = if event.for_all() { 0u64 } else { id }
                         post(desk, replies, to, move event)
                     }
@@ -184,7 +182,7 @@ fn work_lane_ls(desk: u64, memory: std.sync.Mutex<LaneMemory>, requests: std.syn
                     move res
                 }
                 .LocalSend { task } => answer_localsend_launcher(task, to_localsend)
-                other => answer_with(memory, other, mut remotes) { move event =>
+                other => answer_with(memory, other) { move event =>
                     let to = if event.for_all() { 0u64 } else { id }
                     post(desk, replies, to, move event)
                 }
@@ -310,13 +308,11 @@ priv fn Event.for_all(event: Event) -> bool {
 fn answer(task: Task, say: |move Event| -> ()) -> Event needs { core.Core, std.sys.Clock } {
     let memory = std.sync.Mutex.new(LaneMemory {})
     defer { let _ = std.sync.Mutex.into_inner(move memory) }
-    let remotes = core.Remotes.new()
-    let ev = answer_with(memory, task, mut remotes, say)
-    remotes.close_all()
+    let ev = answer_with(memory, task, say)
     move ev
 }
 
-fn answer_with(memory: std.sync.Mutex<LaneMemory>, task: Task, mut remotes: core.Remotes, say: |move Event| -> ()) -> Event needs { core.Core, std.sys.Clock } {
+fn answer_with(memory: std.sync.Mutex<LaneMemory>, task: Task, say: |move Event| -> ()) -> Event needs { core.Core, std.sys.Clock } {
     try {
         match task {
             .Start { folder, chooser } => start_desktop(folder, chooser, say)?
@@ -432,17 +428,17 @@ fn answer_with(memory: std.sync.Mutex<LaneMemory>, task: Task, mut remotes: core
                 say(.PlacesChanged)
                 .RemoteAdded { source }
             }
-            .Remote { source, path, hidden, sort } => list_server(mut remotes, source, path, hidden, sort, say)?
-            .OpenRemote { source, path, purpose } => .OpenedRemote { opened: open_from_server(mut remotes, source, path, purpose)? }
-            .Connect { host } => .Connected { server: connect_server(mut remotes, host)? }
-            .Disconnect { source } => { disconnect_server(mut remotes, source, say); .Done }
-            .ForgetServer { target } => { forget_server(mut remotes, target, say)?; .PlacesChanged }
+            .Remote { source, path, hidden, sort } => list_server(source, path, hidden, sort, say)?
+            .OpenRemote { source, path, purpose } => .OpenedRemote { opened: open_from_server(source, path, purpose)? }
+            .Connect { host } => .Connected { server: connect_server(host)? }
+            .Disconnect { source } => { disconnect_server(source, say)?; .Done }
+            .ForgetServer { target } => { forget_server(target, say)?; .PlacesChanged }
             .NewRemoteFolder { source, folder, name } => .RemoteChanged {
-                path: new_remote_folder(mut remotes, source, folder, name)?
+                path: new_remote_folder(source, folder, name)?
                 source: source.clone()
             }
             .RenameRemote { source, path, name } => .RemoteChanged {
-                path: rename_remote_item(mut remotes, source, path, name)?
+                path: rename_remote_item(source, path, name)?
                 source: source.clone()
             }
             .Change { change } => .Changed { changed: run_change(change)? }

@@ -94,6 +94,8 @@ struct Pane {
     limit: u64 = FIRST_RESULTS
     remember: u64 = 0
     request: u64 = 0
+    /// What `request` asks is a server's, which may not answer for a while.
+    from_server: bool = false
     loading_for: u64 = 0
     waiting: bool = false
     error: str = ""
@@ -219,6 +221,7 @@ fn Pane.load(mut p: Pane, settings: Settings, id: u64, consent: bool = false) ->
     p.access = false
     let hidden = settings.show_hidden
     p.request = id
+    p.from_server = p.query.text == "" && p.history.here.page == .Remote
     p.waiting = false
     if p.query.text != "" { p.loading_for = 0; return .Search { query: p.query.clone(), limit: p.limit } }
     let here = p.history.here

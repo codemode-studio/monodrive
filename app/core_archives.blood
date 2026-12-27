@@ -82,9 +82,10 @@ const MOST_ENTRIES: u64 = 200_000
 /// Deflate shrinks data by at most about 1032 to 1. An archive that says it
 /// expands by more reuses its own bytes, as zip bombs do.
 priv const MOST_RATIO: u64 = 1_100
-/// The type bits of a Unix mode, and those of a link.
+/// The type bits of a Unix mode, and those of a link and a folder.
 const MODE_TYPE: u32 = 0o170_000
 const MODE_LINK: u32 = 0o120_000
+const MODE_DIR: u32 = 0o040_000
 /// Windows' attribute bit that says the top half holds a Unix mode, as 7-Zip on
 /// Unix writes it.
 priv const HAS_UNIX_MODE: u32 = 32768

@@ -93,6 +93,21 @@ test "a local search result over an SFTP tab opens locally and clears the server
     assert b.outbox.pop()?.task is .Remote { source, .. } && source == "docs"
 }
 
+test "leaving a server that hasn't answered stops waiting for it" {
+    let b = browser(1, "/", "/home", Settings {})
+    b.outbox.clear()
+    b.visit(Location { page: .Remote, path: "/srv", source: "slow" })
+    let asked = b.tabs[0].panes[0].request
+    b.outbox.clear()
+    b.visit(Location { page: .Remote, path: "/srv", source: "box" })
+    let sent = b.outbox.map { request => request.task.clone() }
+    assert sent.len() == 2 && sent[0] is .Dismiss { token } && token == asked && sent[1] is .Remote { .. }
+    b.reply(b.tabs[0].panes[0].request, .Remote { path: "/srv", listing: Listing {} })
+    b.outbox.clear()
+    b.visit(Location { path: "/home" })
+    assert !b.outbox.any { request => request.task is .Dismiss { .. } }
+}
+
 test "a trashed folder cannot become a writable destination" {
     let b = browser(1, "/", "/home", Settings {})
     b.action(.Trash)

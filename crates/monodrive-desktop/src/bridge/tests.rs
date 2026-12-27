@@ -102,3 +102,36 @@ fn a_trash_nothing_has_gone_to_yet_is_empty() {
     std::fs::write(&home, "").unwrap();
     assert!(plans::trash_items(&home, &[]).is_err());
 }
+
+#[test]
+fn leaving_a_server_that_hangs_does_not_wait_for_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store {
+        places: dir.path().join("places.json"),
+        recents: dir.path().join("recents.json"),
+    };
+    store.add_remote("box", None, None).unwrap();
+    let (reached, connecting) = mpsc::channel();
+    let (release, hung) = mpsc::channel::<()>();
+    let (reached, hung) = (Mutex::new(reached), Mutex::new(hung));
+    let connector: monodrive_core::remote::Connector = Arc::new(move |_| {
+        lock(&reached).send(()).unwrap();
+        let _ = lock(&hung).recv();
+        Err(monodrive_core::remote::RemoteError::Cancelled)
+    });
+    let desk = desk();
+    let connections = monodrive_core::remote::Connections::new(store.clone(), connector);
+    assert!(desk.servers.connections.set(connections).is_ok());
+    begin(&desk, 7);
+    let ask = serde_json::to_vec(&serde_json::json!({
+        "Remote": { "store": store, "ask": { "Kind": { "at": "box:/" } } }
+    }))
+    .unwrap();
+    std::thread::scope(|scope| {
+        let asked = scope.spawn(|| desk.answer(7, &ask));
+        connecting.recv().unwrap();
+        desk.cancel(7);
+        assert!(asked.join().unwrap().is_none());
+    });
+    drop(release);
+}

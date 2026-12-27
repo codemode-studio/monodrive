@@ -325,7 +325,7 @@ fn Browser.visit(mut b: Browser, move there: Location, select: str = "") {
 }
 
 fn Browser.arrive(mut b: Browser, t: u64, k: u64) {
-    b.cancel_search(t, k)
+    b.cancel_waiting(t, k)
     b.leave_pages(t, k)
     let here = b.tabs[t].panes[k].history.here
     if here.page == .Folder { b.tabs[t].panes[k].history.view = b.prefs.view_for(here) }
@@ -370,7 +370,7 @@ fn Browser.close_tab(mut b: Browser, index: u64) {
     }
     let closing_active = index == b.active
     for k in 0..b.tabs[index].panes.len() {
-        b.cancel_search(index, k)
+        b.cancel_waiting(index, k)
         b.leave_pages(index, k)
     }
     let _ = b.tabs.remove(index) ?? { return }
@@ -386,7 +386,7 @@ fn Browser.close_tab(mut b: Browser, index: u64) {
 fn Browser.split(mut b: Browser) {
     let (t, k) = b.focused()
     if b.tabs[t].panes.len() == 2 {
-        b.cancel_search(t, 1 - k)
+        b.cancel_waiting(t, 1 - k)
         b.leave_pages(t, 1 - k)
         let _ = b.tabs[t].panes.remove(1 - k) ?? { return }
         b.tabs[t].active = 0

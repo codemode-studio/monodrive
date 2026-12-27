@@ -31,7 +31,7 @@ use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::id as process_id;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// How many entries one listing returns at most.
@@ -316,40 +316,11 @@ struct Unchecked {
     path: String,
 }
 
-fn clean_remote_path(source: &str, path: &str) -> Result<String, String> {
-    check_id(source)?;
-    let bad = |why: &str| Err(format!("{source}:{path}: {why}"));
-    if !path.starts_with('/') {
-        return bad("remote paths must be absolute.");
-    }
-    if path.contains('\0') {
-        return bad("a path can't hold a NUL.");
-    }
-    let mut clean = String::with_capacity(path.len());
-    for part in path
-        .split('/')
-        .filter(|part| !part.is_empty() && *part != ".")
-    {
-        if part == ".." {
-            return bad("a remote path can't go up with ..");
-        }
-        clean.push('/');
-        clean.push_str(part);
-    }
-    if clean.is_empty() {
-        clean.push('/');
-    }
-    Ok(clean)
-}
-
 impl TryFrom<Unchecked> for RemotePath {
-    type Error = String;
+    type Error = RemoteError;
 
-    fn try_from(path: Unchecked) -> Result<Self, String> {
-        Ok(Self {
-            path: clean_remote_path(&path.source, &path.path)?,
-            source: path.source,
-        })
+    fn try_from(path: Unchecked) -> Result<Self, RemoteError> {
+        Self::new(&path.source, &path.path)
     }
 }
 
@@ -357,9 +328,31 @@ impl RemotePath {
     /// `path` on `source`: absolute, no `..`, and without `.`, empty parts or
     /// a trailing slash.
     pub fn new(source: &str, path: &str) -> Result<Self, RemoteError> {
+        check_id(source).map_err(RemoteError::BadPath)?;
+        let bad = |why: &str| Err(RemoteError::BadPath(format!("{source}:{path}: {why}")));
+        if !path.starts_with('/') {
+            return bad("remote paths must be absolute.");
+        }
+        if path.contains('\0') {
+            return bad("a path can't hold a NUL.");
+        }
+        let mut clean = String::with_capacity(path.len());
+        for part in path
+            .split('/')
+            .filter(|part| !part.is_empty() && *part != ".")
+        {
+            if part == ".." {
+                return bad("a remote path can't go up with ..");
+            }
+            clean.push('/');
+            clean.push_str(part);
+        }
+        if clean.is_empty() {
+            clean.push('/');
+        }
         Ok(Self {
-            path: clean_remote_path(source, path).map_err(RemoteError::BadPath)?,
             source: source.into(),
+            path: clean,
         })
     }
 
@@ -587,6 +580,18 @@ impl Connections {
         Ok(open)
     }
 
+    /// The connection for `qualified`, and the path; `source:` alone means
+    /// where the source starts.
+    pub fn at(&self, qualified: &str) -> Result<(Arc<Connection>, RemotePath), RemoteError> {
+        if let Some(source) = qualified.strip_suffix(':') {
+            let open = self.connect(source)?;
+            let at = open.start()?;
+            return Ok((open, at));
+        }
+        let at = RemotePath::parse(qualified)?;
+        Ok((self.connect(at.source())?, at))
+    }
+
     /// Saves a source for `host` and connects to it, as Connect to Server
     /// does. A new source stays saved only if it connected and `cancelled`
     /// still says no; one saved before stays whatever happens.
@@ -637,12 +642,19 @@ impl Connections {
 
     pub fn is_connected(&self, id: &str) -> bool {
         let slot = locked(&self.open).get(id).cloned();
-        slot.is_some_and(|slot| locked(&slot).as_ref().is_some_and(|open| open.alive()))
+        slot.is_some_and(|slot| match slot.try_lock() {
+            Ok(open) => open.as_ref().is_some_and(|open| open.alive()),
+            Err(TryLockError::Poisoned(open)) => {
+                open.into_inner().as_ref().is_some_and(|open| open.alive())
+            }
+            // Still connecting.
+            Err(TryLockError::WouldBlock) => false,
+        })
     }
 
     /// Ends every connection nothing else holds, so an owner keeps none open
     /// once its jobs are done.
-    pub fn release_idle(&self) {
+    pub(crate) fn release_idle(&self) {
         let slots: Vec<Slot> = locked(&self.open).values().cloned().collect();
         for slot in slots {
             // One that's busy connecting is about to be used.
@@ -842,18 +854,18 @@ impl Connection {
     }
 
     /// Whether a file can be put over another: see `place`.
-    pub fn can_replace(&self) -> bool {
+    pub(crate) fn can_replace(&self) -> bool {
         self.sftp.can_replace()
     }
 
     /// The unused name beside `to` for this copy's unfinished item.
-    pub fn temp_in(&self, into: &RemotePath, tag: &str) -> Result<RemotePath, RemoteError> {
+    pub(crate) fn temp_in(&self, into: &RemotePath, tag: &str) -> Result<RemotePath, RemoteError> {
         into.join(&format!("{TEMP_PREFIX}{tag}"))
     }
 
     /// Everything under the folder or at the file `from`, without following
     /// links. Bounded, so a server can't fill memory with its listing.
-    pub fn walk(&self, from: &RemoteEntry, stop: &AtomicBool) -> Result<Tree, RemoteError> {
+    pub(crate) fn walk(&self, from: &RemoteEntry, stop: &AtomicBool) -> Result<Tree, RemoteError> {
         let mut tree = Tree {
             bytes: if from.kind == Kind::File {
                 from.size
@@ -912,7 +924,7 @@ impl Connection {
     /// Copies the item `from` to the new local path `to`, verifying each
     /// file's size. Links stay links. Leaves what it made if it fails: the
     /// job sends that to the Trash.
-    pub fn fetch(
+    pub(crate) fn fetch(
         &self,
         from: &RemoteEntry,
         tree: &Tree,
@@ -1068,7 +1080,7 @@ impl Connection {
     /// each file's size. `tree` is what `walk_local` found there. `created` is
     /// called as soon as the server has confirmed it made `to`, which can only
     /// be for this call. Without that call, what's at `to` isn't this copy's.
-    pub fn put(
+    pub(crate) fn put(
         &self,
         from: &Path,
         tree: &Tree,
@@ -1189,7 +1201,7 @@ impl Connection {
     /// Puts the finished `temp` at `to`. Without `replacing`, never over
     /// anything. With it, only over the file that's still as `replacing` says,
     /// in one step, for good: there's no Trash to put the old one in.
-    pub fn place(
+    pub(crate) fn place(
         &self,
         temp: &RemotePath,
         to: &RemotePath,
@@ -1217,7 +1229,7 @@ impl Connection {
     /// it, which is only ever what the copy put there. The one way Monodrive
     /// removes anything from a server, and it refuses a name that isn't a
     /// temp's. Fine if it's gone.
-    pub fn discard(&self, temp: &RemotePath) -> Result<(), RemoteError> {
+    pub(crate) fn discard(&self, temp: &RemotePath) -> Result<(), RemoteError> {
         if !temp
             .name()
             .is_some_and(|name| name.starts_with(TEMP_PREFIX))
@@ -1304,16 +1316,16 @@ fn make_dir(path: &Path, mode: Option<u32>) -> Result<(), RemoteError> {
 /// What's inside a folder being copied, by path relative to it, each folder
 /// before what it holds.
 #[derive(Debug, Default)]
-pub struct Tree {
-    pub items: Vec<(String, Node)>,
-    pub bytes: u64,
+pub(crate) struct Tree {
+    pub(crate) items: Vec<(String, Node)>,
+    pub(crate) bytes: u64,
     /// Items that can't be copied: sockets, pipes and devices, and names
     /// Monodrive can't address.
-    pub left_out: u64,
+    pub(crate) left_out: u64,
 }
 
 #[derive(Debug)]
-pub enum Node {
+pub(crate) enum Node {
     Dir(u32),
     File,
     Link,
@@ -1321,7 +1333,7 @@ pub enum Node {
 
 /// Everything under the local item at `from`, as `Connection::walk` does on a
 /// server.
-pub fn walk_local(from: &Path, stop: &AtomicBool) -> Result<Tree, RemoteError> {
+pub(crate) fn walk_local(from: &Path, stop: &AtomicBool) -> Result<Tree, RemoteError> {
     let meta = std::fs::symlink_metadata(from).map_err(|e| local_error(from, &e))?;
     let mut tree = Tree::default();
     if !meta.is_dir() {

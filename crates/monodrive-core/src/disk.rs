@@ -81,25 +81,6 @@ pub fn writable(path: &Path) -> bool {
     unsafe { libc::access(cpath.as_ptr(), libc::W_OK) == 0 }
 }
 
-/// Local wall-clock time as `(year, month, day, hour, minute, second)`.
-#[cfg(unix)]
-pub fn local_time() -> (i32, u32, u32, u32, u32, u32) {
-    // SAFETY: time and localtime_r write only into what they're given.
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    unsafe {
-        let now = libc::time(std::ptr::null_mut());
-        libc::localtime_r(&now, &mut tm);
-    }
-    (
-        tm.tm_year + 1900,
-        (tm.tm_mon + 1) as u32,
-        tm.tm_mday as u32,
-        tm.tm_hour as u32,
-        tm.tm_min as u32,
-        tm.tm_sec as u32,
-    )
-}
-
 /// Which item a path holds. Renames, including into the Trash, keep it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct FileId {
@@ -382,21 +363,6 @@ pub fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
     Err(error)
 }
 
-/// Renames `from` to `to` without replacing, updating `stamp` without walking
-/// a folder's contents again.
-pub fn shift_rename(from: &Path, to: &Path, stamp: Stamp) -> io::Result<Stamp> {
-    let before = stamp
-        .holds_items()
-        .then(|| std::fs::symlink_metadata(from).ok())
-        .flatten();
-    rename_new(from, to)?;
-    let now = before.and_then(|before| Some((before, std::fs::symlink_metadata(to).ok()?)));
-    Ok(match now {
-        Some((before, now)) => stamp.moved(&before, &now),
-        None => self::stamp(to).map_or(stamp, |(_, now)| now),
-    })
-}
-
 /// Moves the item at `from`, stamped `stamp`, to the new path `to`, or to its
 /// volume's Trash without one. Returns where it went and its stamp there.
 /// `from_trash` says it leaves the Trash, which stops listing it.
@@ -652,31 +618,6 @@ pub fn set_nonblocking(fd: std::os::fd::RawFd) -> io::Result<()> {
         return Err(io::Error::last_os_error());
     }
     Ok(())
-}
-
-/// Waits up to `timeout_ms` ms for `fd` to become readable or writable.
-/// Returns `Ok(true)` if ready or closed/errored, `Ok(false)` on timeout.
-#[cfg(unix)]
-pub fn poll_fd(fd: std::os::fd::RawFd, writable: bool, timeout_ms: i32) -> io::Result<bool> {
-    let mut pfd = libc::pollfd {
-        fd,
-        events: if writable {
-            libc::POLLOUT
-        } else {
-            libc::POLLIN
-        },
-        revents: 0,
-    };
-    // SAFETY: `pfd` points to one valid `pollfd` for the duration of the call.
-    let ready = unsafe { libc::poll(&mut pfd, 1, timeout_ms) };
-    if ready < 0 {
-        let err = io::Error::last_os_error();
-        if err.kind() == io::ErrorKind::Interrupted {
-            return Ok(false);
-        }
-        return Err(err);
-    }
-    Ok(ready > 0)
 }
 
 /// Where a test's own Trash goes in `dir`, as a volume's `.Trashes/<uid>`.

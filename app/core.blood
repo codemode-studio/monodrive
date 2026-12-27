@@ -46,7 +46,7 @@ pub enum Ask {
     Overview { ask: OverviewAsk }
     Plans { ask: PlansAsk }
     Proc { ask: ProcAsk }
-    Remote { ask: RemoteAsk }
+    Remote { store: Store, ask: RemoteAsk }
     Settings { ask: SettingsAsk }
     Sharing { ask: SharingAsk }
     Space { ask: SpaceAsk }

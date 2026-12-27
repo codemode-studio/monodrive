@@ -594,7 +594,8 @@ enum Event {
     Indexing { progress: str }
     PlacesChanged
     CloudSpace { path: str, free: Option<u64> }
-    Link { source: str, link: ServerLink, reason: str }
+    /// `None` once a connection was given up on.
+    Link { source: str, link: Option<ServerLink>, reason: str }
     JournalChanged
     LocalSend { event: LocalSendEvent }
     Share { event: ShareEvent }

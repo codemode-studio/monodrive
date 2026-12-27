@@ -82,21 +82,25 @@ fn existing(paths: impl Iterator<Item = PathBuf>) -> Vec<Entry> {
 
 /// What comes before a packed listing's rows; Blood has defaults for the rest.
 #[derive(Default, Serialize)]
-struct Head {
-    heads: Vec<(usize, String)>,
+pub(super) struct Head {
+    pub(super) heads: Vec<(usize, String)>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    complete: Option<bool>,
-    lines: Vec<Vec<LineMatch>>,
+    pub(super) complete: Option<bool>,
+    pub(super) lines: Vec<Vec<LineMatch>>,
+    /// The folder a server resolved.
+    pub(super) path: String,
+    /// Why a server wouldn't list one: in a few words, and in full.
+    pub(super) refused: Option<(&'static str, String)>,
 }
 
-struct Row<'a> {
-    kind: Kind,
-    flags: u8,
-    size: u64,
-    modified: u64,
-    name: &'a str,
+pub(super) struct Row<'a> {
+    pub(super) kind: Kind,
+    pub(super) flags: u8,
+    pub(super) size: u64,
+    pub(super) modified: u64,
+    pub(super) name: &'a str,
     /// Unless the listed folder and its name say it.
-    path: Option<&'a str>,
+    pub(super) path: Option<&'a str>,
 }
 
 const PLACEHOLDER: u8 = 1 << 2;
@@ -131,7 +135,7 @@ fn row(entry: &Entry, in_folder: bool) -> Row<'_> {
 
 /// A listing as Blood reads it, only the rows it draws: how long the head is
 /// and how many rows follow, the head, where each row starts, then the rows.
-fn pack<'a>(head: &Head, rows: impl ExactSizeIterator<Item = Row<'a>>) -> Answer {
+pub(super) fn pack<'a>(head: &Head, rows: impl ExactSizeIterator<Item = Row<'a>>) -> Answer {
     let count = rows.len();
     let mut out = Vec::with_capacity(256 + count * 72);
     out.extend_from_slice(&[0; 8]);

@@ -109,6 +109,7 @@ pub struct ServerEntry { path: str, kind: EntryKind, size: u64 = 0, modified: u6
 pub enum Statted { Local { info: Info }, Remote { entry: ServerEntry }, InArchive, Failed { error: monodrive.ToolError } }
 
 /// Where part of a file came from, and the file's whole length.
+@derive(std.Json)
 pub struct FilePart { path: str, size: u64 }
 
 /// What the system said about a path.
@@ -175,7 +176,7 @@ pub fn local_paths(paths: Vec<str>, tool: str) -> Vec<str> needs { Core } fails 
     let found: Vec<str> = []
     for path in paths {
         if monodrive.is_remote(path) {
-            fail monodrive.ToolError.new(.UnsupportedOnSource, "$tool works on ${remote_this_computer()}'s files, not a server's: $path").at(path)
+            fail monodrive.ToolError.new(.UnsupportedOnSource, "$tool works on ${monodrive.this_computer()}'s files, not a server's: $path").at(path)
         }
         match locate(path)? {
             .Local { path: at } => found.push(at.clone())

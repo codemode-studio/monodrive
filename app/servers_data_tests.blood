@@ -1,16 +1,7 @@
 namespace monodrive
 
-/// Finds OpenSSH's `sftp-server` binary on this computer for local pipe tests.
-fn find_sftp_server() -> Option<str> needs { std.sys.Fs } {
-    for path in ["/usr/libexec/sftp-server", "/usr/lib/ssh/sftp-server", "/usr/lib/openssh/sftp-server"] {
-        if (std.sys.Fs.exists(path) ?? false) { return .Some(path.clone()) }
-    }
-    .None
-}
-
-/// Core over a scratch support folder whose ssh connections talk directly to
-/// `sftp-server` over pipes, with no sshd, network or keys.
-layer LocalSftpCore(desk: u64, run: u64, dir: str, sftp_bin: str): core.Core needs { core.Calls } {
+/// Core over a scratch support folder.
+layer SavedServersCore(desk: u64, run: u64, dir: str): core.Core needs { core.Calls } {
     fn ask(ask: core.Ask) -> Vec<u8> fails { core.Failure } {
         match ask {
             .Overview { ask: .Env } => std.bytes.of_str(std.json.encode(core.Env {
@@ -18,19 +9,21 @@ layer LocalSftpCore(desk: u64, run: u64, dir: str, sftp_bin: str): core.Core nee
                 store: core.Store { places: "$dir/state/places.json", recents: "$dir/state/recents.json" }
             }))
             .Settings { ask: .SupportDir } => std.bytes.of_str(std.json.encode("$dir/state"))
-            .Remote { ask: .Start { program, .. } } if program.ends_with("ssh") => {
-                core.native(desk, run, .Remote { ask: .Start { program: sftp_bin.clone(), args: [], lc_all_c: false } })?
-            }
             other => core.native(desk, run, other)?
         }
     }
 }
 
+/// Whether `scripts/blood-tools/test-ssh` could set up a server here.
+fn test_server() -> bool needs { std.sys.Env, std.sys.Fs } {
+    std.sys.Fs.exists(std.sys.Env.var("MONODRIVE_SSH_CONFIG") ?? "/none") ?? false
+}
+
 priv fn link_of(event: Event) -> str {
     match event {
-        .Link { link: .Connecting, .. } => "connecting"
-        .Link { link: .Connected, .. } => "connected"
-        .Link { link: .Failed, reason, .. } => "failed: $reason"
+        .Link { link: .Some(.Connecting), .. } => "connecting"
+        .Link { link: .Some(.Connected), .. } => "connected"
+        .Link { link: .Some(.Failed), reason, .. } => "failed: $reason"
         .Disconnected { source } => "disconnected $source"
         _ => "other"
     }
@@ -38,7 +31,7 @@ priv fn link_of(event: Event) -> str {
 
 test "a server's row says it's connecting only when it isn't connected" {
     provide { std.sys.Host, Native, core.Calls } {
-        let sftp_bin = find_sftp_server() ?? { std.r#test.fail_msg("sftp-server not found"); return }
+        if !test_server() { return }
         let tmp = std.r#test.TempDir.with_prefix("monodrive-")?
         defer std.r#test.TempDir.close(move tmp)?
         let dir = std.sys.Fs.resolve(tmp.path())?
@@ -49,17 +42,15 @@ test "a server's row says it's connecting only when it isn't connected" {
         let d = Desktop.open()
         defer d.close()
         core.Calls.begin(d.desk, 7)
-        provide { LocalSftpCore(d.desk, 7, dir, sftp_bin) } {
-            let remotes = core.Remotes.new()
-            defer remotes.close_all()
+        provide { SavedServersCore(d.desk, 7, dir) } {
             let memory = std.sync.Mutex.new(LaneMemory {})
             defer { let _ = std.sync.Mutex.into_inner(move memory) }
             let said: Vec<str> = []
-            let first = answer_with(memory, .Remote { source: "box", path: "", hidden: false, sort: Order {} }, mut remotes) { move event => said.push(link_of(event)) }
+            let first = answer_with(memory, .Remote { source: "box", path: "", hidden: false, sort: Order {} }) { move event => said.push(link_of(event)) }
             assert said == ["connecting", "connected"]
             assert first is .Remote { path, listing } && path == "$dir/srv" && listing.complete && listing.len() == 1 && listing.folder == ""
             said.clear()
-            let second = answer_with(memory, .Remote { source: "box", path: "$dir/srv", hidden: false, sort: Order {} }, mut remotes) { move event => said.push(link_of(event)) }
+            let second = answer_with(memory, .Remote { source: "box", path: "$dir/srv", hidden: false, sort: Order {} }) { move event => said.push(link_of(event)) }
             assert said == ["connected"]
             assert second is .Remote { path: p2, .. } && p2 == "$dir/srv"
         }
@@ -68,7 +59,7 @@ test "a server's row says it's connecting only when it isn't connected" {
 
 test "a file on a server is fetched to preview, a folder opens, and only a folder takes a tab" {
     provide { std.sys.Host, Native, core.Calls } {
-        let sftp_bin = find_sftp_server() ?? { std.r#test.fail_msg("sftp-server not found"); return }
+        if !test_server() { return }
         let tmp = std.r#test.TempDir.with_prefix("monodrive-")?
         defer std.r#test.TempDir.close(move tmp)?
         let dir = std.sys.Fs.resolve(tmp.path())?
@@ -79,18 +70,16 @@ test "a file on a server is fetched to preview, a folder opens, and only a folde
         let d = Desktop.open()
         defer d.close()
         core.Calls.begin(d.desk, 7)
-        provide { LocalSftpCore(d.desk, 7, dir, sftp_bin) } {
-            let remotes = core.Remotes.new()
-            defer remotes.close_all()
+        provide { SavedServersCore(d.desk, 7, dir) } {
             let memory = std.sync.Mutex.new(LaneMemory {})
             defer { let _ = std.sync.Mutex.into_inner(move memory) }
-            let opened_tab = answer_with(memory, .OpenRemote { source: "box", path: "$dir/srv", purpose: .Tab }, mut remotes) { move _ => }
+            let opened_tab = answer_with(memory, .OpenRemote { source: "box", path: "$dir/srv", purpose: .Tab }) { move _ => }
             assert opened_tab is .OpenedRemote { opened: .Folder { path, source, tab: true } } && path == "$dir/srv" && source == "box"
-            let opened_dir = answer_with(memory, .OpenRemote { source: "box", path: "$dir/srv", purpose: .Open }, mut remotes) { move _ => }
+            let opened_dir = answer_with(memory, .OpenRemote { source: "box", path: "$dir/srv", purpose: .Open }) { move _ => }
             assert opened_dir is .OpenedRemote { opened: .Folder { tab: false, .. } }
-            let preview = answer_with(memory, .OpenRemote { source: "box", path: "$dir/srv/a.pdf", purpose: .Preview }, mut remotes) { move _ => }
+            let preview = answer_with(memory, .OpenRemote { source: "box", path: "$dir/srv/a.pdf", purpose: .Preview }) { move _ => }
             assert preview is .OpenedRemote { opened: .Preview { local } } && local.ends_with("/a.pdf") && (std.sys.Fs.read_text(local) ?? "") == "pdf-bytes"
-            let bad_tab = answer_with(memory, .OpenRemote { source: "box", path: "$dir/srv/a.pdf", purpose: .Tab }, mut remotes) { move _ => }
+            let bad_tab = answer_with(memory, .OpenRemote { source: "box", path: "$dir/srv/a.pdf", purpose: .Tab }) { move _ => }
             assert bad_tab is .Failed { error } && error == "Choose a folder to open in a new tab."
         }
     }

@@ -33,6 +33,7 @@ use monodrive_core::{
     disk::Watch,
     entries::Entry,
     ops,
+    places::Store,
     servers::Cancel,
     sizes::{self, Sizes},
     storage::Progress,
@@ -68,7 +69,7 @@ enum Ask {
     Overview { ask: overview::Ask },
     Plans { ask: plans::Ask },
     Proc { ask: proc::Ask },
-    Remote { ask: remote::Ask },
+    Remote { store: Store, ask: remote::Ask },
     Settings { ask: settings::Ask },
     Sharing { ask: sharing::Ask },
     Space { ask: space::Ask },
@@ -79,7 +80,6 @@ impl Ask {
     fn releases(&self) -> bool {
         match self {
             Self::Proc { ask } => ask.releases(),
-            Self::Remote { ask } => ask.releases(),
             _ => false,
         }
     }
@@ -125,8 +125,8 @@ pub(crate) struct Desk {
     session: Mutex<Option<files::Session>>,
     /// Running child processes, keyed by id.
     proc: proc::Table,
-    /// Child processes, local file handles and locks for Blood's SFTP client.
-    remote: remote::State,
+    /// Connections to saved SFTP servers.
+    servers: Arc<remote::Servers>,
     /// Open canvases for Blood's picture and video edit lanes.
     edits: edits::State,
     /// Live media players for Blood's media lane.
@@ -218,7 +218,7 @@ impl Desk {
             journal: Mutex::default(),
             session: Mutex::default(),
             proc: proc::Table::default(),
-            remote: remote::State::default(),
+            servers: Arc::default(),
             edits: edits::State::default(),
             media: media::State::default(),
             host: host::Host::default(),
@@ -308,7 +308,7 @@ impl Desk {
             Ask::Overview { ask } => ask.answer(),
             Ask::Plans { ask } => ask.answer(&run),
             Ask::Proc { ask } => self.proc.answer(ask),
-            Ask::Remote { ask } => self.remote.answer(ask, &run),
+            Ask::Remote { store, ask } => self.servers.answer(store, ask, &run),
             Ask::Settings { ask } => ask.answer(&run),
             Ask::Sharing { ask } => ask.answer(&run),
             Ask::Space { ask } => ask.answer(&run),

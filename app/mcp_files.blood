@@ -293,11 +293,7 @@ fn run_grep(args: GrepArgs) -> ToolReply needs { core.Core, std.sys.Clock } fail
 fn run_list_dir(mut session: McpSession, args: ListDirArgs) -> ToolReply needs { core.Core, std.sys.Clock } fails { ToolError, core.Failure } {
     let page = ToolPage.new(args.cursor, args.limit)?
     let listed = if is_remote(args.path) {
-        let (at, rpage) = try { session.remotes.list_at(session.store, args.path, page.offset, page.limit)? } catch { e => fail e.to_tool_error() }
-        let items: Vec<core.ListedItem> = []
-        for e in rpage.entries { items.push(core.ListedItem { name: e.name.clone(), kind: e.kind, size: e.size }) }
-        let short: core.Short = if rpage.left_out == 0 { .Nothing } else { .Names { count: rpage.left_out } }
-        core.ListedPage { path: at.label(), items: move items, more: rpage.more, short }
+        core.remote_list(session.store, args.path, page.offset, page.limit)?
     } else {
         let order = Order { by: std.Name.name(args.sort), descending: args.descending, folders_first: args.folders_first }
         core.session_list(args.path, args.show_hidden, order, page.offset, page.limit)?
@@ -348,7 +344,11 @@ fn run_stat(mut session: McpSession, args: StatArgs) -> ToolReply needs { core.C
     for i in 0..args.paths.len() {
         let path = args.paths[i]
         let seen_one: core.Statted = if is_remote(path) {
-            try { .Remote { entry: session.remotes.stat_at(session.store, path)?.to_server_entry() } } catch { e => .Failed { error: e.to_tool_error() } }
+            try { .Remote { entry: core.remote_stat(session.store, path)? } } catch {
+                ToolError { code, message, retryable, path: about } => .Failed { error: ToolError { code, message, retryable, path: about } }
+                core.Failure.Said(why) => .Failed { error: ToolError.from_service(why) }
+                core.Failure.Cancelled => fail core.Failure.Cancelled
+            }
         } else {
             let s = local_seen[local_i].clone()
             local_i += 1
@@ -464,8 +464,7 @@ priv fn escaped(text: str) -> str {
 
 fn run_read_file(mut session: McpSession, args: ReadFileArgs) -> ToolReply needs { core.Core, std.sys.Clock } fails { ToolError, core.Failure } {
     let (part, data) = if is_remote(args.path) {
-        let (at, bytes, size) = try { session.remotes.read_at(session.store, args.path, args.offset, args.limit)? } catch { e => fail e.to_tool_error() }
-        (core.FilePart { path: at.label(), size }, move bytes)
+        core.remote_read(session.store, args.path, args.offset, args.limit)?
     } else {
         core.session_read(args.path, args.offset, args.limit)?.get() ?? {
             fail ToolError.new(.UnsupportedOnSource, "${args.path}: read_file can't reach inside an archive; archive_extract takes it out.")

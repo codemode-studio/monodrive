@@ -2,47 +2,39 @@ namespace monodrive
 
 const SERVER_ROWS: u64 = 20_000
 
-priv fn remote_failure(e: core.RemoteError) -> core.Failure {
-    if e is .Cancelled { .Cancelled } else { .Said(e.message()) }
-}
-
-fn list_server(mut remotes: core.Remotes, source: str, path: str, hidden: bool, sort: Order, say: |move Event| -> ()) -> Event needs { core.Core, std.sys.Clock } fails { core.Failure } {
+fn list_server(source: str, path: str, hidden: bool, sort: Order, say: |move Event| -> ()) -> Event needs { core.Core, std.sys.Clock } fails { core.Failure } {
     let store = core.env()?.store
-    if !remotes.is_connected(source) { say(.Link { source: source.clone(), link: .Connecting, reason: "" }) }
-    let found: Result<(core.RemotePath, core.RemotePage), core.RemoteError> = try {
-        .Ok(remotes.browse_folder(store, source, path, SERVER_ROWS)?)
-    } catch { e => .Err(e) }
-    match move found {
-        .Err(err) => {
-            if err is .Cancelled { fail core.Failure.Cancelled }
-            say(.Link { source: source.clone(), link: .Failed, reason: err.short_reason() })
-            fail core.Failure.Said(err.message())
+    let connecting = core.remotes_connected(store, [source.clone()])?.is_empty()
+    if connecting { say(.Link { source: source.clone(), link: .Some(.Connecting), reason: "" }) }
+    let found = try { core.remote_folder(store, source, path, hidden, sort, SERVER_ROWS)? } catch {
+        core.Failure.Cancelled => {
+            if connecting { say(.Link { source: source.clone(), link: .None, reason: "" }) }
+            fail core.Failure.Cancelled
         }
-        .Ok((at, page)) => {
-            if !hidden { page.entries.retain { entry => !entry.name.starts_with(".") } }
-            core.sort_remote_entries(mut page.entries, sort)
-            let complete = !page.more && page.left_out == 0
-            say(.Link { source: source.clone(), link: .Connected, reason: "" })
-            let packed = core.pack_remote_entries(page.entries, complete, at.path)
-            .Remote { path: at.path.clone(), listing: listing_of(move packed) }
-        }
+        core.Failure.Said(why) => fail core.Failure.Said(why)
     }
+    if found.head.refused is .Some(why) {
+        say(.Link { source: source.clone(), link: .Some(.Failed), reason: why.a.clone() })
+        fail core.Failure.Said(why.b.clone())
+    }
+    say(.Link { source: source.clone(), link: .Some(.Connected), reason: "" })
+    .Remote { path: found.head.path.clone(), listing: listing_of(move found) }
 }
 
-fn open_from_server(mut remotes: core.Remotes, source: str, path: str, purpose: Purpose) -> Opened needs { core.Core, std.sys.Clock } fails { core.Failure } {
+fn open_from_server(source: str, path: str, purpose: Purpose) -> Opened needs { core.Core, std.sys.Clock } fails { core.Failure } {
     let store = core.env()?.store
-    let at = core.RemotePath { source: source.clone(), path: path.clone() }
+    let at = "$source:$path"
     let tab = purpose is .Tab
-    let kind = try { remotes.kind_at(store, at)? } catch { e => fail remote_failure(e) }
+    let kind = core.remote_kind(store, at)?
     if kind == .Dir { return .Folder { path: path.clone(), source: source.clone(), tab } }
     if tab { fail .Said("Choose a folder to open in a new tab.") }
-    let local = try { remotes.fetch_preview(store, at)? } catch { e => fail remote_failure(e) }
+    let local = core.remote_fetch(store, at)?
     if purpose is .Preview { return .Preview { local: move local } }
     core.open_file(local)?
     .External
 }
 
-fn connect_server(mut remotes: core.Remotes, typed: str) -> Connected needs { core.Core, std.sys.Clock } fails { core.Failure } {
+fn connect_server(typed: str) -> Connected needs { core.Core, std.sys.Clock } fails { core.Failure } {
     let store = core.env()?.store
     match core.parse_server(typed)? {
         .Smb(address) => {
@@ -50,34 +42,50 @@ fn connect_server(mut remotes: core.Remotes, typed: str) -> Connected needs { co
             .Smb { mount }
         }
         .Sftp { host, start } => {
-            let source = try { remotes.add(store, host, start)? } catch { e => fail remote_failure(e) }
+            let source = try { core.remote_connect(store, host, start)? } catch {
+                ToolError { message, .. } => fail core.Failure.Said(message)
+                core.Failure.Said(why) => fail core.Failure.Said(why)
+                core.Failure.Cancelled => fail core.Failure.Cancelled
+            }
             .Sftp { source: source.id }
         }
     }
 }
 
-fn disconnect_server(mut remotes: core.Remotes, source: str, say: |move Event| -> ()) needs { core.Core } {
-    let _ = remotes.disconnect(source)
+fn disconnect_server(source: str, say: |move Event| -> ()) needs { core.Core } fails { core.Failure } {
+    let _ = core.remote_disconnect(core.env()?.store, source)?
     say(.Disconnected { source: source.clone() })
 }
 
-fn forget_server(mut remotes: core.Remotes, target: str, say: |move Event| -> ()) needs { core.Core } fails { core.Failure } {
+fn forget_server(target: str, say: |move Event| -> ()) needs { core.Core } fails { core.Failure } {
     let store = core.env()?.store
     if target.starts_with("smb://") {
         core.forget_server(store, target)?
         say(.Disconnected { source: target.clone() })
     } else {
         let _ = core.forget_remote(store, target)?
-        disconnect_server(mut remotes, target, say)
+        disconnect_server(target, say)?
     }
 }
 
-fn new_remote_folder(mut remotes: core.Remotes, source: str, folder: str, name: str) -> str needs { core.Core, std.sys.Clock } fails { core.Failure } {
+fn new_remote_folder(source: str, folder: str, name: str) -> str needs { core.Core } fails { core.Failure } {
     let store = core.env()?.store
-    try { remotes.make_folder_in(store, core.RemotePath { source: source.clone(), path: folder.clone() }, name)? } catch { e => fail remote_failure(e) }
+    let made = try { core.remote_make_folder(store, "$source:$folder", .Some(name.clone()))? } catch {
+        ToolError { message, .. } => fail core.Failure.Said(message)
+        core.Failure.Said(why) => fail core.Failure.Said(why)
+        core.Failure.Cancelled => fail core.Failure.Cancelled
+    }
+    made.path.clone()
 }
 
-fn rename_remote_item(mut remotes: core.Remotes, source: str, path: str, name: str) -> str needs { core.Core, std.sys.Clock } fails { core.Failure } {
+fn rename_remote_item(source: str, path: str, name: str) -> str needs { core.Core } fails { core.Failure } {
+    if path == "/" { fail .Said("Can't rename the root folder.") }
+    if path_name(path) == name { return path.clone() }
     let store = core.env()?.store
-    try { remotes.rename_in(store, core.RemotePath { source: source.clone(), path: path.clone() }, name)? } catch { e => fail remote_failure(e) }
+    let moved = try { core.remote_rename(store, "$source:$path", name)? } catch {
+        ToolError { message, .. } => fail core.Failure.Said(message)
+        core.Failure.Said(why) => fail core.Failure.Said(why)
+        core.Failure.Cancelled => fail core.Failure.Cancelled
+    }
+    moved.b.path.clone()
 }

@@ -227,7 +227,7 @@ fn run_list_places(session: McpSession, _: ListPlacesArgs) -> ToolReply needs { 
         })
     }
     let remotes = core.remotes(env.store)?
-    let connected = session.remotes.connected_ids(remotes.map { r => r.id.clone() })
+    let connected = core.remotes_connected(env.store, remotes.map { r => r.id.clone() })?
     for source in remotes {
         servers.push(SavedSaid {
             name: source.id.clone(), kind: "ssh", host: .Some(source.host.clone())
@@ -309,7 +309,7 @@ fn run_connect(mut session: McpSession, args: ConnectArgs) -> ToolReply needs { 
             ToolReply.new("$saved is at $at\n", ConnectedSaid { name: saved, mount: .Some(at) })
         }
         .Sftp { host, start } => {
-            let source = try { session.remotes.add(env.store, host, start)? } catch { e => fail e.to_tool_error() }
+            let source = core.remote_connect(env.store, host, start)?
             let starts = source.start ?? "its default folder"
             ToolReply.new(
                 "${source.id}: ${source.host}, starts at $starts; browse it as ${source.id}:/path\n"
@@ -327,7 +327,7 @@ priv fn is_ssh_server(store: core.Store, name: str) -> bool needs { core.Core } 
 fn run_disconnect(mut session: McpSession, args: DisconnectArgs) -> ToolReply needs { core.Core } fails { ToolError, core.Failure } {
     let env = core.env()?
     if is_ssh_server(env.store, args.server)? {
-        let text = if session.remotes.disconnect(args.server) {
+        let text = if core.remote_disconnect(env.store, args.server)? {
             "Disconnected from ${args.server}. Its jobs on the owner keep their own connection.\n"
         } else {
             "${args.server} wasn't connected.\n"
@@ -357,7 +357,7 @@ fn run_forget_server(mut session: McpSession, args: ForgetServerArgs) -> ToolRep
     let env = core.env()?
     if is_ssh_server(env.store, args.server)? {
         let source = core.forget_remote(env.store, args.server)?
-        let _ = session.remotes.disconnect(source.id)
+        let _ = core.remote_disconnect(env.store, source.id)?
         return ToolReply.new("Forgot ${source.id}; nothing on the server changed.\n", DoneSaid { name: source.id })
     }
     let address = core.parse_smb_address(args.server)?

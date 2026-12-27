@@ -141,3 +141,20 @@ test "moved desktop tasks answer Resolve, Device, Go, Complete, MeasureFolder an
         assert bad_url is .Failed { error } && error == "Only web links can be opened here."
     }
 }
+
+/// Which signals this process ignores, as Linux says it.
+priv fn ignored() -> u64 needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    for line in std.sys.Fs.read_text("/proc/self/status")?.lines() {
+        if line.starts_with("SigIgn:") { return std.num.parse_u64_radix(line[7..].trim(), 16) ?? 0 }
+    }
+    0
+}
+
+test "a server that hangs up can't end the process, whatever is being written to it" {
+    if !(std.os.target() is .Linux) { return }
+    provide { std.sys.Host, core.Calls } {
+        let desk = core.Calls.open()
+        defer core.Calls.close(desk)
+        assert ignored()? & 0x1000 != 0
+    }
+}

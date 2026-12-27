@@ -17,9 +17,6 @@ pub enum BrowseAsk {
     MountShare { address: str, prompt: bool }
 }
 
-@derive(std.Json, Eq)
-pub struct RemotePath { source: str, path: str }
-
 /// A search worked out: what the index tests each entry for, with ages and
 /// dates already seconds since 1970 and both ends of a range included.
 @derive(std.Json)
@@ -75,7 +72,10 @@ priv fn browse<T: std.Json>(move ask: BrowseAsk) -> T needs { Core } fails { Fai
 priv fn tell(move ask: BrowseAsk) needs { Core } fails { Failure } { let _ = Core.ask(.Browse { ask: move ask })? }
 
 priv fn packed(move ask: BrowseAsk) -> Packed needs { Core } fails { Failure } {
-    let block = Core.ask(.Browse { ask: move ask })?
+    unpacked(Core.ask(.Browse { ask: move ask })?)?
+}
+
+fn unpacked(move block: Vec<u8>) -> Packed fails { Failure } {
     let size = block.len()
     let base = if size < 16 { 0u64 } else { std.bytes.load_u64_le(block.view_of(), 0) }
     let count = if size < 16 { 0u64 } else { std.bytes.load_u64_le(block.view_of(), 8) }

@@ -278,7 +278,7 @@ fn Browser.reply(mut b: Browser, id: u64, move event: Event) {
             for (other, left) in b.sidebar.space { if other != path { kept.push((other.clone(), left)) } }
             b.sidebar.space = move kept
         }
-        .Link { source, link, reason } => b.set_link(source, .Some(link), reason)
+        .Link { source, link, reason } => b.set_link(source, link, reason)
         .JournalChanged => {
             b.fetch_jobs()
             b.reload()

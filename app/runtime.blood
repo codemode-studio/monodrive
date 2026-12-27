@@ -137,7 +137,7 @@ fn App.close(mut app: App, index: u64) {
     }
     for t in 0..app.windows[index].tabs.len() {
         for k in 0..app.windows[index].tabs[t].panes.len() {
-            app.windows[index].cancel_search(t, k)
+            app.windows[index].cancel_waiting(t, k)
             app.windows[index].leave_pages(t, k)
         }
     }

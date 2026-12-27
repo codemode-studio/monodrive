@@ -6,9 +6,11 @@ fn Query.scans(q: Query) -> bool {
     q.text != "" && (q.contents || q.text.contains("contains:"))
 }
 
-fn Browser.cancel_search(mut b: Browser, t: u64, k: u64) {
+/// Stops a search or a server's listing the pane still waits for, so neither is
+/// in the way of the next.
+fn Browser.cancel_waiting(mut b: Browser, t: u64, k: u64) {
     let p = b.tabs[t].panes[k]
-    if p.query.text == "" || p.request == 0 || !b.reads.contains(p.request) { return }
+    if p.query.text == "" && !p.from_server || p.request == 0 || !b.reads.contains(p.request) { return }
     let _ = b.send(.Dismiss { token: p.request })
 }
 
@@ -22,7 +24,7 @@ fn Browser.search(mut b: Browser, move query: Query, typed: bool = false) {
         }
     }
     if b.tabs[t].panes[k].query == query { return }
-    b.cancel_search(t, k)
+    b.cancel_waiting(t, k)
     let wait = typed && query.scans()
     b.tabs[t].panes[k].query = move query
     b.tabs[t].panes[k].reset()

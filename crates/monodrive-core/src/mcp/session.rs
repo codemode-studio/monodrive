@@ -307,42 +307,6 @@ impl Session {
         Ok(self.ops.eject(mount, &origin)?)
     }
 
-    /// Connects to an SSH server and saves it if new.
-    pub fn connect_sftp(
-        &self,
-        host: &str,
-        start: Option<&str>,
-    ) -> Result<places::Source, ToolError> {
-        Ok(self.remote.add(host, start, || false)?)
-    }
-
-    /// Ends this session's connection to an SSH server.
-    pub fn disconnect_sftp(&self, id: &str) -> bool {
-        self.remote.disconnect(id)
-    }
-
-    /// Renames `qualified` on its SSH server to `name`.
-    pub fn remote_rename(
-        &self,
-        qualified: &str,
-        name: &str,
-    ) -> Result<(String, String), ToolError> {
-        let (open, at) = self.remote_at(qualified)?;
-        let to = at
-            .parent()
-            .ok_or_else(|| ToolError::invalid(format!("{at} has no name to change.")))?
-            .join(name)?;
-        open.rename(&at, &to)?;
-        Ok((at.to_string(), to.to_string()))
-    }
-
-    /// Creates the folder `qualified` on its SSH server.
-    pub fn remote_mkdir(&self, qualified: &str) -> Result<String, ToolError> {
-        let (open, at) = self.remote_at(qualified)?;
-        open.mkdir(&at)?;
-        Ok(at.to_string())
-    }
-
     /// Starts the saved command `name` on `paths` for this session's agent.
     pub(super) fn run_command(
         &mut self,
@@ -392,19 +356,11 @@ impl Session {
             .cloned()
     }
 
-    /// The connection for `qualified`, and the path; `source:` alone means
-    /// where the source starts.
     pub(super) fn remote_at(
         &self,
         qualified: &str,
     ) -> Result<(Arc<Connection>, RemotePath), RemoteError> {
-        if let Some(source) = qualified.strip_suffix(':') {
-            let open = self.remote.connect(source)?;
-            let at = open.start()?;
-            return Ok((open, at));
-        }
-        let at = RemotePath::parse(qualified)?;
-        Ok((self.remote.connect(at.source())?, at))
+        self.remote.at(qualified)
     }
 
     /// Keeps a dry run's plan under a new token, for one confirm.

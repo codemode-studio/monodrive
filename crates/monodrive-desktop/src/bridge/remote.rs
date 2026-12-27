@@ -1,541 +1,368 @@
-//! System calls for Blood's SFTP client, remote browsing, remote transfers and
-//! preview cache: a table of child processes by id, local file handles for
-//! bulk transfers, and cache locks. All protocol framing, pipelining, retries,
-//! state and error wording live in Blood.
+//! Saved SFTP servers, over the connections a desktop or an agent's session
+//! keeps. What's asked of one runs on a thread of its own, so leaving a server
+//! that hangs doesn't hold up the next.
 
-use super::{Answer, Run, json, lock};
-use monodrive_core::{disk, entries::Kind};
+use super::{Answer, Run, browse, json, lock};
+use monodrive_core::{
+    entries::{self, Kind, Sort},
+    mcp::ToolError,
+    places::Store,
+    remote::{self, Connections, Preview, Previews, RemoteEntry, RemoteError, RemotePath},
+    storage::Progress,
+};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashMap,
-    fs::{DirBuilder, File, Permissions},
-    io::{ErrorKind, Read as _, Write as _},
-    os::{
-        fd::AsRawFd as _,
-        unix::{
-            fs::{DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _},
-            process::CommandExt as _,
-        },
-    },
-    path::{Path, PathBuf},
-    process::{Child, ChildStdin, ChildStdout, Command, Stdio},
+    path::PathBuf,
     sync::{
-        Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
-        mpsc::{self, Receiver},
+        Arc, Mutex, OnceLock,
+        mpsc::{self, RecvTimeoutError},
     },
-    time::{Duration, Instant, UNIX_EPOCH},
+    time::Duration,
 };
 
-/// How much of a child's stderr is kept: the tail.
-const SAID_LIMIT: usize = 16 << 10;
-/// How often a poll loop checks for cancellation.
-const CANCEL_TICK_MS: u64 = 50;
-/// Cap on one pipe or file read ask.
-const MAX_READ_ASK: usize = 1 << 20;
+/// How often a wait looks for a cancel.
+const CHECK: Duration = Duration::from_millis(50);
 
-const IO_OK: u8 = 0;
-const IO_CLOSED: u8 = 1;
-const IO_TIMEOUT: u8 = 2;
-const IO_CANCELLED: u8 = 3;
-const IO_BROKEN_CANCEL: u8 = 4;
-
+/// `at` is `source:/path`, or `source:` for where the source starts.
 #[derive(Deserialize)]
 pub(super) enum Ask {
-    /// `MONODRIVE_SSH_CONFIG` in dev builds only.
-    SshConfig,
-    /// Spawns `program` with `args`, piped stdio and its own process group.
-    Start {
-        program: PathBuf,
-        args: Vec<String>,
-        lc_all_c: bool,
+    /// Saves the server once it's connected.
+    Connect {
+        host: String,
+        start: Option<String>,
     },
-    /// Writes `run.bytes` (from `Carry`) to child `id`'s stdin.
-    Write {
-        id: u64,
-        timeout_ms: u64,
+    /// Which of these are connected.
+    Connected {
+        ids: Vec<String>,
     },
-    /// Reads up to `max` bytes from child `id`'s stdout.
+    Disconnect {
+        id: String,
+    },
+    /// Packed as the window draws it, or why it can't be listed.
+    Folder {
+        source: String,
+        /// Empty for where the source starts.
+        path: String,
+        hidden: bool,
+        sort: Sort,
+        limit: usize,
+    },
+    /// What's there, links followed.
+    Kind {
+        at: String,
+    },
+    /// Downloads a file, which stays until the desktop closes.
+    Fetch {
+        at: String,
+    },
+    /// Makes the folder `at`, or `name` in it.
+    MakeFolder {
+        at: String,
+        name: Option<String>,
+    },
+    Rename {
+        at: String,
+        name: String,
+    },
+    List {
+        at: String,
+        offset: usize,
+        limit: usize,
+    },
+    Stat {
+        at: String,
+    },
+    /// How long the head is, the head, then the bytes.
     Read {
-        id: u64,
-        max: usize,
-        timeout_ms: u64,
-    },
-    /// Waits up to `wait_ms` for stderr EOF, returns the tail kept so far.
-    Stderr {
-        id: u64,
-        wait_ms: u64,
-    },
-    /// Kills and reaps child `id` and removes it from the table.
-    Stop {
-        id: u64,
-    },
-
-    /// Creates a new local file (`create_new(true)`, `mode`) for writing.
-    CreateWrite {
-        path: PathBuf,
-        mode: u32,
-    },
-    /// Writes `run.bytes` (from `Carry`) to open file `id`.
-    WriteFile {
-        id: u64,
-    },
-    /// Optionally sets mtime, reads length, and closes an open write file.
-    FinishWrite {
-        id: u64,
-        mtime: Option<u64>,
-    },
-    /// Closes an open file handle without reporting metadata.
-    CloseFile {
-        id: u64,
-    },
-    MakeDir {
-        path: PathBuf,
-        mode: u32,
-    },
-    MakeDirAll {
-        path: PathBuf,
-    },
-    ReadDirs {
-        dirs: Vec<PathBuf>,
-    },
-
-    Pid,
-    TryLock {
-        path: PathBuf,
-    },
-    Unlock {
-        id: u64,
-    },
-    SetReadOnly {
-        path: PathBuf,
-    },
-    RenameFile {
-        from: PathBuf,
-        to: PathBuf,
-    },
-    RemoveCache {
-        path: PathBuf,
-    },
-    Nfd {
-        names: Vec<String>,
+        at: String,
+        offset: u64,
+        limit: u32,
     },
 }
 
-impl Ask {
-    pub(super) fn releases(&self) -> bool {
-        matches!(
-            self,
-            Self::Stop { .. }
-                | Self::CloseFile { .. }
-                | Self::Unlock { .. }
-                | Self::RemoveCache { .. }
-        )
+/// The connections, and the files opened from them.
+#[derive(Default)]
+pub(super) struct Servers {
+    pub(super) connections: OnceLock<Connections>,
+    cache: Mutex<Option<Previews>>,
+    fetched: Mutex<Vec<Preview>>,
+}
+
+/// An answer whose error an agent gets with its code.
+#[derive(Serialize)]
+enum Tried<T> {
+    Done { value: T },
+    Refused { error: ToolError },
+}
+
+fn tried<T: Serialize>(done: Result<T, ToolError>) -> Answer {
+    json(&match done {
+        Ok(value) => Tried::Done { value },
+        Err(error) => Tried::Refused { error },
+    })
+}
+
+/// A path as it's shown, and as it is.
+#[derive(Serialize)]
+struct Named {
+    shown: String,
+    path: String,
+}
+
+impl From<&RemotePath> for Named {
+    fn from(at: &RemotePath) -> Self {
+        Self {
+            shown: at.to_string(),
+            path: at.path().to_owned(),
+        }
     }
 }
 
 #[derive(Serialize)]
-enum Io<T> {
-    Ok { value: T },
-    Exists,
-    Err { message: String },
-}
-
-#[derive(Serialize)]
-struct LocalDirEntry {
-    name: Option<String>,
+struct Item {
+    name: String,
     kind: Kind,
     size: u64,
-    mode: u32,
 }
 
-struct Proc {
-    stdin: Mutex<Option<ChildStdin>>,
-    stdout: Mutex<Option<ChildStdout>>,
-    child: Mutex<Option<Child>>,
-    said: Arc<Mutex<Vec<u8>>>,
-    closed: Mutex<Option<Receiver<()>>>,
+#[derive(Serialize)]
+struct Page {
+    path: String,
+    items: Vec<Item>,
+    more: bool,
+    left_out: u64,
 }
 
-impl Proc {
-    fn stop(&self) {
-        if let Some(mut child) = lock(&self.child).take() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-    }
+#[derive(Serialize)]
+struct About {
+    path: String,
+    kind: Kind,
+    size: u64,
+    modified: u64,
+    permissions: Option<u32>,
+    link: Option<String>,
 }
 
-pub(super) struct State {
-    procs: Mutex<HashMap<u64, Arc<Proc>>>,
-    files: Mutex<HashMap<u64, File>>,
-    locks: Mutex<HashMap<u64, disk::Lock>>,
-    next: AtomicU64,
-}
-
-impl Default for State {
-    fn default() -> Self {
+impl From<RemoteEntry> for About {
+    fn from(entry: RemoteEntry) -> Self {
         Self {
-            procs: Mutex::default(),
-            files: Mutex::default(),
-            locks: Mutex::default(),
-            next: AtomicU64::new(1),
+            path: entry.path.to_string(),
+            kind: entry.kind,
+            size: entry.size,
+            modified: entry.modified,
+            permissions: entry.permissions,
+            link: entry.link,
         }
     }
 }
 
-impl Drop for State {
-    fn drop(&mut self) {
-        let procs: Vec<Arc<Proc>> = lock(&self.procs).drain().map(|(_, p)| p).collect();
-        for proc in procs {
-            proc.stop();
-        }
+#[derive(Serialize)]
+struct Part {
+    path: String,
+    size: u64,
+}
+
+/// Why a server couldn't connect, in the few words its row has room for.
+fn short_reason(error: &RemoteError) -> &'static str {
+    match error {
+        RemoteError::HostKeyChanged(_) => "Host key changed",
+        RemoteError::HostKeyUnknown(_) => "Host key not known",
+        RemoteError::InteractiveAuth(_) => "Needs a key in ssh-agent",
+        RemoteError::AuthFailed(..) => "Authentication failed",
+        RemoteError::Unreachable(..) | RemoteError::Timeout(_) => "Didn't answer",
+        RemoteError::NoSftp(_) => "No SFTP",
+        RemoteError::UnknownSource(_) => "Not saved",
+        _ => "Couldn't connect",
     }
 }
 
-fn io_res<T>(res: std::io::Result<T>) -> Io<T> {
-    match res {
-        Ok(value) => Io::Ok { value },
-        Err(e) if e.kind() == ErrorKind::AlreadyExists => Io::Exists,
-        Err(e) => Io::Err {
-            message: e.to_string(),
-        },
+fn row(entry: &RemoteEntry) -> browse::Row<'_> {
+    browse::Row {
+        kind: entry.kind,
+        flags: 0,
+        size: entry.size,
+        modified: entry.modified,
+        name: &entry.name,
+        path: Some(entry.path.path()),
     }
 }
 
-fn read_dir_entries(dir: &Path) -> Io<Vec<LocalDirEntry>> {
-    let iter = match std::fs::read_dir(dir) {
-        Ok(iter) => iter,
-        Err(e) => return io_res(Err(e)),
-    };
-    let mut out = Vec::new();
-    for item in iter {
-        let item = match item {
-            Ok(item) => item,
-            Err(e) => {
-                return Io::Err {
-                    message: e.to_string(),
-                };
-            }
-        };
-        let name = item.file_name().to_str().map(str::to_owned);
-        let path = item.path();
-        let meta = match std::fs::symlink_metadata(&path) {
-            Ok(meta) => meta,
-            Err(e) => {
-                return Io::Err {
-                    message: format!("{}: {e}", path.display()),
-                };
-            }
-        };
-        out.push(LocalDirEntry {
-            name,
-            kind: Kind::of(meta.file_type()),
-            size: meta.len(),
-            mode: meta.mode() & 0o777,
-        });
-    }
-    Io::Ok { value: out }
-}
-
-fn is_closed_error(e: &std::io::Error) -> bool {
-    matches!(
-        e.kind(),
-        ErrorKind::UnexpectedEof | ErrorKind::ConnectionReset | ErrorKind::BrokenPipe
-    )
-}
-
-impl State {
-    fn next_id(&self) -> u64 {
-        self.next.fetch_add(1, Ordering::Relaxed)
+impl Servers {
+    fn folder(
+        connections: &Connections,
+        source: &str,
+        path: &str,
+        limit: usize,
+    ) -> Result<(RemotePath, remote::Page), RemoteError> {
+        let server = connections.connect(source)?;
+        let at = if path.is_empty() {
+            server.start()
+        } else {
+            server.realpath(path)
+        }?;
+        let page = server.list(&at, 0, limit)?;
+        Ok((at, page))
     }
 
-    fn start(&self, program: &Path, args: &[String], lc_all_c: bool) -> Result<u64, String> {
-        let mut cmd = Command::new(program);
-        cmd.args(args)
-            .current_dir("/")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .process_group(0);
-        if lc_all_c {
-            cmd.env("LC_ALL", "C");
-        }
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| format!("{}: {e}", program.display()))?;
-        let (Some(stdin), Some(stdout), Some(mut stderr)) =
-            (child.stdin.take(), child.stdout.take(), child.stderr.take())
-        else {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err("ssh's stdio wasn't piped".into());
+    fn fetch(
+        &self,
+        connections: &Connections,
+        at: &str,
+        progress: &Progress,
+    ) -> Result<PathBuf, String> {
+        let (server, at) = connections.at(at)?;
+        let mut cache = lock(&self.cache);
+        let cache = match *cache {
+            Some(ref cache) => cache,
+            None => cache.insert(Previews::user()?),
         };
-        if let Err(e) = disk::set_nonblocking(stdin.as_raw_fd())
-            .and_then(|()| disk::set_nonblocking(stdout.as_raw_fd()))
-        {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(format!("{}: {e}", program.display()));
+        let meter = remote::Meter {
+            copied: &Default::default(),
+            cancel: progress.flag(),
+        };
+        let preview = cache.fetch(&server, &at, &meter)?;
+        let path = preview.path.clone();
+        if !progress.is_cancelled() {
+            lock(&self.fetched).push(preview);
         }
-        let said = Arc::new(Mutex::new(Vec::new()));
-        let (done, closed) = mpsc::channel();
-        {
-            let said = Arc::clone(&said);
-            std::thread::spawn(move || {
-                let mut chunk = [0u8; 4096];
-                while let Ok(n) = stderr.read(&mut chunk) {
-                    if n == 0 {
-                        break;
-                    }
-                    let mut guard = lock(&said);
-                    guard.extend_from_slice(&chunk[..n]);
-                    let over = guard.len().saturating_sub(SAID_LIMIT);
-                    guard.drain(..over);
-                }
-                let _ = done.send(());
-            });
-        }
-        let id = self.next_id();
-        let proc = Arc::new(Proc {
-            stdin: Mutex::new(Some(stdin)),
-            stdout: Mutex::new(Some(stdout)),
-            child: Mutex::new(Some(child)),
-            said,
-            closed: Mutex::new(Some(closed)),
-        });
-        lock(&self.procs).insert(id, proc);
-        Ok(id)
+        Ok(path)
     }
 
-    fn write_proc(&self, run: &Run, id: u64, timeout_ms: u64) -> Answer {
-        let Some(proc) = lock(&self.procs).get(&id).cloned() else {
-            return Ok(vec![IO_CLOSED]);
-        };
-        let mut guard = lock(&proc.stdin);
-        let Some(stdin) = guard.as_mut() else {
-            return Ok(vec![IO_CLOSED]);
-        };
-        let bytes = run.bytes;
-        let fd = stdin.as_raw_fd();
-        let deadline = Instant::now() + Duration::from_millis(timeout_ms);
-        let mut written = 0usize;
-        while written < bytes.len() {
-            if run.progress.is_cancelled() {
-                return Ok(vec![if written == 0 {
-                    IO_CANCELLED
-                } else {
-                    IO_BROKEN_CANCEL
-                }]);
-            }
-            match stdin.write(&bytes[written..]) {
-                Ok(0) => return Ok(vec![IO_CLOSED]),
-                Ok(n) => written += n,
-                Err(e) if e.kind() == ErrorKind::Interrupted => continue,
-                Err(e) if e.kind() == ErrorKind::WouldBlock => {
-                    let now = Instant::now();
-                    if now >= deadline {
-                        return Ok(vec![IO_TIMEOUT]);
-                    }
-                    let left = deadline.saturating_duration_since(now).as_millis() as u64;
-                    let wait = left.clamp(1, CANCEL_TICK_MS) as i32;
-                    if let Err(e) = disk::poll_fd(fd, true, wait) {
-                        return if is_closed_error(&e) {
-                            Ok(vec![IO_CLOSED])
-                        } else {
-                            Err(e.to_string())
-                        };
-                    }
-                }
-                Err(e) if is_closed_error(&e) => return Ok(vec![IO_CLOSED]),
-                Err(e) => return Err(e.to_string()),
-            }
-        }
-        Ok(vec![IO_OK])
-    }
-
-    fn read_proc(&self, run: &Run, id: u64, max: usize, timeout_ms: u64) -> Answer {
-        let Some(proc) = lock(&self.procs).get(&id).cloned() else {
-            return Ok(vec![IO_CLOSED]);
-        };
-        let mut guard = lock(&proc.stdout);
-        let Some(stdout) = guard.as_mut() else {
-            return Ok(vec![IO_CLOSED]);
-        };
-        let cap = max.clamp(1, MAX_READ_ASK);
-        let mut buf = vec![0u8; 1 + cap];
-        let fd = stdout.as_raw_fd();
-        let deadline = Instant::now() + Duration::from_millis(timeout_ms);
-        loop {
-            if run.progress.is_cancelled() {
-                return Ok(vec![IO_CANCELLED]);
-            }
-            match stdout.read(&mut buf[1..]) {
-                Ok(0) => return Ok(vec![IO_CLOSED]),
-                Ok(mut total) => {
-                    while total < cap {
-                        match stdout.read(&mut buf[1 + total..]) {
-                            Ok(0) => break,
-                            Ok(n) => total += n,
-                            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
-                            Err(_) => break,
-                        }
-                    }
-                    buf[0] = IO_OK;
-                    buf.truncate(1 + total);
-                    return Ok(buf);
-                }
-                Err(e) if e.kind() == ErrorKind::Interrupted => continue,
-                Err(e) if e.kind() == ErrorKind::WouldBlock => {
-                    let now = Instant::now();
-                    if now >= deadline {
-                        return Ok(vec![IO_TIMEOUT]);
-                    }
-                    let left = deadline.saturating_duration_since(now).as_millis() as u64;
-                    let wait = left.clamp(1, CANCEL_TICK_MS) as i32;
-                    if let Err(e) = disk::poll_fd(fd, false, wait) {
-                        return if is_closed_error(&e) {
-                            Ok(vec![IO_CLOSED])
-                        } else {
-                            Err(e.to_string())
-                        };
-                    }
-                }
-                Err(e) if is_closed_error(&e) => return Ok(vec![IO_CLOSED]),
-                Err(e) => return Err(e.to_string()),
-            }
-        }
-    }
-
-    fn stderr_of(&self, id: u64, wait_ms: u64) -> String {
-        let Some(proc) = lock(&self.procs).get(&id).cloned() else {
-            return String::new();
-        };
-        if wait_ms > 0
-            && let Some(closed) = lock(&proc.closed).take()
-        {
-            let _ = closed.recv_timeout(Duration::from_millis(wait_ms));
-        }
-        let said = lock(&proc.said);
-        String::from_utf8_lossy(&said).into_owned()
-    }
-
-    fn stop_proc(&self, id: u64) {
-        if let Some(proc) = lock(&self.procs).remove(&id) {
-            proc.stop();
-        }
-    }
-
-    pub(super) fn answer(&self, ask: Ask, run: &Run) -> Answer {
+    fn work(&self, store: Store, ask: Ask, progress: &Progress) -> Answer {
+        let connections = self
+            .connections
+            .get_or_init(|| Connections::new(store, remote::ssh::connector()));
         match ask {
-            Ask::SshConfig => {
-                let config = monodrive_core::DEV
-                    .then(|| std::env::var("MONODRIVE_SSH_CONFIG").ok())
-                    .flatten();
-                json(&config)
-            }
-            Ask::Start {
-                program,
-                args,
-                lc_all_c,
-            } => json(&self.start(&program, &args, lc_all_c)?),
-            Ask::Write { id, timeout_ms } => self.write_proc(run, id, timeout_ms),
-            Ask::Read {
-                id,
-                max,
-                timeout_ms,
-            } => self.read_proc(run, id, max, timeout_ms),
-            Ask::Stderr { id, wait_ms } => json(&self.stderr_of(id, wait_ms)),
-            Ask::Stop { id } => {
-                self.stop_proc(id);
-                json(&true)
-            }
-
-            Ask::CreateWrite { path, mode } => {
-                let created = File::options()
-                    .write(true)
-                    .create_new(true)
-                    .mode(mode)
-                    .open(&path)
-                    .map(|file| {
-                        let id = self.next_id();
-                        lock(&self.files).insert(id, file);
-                        id
-                    });
-                json(&io_res(created))
-            }
-            Ask::WriteFile { id } => {
-                let mut guard = lock(&self.files);
-                let res = match guard.get_mut(&id) {
-                    Some(file) => file.write_all(run.bytes),
-                    None => Err(std::io::Error::other("File handle isn't open.")),
-                };
-                json(&io_res(res))
-            }
-            Ask::FinishWrite { id, mtime } => {
-                let file = lock(&self.files).remove(&id);
-                let res = file
-                    .ok_or_else(|| std::io::Error::other("File handle isn't open."))
-                    .and_then(|file| {
-                        let written = file.metadata()?.len();
-                        if let Some(secs) = mtime {
-                            let _ = file.set_modified(UNIX_EPOCH + Duration::from_secs(secs));
-                        }
-                        Ok(written)
-                    });
-                json(&io_res(res))
-            }
-            Ask::CloseFile { id } => {
-                lock(&self.files).remove(&id);
-                json(&true)
-            }
-            Ask::MakeDir { path, mode } => {
-                json(&io_res(DirBuilder::new().mode(mode).create(&path)))
-            }
-            Ask::MakeDirAll { path } => json(&io_res(std::fs::create_dir_all(&path))),
-            Ask::ReadDirs { dirs } => json(
-                &dirs
-                    .iter()
-                    .map(|dir| read_dir_entries(dir))
-                    .collect::<Vec<_>>(),
+            Ask::Connect { host, start } => tried(
+                connections
+                    .add(&host, start.as_deref(), || progress.is_cancelled())
+                    .map_err(ToolError::from),
             ),
-
-            Ask::Pid => json(&std::process::id()),
-            Ask::TryLock { path } => {
-                let res = disk::try_lock(&path).map(|held| {
-                    let id = self.next_id();
-                    lock(&self.locks).insert(id, held);
-                    id
+            Ask::Connected { ids } => {
+                let open = |id: &String| connections.is_connected(id);
+                json(&ids.into_iter().filter(open).collect::<Vec<_>>())
+            }
+            Ask::Disconnect { id } => json(&connections.disconnect(&id)),
+            Ask::Folder {
+                source,
+                path,
+                hidden,
+                sort,
+                limit,
+            } => {
+                let (at, mut page) = match Self::folder(connections, &source, &path, limit) {
+                    Ok(found) => found,
+                    Err(error) => {
+                        let head = browse::Head {
+                            refused: Some((short_reason(&error), error.into())),
+                            ..browse::Head::default()
+                        };
+                        return browse::pack(&head, std::iter::empty());
+                    }
+                };
+                if !hidden {
+                    page.entries.retain(|entry| !entry.name.starts_with('.'));
+                }
+                entries::sort(&mut page.entries, sort);
+                let head = browse::Head {
+                    complete: Some(!page.more && page.left_out == 0),
+                    path: at.path().to_owned(),
+                    ..browse::Head::default()
+                };
+                browse::pack(&head, page.entries.iter().map(row))
+            }
+            Ask::Kind { at } => {
+                let (server, at) = connections.at(&at)?;
+                json(&server.follow(&at)?.kind)
+            }
+            Ask::Fetch { at } => json(&self.fetch(connections, &at, progress)?),
+            Ask::MakeFolder { at, name } => tried(make_folder(connections, &at, name.as_deref())),
+            Ask::Rename { at, name } => tried(rename(connections, &at, &name)),
+            Ask::List { at, offset, limit } => tried(list(connections, &at, offset, limit)),
+            Ask::Stat { at } => {
+                let entry = connections
+                    .at(&at)
+                    .and_then(|(server, at)| server.metadata(&at));
+                tried(entry.map(About::from).map_err(ToolError::from))
+            }
+            Ask::Read { at, offset, limit } => {
+                let read = connections.at(&at).and_then(|(server, at)| {
+                    let (data, size) = server.read(&at, offset, limit.min(remote::MOST_READ))?;
+                    let path = at.to_string();
+                    Ok((Part { path, size }, data))
                 });
-                json(&io_res(res))
-            }
-            Ask::Unlock { id } => {
-                lock(&self.locks).remove(&id);
-                json(&true)
-            }
-            Ask::SetReadOnly { path } => json(&io_res(std::fs::set_permissions(
-                &path,
-                Permissions::from_mode(0o400),
-            ))),
-            Ask::RenameFile { from, to } => json(&io_res(std::fs::rename(&from, &to))),
-            Ask::RemoveCache { path } => {
-                #[expect(
-                    clippy::disallowed_methods,
-                    reason = "the preview cache is Monodrive's own, not the user's files"
-                )]
-                let removed = if path.is_dir() {
-                    std::fs::remove_dir_all(&path).is_ok()
-                } else {
-                    std::fs::remove_file(&path).is_ok()
+                let (part, data) = match read {
+                    Ok((part, data)) => (Ok(part), data),
+                    Err(e) => (Err(e.into()), Vec::new()),
                 };
-                json(&removed)
+                let head = tried(part)?;
+                Ok([&(head.len() as u64).to_le_bytes(), &head[..], &data].concat())
             }
-            Ask::Nfd { names } => json(
-                &names
-                    .iter()
-                    .map(|name| disk::name_key(name, false))
-                    .collect::<Vec<_>>(),
-            ),
         }
     }
+
+    pub(super) fn answer(self: &Arc<Self>, store: Store, ask: Ask, run: &Run) -> Answer {
+        let (tell, told) = mpsc::channel();
+        let (servers, progress) = (self.clone(), run.progress.clone());
+        std::thread::spawn(move || {
+            let _ = tell.send(servers.work(store, ask, &progress));
+        });
+        loop {
+            match told.recv_timeout(CHECK) {
+                Ok(answer) => return answer,
+                Err(RecvTimeoutError::Timeout) if !run.progress.is_cancelled() => {}
+                Err(RecvTimeoutError::Timeout) => return Err("Cancelled.".into()),
+                Err(RecvTimeoutError::Disconnected) => {
+                    return Err("The desktop service failed.".into());
+                }
+            }
+        }
+    }
+}
+
+fn make_folder(
+    connections: &Connections,
+    at: &str,
+    name: Option<&str>,
+) -> Result<Named, ToolError> {
+    let (server, at) = match name {
+        Some(name) => {
+            let at = RemotePath::parse(at)?.join(name)?;
+            (connections.connect(at.source())?, at)
+        }
+        None => connections.at(at)?,
+    };
+    server.mkdir(&at)?;
+    Ok(Named::from(&at))
+}
+
+fn rename(connections: &Connections, at: &str, name: &str) -> Result<(Named, Named), ToolError> {
+    let (server, at) = connections.at(at)?;
+    let to = at
+        .parent()
+        .ok_or_else(|| ToolError::invalid(format!("{at} has no name to change.")))?
+        .join(name)?;
+    server.rename(&at, &to)?;
+    Ok((Named::from(&at), Named::from(&to)))
+}
+
+fn list(
+    connections: &Connections,
+    at: &str,
+    offset: usize,
+    limit: usize,
+) -> Result<Page, ToolError> {
+    let (server, at) = connections.at(at)?;
+    let page = server.list(&at, offset, limit)?;
+    let item = |entry: RemoteEntry| Item {
+        name: entry.name,
+        kind: entry.kind,
+        size: entry.size,
+    };
+    Ok(Page {
+        path: at.to_string(),
+        items: page.entries.into_iter().map(item).collect(),
+        more: page.more,
+        left_out: page.left_out,
+    })
 }
