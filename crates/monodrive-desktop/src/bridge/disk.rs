@@ -1,7 +1,7 @@
 //! What rules in Blood read off the disk, many paths at a time.
 
 use super::{Answer, Run, json};
-use monodrive_core::{agents, cloud, disk, info, paths, sizes};
+use monodrive_core::{agents, cloud, disk, paths, sizes};
 use serde::{Deserialize, Serialize};
 use std::{
     io::{self, Read as _, Write as _},
@@ -337,22 +337,6 @@ fn each<T: Serialize>(paths: &[PathBuf], look: impl Fn(&Path) -> T) -> Answer {
     json(&paths.iter().map(|path| look(path)).collect::<Vec<_>>())
 }
 
-#[derive(Serialize)]
-struct Looked {
-    found: Result<(disk::FileId, disk::Stamp), String>,
-    folder: bool,
-    package: bool,
-}
-
-fn look(path: &Path) -> Looked {
-    let folder = std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir());
-    Looked {
-        found: disk::stamp(path).map_err(|e| e.to_string()),
-        folder,
-        package: folder && info::is_package(path),
-    }
-}
-
 impl Ask {
     pub(super) fn answer(self, run: &Run) -> Answer {
         match self {
@@ -393,7 +377,9 @@ impl Ask {
                 text(paths::canonical(path).ok()?)
             }),
             Self::LocalFolders { paths } => each(&paths, local_folder),
-            Self::Look { paths } => json(&paths.iter().map(|path| look(path)).collect::<Vec<_>>()),
+            Self::Look { paths } => {
+                each(&paths, |path| disk::stamp(path).map_err(|e| e.to_string()))
+            }
             Self::Trash { path } => json(&disk::trash(&path)?),
             Self::Present { paths } => each(&paths, |path| path.symlink_metadata().is_ok()),
             Self::Items { paths } => {

@@ -13,7 +13,6 @@ pub enum ProcAsk {
         merge_stderr: bool = false
     }
     Next { id: u64, timeout_ms: Option<u64> = .None, max: u64 = 65_536 }
-    Wake { id: u64 }
     Signal { id: u64, force: bool }
     Reap { id: u64 }
     Close { id: u64 }

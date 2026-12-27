@@ -71,11 +71,6 @@ pub(super) enum Ask {
         id: u64,
     },
 
-    /// Reads up to `max` bytes from open file `id`.
-    ReadFile {
-        id: u64,
-        max: usize,
-    },
     /// Creates a new local file (`create_new(true)`, `mode`) for writing.
     CreateWrite {
         path: PathBuf,
@@ -456,23 +451,6 @@ impl State {
                 json(&true)
             }
 
-            Ask::ReadFile { id, max } => {
-                let cap = max.clamp(1, MAX_READ_ASK);
-                let mut buf = vec![0u8; cap];
-                let mut guard = lock(&self.files);
-                let file = guard.get_mut(&id).ok_or("File handle isn't open.")?;
-                let mut total = 0usize;
-                while total < cap {
-                    match file.read(&mut buf[total..]) {
-                        Ok(0) => break,
-                        Ok(n) => total += n,
-                        Err(e) if e.kind() == ErrorKind::Interrupted => continue,
-                        Err(e) => return Err(e.to_string()),
-                    }
-                }
-                buf.truncate(total);
-                Ok(buf)
-            }
             Ask::CreateWrite { path, mode } => {
                 let created = File::options()
                     .write(true)

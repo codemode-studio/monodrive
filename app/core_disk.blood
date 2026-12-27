@@ -36,11 +36,8 @@ pub enum DiskAsk {
     Volumes { paths: Vec<str> }
 }
 
-/// The item itself at a path and how it is, or why there's none.
-@derive(std.Json)
-pub struct Stamped { found: monodrive.owner.Try<monodrive.owner.Found>, folder: bool, package: bool }
-
-pub fn look(paths: Vec<str>) -> Vec<Stamped> needs { Core } fails { Failure } { read(.Disk { ask: .Look { paths: paths.clone() } })? }
+/// The item itself at each path and how it is, or why there's none.
+pub fn look(paths: Vec<str>) -> Vec<monodrive.owner.Try<monodrive.owner.Found>> needs { Core } fails { Failure } { read(.Disk { ask: .Look { paths: paths.clone() } })? }
 
 /// What a path leads to.
 @derive(std.Json, Copy, Eq)

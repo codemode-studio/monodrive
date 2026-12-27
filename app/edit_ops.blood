@@ -71,7 +71,7 @@ fn edit_prepared_path(folder: str, extension: str) -> str needs { core.Core } fa
 /// `path` as it is now, so a save can tell it's still that file.
 fn read_opened_edit(path: str) -> owner.Opened needs { core.Core } fails { core.Failure } {
     if !path.starts_with("/") { fail .Said("$path: paths must be absolute.") }
-    match core.look([path.clone()])?[0].found {
+    match core.look([path.clone()])?[0] {
         .Ok(found) => owner.Opened { path: path.clone(), id: found.id, stamp: found.stamp }
         .Err(why) => fail .Said("$path: $why")
     }

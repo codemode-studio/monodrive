@@ -54,9 +54,6 @@ pub(super) enum Ask {
         timeout_ms: Option<u64>,
         max: u64,
     },
-    Wake {
-        id: u64,
-    },
     Signal {
         id: u64,
         force: bool,
@@ -334,12 +331,6 @@ impl Table {
                     return Ok(frame(TAG_EXITED, 0, &[]));
                 };
                 Ok(entry.next_event(timeout_ms, max as usize))
-            }
-            Ask::Wake { id } => {
-                if let Some(entry) = self.get(id) {
-                    entry.wake();
-                }
-                json(&true)
             }
             Ask::Signal { id, force } => {
                 if let Some(entry) = self.get(id) {

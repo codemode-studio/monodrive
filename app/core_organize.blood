@@ -124,7 +124,7 @@ pub fn organize(folder: str) -> Proposal needs { Core } fails { Failure } {
     let marked: Vec<bool> = read(.Names { ask: .Screenshots { paths: paths.clone() } })?
     let looked = look(paths)?
     for i in 0..names.len() {
-        found.files.push(Loose { name: names[i].clone(), screenshot: marked[i], found: if looked[i].found is .Ok(was) { .Some(was) } else { .None } })
+        found.files.push(Loose { name: names[i].clone(), screenshot: marked[i], found: if looked[i] is .Ok(was) { .Some(was) } else { .None } })
     }
     propose(folder, found) { names => name_problems(names)? }?
 }

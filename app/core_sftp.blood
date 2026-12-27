@@ -69,7 +69,6 @@ pub enum RemoteAsk {
     Stderr { id: u64, wait_ms: u64 }
     Stop { id: u64 }
 
-    ReadFile { id: u64, max: u64 }
     CreateWrite { path: str, mode: u32 }
     WriteFile { id: u64 }
     FinishWrite { id: u64, mtime: Option<u64> = .None }
