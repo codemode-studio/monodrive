@@ -14,14 +14,10 @@ pub(super) enum Ask {
     Kinds { paths: Vec<PathBuf> },
     /// What's at each path, without following links.
     SymlinkKinds { paths: Vec<PathBuf> },
-    /// Whether each path is a folder, another item, missing, or failed to stat.
-    FolderStates { paths: Vec<PathBuf> },
     /// Canonical path for each path, or the error string.
     Canonical { paths: Vec<PathBuf> },
     /// Metadata kind and symlink status for each path.
     Probe { paths: Vec<PathBuf> },
-    /// Immediate entry paths inside `dir`, keeping the OS error.
-    DirEntries { dir: PathBuf },
     /// What each file says, when it's text.
     Texts { paths: Vec<PathBuf> },
     /// Reads one file strictly: `None` only when missing, `Err` on I/O or non-UTF-8.
@@ -74,14 +70,6 @@ enum Kind {
 }
 
 #[derive(Serialize)]
-enum FolderState {
-    Folder,
-    NotFolder,
-    NotFound,
-    Error { message: String },
-}
-
-#[derive(Serialize)]
 enum Canonical {
     Ok { path: String },
     Err { message: String },
@@ -124,17 +112,6 @@ fn kind(path: &Path) -> Option<Kind> {
 
 fn symlink_kind(path: &Path) -> Option<Kind> {
     std::fs::symlink_metadata(path).ok().map(kind_of)
-}
-
-fn folder_state(path: &Path) -> FolderState {
-    match std::fs::metadata(path) {
-        Ok(meta) if meta.is_dir() => FolderState::Folder,
-        Ok(_) => FolderState::NotFolder,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => FolderState::NotFound,
-        Err(e) => FolderState::Error {
-            message: e.to_string(),
-        },
-    }
 }
 
 fn canonical(path: &Path) -> Canonical {
@@ -198,17 +175,8 @@ impl Ask {
         match self {
             Self::Kinds { paths } => each(&paths, kind),
             Self::SymlinkKinds { paths } => each(&paths, symlink_kind),
-            Self::FolderStates { paths } => each(&paths, folder_state),
             Self::Canonical { paths } => each(&paths, canonical),
             Self::Probe { paths } => each(&paths, probe_one),
-            Self::DirEntries { dir } => {
-                let entries = std::fs::read_dir(&dir)
-                    .map_err(|e| format!("{}: {e}", dir.display()))?
-                    .flatten()
-                    .map(|entry| entry.path().to_string_lossy().into_owned())
-                    .collect::<Vec<_>>();
-                json(&entries)
-            }
             Self::Texts { paths } => each(&paths, |path| std::fs::read_to_string(path).ok()),
             Self::ReadStrict { path } => json(&read_strict(&path)?),
             Self::WriteInPlace { path, text } => {

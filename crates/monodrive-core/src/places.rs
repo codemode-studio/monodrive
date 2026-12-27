@@ -1217,6 +1217,20 @@ mod tests {
     }
 
     #[test]
+    fn lists_another_version_added_survive_a_change() {
+        let (_dir, dir) = real_tempdir();
+        let store = store(&dir);
+        std::fs::create_dir_all(store.places.parent().unwrap()).unwrap();
+        let future = r#"{"future":{"x":[1,2]},"servers":["smb://nas/a"]}"#;
+        std::fs::write(&store.places, future).unwrap();
+        store.save_server("smb://nas/b").unwrap();
+        let kept: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&store.places).unwrap()).unwrap();
+        assert_eq!(kept["future"]["x"], serde_json::json!([1, 2]));
+        assert_eq!(store.servers().unwrap(), ["smb://nas/a", "smb://nas/b"]);
+    }
+
+    #[test]
     fn a_recents_file_that_doesnt_read_is_never_overwritten() {
         let (_dir, dir) = real_tempdir();
         let store = store(&dir);

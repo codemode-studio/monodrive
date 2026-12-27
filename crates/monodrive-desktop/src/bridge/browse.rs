@@ -7,7 +7,8 @@ use monodrive_core::{
     disk,
     entries::{self, Entry, Kind, Sort, groups::GroupBy},
     index::{Caps, LineMatch, Wanted},
-    servers, sizes,
+    places::Store,
+    sizes,
     volumes::Volume,
 };
 use serde::{Deserialize, Serialize};
@@ -34,7 +35,7 @@ pub(super) enum Ask {
         group: Option<GroupBy>,
     },
     Recents {
-        paths: Vec<PathBuf>,
+        store: Store,
         group: Option<GroupBy>,
     },
     /// Where the index is, starting it if it may start.
@@ -59,10 +60,6 @@ pub(super) enum Ask {
     },
     Open {
         path: PathBuf,
-    },
-    MountShare {
-        address: String,
-        prompt: bool,
     },
 }
 
@@ -201,8 +198,8 @@ impl Ask {
                 let (head, found) = listed(found, group);
                 pack(&head, found.iter().map(|entry| row(entry, false)))
             }
-            Self::Recents { paths, group } => {
-                let (head, found) = listed(existing(paths.into_iter()), group);
+            Self::Recents { store, group } => {
+                let (head, found) = listed(existing(store.recents()?.into_iter()), group);
                 pack(&head, found.iter().map(|entry| row(entry, false)))
             }
             Self::Indexing => json(&desk.gate.for_search()?.status()),
@@ -251,14 +248,6 @@ impl Ask {
                     let _ = path;
                     Err("macOS only".into())
                 }
-            }
-            Self::MountShare { address, prompt } => {
-                let how = if prompt {
-                    servers::Prompt::Allow
-                } else {
-                    servers::Prompt::Never
-                };
-                json(&servers::mount(&address, how, &run.mount)?)
             }
         }
     }

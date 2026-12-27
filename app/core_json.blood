@@ -1,0 +1,40 @@
+namespace monodrive.core
+
+/// Parses a JSON object, treating `None` as `{}`. Returns `None` on invalid JSON or non-object.
+pub fn parse_json_object(text: Option<str>) -> Option<std.json.Value> {
+    let .Some(raw) = text else {
+        let empty = std.json.Value.parse("{}") ?? { return .None }
+        return .Some(move empty)
+    }
+    let parsed = std.json.Value.parse(raw) ?? { return .None }
+    if parsed.is_object() { .Some(move parsed) } else { .None }
+}
+
+/// Rewrites `root` (a JSON object) setting `key` to `raw_value` (or removing it
+/// when `None`), preserving every other key and its order, pretty-printed.
+pub fn write_object_with(root: std.json.Value, key: str, raw_value: Option<str>) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    let written = false
+    if root is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if keys[i] == key {
+                if raw_value is .Some(raw) {
+                    w.key(key)
+                    w.raw(raw) ?? w.null()
+                }
+                written = true
+            } else {
+                w.key(keys[i])
+                w.raw(values[i].encode()) ?? w.null()
+            }
+        }
+    }
+    if !written && raw_value is .Some(raw) {
+        w.key(key)
+        w.raw(raw) ?? w.null()
+    }
+    w.end_object()
+    let compact = std.json.Writer.finish(move w)
+    std.json.format_pretty(compact) ?? compact
+}

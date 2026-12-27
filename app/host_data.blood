@@ -78,14 +78,13 @@ fn device_of(paths: Vec<str>) -> Event needs { core.Core } fails { core.Failure 
 
 fn open_path(path: str) -> Event needs { core.Core } fails { core.Failure } {
     core.host_open(path)?
-    core.record_recent(core.env()?.store, path)?
+    core.change_places(.Opened { paths: [path.clone()] })?
     .Done
 }
 
 fn open_with(paths: Vec<str>, app: str) -> Event needs { core.Core } fails { core.Failure } {
     core.open_with_handler(paths, app)?
-    let store = core.env()?.store
-    for p in paths { core.record_recent(store, p)? }
+    core.change_places(.Opened { paths: paths.clone() })?
     .Done
 }
 

@@ -6,14 +6,13 @@ pub enum BrowseAsk {
     Free { path: str }
     Folder { path: str, hidden: bool, sort: monodrive.Order, group: Option<str> }
     Trash { trash: str, volumes: Vec<Volume>, sort: monodrive.Order, group: Option<str> }
-    Recents { paths: Vec<str>, group: Option<str> }
+    Recents { store: Store, group: Option<str> }
     Indexing
     Search { text: Option<str>, wanted: Wanted, limit: u64, caps: Caps }
     Find { wanted: Wanted, limit: u64 }
     ReportsSpace { folder: CloudFolder }
     CloudSpace { folder: CloudFolder }
     Open { path: str }
-    MountShare { address: str, prompt: bool }
 }
 
 /// A search worked out: what the index tests each entry for, with ages and
@@ -114,7 +113,7 @@ pub fn trash(env: Env, volumes: Vec<Volume>, sort: monodrive.Order, group: Optio
 }
 
 pub fn recents(store: Store, group: Option<str>) -> Packed needs { Core } fails { Failure } {
-    packed(.Recents { paths: recents_list(store)?, group: group.clone() })?
+    packed(.Recents { store: store.clone(), group: group.clone() })?
 }
 
 /// Where the index is. Starts it.
@@ -143,16 +142,4 @@ pub fn prefer(move preferences: SidebarPreferences) needs { Core } fails { Failu
 pub fn open_file(path: str) needs { Core } fails { Failure } {
     if std.os.target() is .Linux { linux_open_path(path)?; return }
     tell(.Open { path: path.clone() })?
-}
-
-/// Mounts an SMB share through the OS (`servers::mount`), without saving it.
-pub fn mount_share(address: str, prompt: bool) -> str needs { Core } fails { Failure } {
-    if std.os.target() is .Linux {
-        if mounted_share(address, volumes()?) is .Some(vol) { return vol.mount.clone() }
-        let got: str = browse(.MountShare { address: address.clone(), prompt })?
-        if got != "" { return move got }
-        if mounted_share(address, volumes()?) is .Some(vol) { return vol.mount.clone() }
-        fail .Said("$address: GVfs didn't say where it mounted.")
-    }
-    browse(.MountShare { address: address.clone(), prompt })?
 }

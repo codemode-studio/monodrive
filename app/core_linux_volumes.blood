@@ -554,3 +554,21 @@ pub fn eject_volume(mount: str) -> str needs { Core } fails { Failure } {
     let ready = prepare_eject(mount)?
     finish_eject(ready.a, ready.b, monodrive.owner.all_jobs()?)?
 }
+
+priv fn split_once(text: str, sep: str) -> Option<(str, str)> {
+    let idx = text.find(sep) ?? { return .None }
+    .Some((text[..idx].clone(), text[idx + sep.len()..].clone()))
+}
+
+/// `url` without any password, as macOS's remount address could hold one.
+pub fn without_password(url: str) -> str {
+    let .Some((scheme, rest)) = split_once(url, "://") else { return url.clone() }
+    let (authority, path) = if (try rest.find("/")) is .Ok(ix) {
+        (rest[..ix].clone(), rest[ix..].clone())
+    } else { (rest.clone(), "") }
+    let .Some(ix) = rfind_byte(authority, '@') else { return url.clone() }
+    let user_part = authority[..ix].clone()
+    let host = authority[ix + 1..].clone()
+    let user = if split_once(user_part, ":") is .Some((u, _)) { u } else { user_part.clone() }
+    "$scheme://$user@$host$path"
+}

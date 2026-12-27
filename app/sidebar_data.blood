@@ -34,17 +34,18 @@ priv fn DriveId.id(drive: DriveId) -> str { std.json.encode(PlaceId { drive: .So
 fn read_sidebar() -> Sidebar needs { core.Core } fails { core.Failure } {
     let env = core.env()?
     let volumes = core.volumes()?
-    let s = Sidebar { shares: core.saved_servers(env.store)?, remote_sources: core.remotes(env.store)? }
+    let kept = core.place_lists(env.store, volumes)?
+    let s = Sidebar { shares: kept.servers.clone(), remote_sources: kept.remotes.clone() }
     if std.os.target() is .Linux { for dir in core.user_dirs(env.home)? { s.folders.insert(dir.a.clone(), dir.b.clone()) } }
-    for place in core.places_list(env.store, env.home, volumes)? {
+    for place in kept.favorites {
         let (path, reason) = match place.availability {
             .Available(at) => (at.clone(), "")
             .Unavailable(why) => (place.favorite.path.clone(), why.clone())
         }
         s.favorites.push(Place { name: path_name(path), path, available: place.availability is .Available(_), reason })
     }
-    s.searches = core.saved_searches(env.store)?.map { kept => NamedSearch { name: kept.name.clone(), query: reopened_search(kept.query, kept.folder) } }
-    s.recent = core.recent_searches(env.store)?.map { kept => reopened_search(kept.query, kept.folder) }
+    s.searches = kept.searches.map { one => NamedSearch { name: one.name.clone(), query: reopened_search(one.search.query, one.search.folder) } }
+    s.recent = kept.recent.map { one => reopened_search(one.query, one.folder) }
     for source in s.remote_sources { s.remotes.push(source.id.clone()) }
     let saved = core.sidebar_preferences()?
     for drive in hidden_drives(saved) { s.hidden.push(HiddenPlace { id: drive.drive.id(), name: drive.name.clone() }) }
@@ -139,35 +140,27 @@ fn edit_sidebar(edit: SideEdit) needs { core.Core } fails { core.Failure } {
             if to != "" && to != own { kept.push(NamedPlace { name: to.clone(), place: move place }) }
             core.prefer(core.SidebarPreferences { location_names: std.json.encode(kept) })?
         }
-        .MoveFavorite { from, to } => {
-            let env = core.env()?
-            let volumes = core.volumes()?
-            let favorites = core.places_list(env.store, env.home, volumes)?
-            if from >= favorites.len() { fail .Said("That favorite is gone.") }
-            match favorites[from].availability {
-                .Available(path) => { let _ = core.pin_place(env.store, env.home, path, .Some(to), volumes)? }
-                .Unavailable(_) => core.move_favorite(env.store, env.home, favorites[from].favorite, to)?
-            }
-        }
+        .MoveFavorite { from, to } => core.change_places(.MoveFavorite { from, to, volumes: core.volumes()? })?
     }
 }
 
 fn pin_folder(path: str, add: bool) needs { core.Core } fails { core.Failure } {
-    let env = core.env()?
     let volumes = core.volumes()?
-    if add { let _ = core.pin_place(env.store, env.home, path, .None, volumes)? }
-    else { core.unpin_place(env.store, env.home, path, volumes)? }
+    core.change_places(if add { .Pin { path: path.clone(), volumes: move volumes } } else { .Unpin { path: path.clone(), volumes: move volumes } })?
 }
+
+/// `query` as it's kept.
+fn kept_search(query: Query) -> core.KeptSearch fails { core.Failure } { core.KeptSearch { query: runnable(query)?.kept, folder: query.folder.clone() } }
 
 fn edit_searches(edit: SearchEdit) -> Event needs { core.Core } fails { core.Failure } {
     match edit {
         .Remember { query } => {
-            let kept = runnable(query)?.kept
-            core.record_search(core.env()?.store, core.RecentSearch { query: move kept, folder: query.folder.clone() }) ?? {}
+            let search = kept_search(query)?
+            core.change_places(.Searched { search }) ?? {}
             return .Done
         }
-        .ClearRecent => core.clear_recent_searches(core.env()?.store)?
-        .Rename { name, to } => core.rename_search(core.env()?.store, name, to)?
+        .ClearRecent => core.change_places(.ClearRecentSearches)?
+        .Rename { name, to } => core.change_places(.RenameSearch { name: name.clone(), to: to.clone() })?
     }
     .PlacesChanged
 }

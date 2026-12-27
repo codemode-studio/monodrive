@@ -1,0 +1,54 @@
+namespace monodrive.core
+
+/// Lowercases ASCII bytes only, leaving all other bytes untouched.
+pub fn ascii_lower(text: str) -> str {
+    let bytes = std.bytes.of_str(text)
+    let out = Vec.with_capacity<u8>(bytes.len())
+    for b in bytes.view_of() {
+        out.push(if b >= 'A' && b <= 'Z' { b + 32u8 } else { b })
+    }
+    std.text.from_utf8(out) ?? text.clone()
+}
+
+/// Complete Unicode White_Space check on a decoded scalar.
+pub fn is_unicode_whitespace(c: u32) -> bool {
+    c == 0x20u32 || (c >= 0x09u32 && c <= 0x0du32) || c == 0x85u32 || c == 0xa0u32
+        || c == 0x1680u32 || (c >= 0x2000u32 && c <= 0x200au32) || c == 0x2028u32
+        || c == 0x2029u32 || c == 0x202fu32 || c == 0x205fu32 || c == 0x3000u32
+}
+
+/// Last index of ASCII byte `needle` in `text`.
+pub fn rfind_byte(text: str, needle: u8) -> Option<u64> {
+    let found: Option<u64> = .None
+    for i in 0..text.len() {
+        if text.byte(i) == needle { found = .Some(i) }
+    }
+    found
+}
+
+/// Decodes UTF-8 lossily, replacing invalid sequences with U+FFFD as Rust does.
+pub fn utf8_lossy(bytes: [u8]) -> str {
+    if (try std.text.from_utf8_slice(bytes)) is .Ok(text) { return move text }
+    let out = ""
+    let i = 0u64
+    while i < bytes.len {
+        let b0 = bytes[i]
+        if b0 < 0x80u8 {
+            std.text.push_scalar(mut out, b0.to_u32())
+            i += 1
+        } else {
+            let need = if b0 >= 0xC2u8 && b0 <= 0xDFu8 { 2u64 }
+                else if b0 >= 0xE0u8 && b0 <= 0xEFu8 { 3u64 }
+                else if b0 >= 0xF0u8 && b0 <= 0xF4u8 { 4u64 }
+                else { 0u64 }
+            if need > 0 && i + need <= bytes.len && (try std.text.from_utf8_slice(bytes[i..i + need])) is .Ok(part) {
+                out.push(part)
+                i += need
+            } else {
+                out.push("\u{FFFD}")
+                i += 1
+            }
+        }
+    }
+    move out
+}

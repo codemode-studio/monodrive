@@ -5,10 +5,10 @@ What Monodrive does to files belongs in `monodrive-core`, which GPUI's app, and 
 Windows, runs too. The operation owner, with its journal, undo, jobs, Trash,
 archives and batch renames, is there (see [operations](operations.md)), and so
 are the connections to servers (see [remote](remote.md)), the Overview, Git
-with its [worktrees](worktrees.md), finding duplicates, Organize and suggested
-names.
+with its [worktrees](worktrees.md), finding duplicates, Organize, suggested
+names, and the lists of favorites, searches, servers and recently opened files.
 
-LocalSend, places, edits
+LocalSend, the search language, edits
 and Linux's desktop integration still decide things in Blood and ask Rust one
 system or library call at a time. They're moving back to core an area at a time,
 so add no new rules to them in Blood. Until an area has moved, core holds a copy

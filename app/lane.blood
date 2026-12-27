@@ -405,24 +405,16 @@ fn answer_with(memory: std.sync.Mutex<LaneMemory>, task: Task, say: |move Event|
             .CloudSpace => { measure_clouds(say)?; .Done }
             .EditSidebar { edit } => { edit_sidebar(edit)?; .PlacesChanged }
             .Pin { path, add } => { pin_folder(path, add)?; .PlacesChanged }
-            .PinAt { paths, at } => {
-                let env = core.env()?
-                core.pin_before(env.store, env.home, paths, at, core.volumes()?)?
-                .PlacesChanged
-            }
+            .PinAt { paths, at } => { core.change_places(.PinBefore { paths: paths.clone(), at, volumes: core.volumes()? })?; .PlacesChanged }
             .SearchHistory { edit } => edit_searches(edit)?
-            .SaveSearch { name, query } => {
-                let kept = runnable(query)?.kept
-                let _ = core.save_search(core.env()?.store, core.SavedSearch { name: name.clone(), query: move kept, folder: query.folder.clone() }, .None)?
-                .PlacesChanged
-            }
-            .ForgetSearch { name } => { core.remove_search(core.env()?.store, name)?; .PlacesChanged }
+            .SaveSearch { name, query } => { core.change_places(.SaveSearch { name: name.clone(), search: kept_search(query)? })?; .PlacesChanged }
+            .ForgetSearch { name } => { core.change_places(.RemoveSearch { name: name.clone() })?; .PlacesChanged }
             .ClearRecents => {
-                core.clear_recents(core.env()?.store)?
+                core.change_places(.ClearRecents)?
                 .Changed { changed: Changed { title: "Cleared Recents", paths: [], error: "", job: false } }
             }
             .AddRemote { host } => {
-                let source = core.add_remote(core.env()?.store, host, .None, .None)?
+                let source = core.add_remote(core.env()?.store, host)?
                 say(.PlacesChanged)
                 .RemoteAdded { source }
             }

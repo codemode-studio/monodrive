@@ -16,6 +16,7 @@ pub(crate) mod media;
 mod names;
 mod notices;
 mod overview;
+mod places;
 pub(crate) mod plans;
 mod proc;
 mod remote;
@@ -64,6 +65,7 @@ enum Ask {
     Names { ask: names::Ask },
     Notices { ask: notices::Ask },
     Overview { ask: overview::Ask },
+    Places { store: Store, ask: places::Ask },
     Plans { ask: plans::Ask },
     Proc { ask: proc::Ask },
     Remote { store: Store, ask: remote::Ask },
@@ -294,6 +296,7 @@ impl Desk {
             Ask::Names { ask } => ask.answer(&run),
             Ask::Notices { ask } => ask.answer(),
             Ask::Overview { ask } => ask.answer(&run),
+            Ask::Places { store, ask } => ask.answer(&store, &run),
             Ask::Plans { ask } => ask.answer(&run),
             Ask::Proc { ask } => self.proc.answer(ask),
             Ask::Remote { store, ask } => self.servers.answer(store, ask, &run),

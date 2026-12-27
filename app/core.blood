@@ -43,6 +43,7 @@ pub enum Ask {
     Names { ask: NamesAsk }
     Notices { ask: NoticesAsk }
     Overview { ask: OverviewAsk }
+    Places { store: Store, ask: PlacesAsk }
     Plans { ask: PlansAsk }
     Proc { ask: ProcAsk }
     Remote { store: Store, ask: RemoteAsk }
