@@ -6,7 +6,7 @@ pub enum ChangesAsk {
     Owner { line: str }
     RequestId
     PreviewNames { paths: Vec<str>, rule: monodrive.owner.Rule }
-    AgentChanges { since: u64, limit: u64 }
+    AgentChanges { state: str, since: u64, limit: u64 }
     CloudDownload { path: str }
     CloudProgress { paths: Vec<str> }
     CloudRemove { path: str }
@@ -80,8 +80,8 @@ pub fn preview_names(paths: Vec<str>, rule: monodrive.owner.Rule) -> Vec<NameRow
 
 /// What agents changed since `since`, newest first, at most `limit`. Starts no
 /// owner.
-pub fn agent_changes(since: u64, limit: u64) -> Vec<AgentChange> needs { Core } fails { Failure } {
-    read(.Changes { ask: .AgentChanges { since, limit } })?
+pub fn agent_changes(state: str, since: u64, limit: u64) -> Vec<AgentChange> needs { Core } fails { Failure } {
+    read(.Changes { ask: .AgentChanges { state: state.clone(), since, limit } })?
 }
 
 /// Has the operation owner do what the window asks.

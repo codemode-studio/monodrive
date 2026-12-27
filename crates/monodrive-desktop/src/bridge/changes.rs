@@ -1,7 +1,7 @@
 use super::{Answer, Run, json};
 use monodrive_core::{
     cloud,
-    ops::{Request, rename},
+    ops::{self, Request, rename},
 };
 use serde::Deserialize;
 use std::path::PathBuf;
@@ -20,8 +20,10 @@ pub(super) enum Ask {
         paths: Vec<PathBuf>,
         rule: rename::Rule,
     },
-    /// What agents changed since `since`, newest first.
+    /// What the journal in `state` says agents changed since `since`, newest
+    /// first.
     AgentChanges {
+        state: PathBuf,
         since: u64,
         limit: usize,
     },
@@ -52,8 +54,17 @@ impl Ask {
                 run.hold(serde_json::to_string(&change).map_err(|e| e.to_string())?);
                 json(&plan.rows)
             }
-            Self::AgentChanges { since, limit } => {
-                json(&run.with_client(|client| Ok(client.agent_changes(since, limit)))?)
+            Self::AgentChanges {
+                state,
+                since,
+                limit,
+            } => {
+                let paths = ops::Paths {
+                    state,
+                    settings: PathBuf::new(),
+                    trash: PathBuf::new(),
+                };
+                json(&ops::agent_changes(&paths, since, limit))
             }
             Self::CloudDownload { path } => json(&cloud::download(&path)?),
             Self::CloudProgress { paths } => {

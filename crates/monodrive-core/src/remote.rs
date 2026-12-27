@@ -592,9 +592,9 @@ impl Connections {
         Ok((self.connect(at.source())?, at))
     }
 
-    /// Saves a source for `host` and connects to it, as Connect to Server
-    /// does. A new source stays saved only if it connected and `cancelled`
-    /// still says no; one saved before stays whatever happens.
+    /// Connects to `host` and saves a source for it once that worked, as
+    /// Connect to Server does, unless `cancelled` says so by then. One saved
+    /// before stays whatever happens.
     pub fn add(
         &self,
         host: &str,
@@ -602,30 +602,32 @@ impl Connections {
         cancelled: impl Fn() -> bool,
     ) -> Result<Source, RemoteError> {
         let checked = Source::new("new", host, start).map_err(RemoteError::BadPath)?;
-        let known = self
+        let saved = self
             .store
             .remotes()
             .map_err(RemoteError::Failed)?
             .into_iter()
-            .any(|source| source.host == checked.host && source.start == checked.start);
-        let source = self
+            .find(|source| source.host == checked.host && source.start == checked.start);
+        if let Some(source) = saved {
+            self.connect(&source.id)?;
+            return if cancelled() {
+                Err(RemoteError::Cancelled)
+            } else {
+                Ok(source)
+            };
+        }
+        let transport = (self.connector)(&checked)?;
+        let mut open = Connection::open(checked, transport, self.limits)?;
+        if cancelled() {
+            return Err(RemoteError::Cancelled);
+        }
+        open.source = self
             .store
             .add_remote(host, None, start)
             .map_err(RemoteError::Failed)?;
-        let connected = self.connect(&source.id).and_then(|_| {
-            if cancelled() {
-                Err(RemoteError::Cancelled)
-            } else {
-                Ok(())
-            }
-        });
-        if let Err(e) = connected {
-            if !known {
-                self.disconnect(&source.id);
-                let _ = self.store.forget_remote(&source.id);
-            }
-            return Err(e);
-        }
+        let source = open.source.clone();
+        let slot = Arc::new(Mutex::new(Some(Arc::new(open))));
+        locked(&self.open).insert(source.id.clone(), slot);
         Ok(source)
     }
 

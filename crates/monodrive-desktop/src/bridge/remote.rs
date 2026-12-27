@@ -12,7 +12,7 @@ use monodrive_core::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex, OnceLock,
         mpsc::{self, RecvTimeoutError},
@@ -51,9 +51,10 @@ pub(super) enum Ask {
     Kind {
         at: String,
     },
-    /// Downloads a file, which stays until the desktop closes.
+    /// Downloads a file under `cache`, where it stays until the desktop closes.
     Fetch {
         at: String,
+        cache: PathBuf,
     },
     /// Makes the folder `at`, or `name` in it.
     MakeFolder {
@@ -84,7 +85,7 @@ pub(super) enum Ask {
 #[derive(Default)]
 pub(super) struct Servers {
     pub(super) connections: OnceLock<Connections>,
-    cache: Mutex<Option<Previews>>,
+    cache: Mutex<Option<Arc<Previews>>>,
     fetched: Mutex<Vec<Preview>>,
 }
 
@@ -208,13 +209,18 @@ impl Servers {
         &self,
         connections: &Connections,
         at: &str,
+        root: &Path,
         progress: &Progress,
     ) -> Result<PathBuf, String> {
         let (server, at) = connections.at(at)?;
-        let mut cache = lock(&self.cache);
-        let cache = match *cache {
-            Some(ref cache) => cache,
-            None => cache.insert(Previews::user()?),
+        let cache = {
+            let mut cache = lock(&self.cache);
+            match &*cache {
+                Some(cache) => cache.clone(),
+                None => cache
+                    .insert(Arc::new(Previews::open(root, remote::PREVIEW_LIMIT)?))
+                    .clone(),
+            }
         };
         let meter = remote::Meter {
             copied: &Default::default(),
@@ -275,7 +281,7 @@ impl Servers {
                 let (server, at) = connections.at(&at)?;
                 json(&server.follow(&at)?.kind)
             }
-            Ask::Fetch { at } => json(&self.fetch(connections, &at, progress)?),
+            Ask::Fetch { at, cache } => json(&self.fetch(connections, &at, &cache, progress)?),
             Ask::MakeFolder { at, name } => tried(make_folder(connections, &at, name.as_deref())),
             Ask::Rename { at, name } => tried(rename(connections, &at, &name)),
             Ask::List { at, offset, limit } => tried(list(connections, &at, offset, limit)),

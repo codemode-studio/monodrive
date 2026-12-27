@@ -9,7 +9,7 @@ pub enum RemoteAsk {
     Disconnect { id: str }
     Folder { source: str, path: str, hidden: bool, sort: monodrive.Order, limit: u64 }
     Kind { at: str }
-    Fetch { at: str }
+    Fetch { at: str, cache: str }
     MakeFolder { at: str, name: Option<str> }
     Rename { at: str, name: str }
     List { at: str, offset: u64, limit: u64 }
@@ -67,7 +67,7 @@ pub fn remote_folder(store: Store, source: str, path: str, hidden: bool, sort: m
 pub fn remote_kind(store: Store, at: str) -> EntryKind needs { Core } fails { Failure } { remote(store, .Kind { at: at.clone() })? }
 
 /// Where the file at `at` is on this computer, until the desktop closes.
-pub fn remote_fetch(store: Store, at: str) -> str needs { Core } fails { Failure } { remote(store, .Fetch { at: at.clone() })? }
+pub fn remote_fetch(store: Store, at: str) -> str needs { Core } fails { Failure } { remote(store, .Fetch { at: at.clone(), cache: "${support_dir()?}/previews" })? }
 
 /// Makes the folder `at`, or `name` in it.
 pub fn remote_make_folder(store: Store, at: str, name: Option<str>) -> RemoteNamed needs { Core } fails { Failure, monodrive.ToolError } {

@@ -943,11 +943,18 @@ fn a_preview_never_downloads_more_than_it_reserved_whatever_the_server_says_next
 fn adding_a_server_keeps_it_only_once_it_connected_and_wasnt_cancelled() {
     let (_dir, dir) = folder();
     let store = store(&dir);
+    let saved = store.clone();
+    let kept_at_connect = Arc::new(Mutex::new(Vec::new()));
+    let seen = kept_at_connect.clone();
     let connections = Connections::new(
         store.clone(),
-        Arc::new(|source: &Source| match source.host.as_str() {
+        Arc::new(move |source: &Source| match source.host.as_str() {
             "changed.example" => Err(RemoteError::HostKeyChanged(source.host.clone())),
-            _ => Ok(fixture::transport()),
+            _ => {
+                let kept = saved.remotes().unwrap().len();
+                seen.lock().unwrap().push(kept);
+                Ok(fixture::transport())
+            }
         }),
     );
     let refused = connections.add("changed.example", None, || false);
@@ -978,4 +985,5 @@ fn adding_a_server_keeps_it_only_once_it_connected_and_wasnt_cancelled() {
         Err(RemoteError::Cancelled)
     );
     assert_eq!(store.remotes(), Ok(vec![added]));
+    assert_eq!(*kept_at_connect.lock().unwrap(), [0, 0, 1]);
 }

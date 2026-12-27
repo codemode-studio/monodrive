@@ -8,7 +8,7 @@ pub enum PlansAsk {
     /// What's held for the request `token`, or for this one.
     TakeHeld { token: Option<u64> }
     /// What's in the Trash at home and on these volumes.
-    TrashItems { volumes: Vec<Volume> }
+    TrashItems { trash: str, volumes: Vec<Volume> }
 }
 
 @derive(Copy)
@@ -28,7 +28,7 @@ pub fn take_held(token: Option<u64> = .None) -> Option<monodrive.owner.Request> 
 
 /// Counts what Empty Trash would erase, and holds exactly that.
 pub fn count_trash() -> Trashed needs { Core } fails { Failure } {
-    let items: Vec<monodrive.owner.TrashItem> = read(.Plans { ask: .TrashItems { volumes: volumes()? } })?
+    let items: Vec<monodrive.owner.TrashItem> = read(.Plans { ask: .TrashItems { trash: env()?.trash, volumes: volumes()? } })?
     let counted = trashed(items)
     hold(.EmptyTrash { items: move items })?
     counted

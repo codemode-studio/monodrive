@@ -2,9 +2,12 @@
 //! user settled on, are Blood's (`app/core_plans.blood`).
 
 use super::{Answer, Run, json};
-use monodrive_core::{disk, ops, volumes::Volume};
+use monodrive_core::{ops, volumes::Volume};
 use serde::Deserialize;
-use std::{io::ErrorKind, path::Path};
+use std::{
+    io::ErrorKind,
+    path::{Path, PathBuf},
+};
 
 #[derive(Deserialize)]
 pub(super) enum Ask {
@@ -14,7 +17,10 @@ pub(super) enum Ask {
     /// Hands over what's held for the request `token`, or for this one.
     TakeHeld { token: Option<u64> },
     /// What's in the Trash at home and on these volumes.
-    TrashItems { volumes: Vec<Volume> },
+    TrashItems {
+        trash: PathBuf,
+        volumes: Vec<Volume>,
+    },
 }
 
 impl Ask {
@@ -25,10 +31,7 @@ impl Ask {
                 json(&())
             }
             Self::TakeHeld { token } => json(&run.desk.replies.take(token.unwrap_or(run.id))),
-            Self::TrashItems { volumes } => {
-                let home = disk::home_trash().ok_or("Couldn't locate the Trash.")?;
-                json(&trash_items(&home, &volumes)?)
-            }
+            Self::TrashItems { trash, volumes } => json(&trash_items(&trash, &volumes)?),
         }
     }
 }

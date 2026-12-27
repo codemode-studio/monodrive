@@ -78,7 +78,7 @@ test "a file on a server is fetched to preview, a folder opens, and only a folde
             let opened_dir = answer_with(memory, .OpenRemote { source: "box", path: "$dir/srv", purpose: .Open }) { move _ => }
             assert opened_dir is .OpenedRemote { opened: .Folder { tab: false, .. } }
             let preview = answer_with(memory, .OpenRemote { source: "box", path: "$dir/srv/a.pdf", purpose: .Preview }) { move _ => }
-            assert preview is .OpenedRemote { opened: .Preview { local } } && local.ends_with("/a.pdf") && (std.sys.Fs.read_text(local) ?? "") == "pdf-bytes"
+            assert preview is .OpenedRemote { opened: .Preview { local } } && local.starts_with("$dir/state/previews/") && local.ends_with("/a.pdf") && (std.sys.Fs.read_text(local) ?? "") == "pdf-bytes"
             let bad_tab = answer_with(memory, .OpenRemote { source: "box", path: "$dir/srv/a.pdf", purpose: .Tab }) { move _ => }
             assert bad_tab is .Failed { error } && error == "Choose a folder to open in a new tab."
         }
