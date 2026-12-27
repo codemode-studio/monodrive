@@ -239,6 +239,16 @@ test "a finished upload refreshes its own remote folder only once" {
     assert b.outbox.is_empty()
 }
 
+test "a job that failed before the window opened isn't said to have just failed" {
+    let b = browser(1, "/", "/home", Settings {})
+    b.pages.activity.since = 100
+    let failed = Job { id: 1, title: "Copy", state: "failed", started: 99, bytes: 0, total: 0, error: "" }
+    b.receive_jobs([failed.clone()])
+    assert b.job_alert == ""
+    b.receive_jobs([failed.clone(), Job { id: 2, started: 100, ..failed.clone() }])
+    assert b.job_alert == "Copy failed."
+}
+
 test "choosing Grid applies to this folder on return while other folders keep the default" {
     let b = browser(1, "/work", "/", Settings {})
     b.action(.Grid)

@@ -376,7 +376,7 @@ fn Browser.receive_jobs(mut b: Browser, move jobs: Vec<Job>) {
     let uploads = Set.new<str>()
     for job in jobs {
         if job.state == "running" || job.state == "queued" { continue }
-        let problem = job.state == "waiting" || job.state == "failed" || job.state == "interrupted"
+        let problem = job.state == "waiting" || (job.state == "failed" || job.state == "interrupted") && job.started >= b.pages.activity.since
         if problem { unresolved = true }
         if !problem && job.upload.is_none() { continue }
         let seen = for old in b.jobs {

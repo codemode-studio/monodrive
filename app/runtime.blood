@@ -1136,6 +1136,7 @@ priv fn show_windows(folder: str, chooser: bool, mut desktop: Desktop, lanes: La
         let now = r.now_ns()
         if now > app.clock_ns { app.clock_ns = now }
         for w in mut app.windows {
+            if w.pages.activity.since == 0 { w.pages.activity.since = seconds_now() }
             if w.step_motion(app.clock_ns) { r.invalidate(w.id) }
         }
         let window = app.wake_window(r)
