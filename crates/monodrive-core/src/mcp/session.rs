@@ -1,29 +1,22 @@
 //! What a session's tools share: its connections, its index once started,
 //! and the plans its dry runs kept.
 
-use super::contract::{self, JobView, Method, Reply};
-use super::contract::{Code, Page, ToolError};
-use super::tools;
+use super::contract::{self, Code, JobView, Method, Page, Reply, ToolError};
 use crate::Origin;
 use crate::disk::FileId;
 use crate::entries::{self, Entry};
 use crate::index::{self, Index, Status};
 use crate::localsend::{self, Device};
-use crate::ops;
-use crate::ops::{Job, Request};
-use crate::ops::{organize, rename};
+use crate::ops::{self, Job, Request, organize, rename};
 use crate::places;
 use crate::remote::{self, Connection, Connections, RemoteError, RemotePath};
 use crate::storage::Cleanup;
 use crate::user_commands::Run;
-use crate::volumes::{self, Volume};
 use crate::worktrees::Git;
-use serde_json::Value;
 use std::hash::{BuildHasher, RandomState};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::SystemTime;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 /// How long a call may hold its reply for a job.
 const MOST_WAIT: u64 = 60;
@@ -32,7 +25,7 @@ const MOST_WAIT: u64 = 60;
 const PREVIEWS_KEPT: usize = 16;
 const PREVIEW_LIFE: Duration = Duration::from_secs(600);
 
-pub struct Session {
+pub(super) struct Session {
     /// Started on the first tool that needs it, so connecting an agent
     /// never kicks off a disk crawl by itself.
     index: Option<Result<Index, String>>,
@@ -42,11 +35,9 @@ pub struct Session {
     pub(super) client: Option<String>,
     pub(super) places: places::Store,
     /// Where the startup disk's own folders are, which the Overview measures.
-    pub(super) root: PathBuf,
+    pub(super) root: std::path::PathBuf,
     /// The home folder the Overview measures.
-    pub(super) home: PathBuf,
-    /// The volumes the Overview reads.
-    pub(super) volumes: Box<dyn Fn() -> Vec<Volume> + Send>,
+    pub(super) home: std::path::PathBuf,
     /// Found on the first Git tool, and again until one is found.
     git: Option<Git>,
     /// What dry runs planned, oldest first, so a confirm runs only that.
@@ -100,39 +91,21 @@ pub(super) enum Preview {
 }
 
 impl Session {
-    pub fn new(ops: ops::Client, places: places::Store) -> Self {
+    pub(super) fn new(ops: ops::Client, places: places::Store) -> Self {
         Self {
             index: None,
             ops,
             client: None,
             remote: Connections::new(places.clone(), remote::ssh::connector()),
             places,
-            root: crate::paths::startup_disk(),
+            root: "/".into(),
             home: std::env::var_os("HOME").map(Into::into).unwrap_or_default(),
-            volumes: Box::new(volumes::list),
             previews: Vec::new(),
             git: None,
             localsend: None,
             nearby: Vec::new(),
             listed: None,
         }
-    }
-
-    /// The name the agent's MCP client gave.
-    pub fn named(&mut self, client: Option<String>) {
-        self.client = client;
-    }
-
-    /// `tools/call`'s result for the tool `name`, or `None` when there's no
-    /// such tool here.
-    pub fn call(&mut self, name: &str, arguments: Value) -> Option<Value> {
-        let tool = tools::TOOLS.iter().find(|tool| tool.name == name)?;
-        Some(tools::answer(tool.run(self, arguments)))
-    }
-
-    /// Whether this session has the SSH server `id` open.
-    pub fn is_connected(&self, id: &str) -> bool {
-        self.remote.is_connected(id)
     }
 
     /// `page` of `folder` as `list_dir` pages it, and the cursor for the
@@ -197,7 +170,7 @@ impl Session {
     }
 
     /// Runs a change through the operation owner.
-    pub fn submit(
+    pub(super) fn submit(
         &mut self,
         request: Request,
         request_id: Option<&str>,
@@ -288,7 +261,7 @@ impl Session {
     }
 
     /// Refuses `what` when agents may not change files.
-    pub fn may(&self, what: &str) -> Result<(), ToolError> {
+    pub(super) fn may(&self, what: &str) -> Result<(), ToolError> {
         if self.ops.agents_change_files() {
             Ok(())
         } else {
@@ -302,7 +275,7 @@ impl Session {
     }
 
     /// Ejects the volume mounted at `mount` for this session's agent.
-    pub fn eject(&mut self, mount: &Path) -> Result<String, ToolError> {
+    pub(super) fn eject(&mut self, mount: &Path) -> Result<String, ToolError> {
         let origin = self.origin();
         Ok(self.ops.eject(mount, &origin)?)
     }
@@ -317,15 +290,15 @@ impl Session {
         Ok(self.ops.run_command(origin, name, paths)?)
     }
 
-    pub fn jobs(&mut self) -> Result<Vec<Job>, ToolError> {
+    pub(super) fn jobs(&mut self) -> Result<Vec<Job>, ToolError> {
         Ok(self.ops.jobs()?)
     }
 
-    pub fn runs(&mut self) -> Result<Vec<Run>, ToolError> {
+    pub(super) fn runs(&mut self) -> Result<Vec<Run>, ToolError> {
         Ok(self.ops.runs()?)
     }
 
-    pub fn cancel_run(&mut self, run: u64) -> Result<(), ToolError> {
+    pub(super) fn cancel_run(&mut self, run: u64) -> Result<(), ToolError> {
         Ok(self.ops.cancel_run(run)?)
     }
 
@@ -356,6 +329,8 @@ impl Session {
             .cloned()
     }
 
+    /// The connection for `qualified`, and the path; `source:` alone means
+    /// where the source starts.
     pub(super) fn remote_at(
         &self,
         qualified: &str,
@@ -417,7 +392,7 @@ impl Session {
         }
     }
 
-    pub fn localsend(&mut self) -> Result<Arc<crate::localsend::Identity>, ToolError> {
+    pub(super) fn localsend(&mut self) -> Result<Arc<crate::localsend::Identity>, ToolError> {
         if let Some(identity) = &self.localsend {
             return Ok(identity.clone());
         }
@@ -435,20 +410,7 @@ impl Session {
         Ok(git)
     }
 
-    /// Searches the session's index, starting it on first use.
-    pub fn index_find(
-        &mut self,
-        query: &str,
-        limit: usize,
-    ) -> Result<Vec<(String, String)>, String> {
-        let index = self.index().map_err(|e| e.message)?;
-        let entries = index.named(query, limit)?;
-        Ok(entries
-            .into_iter()
-            .map(|entry| (entry.name, entry.path.to_string_lossy().into_owned()))
-            .collect())
-    }
-
+    /// Where the index is, without starting it.
     pub(super) fn overview_env(&self) -> crate::overview::Env {
         crate::overview::Env {
             root: self.root.clone(),
@@ -460,8 +422,7 @@ impl Session {
         }
     }
 
-    /// Where the index is, without starting it.
-    pub fn status(&self) -> Result<Status, ToolError> {
+    pub(super) fn status(&self) -> Result<Status, ToolError> {
         match &self.index {
             None => Ok(Status::not_started(index::saved())),
             Some(index) => index
@@ -473,7 +434,7 @@ impl Session {
 
     /// The index if this session already started it, for tools that must
     /// never start one.
-    pub fn started_index(&self) -> Option<&Index> {
+    pub(super) fn started_index(&self) -> Option<&Index> {
         self.index.as_ref().and_then(|index| index.as_ref().ok())
     }
 

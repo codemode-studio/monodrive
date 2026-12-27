@@ -19,7 +19,7 @@ use std::time::SystemTime;
 pub const VERSION: u32 = 1;
 
 /// Which tools `tools/list` offers.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Profile {
     /// Finding, reading and changing files, and the jobs that do it.
     Core,
@@ -820,7 +820,12 @@ pub fn shown(path: &Path) -> String {
 /// ISO 8601 in UTC, to the second. A date too far out for a calendar year
 /// prints as seconds from the epoch.
 pub fn utc(time: SystemTime) -> String {
-    let seconds = crate::wire::seconds(time);
+    let seconds = match time.duration_since(SystemTime::UNIX_EPOCH) {
+        Ok(since) => i64::try_from(since.as_secs()).unwrap_or(i64::MAX),
+        Err(before) => 0i64
+            .checked_sub_unsigned(before.duration().as_secs())
+            .unwrap_or(i64::MIN),
+    };
     match chrono::DateTime::from_timestamp(seconds, 0) {
         Some(t) => t.format("%Y-%m-%dT%H:%M:%SZ").to_string(),
         None => format!("{seconds} seconds from 1970-01-01T00:00:00Z"),

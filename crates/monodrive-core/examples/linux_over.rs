@@ -12,7 +12,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 #[cfg(target_os = "linux")]
 mod linux {
-    use monodrive_core::{apps, disk, hyprland, omarchy, thumbnails, updates, volumes};
+    use monodrive_core::{apps, disk, hyprland, omarchy, updates, volumes};
     use serde::Deserialize;
     use serde_json::{Value, json};
     use std::path::{Path, PathBuf};
@@ -156,13 +156,6 @@ mod linux {
                 let takes = hyprland::takes_window_rules();
                 let res = hyprland::float_windows(&args[1], args[2] == "true");
                 json!({ "takes": takes, "float_ok": res.is_ok(), "float_err": res.err() })
-            }
-            "thumbnail" => {
-                let side: u32 = args[2].parse()?;
-                match thumbnails::generate(Path::new(&args[1]), side, &|| false) {
-                    Ok(b) => json!({ "ok": [b.width, b.height] }),
-                    Err(e) => json!({ "err": e }),
-                }
             }
             "update-install" => {
                 let res = updates::put_in_place_for_test(

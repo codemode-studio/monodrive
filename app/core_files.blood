@@ -61,13 +61,6 @@ pub struct Permissions { owner: str, group: str, mode: u64, readable: bool, writ
 @derive(std.Json)
 enum Looked { Found { info: Info }, Failed { why: str } }
 
-/// Where a path an agent gave points.
-priv enum Where {
-    Local { path: str }
-    /// The archive, and the folder in it.
-    Archive { path: str, folder: str }
-}
-
 /// What Get Info shows for `path`.
 pub fn info(path: str) -> Info needs { Core } fails { Failure } {
     match infos([path.clone()])?[0] {

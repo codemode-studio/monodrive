@@ -59,8 +59,6 @@ pub struct CommandDef {
     output_limit: u64 = 65_536
 }
 
-priv fn is_ascii_digit(b: u8) -> bool { b >= '0' && b <= '9' }
-
 /// Sorted keys of `map`, matching Rust's `BTreeMap` order.
 pub fn sorted_keys(map: Map<str, str>) -> Vec<str> {
     let keys = map.keys()

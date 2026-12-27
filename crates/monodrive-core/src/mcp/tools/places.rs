@@ -4,12 +4,13 @@
 
 use super::{Call, bytes, local_one};
 use crate::cloud;
+use crate::expand_home;
 use crate::mcp::contract::{Code, Reply, ToolError, shown};
 use crate::mcp::session::Session;
 use crate::places::Availability;
 use crate::places::Source;
 use crate::servers::{self, Prompt};
-use crate::volumes::VolumeId;
+use crate::volumes::{self, VolumeId};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::fmt::Write as _;
@@ -80,7 +81,7 @@ impl Call for ListPlaces {
     type Out = Places;
 
     fn run(self, session: &mut Session) -> Result<Reply<Places>, ToolError> {
-        let mounted = (session.volumes)();
+        let mounted = volumes::list();
         let favorites: Vec<Favorite> = session
             .places
             .places(&mounted)?
@@ -113,7 +114,7 @@ impl Call for ListPlaces {
                 }),
             })
             .collect();
-        let cloud: Vec<CloudFolder> = cloud::folders(&session.home)
+        let cloud: Vec<CloudFolder> = cloud::folders(&expand_home("~"))
             .iter()
             .map(|folder| CloudFolder {
                 path: shown(&folder.path),
@@ -259,7 +260,7 @@ impl Call for Pin {
 
     fn run(self, session: &mut Session) -> Result<Reply<Done>, ToolError> {
         let path = local_one(&self.path, "pin")?;
-        let pinned = session.places.pin(&path, self.at, &(session.volumes)())?;
+        let pinned = session.places.pin(&path, self.at, &volumes::list())?;
         Ok(Reply::new(
             format!("{}\n", pinned.display()),
             Done {
@@ -280,7 +281,7 @@ impl Call for Unpin {
 
     fn run(self, session: &mut Session) -> Result<Reply<Done>, ToolError> {
         let path = local_one(&self.path, "unpin")?;
-        session.places.unpin(&path, &(session.volumes)())?;
+        session.places.unpin(&path, &volumes::list())?;
         Ok(Reply::new(
             format!("Unpinned {}; the folder is untouched.\n", path.display()),
             Done { name: shown(&path) },
@@ -392,7 +393,7 @@ impl Call for Disconnect {
             return Ok(Reply::new(text, Done { name: self.server }));
         }
         let address = servers::address(&self.server)?;
-        let volumes = (session.volumes)();
+        let volumes = volumes::list();
         let volume = servers::mounted(&address, &volumes)
             .ok_or_else(|| ToolError::new(Code::NotFound, format!("{address} isn't connected.")))?;
         let done = session.eject(&volume.mount)?;

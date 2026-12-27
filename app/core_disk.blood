@@ -177,10 +177,6 @@ pub fn local_folders(paths: Vec<str>) -> Vec<bool> needs { Core } fails { Failur
 /// Whether anything is at each path itself, a link counting as one.
 pub fn present(paths: Vec<str>) -> Vec<bool> needs { Core } fails { Failure } { disk(.Present { paths: paths.clone() })? }
 
-/// An item by its folder's real path, and its own size.
-@derive(std.Json)
-pub struct Item { path: str, size: u64 }
-
 /// `path` if nothing's there, else the next free name for it, as "untitled 2".
 pub fn free_name(path: str) -> str needs { Core } fails { Failure } { disk(.FreeName { path: path.clone() })? }
 

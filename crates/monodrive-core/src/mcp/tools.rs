@@ -8,20 +8,19 @@ mod files;
 mod git;
 mod jobs;
 mod localsend;
-mod names;
-mod overview;
 mod places;
 mod searches;
 mod space;
 mod updates;
 
 use super::contract::{Code, Hints, Profile, Reply, ToolError, input_schema, output_schema};
-use super::reading::{Where, local, local_one, locate};
 use super::session::Session;
+use crate::expand_home;
 use schemars::JsonSchema;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
 
 /// A tool's arguments, which run it.
 trait Call: DeserializeOwned + JsonSchema {
@@ -66,17 +65,6 @@ impl Tool {
         self.name.starts_with("localsend_")
     }
 
-    /// Its entry in `tools/list`.
-    pub fn listed(&self) -> Value {
-        json!({
-            "name": self.name,
-            "description": self.description,
-            "inputSchema": self.input_schema(),
-            "outputSchema": self.output_schema(),
-            "annotations": self.hints.to_json(),
-        })
-    }
-
     pub(super) fn run(&self, session: &mut Session, arguments: Value) -> Result<Answer, ToolError> {
         (self.call)(session, arguments)
     }
@@ -119,6 +107,23 @@ fn call<C: Call>(session: &mut Session, arguments: Value) -> Result<Answer, Tool
     })
 }
 
+/// `tools/list`'s entries for the tools a session `offers`.
+pub(super) fn list(offers: impl Fn(&Tool) -> bool) -> Vec<Value> {
+    TOOLS
+        .iter()
+        .filter(|tool| offers(tool))
+        .map(|tool| {
+            json!({
+                "name": tool.name,
+                "description": tool.description,
+                "inputSchema": tool.input_schema(),
+                "outputSchema": tool.output_schema(),
+                "annotations": tool.hints.to_json(),
+            })
+        })
+        .collect()
+}
+
 /// A `tools/call` result: the terse text, the typed result, and whether it
 /// failed.
 pub(super) fn answer(answered: Result<Answer, ToolError>) -> Value {
@@ -150,6 +155,86 @@ pub(super) fn answer(answered: Result<Answer, ToolError>) -> Value {
     }
 }
 
+/// Where a path argument points.
+enum Where {
+    Local(PathBuf),
+    /// `id:/path` on a saved SSH server, or `id:` for where it starts.
+    Remote(String),
+    /// A path inside an archive: the archive, then the folder in it.
+    Archive {
+        archive: PathBuf,
+        inside: String,
+    },
+}
+
+/// Local paths start with `/` or `~`, or a drive on Windows (`C:\`);
+/// anything else with a colon names a server. A local path that runs
+/// through an archive, such as a `.zip`, is inside it.
+fn locate(path: &str) -> Where {
+    let local = path.starts_with('/') || path.starts_with('~') || Path::new(path).is_absolute();
+    if !local && path.contains(':') {
+        return Where::Remote(path.to_owned());
+    }
+    let full = expand_home(path);
+    if !local || full.symlink_metadata().is_ok() {
+        return Where::Local(full);
+    }
+    for archive in full.ancestors().skip(1) {
+        let Ok(meta) = archive.symlink_metadata() else {
+            continue;
+        };
+        if meta.is_file() && crate::archives::named_archive(archive) {
+            // An archive's own paths take `/`, whatever the system's take.
+            let inside = full
+                .strip_prefix(archive)
+                .map(|rest| {
+                    let names: Vec<_> = rest.iter().map(|name| name.to_string_lossy()).collect();
+                    names.join("/")
+                })
+                .unwrap_or_default();
+            return Where::Archive {
+                archive: archive.to_path_buf(),
+                inside,
+            };
+        }
+        break;
+    }
+    Where::Local(full)
+}
+
+/// Every path is local, or this tool can't do it here.
+fn local(paths: &[String], tool: &str) -> Result<Vec<PathBuf>, ToolError> {
+    paths
+        .iter()
+        .map(|path| match locate(path) {
+            Where::Local(path) => Ok(path),
+            Where::Remote(_) => Err(ToolError::new(
+                Code::UnsupportedOnSource,
+                format!(
+                    concat!(
+                        "{} works on ",
+                        crate::this_computer!(),
+                        "'s files, not a server's: {}"
+                    ),
+                    tool, path
+                ),
+            )
+            .at(path.clone())),
+            Where::Archive { .. } => Err(ToolError::new(
+                Code::UnsupportedOnSource,
+                format!(
+                    "{tool} can't reach inside an archive: {path}. archive_extract takes items out."
+                ),
+            )
+            .at(path.clone())),
+        })
+        .collect()
+}
+
+fn local_one(path: &str, tool: &str) -> Result<PathBuf, ToolError> {
+    local(&[path.to_owned()], tool).map(|mut paths| paths.remove(0))
+}
+
 const fn default_limit() -> usize {
     50
 }
@@ -164,7 +249,7 @@ const fn short_timeout() -> u64 {
 
 use Profile::{All, Core};
 
-pub const TOOLS: &[Tool] = &[
+pub const TOOLS: [Tool; 56] = [
     // Core: find and read.
     tool::<files::FindFiles>(
         "find_files",
@@ -232,7 +317,7 @@ pub const TOOLS: &[Tool] = &[
         placeholders at their size without downloading them. Stops at timeout_seconds with partial: \
         true.",
     ),
-    tool::<overview::Overview>(
+    tool::<space::Overview>(
         "overview",
         Core,
         Hints::READ,
@@ -408,7 +493,7 @@ pub const TOOLS: &[Tool] = &[
         rotate re-encode and can take minutes. Writes `name edited.ext` beside it unless replace, \
         which trashes the original and takes its name. Undo reverses either. .mkv and .webm fail.",
     ),
-    tool::<names::Organize>(
+    tool::<edits::Organize>(
         "organize",
         All,
         Hints::CHANGE,
@@ -416,7 +501,7 @@ pub const TOOLS: &[Tool] = &[
         name start, then kind. Folders, links and hidden files stay. dry_run: true with path shows \
         the plan and a token; confirm: token runs exactly it as one change undo reverses.",
     ),
-    tool::<names::SuggestNames>(
+    tool::<edits::SuggestNames>(
         "suggest_names",
         All,
         Hints::READ,

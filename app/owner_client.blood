@@ -7,11 +7,6 @@ priv enum Message {
     /// Answered with the outcome.
     Submit { @std.Json(flatten: true) submission: Submission }
     Jobs
-    /// Runs the saved command `name` on `paths`, answered with the run's id.
-    /// The same `id` again returns that run instead of starting another.
-    RunCommand { id: str, origin: monodrive.core.Origin, name: str, paths: Vec<str> }
-    Runs
-    CancelRun { run: u64 }
     /// Where each of these items in the Trash came from, if Monodrive knows.
     Origins { paths: Vec<str> }
 }
@@ -38,93 +33,3 @@ fn all_jobs() -> Vec<Job> needs { monodrive.core.Core } fails { monodrive.core.F
 
 /// Where each of these items in the Trash came from, if Monodrive knows.
 fn origins(paths: Vec<str>) -> Vec<Option<str>> needs { monodrive.core.Core } fails { monodrive.core.Failure } { ask_owner(.Origins { paths: paths.clone() })? }
-
-/// A command's run as clients see it.
-@derive(std.Json)
-struct Run {
-    id: u64
-    origin: monodrive.core.Origin
-    state: RunState
-    /// In seconds since 1970.
-    started: u64
-    plan: RunPlan
-    /// One for each invocation started so far, in order.
-    progress: Vec<RunProgress>
-    output: RunOutput
-}
-
-@derive(std.Json, Copy, Eq, std.Name)
-@std.Json(rename_all: "snake_case")
-enum RunState { Running, Completed, Failed, Cancelled }
-
-@derive(std.Json)
-struct RunPlan { name: str, invocations: Vec<RunInvocation> }
-
-@derive(std.Json)
-struct RunInvocation { argv: Vec<OsText>, cwd: str }
-
-@derive(std.Json)
-struct RunProgress {
-    /// `None` while it runs.
-    ended: Option<Ended>
-    millis: u64
-}
-
-/// The start and end of what a run printed, when it printed more than its limit.
-@derive(std.Json)
-struct RunOutput { head: str, tail: str, total: u64, kept: u64 }
-
-enum Ended {
-    Exited(i32)
-    /// By a signal Monodrive didn't send.
-    Signaled(i32)
-    TimedOut
-    Cancelled
-    /// It couldn't start.
-    Failed(str)
-}
-
-impl std.Json for Ended {
-    fn to_json(x: Self, mut out: [u8], mut at: u64) {
-        match x {
-            .Exited(code) => put_named("exited", code, mut out, mut at)
-            .Signaled(signal) => put_named("signaled", signal, mut out, mut at)
-            .TimedOut => std.Json.to_json("timed_out", mut out, mut at)
-            .Cancelled => std.Json.to_json("cancelled", mut out, mut at)
-            .Failed(why) => put_named("failed", why, mut out, mut at)
-        }
-    }
-    fn from_json(bytes: [u8], mut at: u64) -> Ended fails { std.json.Bad } { std.Json.from_json_at(bytes, mut at, 0)? }
-    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Ended fails { std.json.Bad } {
-        skip_space(bytes, mut at)
-        if at < bytes.len && bytes[at] == '"' {
-            let name: str = std.Json.from_json_at(bytes, mut at, depth + 1)?
-            return match name { "timed_out" => .TimedOut, "cancelled" => .Cancelled, _ => unknown(at)? }
-        }
-        let name = open_named(bytes, mut at, depth)?
-        let x: Ended = match name {
-            "exited" => .Exited(std.Json.from_json_at(bytes, mut at, depth + 1)?)
-            "signaled" => .Signaled(std.Json.from_json_at(bytes, mut at, depth + 1)?)
-            "failed" => .Failed(std.Json.from_json_at(bytes, mut at, depth + 1)?)
-            _ => unknown(at)?
-        }
-        expect_byte(bytes, mut at, '}')?
-        x
-    }
-    fn absent() -> Ended fails { std.json.Bad } { missing()? }
-}
-
-/// An argument as serde writes the system's text: its bytes.
-struct OsText { text: str }
-
-impl std.Json for OsText {
-    fn to_json(x: Self, mut out: [u8], mut at: u64) { put_named("Unix", std.bytes.of_str(x.text), mut out, mut at) }
-    fn from_json(bytes: [u8], mut at: u64) -> OsText fails { std.json.Bad } { std.Json.from_json_at(bytes, mut at, 0)? }
-    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> OsText fails { std.json.Bad } {
-        let _ = open_named(bytes, mut at, depth)?
-        let raw: Vec<u8> = std.Json.from_json_at(bytes, mut at, depth + 1)?
-        expect_byte(bytes, mut at, '}')?
-        OsText { text: monodrive.core.utf8_lossy(raw.view_of()) }
-    }
-    fn absent() -> OsText fails { std.json.Bad } { missing()? }
-}

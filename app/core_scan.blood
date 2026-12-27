@@ -199,55 +199,6 @@ pub fn plain_path(path: str) -> str {
 
 pub fn Walked.path_of(scan: Walked, file: u64) -> str { std.path.join(scan.folders[scan.files[file].folder].path, scan.files[file].name) }
 
-/// What a file or folder takes up.
-pub struct Used {
-    path: str
-    bytes: u64
-    on_disk: u64
-    /// The part of `on_disk` no clone or snapshot shares.
-    unshared: u64
-    placeholders: u64
-}
-
-priv fn used(path: str, space: Space) -> Used {
-    Used { path: plain_path(path), bytes: space.bytes, on_disk: space.on_disk, unshared: space.unshared, placeholders: space.placeholders }
-}
-
-/// A folder in the tree of the largest, each before those inside it.
-pub struct Branch {
-    /// 0 for one directly in the folder scanned.
-    level: u64
-    used: Used
-    unreadable: bool
-    /// How many folders are directly inside it.
-    folders: u64
-}
-
-pub struct FolderScan {
-    total: Used
-    files: u64
-    folders: u64
-    /// How many folders are directly inside it.
-    top: u64
-    largest: Vec<Used>
-    tree: Vec<Branch>
-    unreadable: Vec<str>
-    stopped: Option<Stop>
-    /// How many files and folders a scan meets before it stops.
-    most: u64 = MOST_MET
-    summary: ScanSummary
-}
-
-priv fn Walked.branches(scan: Walked, at: u64, level: u64, depth: u64, limit: u64, mut out: Vec<Branch>) {
-    if level == depth { return }
-    let children = scan.folders[at].children
-    for i in 0..std.num.min(children.len(), limit) {
-        let folder = scan.folders[children[i]]
-        out.push(Branch { level, used: used(folder.path, folder.space), unreadable: folder.unreadable, folders: folder.children.len() })
-        scan.branches(children[i], level + 1, depth, limit, mut out)
-    }
-}
-
 /// What's kept of a drive's scan.
 pub fn Walked.summary(scan: Walked) -> ScanSummary {
     let root = scan.folders[0]

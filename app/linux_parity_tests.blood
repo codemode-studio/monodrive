@@ -392,21 +392,6 @@ test "Blood and Rust agree on Omarchy theme files, Hyprland IPC socket, thumbnai
             assert core.hyprland_float_command("monodrive", true) == "eval hl.window_rule({ name = \"monodrive-placement\", match = { class = \"^(monodrive)$$\" }, float = true, center = true })"
             assert core.hyprland_float_command("monodrive", false) == "eval hl.window_rule({ name = \"monodrive-placement\", enabled = false })"
 
-            // Thumbnailer parity: made-up .thumbnailer + fake script in temp PATH producing a real PNG.
-            let t_data = "$root/thumb_data"
-            let t_bin = "$root/thumb_bin"
-            std.sys.Fs.make_dir_all("$t_data/mime")?
-            std.sys.Fs.make_dir_all("$t_data/thumbnailers")?
-            std.sys.Fs.make_dir_all(t_bin)?
-            parity_write("$t_data/mime/globs2", "50:application/x-fake-doc:*.fakedoc\n")?
-            parity_write("$t_data/thumbnailers/missing.thumbnailer",
-                "[Thumbnailer Entry]\nTryExec=no-such-binary-xyz\nExec=no-such-binary-xyz %i %o %s\nMimeType=application/x-fake-doc;\n")?
-            parity_write("$t_data/thumbnailers/fake.thumbnailer",
-                "[Thumbnailer Entry]\nTryExec=$t_bin/fake-thumb\nExec=$t_bin/fake-thumb %i %o %s\nMimeType=application/x-fake-doc;\n")?
-            // Valid 1x1 PNG emitted by our fake thumbnailer script.
-            let _ = parity_sh(root, "printf '#!/bin/sh\\nprintf \"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==\" | base64 -d > \"$$2\"\\n' > thumb_bin/fake-thumb; chmod 755 thumb_bin/fake-thumb")?
-            let sample = "$root/doc.fakedoc"
-            parity_write(sample, "hello")?
             // Update put_in_place parity: bad checksum, bad version, and good tarball replacement.
             let info = core.build_info()?
             let ver = "0.2.0"

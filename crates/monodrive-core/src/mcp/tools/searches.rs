@@ -1,11 +1,11 @@
 //! The sidebar's saved searches: list_searches, save_search, rename_search
 //! and remove_search. None of them runs a search.
 
-use super::Call;
-use super::local_one;
+use super::{Call, local_one};
 use crate::mcp::contract::{Reply, ToolError, shown};
 use crate::mcp::session::Session;
-use crate::places::{SavedSearch, Scope};
+use crate::places::SavedSearch;
+use crate::search::Scope;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
