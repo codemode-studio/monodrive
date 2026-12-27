@@ -40,39 +40,3 @@ impl std.Json for CommandCwd {
 
 @derive(std.Json)
 priv struct FolderCwd { folder: str }
-
-/// What a command runs on, matching `user_commands::Sources` in `places.json`.
-@derive(std.Json, Copy, Eq)
-@std.Json(rename_all: "snake_case")
-pub enum CommandSources { Files, Folders, Both }
-
-/// A command the user saved in `places.json`.
-@derive(std.Json, Eq)
-pub struct CommandDef {
-    name: str
-    program: str
-    args: Vec<str> = []
-    cwd: CommandCwd = .Selection
-    sources: CommandSources = .Both
-    env: Map<str, str> = Map.new()
-    timeout_seconds: u64 = 60
-    output_limit: u64 = 65_536
-}
-
-/// Sorted keys of `map`, matching Rust's `BTreeMap` order.
-pub fn sorted_keys(map: Map<str, str>) -> Vec<str> {
-    let keys = map.keys()
-    keys.sort()
-    keys
-}
-
-/// Encodes `env` as a JSON object with keys in alphabetical order, matching `BTreeMap`.
-pub fn encode_sorted_env(env: Map<str, str>) -> str {
-    let w = std.json.Writer.new()
-    w.begin_object()
-    for key in sorted_keys(env) {
-        if env.lookup(key) is .Some(val) { w.field_str(key, val) }
-    }
-    w.end_object()
-    std.json.Writer.finish(move w)
-}

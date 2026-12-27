@@ -115,12 +115,10 @@ fn check_storage() needs { core.Core, std.sys.Clock } fails { core.Failure } {
 priv fn look_at_storage(watched: core.Watched) -> StorageFound needs { core.Core, std.sys.Clock } fails { core.Failure } {
     let (env, volumes, found) = (core.env()?, core.volumes()?, StorageFound {})
     if watched.worktrees {
-        let _ = core.said(try core.check_worktrees(env))?
-        for folder in core.clean_worktrees(env, volumes, seconds_now())?.1 { let _ = core.measure(env, folder, .None, seconds_now())? }
-        found.worktrees = core.clean_worktrees(env, volumes, seconds_now())?.0
+        found.worktrees = core.said(try core.clean_worktrees(env, volumes))? ?? .None
     }
     if watched.low_disk {
-        let about = core.overview(env, volumes, core.cloud_folders()?, [], seconds_now())?
+        let about = core.overview(env, volumes, core.cloud_folders()?)?
         if about.headline is .Some(disk) && disk.low {
             let freeable = if disk.trash is .Some(trash) { trash.unshared } else { 0 }
             for suggestion in about.suggestions { freeable += suggestion.size.unshared }
@@ -140,7 +138,7 @@ fn storage_notices(found: StorageFound, over_gb: u64, said: core.Said, now: u64)
     }
     if found.worktrees is .Some(clean) && clean.size.unshared >= over_gb * 1_000_000_000 && !quiet(said.worktrees, now) {
         let size = "${if clean.size.complete { "" } else { "at least " }}${size_text(clean.size.unshared)}"
-        let n = clean.worktrees().len()
+        let n = clean.worktrees.len()
         notices.push(StorageNotice {
             kind: .Worktrees, tag: "worktrees"
             body: "${wt_counted(n, "clean worktree")} take $size. Git says they hold nothing their repositories don't."

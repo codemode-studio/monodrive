@@ -1,0 +1,26 @@
+namespace monodrive
+
+test "storage is said past its line, then not again for a week" {
+    let now = 1_800_000_000u64
+    let gb = 1_000_000_000u64
+    let look = storage_look(40 * gb, 24 * gb, now)
+    let first = storage_notices(look, 20, core.Said {}, now)
+    assert first[0].body == "Macintosh HD has 40.00 GB free. Monodrive found 12.00 GB you can free in Overview."
+    assert first[1].body == "2 clean worktrees take 24.00 GB. Git says they hold nothing their repositories don't."
+    let small = storage_notices(storage_look(40 * gb, 19 * gb, now), 20, core.Said {}, now)
+    assert small.len() == 1 && small[0].kind == .LowDisk
+
+    let said = core.Said { low_disk: .Some(now), worktrees: .Some(now) }
+    assert storage_notices(look, 20, said, now + 6 * 86_400).is_empty()
+    assert storage_notices(look, 20, said, now + 7 * 86_400).len() == 2
+}
+
+priv fn storage_look(free: u64, worktrees: u64, now: u64) -> StorageFound {
+    StorageFound {
+        low: .Some((core.Headline { name: "Macintosh HD", total: 500_000_000_000, free, low: true }, 12_000_000_000))
+        worktrees: .Some(core.Suggestion {
+            title: "", why: "", worktrees: ["/a", "/b"]
+            size: core.Measured { on_disk: worktrees, unshared: worktrees, at: now, complete: true }
+        })
+    }
+}

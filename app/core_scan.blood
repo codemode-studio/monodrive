@@ -9,8 +9,6 @@ priv const MOST_LINKED: u64 = 100_000
 priv const SAY_EVERY: u64 = 4096
 /// How often, in the same, it looks whether its time is up.
 priv const LOOK_EVERY: u64 = 64
-/// The most folders a summary names.
-priv const SUMMARY_FOLDERS: u64 = 12
 
 /// What files take up. Each hard-linked file counts once, in the first folder it
 /// was met in.
@@ -198,16 +196,3 @@ pub fn plain_path(path: str) -> str {
 }
 
 pub fn Walked.path_of(scan: Walked, file: u64) -> str { std.path.join(scan.folders[scan.files[file].folder].path, scan.files[file].name) }
-
-/// What's kept of a drive's scan.
-pub fn Walked.summary(scan: Walked) -> ScanSummary {
-    let root = scan.folders[0]
-    let folders: Vec<Taken> = []
-    for i in 0..std.num.min(root.children.len(), SUMMARY_FOLDERS) { folders.push(scan.taken(root.children[i], true)) }
-    ScanSummary { total: scan.taken(0, scan.stopped.is_none()), folders }
-}
-
-priv fn Walked.taken(scan: Walked, at: u64, whole: bool) -> Taken {
-    let folder = scan.folders[at]
-    Taken { path: plain_path(folder.path), on_disk: folder.space.on_disk, unshared: folder.space.unshared, complete: whole && !folder.unreadable }
-}

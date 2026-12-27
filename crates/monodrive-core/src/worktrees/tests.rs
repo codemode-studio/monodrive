@@ -403,6 +403,7 @@ fn a_git_that_hangs_or_floods_is_stopped_and_reaped() {
     let git = Git {
         program: fake(&root, "hangs", "kill -STOP $$"),
         timeout: Duration::from_millis(100),
+        until: Arc::default(),
     };
     assert_eq!(
         list(&git, &root),
@@ -412,6 +413,7 @@ fn a_git_that_hangs_or_floods_is_stopped_and_reaped() {
     let git = Git {
         program: fake(&root, "floods", "echo $$ > \"$0.pid\"\nexec yes"),
         timeout: Duration::from_secs(60),
+        until: Arc::default(),
     };
     assert_eq!(
         status(&git, &root),
@@ -434,6 +436,7 @@ fn a_git_that_hangs_or_floods_is_stopped_and_reaped() {
         // The stopped child never closes git's errors, so this is spent
         // waiting; it only has to outlast starting the script.
         timeout: Duration::from_secs(1),
+        until: Arc::default(),
     };
     let failed = list(&git, &root);
     let held: libc::pid_t = std::fs::read_to_string(root.join("fails.pid"))

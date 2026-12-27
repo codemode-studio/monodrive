@@ -627,10 +627,11 @@ priv fn Browser.catch_up(mut b: Browser) {
 fn Browser.reply_pages(mut b: Browser, id: u64, move event: PagesEvent) {
     match move event {
         .Overview { data } => {
-            let need_measure = b.measuring == 0 && data.due > 0 && !data.measuring
+            // Opening the page also has it look for what it doesn't know of yet.
+            let opened = false
             for tab in mut b.tabs {
                 for p in mut tab.panes {
-                    if p.request == id { p.request = 0 }
+                    if p.request == id { p.request = 0; opened = true }
                     if p.pages.overview_scan_req == id {
                         p.pages.overview_scan_req = 0
                         p.pages.overview_scanning = ""
@@ -640,7 +641,7 @@ fn Browser.reply_pages(mut b: Browser, id: u64, move event: PagesEvent) {
                     }
                 }
             }
-            if need_measure && b.overview_visible() {
+            if b.measuring == 0 && !data.measuring && (opened || data.due > 0) && b.overview_visible() {
                 let req = b.send(.Pages { task: .Overview { measure: true } })
                 b.measuring = req
             }

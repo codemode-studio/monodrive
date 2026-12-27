@@ -946,3 +946,147 @@ fn clean_worktrees_are_one_suggestion_ranked_by_what_they_free_together() {
     assert_eq!(saved.len(), 1);
     assert_eq!(saved[0].path, clean);
 }
+
+/// Lists the entries a made-up index finds for `.git`.
+#[cfg(unix)]
+fn git_files(paths: &[PathBuf]) -> impl Fn(&str, usize) -> Result<Vec<Entry>, String> + use<> {
+    let found: Vec<Entry> = paths
+        .iter()
+        .map(|path| Entry {
+            name: ".git".into(),
+            path: path.join(".git"),
+            kind: crate::entries::Kind::File,
+            size: 0,
+            modified: 0,
+            availability: crate::cloud::Availability::Unknown,
+        })
+        .collect();
+    move |name, _| {
+        Ok(if name.contains(".git") {
+            found.clone()
+        } else {
+            Vec::new()
+        })
+    }
+}
+
+#[cfg(unix)]
+fn git(dir: &Path, args: &[&str]) {
+    let done = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["-c", "user.name=T", "-c", "user.email=t@example.com"])
+        .args(args)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .output()
+        .unwrap();
+    assert!(done.status.success(), "{done:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn looking_finds_projects_and_clean_worktrees_and_a_stopped_look_forgets_none() {
+    // A hidden folder holds no projects, and a plain temp folder is one.
+    let dir = TempDir::with_prefix("monodrive-").unwrap();
+    let env = env(&dir);
+    let project = cargo_project(&env.home, "app");
+    git(&project, &["init", "-q"]);
+    git(&project, &["commit", "-q", "--allow-empty", "-m", "Start"]);
+    let linked = env.home.join("wt");
+    let at = linked.to_str().unwrap();
+    git(&project, &["worktree", "add", "-q", "-b", "wt", at]);
+    let search = git_files(&[project.clone(), linked.clone()]);
+    let asked = Git::find().unwrap();
+
+    discover(&env, Some(&asked), &search).unwrap();
+    check_worktrees(&env, &asked, &search).unwrap();
+    let saved = Saved::read(&env.saved());
+    assert_eq!(
+        saved.projects(),
+        std::slice::from_ref(&project),
+        "not the linked one"
+    );
+    let clean = |saved: Saved| -> Vec<PathBuf> {
+        let worktrees = saved.into_worktrees().into_iter();
+        worktrees.map(|worktree| worktree.path).collect()
+    };
+    assert_eq!(clean(saved), std::slice::from_ref(&linked));
+
+    asked.until.cancel();
+    check_worktrees(&env, &asked, &search).unwrap();
+    let after = clean(Saved::read(&env.saved()));
+    assert_eq!(after, std::slice::from_ref(&linked));
+
+    std::fs::write(linked.join("new"), "").unwrap();
+    check_worktrees(&env, &Git::find().unwrap(), &search).unwrap();
+    assert!(clean(Saved::read(&env.saved())).is_empty());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_name_that_is_not_text_loses_only_its_own_row() {
+    use std::os::unix::ffi::OsStrExt;
+    let dir = TempDir::new().unwrap();
+    let env = env(&dir);
+    let root = env.home.join("Drive");
+    std::fs::create_dir_all(root.join("fine")).unwrap();
+    std::fs::create_dir(root.join(std::ffi::OsStr::from_bytes(b"odd\xff"))).unwrap();
+    let report = storage::scan(&root, &storage::Progress::default(), None).unwrap();
+    record_scan(&env, &drive("d", "Drive"), &report, NOW).unwrap();
+    let kept = Saved::read(&env.saved()).scans_besides(&[]);
+    assert_eq!(kept[0].rows.len(), 1);
+    assert_eq!(kept[0].rows[0].name, "fine");
+}
+
+#[test]
+fn what_is_cleaned_is_forgotten_and_what_stays_is_kept() {
+    let dir = TempDir::new().unwrap();
+    let env = env(&dir);
+    #[cfg(windows)]
+    std::fs::create_dir_all(crate::disk::test_trash_in(dir.path())).unwrap();
+    let target = cargo_project(&env.home, "app").join("target");
+    let (row, gone) = (env.home.join("Drive/old"), env.home.join("Drive/gone"));
+    std::fs::create_dir_all(&row).unwrap();
+    save(&env, |saved| {
+        saved.measured(&target, size(1, NOW));
+        saved.scanned(Scan {
+            volume: VolumeKey::Mount(env.home.join("Drive")),
+            name: "Drive".into(),
+            total: size(2, NOW),
+            rows: [&row, &gone]
+                .map(|path| ScanRow {
+                    name: crate::paths::name(path),
+                    path: path.clone(),
+                    size: size(1, NOW),
+                    remote: None,
+                })
+                .to_vec(),
+        });
+    });
+    let paths = Paths {
+        state: env.home.join("state"),
+        settings: env.home.join("settings.json"),
+        trash: env.trash.clone(),
+    };
+    let owner = ops::Owner::bind(paths.clone()).unwrap();
+    let serving = std::thread::spawn(move || owner.serve());
+    let mut client = ops::Client::new(paths, None);
+
+    let cleaned = clean(&env, &target, Origin::Window, &mut client).unwrap();
+    assert_eq!(cleaned.failures().next(), None);
+    assert!(!target.exists());
+    trash_scan_row(&env, &row, Origin::Window, &mut client).unwrap();
+    let refused = trash_scan_row(&env, &gone, Origin::Window, &mut client);
+    assert!(refused.is_err() || refused.is_ok_and(|done| done.failures().next().is_some()));
+
+    let saved = Saved::read(&env.saved());
+    assert_eq!(saved.total(&target), None);
+    let left: Vec<PathBuf> = saved.scans_besides(&[])[0]
+        .rows
+        .iter()
+        .map(|row| row.path.clone())
+        .collect();
+    assert_eq!(left, [gone]);
+    drop(client);
+    serving.join().unwrap().unwrap();
+}

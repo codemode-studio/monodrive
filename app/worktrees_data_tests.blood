@@ -69,10 +69,8 @@ test "a branch, a lock and a folder that's gone each show as Git tells them" {
             core.Worktree { path: "/wt/new", state: .Unreadable("denied") }
             core.Worktree { path: "/wt/\u{FFFD}", branch: .Some("odd") }
         ]
-    }] }
-    let listed = Set.new<str>()
-    let _ = listed.insert("/home/u/app/.git")
-    let data = worktrees_data(found, listed, "/home/u")
+    }], registered: ["/home/u/app/.git"] }
+    let data = worktrees_data(found, "/home/u")
     assert data.problems == ["/bad: no"]
     let repo = data.repositories[0]
     assert repo.name == "app" && repo.shown_path == "~/app" && repo.registered && repo.worktrees.len() == 4

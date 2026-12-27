@@ -17,7 +17,7 @@ use gpui::{
 };
 use monodrive_core::Origin;
 use monodrive_core::cloud::{self};
-use monodrive_core::ops::{AgentChange, Request};
+use monodrive_core::ops::AgentChange;
 use monodrive_core::overview::{
     self, Env, Group, Headline, Kind, Location, LocationKind, Measured, Overview, Part, ScanRow,
     Spot, Suggestion,
@@ -199,11 +199,7 @@ impl Pane {
         with_owner(
             window,
             cx,
-            move |client| {
-                let outcome = overview::clean(&env, &dir, Origin::Window, client)?;
-                overview::forget(&env, &dir);
-                Ok(outcome)
-            },
+            move |client| overview::clean(&env, &dir, Origin::Window, client),
             move |this, cleaned, _, cx| {
                 match cleaned {
                     Ok(outcome) => match outcome.failures().next() {
@@ -231,18 +227,7 @@ impl Pane {
         with_owner(
             window,
             cx,
-            move |client| {
-                let outcome = client.submit(
-                    Origin::Window,
-                    Request::Trash {
-                        paths: vec![path.clone()],
-                    },
-                )?;
-                if outcome.failures().next().is_none() {
-                    let _ = overview::forget_scan_row(&env, &path);
-                }
-                Ok(outcome)
-            },
+            move |client| overview::trash_scan_row(&env, &path, Origin::Window, client),
             move |this, trashed, _, cx| {
                 match trashed {
                     Ok(outcome) => match outcome.failures().next() {

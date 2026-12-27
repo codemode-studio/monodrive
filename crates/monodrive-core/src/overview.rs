@@ -54,7 +54,7 @@ const MAX_FOUND: usize = 200;
 const CACHE_TAG: &[u8] = b"Signature: 8a477f597d28d172789f06886806bc55";
 
 /// Where the Overview reads and saves.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Env {
     pub home: PathBuf,
     /// Where the startup disk's own folders, such as Applications, are:
@@ -126,7 +126,7 @@ pub fn age(at: u64, now: u64) -> Option<String> {
 }
 
 /// The startup disk, which the page's headline is about.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Headline {
     pub name: String,
     pub total: u64,
@@ -255,7 +255,7 @@ pub struct CleanWorktree {
 
 /// What fills the startup disk, by the kind of thing: a group's part of the
 /// disk's bar.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 pub enum Kind {
     /// Desktop, Documents, Downloads, and the other folders in Home.
     Documents,
@@ -291,9 +291,9 @@ impl Kind {
 }
 
 /// A part of the startup disk's used space.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum Part {
-    Kind(Kind),
+    Kind(#[serde(serialize_with = "crate::wire::unnamed")] Kind),
     /// What the suggestions and the Trash would give back.
     Freeable,
     /// Used, and in none of the above or not measured yet.
@@ -311,10 +311,11 @@ impl Part {
 }
 
 /// Where a group has things.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Spot {
     /// The location's name.
     pub location: String,
+    #[serde(serialize_with = "crate::wire::path")]
     pub path: PathBuf,
     pub size: Option<Measured>,
     /// Its location is mounted, so the path can be opened.
@@ -325,7 +326,7 @@ pub struct Spot {
 /// project with the same remote in several, each of them. A group of the rest
 /// of the disk, such as App data, has a spot for each folder it measures,
 /// largest first.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Group {
     pub name: String,
     pub kind: Kind,
@@ -343,7 +344,7 @@ impl Group {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub enum LocationKind {
     Drive,
     /// `address` is saved, without any password.
@@ -396,11 +397,12 @@ pub struct Scan {
     pub rows: Vec<ScanRow>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Location {
     pub name: String,
     pub kind: LocationKind,
     /// Where it's mounted. `None` means there's nothing to open or scan.
+    #[serde(serialize_with = "crate::wire::some_path")]
     pub mount: Option<PathBuf>,
     /// Total and free. Each location's stands alone: free space on a backup
     /// doesn't help a full startup disk, so it's never added up.
@@ -529,8 +531,10 @@ impl Saved {
 
     /// Adds what the index newly found.
     fn found(&mut self, projects: Vec<PathBuf>, tagged: Vec<PathBuf>) {
-        self.projects.extend(projects);
-        self.tagged.extend(tagged);
+        self.projects
+            .extend(projects.into_iter().filter(|path| is_text(path)));
+        self.tagged
+            .extend(tagged.into_iter().filter(|path| is_text(path)));
     }
 
     /// Keeps what Git last said could go, in path order.
@@ -547,6 +551,12 @@ impl Saved {
         change(&mut saved);
         saved.write(path)
     }
+}
+
+/// Whether JSON can hold `path`. One that isn't UTF-8 would fail the whole
+/// file it's saved in.
+fn is_text(path: &Path) -> bool {
+    path.to_str().is_some()
 }
 
 /// Now, in seconds since 1970.
@@ -647,7 +657,7 @@ pub fn check(env: &Env, dir: &Path) -> Result<Evidence, String> {
 }
 
 /// Rechecks a suggestion and moves its folder to the Trash through the owner,
-/// so it can be undone.
+/// so it can be undone. Its total goes with it.
 pub fn clean(
     env: &Env,
     dir: &Path,
@@ -655,12 +665,31 @@ pub fn clean(
     ops: &mut ops::Client,
 ) -> Result<Outcome, String> {
     check(env, dir)?;
-    ops.submit(
-        origin,
-        Request::Trash {
-            paths: vec![dir.to_path_buf()],
-        },
-    )
+    let outcome = trash(dir, origin, ops)?;
+    if outcome.failures().next().is_none() {
+        forget(env, dir);
+    }
+    Ok(outcome)
+}
+
+/// Moves a row of a drive's scan to the Trash through the owner, and leaves it
+/// out of that scan.
+pub fn trash_scan_row(
+    env: &Env,
+    path: &Path,
+    origin: Origin,
+    ops: &mut ops::Client,
+) -> Result<Outcome, String> {
+    let outcome = trash(path, origin, ops)?;
+    if outcome.failures().next().is_none() {
+        let _ = Saved::change(&env.saved(), |saved| saved.forget_scan_row(path));
+    }
+    Ok(outcome)
+}
+
+fn trash(path: &Path, origin: Origin, ops: &mut ops::Client) -> Result<Outcome, String> {
+    let paths = vec![path.to_path_buf()];
+    ops.submit(origin, Request::Trash { paths })
 }
 
 /// Whether `folder`'s own entries changed after `at`, seconds since 1970.
@@ -1218,11 +1247,6 @@ pub fn forget(env: &Env, folder: &Path) {
     let _ = Saved::change(&env.saved(), |saved| saved.forget_total(folder));
 }
 
-/// Leaves a folder that went to the Trash out of its drive's last scan.
-pub fn forget_scan_row(env: &Env, path: &Path) -> Result<(), String> {
-    Saved::change(&env.saved(), |saved| saved.forget_scan_row(path))
-}
-
 /// If `folder` is where a volume other than the startup disk is mounted, that
 /// volume.
 pub fn volume_at<'a>(volumes: &'a [Volume], folder: &Path) -> Option<&'a Volume> {
@@ -1246,6 +1270,7 @@ fn scan_of(volume: &Volume, report: &Report, now: u64) -> Scan {
         rows: summary
             .folders
             .iter()
+            .filter(|folder| is_text(&folder.path))
             .map(|folder| ScanRow {
                 name: crate::paths::name(&folder.path),
                 size: measured(folder),
@@ -1324,8 +1349,10 @@ pub fn check_worktrees(
     let clean: Vec<CleanWorktree> = candidates
         .into_iter()
         .filter(|(path, common_dir, _)| {
-            worktrees::removal(git, common_dir, path)
-                .is_ok_and(|removal| removal.folder.is_some() && removal.risk.is_empty())
+            is_text(path)
+                && is_text(common_dir)
+                && worktrees::removal(git, common_dir, path)
+                    .is_ok_and(|removal| removal.folder.is_some() && removal.risk.is_empty())
         })
         .map(|(path, common_dir, repository)| CleanWorktree {
             path,
@@ -1333,6 +1360,9 @@ pub fn check_worktrees(
             repository,
         })
         .collect();
+    if git.until.is_cancelled() {
+        return Ok(());
+    }
     Saved::change(&env.saved(), |saved| saved.checked_worktrees(clean))
 }
 

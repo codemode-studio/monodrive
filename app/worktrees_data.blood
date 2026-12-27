@@ -2,20 +2,10 @@ namespace monodrive
 
 fn read_worktrees(suggested: Vec<str>) -> WorktreesData needs { core.Core } fails { core.Failure } {
     let env = core.env()?
-    let listed = Set.new<str>()
-    let known = try { core.registered(env.store)? } catch {
-        core.Failure.Said(_) => []
-        core.Failure.Cancelled => fail core.Failure.Cancelled
-    }
-    for repo in known { let _ = listed.insert(repo.common_dir.clone()) }
-    let found = try { core.scan_worktrees(env.store, suggested)? } catch {
-        core.Failure.Said(why) => core.Found { problems: [why] }
-        core.Failure.Cancelled => fail core.Failure.Cancelled
-    }
-    worktrees_data(found, listed, env.home)
+    worktrees_data(core.scan_worktrees(env.store, suggested)?, env.home)
 }
 
-fn worktrees_data(found: core.Found, listed: Set<str>, home: str) -> WorktreesData {
+fn worktrees_data(found: core.Found, home: str) -> WorktreesData {
     let data = WorktreesData { problems: found.problems.clone() }
     for repo in found.repositories {
         let main = if repo.worktrees.is_empty() { "" } else { repo.worktrees[0].path.clone() }
@@ -24,7 +14,7 @@ fn worktrees_data(found: core.Found, listed: Set<str>, home: str) -> WorktreesDa
             common_dir: repo.common_dir.clone()
             name: if named != "" && core.whole(named) { path_name(named) } else { path_name(repo.common_dir) }
             shown_path: if core.whole(main) { abbreviate_home(main, home) } else { "" }
-            registered: listed.contains(repo.common_dir)
+            registered: found.registered.contains(repo.common_dir)
         }
         for tree in repo.worktrees { if core.whole(tree.path) { card.worktrees.push(worktree_row(tree, home)) } }
         data.repositories.push(move card)

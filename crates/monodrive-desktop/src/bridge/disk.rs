@@ -1,22 +1,15 @@
 //! What rules in Blood read off the disk, many paths at a time.
 
 use super::{Answer, Run, json};
-use monodrive_core::{agents, cloud, disk, paths, sizes};
+use monodrive_core::{agents, disk, paths, sizes};
 use serde::{Deserialize, Serialize};
 use std::{
-    io::{self, Read as _, Write as _},
-    os::unix::fs::OpenOptionsExt as _,
+    io::{self, Write as _},
     path::{Path, PathBuf},
-    time::UNIX_EPOCH,
 };
-
-/// The most read of a `.git` file or a worktree's `gitdir`, which hold a path.
-const LINK_LIMIT: u64 = 64 << 10;
 
 #[derive(Deserialize)]
 pub(super) enum Ask {
-    /// The folders directly in each of `dirs`, by name, without links.
-    Folders { dirs: Vec<PathBuf> },
     /// What's at each path, links followed.
     Kinds { paths: Vec<PathBuf> },
     /// What's at each path, without following links.
@@ -25,18 +18,10 @@ pub(super) enum Ask {
     FolderStates { paths: Vec<PathBuf> },
     /// Canonical path for each path, or the error string.
     Canonical { paths: Vec<PathBuf> },
-    /// Canonical path for each path, keeping NotFound distinct from other errors.
-    ResolvePaths { paths: Vec<PathBuf> },
     /// Metadata kind and symlink status for each path.
     Probe { paths: Vec<PathBuf> },
-    /// Non-blocking bounded read (<= 64 KB) for `.git`, `gitdir`, `commondir`.
-    ReadLinks { paths: Vec<PathBuf> },
     /// Immediate entry paths inside `dir`, keeping the OS error.
     DirEntries { dir: PathBuf },
-    /// Whether each path is an executable file.
-    Executable { paths: Vec<PathBuf> },
-    /// When the item at `path` last changed, in seconds since 1970.
-    Modified { path: PathBuf },
     /// What each file says, when it's text.
     Texts { paths: Vec<PathBuf> },
     /// Reads one file strictly: `None` only when missing, `Err` on I/O or non-UTF-8.
@@ -45,15 +30,9 @@ pub(super) enum Ask {
     WriteInPlace { path: PathBuf, text: String },
     /// Whether each file starts with `text`.
     StartWith { paths: Vec<PathBuf>, text: String },
-    /// Whether another process holds each file locked.
-    Locked { paths: Vec<PathBuf> },
     /// Whether opening each path could show a privacy prompt. Touches nothing
     /// that could.
     NeedConsent { paths: Vec<PathBuf> },
-    /// Each path with its links resolved, when it's downloaded.
-    Resolve { paths: Vec<PathBuf> },
-    /// Whether each path is itself a folder, and downloaded.
-    LocalFolders { paths: Vec<PathBuf> },
     /// What's at each path: its identity and stamp, a folder walked whole.
     Look { paths: Vec<PathBuf> },
     /// Moves an item to its volume's Trash.
@@ -64,8 +43,6 @@ pub(super) enum Ask {
     FreeName { path: PathBuf },
     /// Why each name can't name an item, if it can't.
     NameProblems { names: Vec<String> },
-    /// A file several processes change, and which write of it this is.
-    Shared { path: PathBuf },
     /// Like `Shared`, but distinguishes missing from unreadable.
     SharedStrict { path: PathBuf },
     /// Writes `text` over the write `was`, under the file's lock. False when
@@ -111,13 +88,6 @@ enum Canonical {
 }
 
 #[derive(Serialize)]
-enum Canon {
-    Ok { path: String },
-    NotFound { message: String },
-    Err { message: String },
-}
-
-#[derive(Serialize)]
 enum ProbeKind {
     Folder,
     File,
@@ -130,14 +100,6 @@ enum ProbeKind {
 struct Probed {
     kind: ProbeKind,
     symlink: bool,
-}
-
-#[derive(Serialize)]
-enum LinkFile {
-    Dir,
-    Regular { text: String },
-    Missing,
-    Err { message: String },
 }
 
 #[derive(Serialize)]
@@ -186,20 +148,6 @@ fn canonical(path: &Path) -> Canonical {
     }
 }
 
-fn resolve_path(path: &Path) -> Canon {
-    match paths::canonical(path) {
-        Ok(real) => Canon::Ok {
-            path: real.to_string_lossy().into_owned(),
-        },
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Canon::NotFound {
-            message: e.to_string(),
-        },
-        Err(e) => Canon::Err {
-            message: e.to_string(),
-        },
-    }
-}
-
 fn probe_one(path: &Path) -> Probed {
     let symlink = std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_symlink());
     let kind = match std::fs::metadata(path) {
@@ -214,58 +162,6 @@ fn probe_one(path: &Path) -> Probed {
         },
     };
     Probed { kind, symlink }
-}
-
-fn read_link_file(path: &Path) -> LinkFile {
-    match std::fs::metadata(path) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return LinkFile::Missing,
-        Err(e) => {
-            return LinkFile::Err {
-                message: e.to_string(),
-            };
-        }
-        Ok(meta) if meta.is_dir() => return LinkFile::Dir,
-        Ok(_) => {}
-    }
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true).custom_flags(disk::O_NONBLOCK);
-    let opened = match options.open(path) {
-        Ok(file) => file,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return LinkFile::Missing,
-        Err(e) => {
-            return LinkFile::Err {
-                message: e.to_string(),
-            };
-        }
-    };
-    let shown = path.display();
-    match opened.metadata() {
-        Ok(meta) if meta.is_file() => {}
-        Ok(_) => {
-            return LinkFile::Err {
-                message: format!("{shown} isn't a regular file."),
-            };
-        }
-        Err(e) => {
-            return LinkFile::Err {
-                message: e.to_string(),
-            };
-        }
-    }
-    let mut bytes = Vec::new();
-    if let Err(e) = opened.take(LINK_LIMIT + 1).read_to_end(&mut bytes) {
-        return LinkFile::Err {
-            message: e.to_string(),
-        };
-    }
-    if bytes.len() as u64 > LINK_LIMIT {
-        return LinkFile::Err {
-            message: format!("{shown} is over {} KB.", LINK_LIMIT >> 10),
-        };
-    }
-    LinkFile::Regular {
-        text: String::from_utf8_lossy(&bytes).into_owned(),
-    }
 }
 
 fn read_strict(path: &Path) -> Result<Option<String>, String> {
@@ -286,27 +182,11 @@ fn write_in_place(path: &Path, text: &str) -> Result<(), String> {
     std::fs::write(path, text).map_err(|e| format!("Couldn't write {}: {e}", path.display()))
 }
 
-fn modified(path: &Path) -> Option<u64> {
-    let changed = std::fs::metadata(path).ok()?.modified().ok()?;
-    Some(changed.duration_since(UNIX_EPOCH).ok()?.as_secs())
-}
-
 fn starts_with(path: &Path, text: &str) -> bool {
     use std::io::Read as _;
     let mut start = vec![0; text.len()];
     std::fs::File::open(path).is_ok_and(|mut file| file.read_exact(&mut start).is_ok())
         && start == text.as_bytes()
-}
-
-fn local_folder(path: &Path) -> bool {
-    std::fs::symlink_metadata(path)
-        .is_ok_and(|meta| meta.is_dir() && cloud::Availability::of(&meta).is_local())
-}
-
-/// Leaves out a path that isn't text, since nothing can act on what it
-/// would cross as.
-fn text(path: PathBuf) -> Option<String> {
-    path.into_os_string().into_string().ok()
 }
 
 fn each<T: Serialize>(paths: &[PathBuf], look: impl Fn(&Path) -> T) -> Answer {
@@ -316,19 +196,11 @@ fn each<T: Serialize>(paths: &[PathBuf], look: impl Fn(&Path) -> T) -> Answer {
 impl Ask {
     pub(super) fn answer(self, run: &Run) -> Answer {
         match self {
-            Self::Folders { dirs } => each(&dirs, |dir| {
-                disk::folders_in(dir)
-                    .iter()
-                    .map(|folder| folder.to_string_lossy().into_owned())
-                    .collect::<Vec<_>>()
-            }),
             Self::Kinds { paths } => each(&paths, kind),
             Self::SymlinkKinds { paths } => each(&paths, symlink_kind),
             Self::FolderStates { paths } => each(&paths, folder_state),
             Self::Canonical { paths } => each(&paths, canonical),
-            Self::ResolvePaths { paths } => each(&paths, resolve_path),
             Self::Probe { paths } => each(&paths, probe_one),
-            Self::ReadLinks { paths } => each(&paths, read_link_file),
             Self::DirEntries { dir } => {
                 let entries = std::fs::read_dir(&dir)
                     .map_err(|e| format!("{}: {e}", dir.display()))?
@@ -337,8 +209,6 @@ impl Ask {
                     .collect::<Vec<_>>();
                 json(&entries)
             }
-            Self::Executable { paths } => each(&paths, disk::executable),
-            Self::Modified { path } => json(&modified(&path)),
             Self::Texts { paths } => each(&paths, |path| std::fs::read_to_string(path).ok()),
             Self::ReadStrict { path } => json(&read_strict(&path)?),
             Self::WriteInPlace { path, text } => {
@@ -346,13 +216,7 @@ impl Ask {
                 json(&true)
             }
             Self::StartWith { paths, text } => each(&paths, |path| starts_with(path, &text)),
-            Self::Locked { paths } => each(&paths, disk::is_locked),
             Self::NeedConsent { paths } => each(&paths, sizes::needs_consent),
-            Self::Resolve { paths } => each(&paths, |path| {
-                cloud::refuse_placeholder(path).ok()?;
-                text(paths::canonical(path).ok()?)
-            }),
-            Self::LocalFolders { paths } => each(&paths, local_folder),
             Self::Look { paths } => {
                 each(&paths, |path| disk::stamp(path).map_err(|e| e.to_string()))
             }
@@ -362,12 +226,6 @@ impl Ask {
             Self::NameProblems { names } => {
                 let why = |name: &String| disk::check_name(name).err();
                 json(&names.iter().map(why).collect::<Vec<_>>())
-            }
-            Self::Shared { path } => {
-                json(&disk::read_shared(&path).map(|(bytes, written)| Shared {
-                    text: String::from_utf8(bytes).unwrap_or_default(),
-                    written,
-                }))
             }
             Self::SharedStrict { path } => {
                 let found = disk::read_shared_strict(&path)?;

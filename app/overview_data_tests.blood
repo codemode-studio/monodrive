@@ -102,13 +102,18 @@ test "the Overview words, groups and orders what core read" {
         })
         suggestions: [
             core.Suggestion {
-                evidence: .BuildOutput { project: "app" }, size: took(0, 1_970_000_000, now)
-                folders: [("/home/u/app/target", took(0, 1_970_000_000, now))]
+                title: "Clean app's build", why: "", size: took(0, 1_970_000_000, now), trash: .Some("/home/u/app/target")
+                folders: [core.Pair { a: "/home/u/app/target", b: took(0, 1_970_000_000, now) }]
             }
             core.Suggestion {
-                evidence: .Worktrees { worktrees: ["/wt/one", "/wt/two"], repositories: ["app"] }
-                folders: [("/wt/one", took(0, 0, now))], size: took(0, 0, now)
+                title: "Remove 2 clean worktrees", why: "Measured 1 of 2.", worktrees: ["/wt/one", "/wt/two"]
+                folders: [core.Pair { a: "/wt/one", b: took(0, 0, now) }], size: took(0, 0, now)
             }
+        ]
+        parts: [
+            core.Pair { a: .Kind(.Projects), b: 3_030_000_000 }
+            core.Pair { a: .Freeable, b: 1_972_000_000 }
+            core.Pair { a: .Other, b: 894_498_000_000 }
         ]
         stuff: [
             core.Group { name: "app", kind: .Projects, spots: [
@@ -119,9 +124,9 @@ test "the Overview words, groups and orders what core read" {
             core.Group { name: "Documents", kind: .Documents, spots: [core.Spot { location: "Disk", path: "/home/u/Documents" }] }
         ]
         locations: [
-            core.Location { name: "Backup", kind: .Drive, mount: .Some("/mnt/b"), connected: true, capacity: .Some((10, 2_000_000)) }
+            core.Location { name: "Backup", kind: .Drive, mount: .Some("/mnt/b"), connected: true, capacity: .Some(core.Pair { a: 10, b: 2_000_000 }) }
             core.Location { name: "Old", kind: .Disconnected, scan: .Some(core.Scan {
-                volume: core.VolumeKey { mount: .Some("/mnt/o") }, name: "Old", total: took(1, 1, now - 90_000)
+                total: took(1, 1, now - 90_000)
                 rows: [core.ScanRow { name: "app", path: "/mnt/o/app", size: took(9, 9, now - 90_000) }]
             }) }
             core.Location { name: "nas", kind: .Share { address: .Some("smb://nas") } }
@@ -135,7 +140,6 @@ test "the Overview words, groups and orders what core read" {
     assert data.free_total == "2.0 GB+" && data.trash_size == .Some("2 MB+")
     assert data.suggestions[0].trash_path == .Some("/home/u/app/target") && data.suggestions[0].size_text == "2.0 GB"
     assert data.suggestions[0].title == "Clean app's build" && data.suggestions[1].title == "Remove 2 clean worktrees"
-    assert data.suggestions[1].why == "Measured 1 of 2. No changes or commits only they hold. In app."
     assert data.suggestions[1].trash_path.is_none() && data.suggestions[1].worktrees == ["/wt/one", "/wt/two"]
 
     let keys: Vec<str> = []

@@ -5,11 +5,12 @@
 use crate::disk::{executable, exited};
 use crate::os_ext::{CommandExt as _, OsStrExt};
 use crate::places::{self, Registration};
+use crate::storage::Progress;
 use serde::{Deserialize, Serialize};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 /// The most Monodrive reads of what git prints, and of what it says went
@@ -21,10 +22,12 @@ const ERROR_LIMIT: u64 = 64 << 10;
 const LINK_LIMIT: u64 = 64 << 10;
 
 /// The git Monodrive runs, and how long one command may take.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Git {
     pub program: PathBuf,
     pub timeout: Duration,
+    /// Cancelling it makes every command after fail without running.
+    pub until: Arc<Progress>,
 }
 
 /// A repository's worktrees as `git worktree list` gives them, the main
@@ -195,13 +198,17 @@ impl Git {
         Ok(Self {
             program,
             timeout: Duration::from_secs(10),
+            until: Arc::default(),
         })
     }
 
     /// Runs git in `dir` with `args`, in an environment of Monodrive's own,
     /// and returns what it printed. Stops it when it runs past the timeout
     /// or prints more than Monodrive reads.
-    pub fn run(&self, dir: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
+    fn run(&self, dir: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
+        if self.until.is_cancelled() {
+            return Err("Monodrive stopped asking Git.".into());
+        }
         let passed = ["HOME", "XDG_CONFIG_HOME", "DEVELOPER_DIR", "SYSTEMROOT"]
             .into_iter()
             .filter_map(|key| Some((key, std::env::var_os(key)?)));
@@ -333,7 +340,7 @@ fn developer_tools() -> bool {
 }
 
 /// The folder `dir` is checked to be one Git can be asked about.
-pub fn folder(dir: &Path) -> Result<(), String> {
+fn folder(dir: &Path) -> Result<(), String> {
     match std::fs::metadata(dir) {
         Ok(meta) if meta.is_dir() => Ok(()),
         Ok(_) => Err(format!("{} isn't a folder.", dir.display())),
@@ -495,36 +502,6 @@ pub fn removal(git: &Git, repo: &Path, path: &Path) -> Result<Removal, String> {
         .find(|w| w.path == path || real.is_some() && crate::paths::canonical(&w.path).ok() == real)
         .cloned()
         .ok_or_else(|| format!("{} isn't a worktree of {}.", path.display(), repo.display()))?;
-    let registration = removal_registration(&inventory, &worktree)?;
-    let (folder, risk) = if worktree.state == State::Ok {
-        (Some(worktree.path.clone()), risk(git, &worktree.path)?)
-    } else {
-        // The folder's changes can't be read, but its commits can.
-        let (unpushed, commits) = match &worktree.head {
-            Some(head) => {
-                lone_commits(git, &inventory.common_dir, head, worktree.branch.as_deref())?
-            }
-            None => (0, Vec::new()),
-        };
-        let risk = Risk {
-            commits,
-            unpushed,
-            detached: worktree.branch.is_none(),
-            ..Risk::default()
-        };
-        (None, risk)
-    };
-    Ok(Removal {
-        worktree,
-        registration,
-        folder,
-        risk,
-    })
-}
-
-/// Checks the structural guards for removal without reading changes or
-/// commits. The full review calls this again with a fresh inventory.
-pub fn removal_registration(inventory: &Inventory, worktree: &Worktree) -> Result<PathBuf, String> {
     let shown = worktree.path.display();
     if worktree.main || worktree.bare {
         return Err(format!(
@@ -565,20 +542,44 @@ pub fn removal_registration(inventory: &Inventory, worktree: &Worktree) -> Resul
             "{shown} has submodules checked out, which Monodrive can't look into, so it stays. Git's worktree remove refuses it too."
         ));
     }
-    match &worktree.state {
+    let (folder, risk) = match &worktree.state {
+        State::Ok => (Some(worktree.path.clone()), risk(git, &worktree.path)?),
         // Git would prune it, yet the checkout still leads to it: forgetting
         // it would leave a checkout whose `.git` leads nowhere.
-        State::Stale if is_checkout(worktree, &inventory.common_dir).unwrap_or(false) => {
-            Err(format!(
+        State::Stale if is_checkout(&worktree, &inventory.common_dir).unwrap_or(false) => {
+            return Err(format!(
                 "{shown} is still linked to its repository, though Git would prune it, so Monodrive leaves it alone. git worktree repair can fix the link."
-            ))
+            ));
         }
-        State::Replaced => Err(format!(
-            "{shown} holds another checkout now, so Monodrive leaves it alone."
-        )),
-        State::Unreadable(why) => Err(format!("{shown}: {why}")),
-        _ => Ok(registration),
-    }
+        // The folder's changes can't be read, but its commits can.
+        State::Missing | State::Stale => {
+            let (unpushed, commits) = match &worktree.head {
+                Some(head) => {
+                    lone_commits(git, &inventory.common_dir, head, worktree.branch.as_deref())?
+                }
+                None => (0, Vec::new()),
+            };
+            let risk = Risk {
+                commits,
+                unpushed,
+                detached: worktree.branch.is_none(),
+                ..Risk::default()
+            };
+            (None, risk)
+        }
+        State::Replaced => {
+            return Err(format!(
+                "{shown} holds another checkout now, so Monodrive leaves it alone."
+            ));
+        }
+        State::Unreadable(why) => return Err(format!("{shown}: {why}")),
+    };
+    Ok(Removal {
+        worktree,
+        registration,
+        folder,
+        risk,
+    })
 }
 
 /// The folder in `common_dir/worktrees` that registers the worktree at
@@ -802,70 +803,6 @@ fn link(file: &Path, prefix: &[u8]) -> io::Result<Option<PathBuf>> {
     linked(file, prefix)?
         .map(crate::paths::canonical)
         .transpose()
-}
-
-/// What a safe non-blocking read of a link file (`.git`, `gitdir`, `commondir`) found.
-#[derive(Serialize)]
-pub enum LinkFile {
-    Dir,
-    Regular { text: String },
-    Missing,
-    Err { message: String },
-}
-
-/// Reads a small link file without blocking on a FIFO or filling memory.
-pub fn read_link_file(path: &Path) -> LinkFile {
-    match std::fs::metadata(path) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return LinkFile::Missing,
-        Err(e) => {
-            return LinkFile::Err {
-                message: e.to_string(),
-            };
-        }
-        Ok(meta) if meta.is_dir() => return LinkFile::Dir,
-        Ok(_) => {}
-    }
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NONBLOCK);
-    let opened = match options.open(path) {
-        Ok(file) => file,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return LinkFile::Missing,
-        Err(e) => {
-            return LinkFile::Err {
-                message: e.to_string(),
-            };
-        }
-    };
-    let shown = path.display();
-    match opened.metadata() {
-        Ok(meta) if meta.is_file() => {}
-        Ok(_) => {
-            return LinkFile::Err {
-                message: format!("{shown} isn't a regular file."),
-            };
-        }
-        Err(e) => {
-            return LinkFile::Err {
-                message: e.to_string(),
-            };
-        }
-    }
-    let mut bytes = Vec::new();
-    if let Err(e) = opened.take(LINK_LIMIT + 1).read_to_end(&mut bytes) {
-        return LinkFile::Err {
-            message: e.to_string(),
-        };
-    }
-    if bytes.len() as u64 > LINK_LIMIT {
-        return LinkFile::Err {
-            message: format!("{shown} is over {} KB.", LINK_LIMIT >> 10),
-        };
-    }
-    LinkFile::Regular {
-        text: String::from_utf8_lossy(&bytes).into_owned(),
-    }
 }
 
 /// What `link` reads, before following it, so it names a path that may be

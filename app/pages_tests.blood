@@ -26,6 +26,18 @@ test "overview leads with freeable when low on space and steps picks with keys" 
     assert overview_picked(b.tabs[0].panes[0], low) == "part:freeable"
 }
 
+test "opening the Overview looks once for what it doesn't know of, with nothing due" {
+    let b = browser(1, "/home/u", "/home/u", Settings {})
+    b.visit(Location { page: .Overview, path: "/home/u" })
+    let read = b.outbox.pop()?
+    b.reply(read.id, .Pages { event: .Overview { data: OverviewData {} } })
+    let look = b.outbox.pop()?
+    assert look.task is .Pages { task: .Overview { measure: true } } && b.measuring == look.id
+    b.reply(look.id, .Pages { event: .Overview { data: OverviewData { due: 1 } } })
+    b.reply(look.id, .Done)
+    assert b.outbox.is_empty() && b.measuring == 0
+}
+
 test "adding or removing a repository scans again and keeps the page when it fails" {
     let b = browser(1, "/home/u", "/home/u", Settings {})
     b.visit(Location { page: .Worktrees, path: "/home/u" })

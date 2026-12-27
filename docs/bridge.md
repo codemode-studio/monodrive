@@ -4,9 +4,10 @@ The window is Blood: its pages, selection, shortcuts, previews and settings.
 What Monodrive does to files belongs in `monodrive-core`, which GPUI's app, and so
 Windows, runs too. The operation owner, with its journal, undo, jobs, Trash,
 archives and batch renames, is there (see [operations](operations.md)), and so
-are the connections to servers (see [remote](remote.md)).
+are the connections to servers (see [remote](remote.md)), the Overview, and Git
+with its [worktrees](worktrees.md).
 
-LocalSend, Git and worktrees, places, folder scans, edits
+LocalSend, places, folder scans for duplicates and Organize, edits
 and Linux's desktop integration still decide things in Blood and ask Rust one
 system or library call at a time. They're moving back to core an area at a time,
 so add no new rules to them in Blood. Until an area has moved, core holds a copy
@@ -32,7 +33,7 @@ thread waits, decodes or shapes what grows with the user's files.
   `owner.Request` under the request's id (`core.hold`) and answers with what to
   show. `Confirm` carries out that copy, which the window never gets to send back.
 - **Running a program.** `core_proc.blood` starts, reads, signals and reaps one.
-  Git and updates go through it, and Blood decides what they mean.
+  Updates go through it, and Blood decides what they mean.
 - **Linux.** `core.native` asks `core_linux.blood` first, which answers what
   Linux needs from files, D-Bus and Wayland; Rust there only makes those calls.
 - **State lanes share.** What outlives one request sits in
@@ -52,7 +53,7 @@ thread waits, decodes or shapes what grows with the user's files.
   whose ages, days and bounds are already numbers, and the index is asked once.
   Rust only maps it onto fsearch's fields, so nothing in Blood runs per entry.
 - **Changing files by a rule.** The rule's check and its request are in one
-  function, `core.clean`'s way, with nothing read earlier passed in.
+  function in core, `overview::clean`'s way, with nothing read earlier passed in.
 - **Testing.** Logic that only shapes takes core's types and is tested without
   the bridge. Anything with steps runs `answer` over core itself with a layer
   that makes up the home folder, as `ScratchCore` does. Never point one at the

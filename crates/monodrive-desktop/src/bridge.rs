@@ -22,6 +22,7 @@ mod remote;
 mod settings;
 mod sharing;
 mod space;
+mod worktrees;
 
 use crate::{
     onboarding::IndexGate,
@@ -29,6 +30,7 @@ use crate::{
     service::{Event, PagesEvent, Sender},
 };
 use monodrive_core::{
+    entries::Entry,
     ops,
     places::Store,
     servers::Cancel,
@@ -68,6 +70,7 @@ enum Ask {
     Settings { ask: settings::Ask },
     Sharing { ask: sharing::Ask },
     Space { ask: space::Ask },
+    Worktrees { ask: worktrees::Ask },
 }
 
 impl Ask {
@@ -167,6 +170,13 @@ impl Run<'_> {
             scan.cancel();
         }
         scan
+    }
+
+    /// What the index finds by name, or nothing until it runs: this never
+    /// starts it.
+    fn find(&self, query: &str, limit: usize) -> Result<Vec<Entry>, String> {
+        let index = self.desk.gate.running();
+        index.map_or_else(|| Ok(Vec::new()), |index| index.find(query, limit))
     }
 
     fn with_client<T>(
@@ -283,13 +293,14 @@ impl Desk {
             Ask::Media { ask } => ask.answer(&run),
             Ask::Names { ask } => ask.answer(),
             Ask::Notices { ask } => ask.answer(),
-            Ask::Overview { ask } => ask.answer(),
+            Ask::Overview { ask } => ask.answer(&run),
             Ask::Plans { ask } => ask.answer(&run),
             Ask::Proc { ask } => self.proc.answer(ask),
             Ask::Remote { store, ask } => self.servers.answer(store, ask, &run),
             Ask::Settings { ask } => ask.answer(&run),
             Ask::Sharing { ask } => ask.answer(&run),
             Ask::Space { ask } => ask.answer(&run),
+            Ask::Worktrees { ask } => ask.answer(&run),
         }))
         .unwrap_or_else(|_| Err("The desktop service failed.".into()));
         (!run.progress.is_cancelled()).then_some(answer)

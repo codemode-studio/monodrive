@@ -110,3 +110,30 @@ pub fn proc_output(spec: ProcSpec) -> (Vec<u8>, Vec<u8>, Reaped) needs { Core } 
     let _ = try proc_close(id)
     (move out, move err, move status)
 }
+
+/// Decodes UTF-8 lossily, replacing invalid sequences with U+FFFD as Rust does.
+pub fn utf8_lossy(bytes: [u8]) -> str {
+    if (try std.text.from_utf8_slice(bytes)) is .Ok(text) { return move text }
+    let out = ""
+    let i = 0u64
+    while i < bytes.len {
+        let b0 = bytes[i]
+        if b0 < 0x80u8 {
+            std.text.push_scalar(mut out, b0.to_u32())
+            i += 1
+        } else {
+            let need = if b0 >= 0xC2u8 && b0 <= 0xDFu8 { 2u64 }
+                else if b0 >= 0xE0u8 && b0 <= 0xEFu8 { 3u64 }
+                else if b0 >= 0xF0u8 && b0 <= 0xF4u8 { 4u64 }
+                else { 0u64 }
+            if need > 0 && i + need <= bytes.len && (try std.text.from_utf8_slice(bytes[i..i + need])) is .Ok(part) {
+                out.push(part)
+                i += need
+            } else {
+                out.push("\u{FFFD}")
+                i += 1
+            }
+        }
+    }
+    move out
+}
