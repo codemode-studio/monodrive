@@ -24,12 +24,15 @@ fn bindings(mut v: ui.View<Intent>, b: Browser, p: Pane, k: u64) {
     }
     if b.viewer.inspector.rename.is_some() { return }
     if b.viewer.edit.active && (b.viewer.edit.note.is_some() || b.viewer.edit.save_as.is_some()) { return }
+    let naming = b.typing_name(p)
     for command in b.commands {
         if (command.context == "Sidebar" && b.sidebar.cursor.is_none()) || !enabled(command.action, b, p) { continue }
+        if naming && command.context == "FileList" { continue }
         if b.searching && command.action != .Search && command.action != .SearchContents && command.action != .SearchMenu && command.action != .Palette && command.action != .SaveSearch { continue }
         for key in command.effective_shortcuts(b.prefs.shortcuts) {
             if shortcut(key) is .Some(pair) {
                 let (input, mods) = pair
+                if naming && !(ui.edit_key(input, mods) is .Pass) { continue }
                 v.key(input, mods, .Run(command.action))
                 if input == (ui.KeyIn.Char { ch: '+' }) {
                     v.key(input, ui.Mods { shift: true, ..mods }, .Run(command.action))
@@ -38,6 +41,7 @@ fn bindings(mut v: ui.View<Intent>, b: Browser, p: Pane, k: u64) {
             }
         }
     }
+    if naming { return }
     if b.searching {
         if !b.overlays.search_bar.show_completions(true) && b.overlays.search_bar.chip_menu.is_none() {
             v.key(.Enter, mods, .Accept)
@@ -87,6 +91,12 @@ fn bindings(mut v: ui.View<Intent>, b: Browser, p: Pane, k: u64) {
     v.key(.Tab, mods, if b.tabs[b.active].panes.len() == 2 && b.tabs[b.active].active == 0 { .Run(.SwitchPane) } else { .FocusSidebar })
     v.key(.F { n: 5 }, mods, .Run(.Refresh))
     v.key(.F { n: 10 }, ui.Mods { shift: true }, .Overlay(.Menu(.OpenKeyboard)))
+}
+
+/// Whether a file's, a location's or Batch Rename's field takes what's typed.
+priv fn Browser.typing_name(b: Browser, p: Pane) -> bool {
+    b.edit.is_some() || b.sidebar.naming.is_some()
+        || (p.pages.batch is .Some(batch) && (batch.mode != .Suggest || batch.editing_path != ""))
 }
 
 const SKELETON_NAMES: [f32; 12] = [0.55, 0.8, 0.4, 0.7, 0.5, 0.9, 0.45, 0.65, 0.6, 0.35, 0.75, 0.5]

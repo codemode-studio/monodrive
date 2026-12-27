@@ -718,3 +718,34 @@ test "a preference that comes back with a reply is saved without another touch" 
     assert a.windows[0].outbox.pop()?.task is .Settings { settings } && settings.localsend_pin == .Some("482910")
     assert !a.windows[0].save_prefs
 }
+
+test "keys typed in a name edit it and leave the files alone" {
+    let cmd = ui.Mods { cmd: true }
+    let plain = ui.Mods {}
+    let keys: [(ui.KeyIn, ui.Mods); 9] = [
+        (.Char { ch: 'a' }, cmd), (.Char { ch: 'c' }, cmd), (.Char { ch: 'x' }, cmd), (.Char { ch: 'v' }, cmd), (.Char { ch: 'z' }, cmd)
+        (.Backspace, cmd), (.Space, plain), (.Down, plain), (.Home, plain)
+    ]
+    for batch in [false, true] {
+        for pressed in keys {
+            let (key, mods) = pressed
+            let b = two_files()
+            b.choose(0, 0, ui.Mods {})
+            if batch { b.action(.SelectAll) }
+            b.action(.Rename)
+            let chosen = b.tabs[0].panes[0].paths()
+            let a = App { windows: [move b] }
+            let scene = ui.Scene.open<Msg>(4096, 1100.0, 700.0)
+            defer scene.close()
+            route(mut scene, mut a, .Commit { text: "" })
+            ui.dispatch_with(mut scene, mut a, .Focus(1), first_window, dispatch)
+            route(mut scene, mut a, .Commit { text: "new" })
+            a.windows[0].outbox = []
+            route(mut scene, mut a, .Key { key, mods })
+            let w = a.windows[0]
+            assert w.edit.is_some() != batch && w.tabs[0].panes[0].pages.batch.is_some() == batch
+            assert w.tabs[0].panes[0].paths() == chosen && !w.tabs[0].panes[0].preview
+            for request in w.outbox { assert !(request.task is .Change { .. }) }
+        }
+    }
+}
