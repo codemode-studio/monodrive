@@ -938,6 +938,18 @@ fn a_preview_never_downloads_more_than_it_reserved_whatever_the_server_says_next
     assert_eq!(std::fs::read_dir(&previews.inner.dir).unwrap().count(), 0);
 }
 
+#[test]
+fn a_source_alone_is_where_it_starts_and_a_path_may_end_in_a_colon() {
+    let (_dir, dir) = folder();
+    let store = store(&dir);
+    let connections = Connections::new(store.clone(), Arc::new(|_| Ok(fixture::transport())));
+    let id = store.add_remote("box", None, Some("/srv")).unwrap().id;
+    let (_, start) = connections.at(&format!("{id}:")).unwrap();
+    assert_eq!(start.source(), id);
+    let (_, notes) = connections.at(&format!("{id}:/srv/notes:")).unwrap();
+    assert_eq!(notes.path(), "/srv/notes:");
+}
+
 #[cfg(unix)]
 #[test]
 fn adding_a_server_keeps_it_only_once_it_connected_and_wasnt_cancelled() {

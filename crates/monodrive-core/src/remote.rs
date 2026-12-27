@@ -583,7 +583,8 @@ impl Connections {
     /// The connection for `qualified`, and the path; `source:` alone means
     /// where the source starts.
     pub fn at(&self, qualified: &str) -> Result<(Arc<Connection>, RemotePath), RemoteError> {
-        if let Some(source) = qualified.strip_suffix(':') {
+        let start = qualified.strip_suffix(':');
+        if let Some(source) = start.filter(|source| !source.contains(':')) {
             let open = self.connect(source)?;
             let at = open.start()?;
             return Ok((open, at));
