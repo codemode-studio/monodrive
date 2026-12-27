@@ -8,13 +8,15 @@ use crate::platform;
 use crate::settings;
 #[cfg(target_os = "macos")]
 use monodrive_core::updates;
-use monodrive_core::{support_dir, usage};
+use monodrive_core::{mcp, support_dir, usage};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 #[derive(Deserialize)]
 pub(super) enum Ask {
     BuildInfo,
+    /// The tools agents may be offered on this system.
+    Tools,
     SupportDir,
     ApplyAppIcon {
         icon: Option<String>,
@@ -64,6 +66,14 @@ struct BuildInfo {
     exe: String,
 }
 
+#[derive(Serialize)]
+struct Tool {
+    name: &'static str,
+    description: &'static str,
+    core: bool,
+    localsend: bool,
+}
+
 impl Ask {
     pub(super) fn answer(self, run: &Run) -> Answer {
         match self {
@@ -96,6 +106,18 @@ impl Ask {
                     exe,
                 })
             }
+            Self::Tools => json(
+                &mcp::TOOLS
+                    .iter()
+                    .filter(|tool| tool.is_here())
+                    .map(|tool| Tool {
+                        name: tool.name,
+                        description: tool.description,
+                        core: tool.profile == mcp::Profile::Core,
+                        localsend: tool.is_localsend(),
+                    })
+                    .collect::<Vec<_>>(),
+            ),
             Self::SupportDir => json(
                 &support_dir()
                     .ok_or("Couldn’t locate the Monodrive support folder.")?

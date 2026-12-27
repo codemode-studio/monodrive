@@ -39,19 +39,6 @@ fn all_jobs() -> Vec<Job> needs { monodrive.core.Core } fails { monodrive.core.F
 /// Where each of these items in the Trash came from, if Monodrive knows.
 fn origins(paths: Vec<str>) -> Vec<Option<str>> needs { monodrive.core.Core } fails { monodrive.core.Failure } { ask_owner(.Origins { paths: paths.clone() })? }
 
-/// Every command run going and the latest ended, newest first.
-fn command_runs() -> Vec<Run> needs { monodrive.core.Core } fails { monodrive.core.Failure } { ask_owner(.Runs)? }
-
-fn cancel_command(run: u64) needs { monodrive.core.Core } fails { monodrive.core.Failure } { let _: Option<bool> = ask_owner(.CancelRun { run })? }
-
-/// Runs the saved command `name` on `paths`. Nothing it changes can be undone.
-fn start_command(name: str, paths: Vec<str>, origin: monodrive.core.Origin) -> Run needs { monodrive.core.Core } fails { monodrive.core.Failure } {
-    let id = monodrive.core.request_id()?
-    let started: u64 = ask_owner(.RunCommand { id, origin: origin.clone(), name: name.clone(), paths: paths.clone() })?
-    for run in command_runs()? { if run.id == started { return run.clone() } }
-    fail .Said("No run $started.")
-}
-
 /// A command's run as clients see it.
 @derive(std.Json)
 struct Run {

@@ -60,8 +60,6 @@ pub(super) enum Ask {
     Trash { path: PathBuf },
     /// Whether anything is at each path itself, a link counting as one.
     Present { paths: Vec<PathBuf> },
-    /// Each path with its folder's links resolved, and the item's size.
-    Items { paths: Vec<PathBuf> },
     /// `path` if nothing's there, else the next free name for it.
     FreeName { path: PathBuf },
     /// Why each name can't name an item, if it can't.
@@ -146,28 +144,6 @@ enum LinkFile {
 struct Shared {
     text: String,
     written: disk::Written,
-}
-
-#[derive(Serialize)]
-struct Item {
-    path: String,
-    size: u64,
-}
-
-fn item(path: &Path) -> Result<Item, String> {
-    let fail = |e: std::io::Error| format!("{}: {e}", path.display());
-    let size = std::fs::symlink_metadata(path).map_err(fail)?.len();
-    let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
-        return Err(format!("{}: not a file.", path.display()));
-    };
-    Ok(Item {
-        path: paths::canonical(folder)
-            .map_err(fail)?
-            .join(name)
-            .to_string_lossy()
-            .into_owned(),
-        size,
-    })
 }
 
 fn kind_of(meta: std::fs::Metadata) -> Kind {
@@ -382,11 +358,6 @@ impl Ask {
             }
             Self::Trash { path } => json(&disk::trash(&path)?),
             Self::Present { paths } => each(&paths, |path| path.symlink_metadata().is_ok()),
-            Self::Items { paths } => {
-                let items: Result<Vec<Item>, String> =
-                    paths.iter().map(|path| item(path)).collect();
-                json(&items?)
-            }
             Self::FreeName { path } => json(&disk::free_name(&path)),
             Self::NameProblems { names } => {
                 let why = |name: &String| disk::check_name(name).err();

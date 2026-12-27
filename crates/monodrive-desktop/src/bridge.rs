@@ -12,7 +12,6 @@ mod host;
 mod linux;
 mod localsend;
 mod markdown;
-mod mcp;
 pub(crate) mod media;
 mod names;
 mod notices;
@@ -30,8 +29,6 @@ use crate::{
     service::{Event, PagesEvent, Sender},
 };
 use monodrive_core::{
-    disk::Watch,
-    entries::Entry,
     ops,
     places::Store,
     servers::Cancel,
@@ -46,7 +43,6 @@ use std::{
     sync::{
         Arc, Mutex, MutexGuard, PoisonError, Weak,
         atomic::{AtomicU64, Ordering},
-        mpsc,
     },
 };
 
@@ -62,7 +58,6 @@ enum Ask {
     Host { ask: host::Ask },
     Linux { ask: linux::Ask },
     Markdown { ask: markdown::Ask },
-    Mcp { ask: mcp::Ask },
     Media { ask: media::Ask },
     Names { ask: names::Ask },
     Notices { ask: notices::Ask },
@@ -118,11 +113,6 @@ pub(crate) struct Desk {
     window: Arc<AtomicU64>,
     runs: Mutex<HashMap<u64, Stop>>,
     scans: Mutex<HashMap<u64, Arc<Progress>>>,
-    /// The owner's journal, once a wait for a job watches it, and what tells of
-    /// its changes.
-    journal: Mutex<Option<(Watch, mpsc::Receiver<()>)>>,
-    /// An agent's session, for a desk that serves MCP instead of windows.
-    session: Mutex<Option<files::Session>>,
     /// Running child processes, keyed by id.
     proc: proc::Table,
     /// Connections to saved SFTP servers.
@@ -215,8 +205,6 @@ impl Desk {
             window,
             runs: Mutex::default(),
             scans: Mutex::default(),
-            journal: Mutex::default(),
-            session: Mutex::default(),
             proc: proc::Table::default(),
             servers: Arc::default(),
             edits: edits::State::default(),
@@ -266,15 +254,6 @@ impl Desk {
         Arc::clone(lock(&self.scans).entry(run).or_insert_with(start))
     }
 
-    /// What the index finds by name, in fsearch's own language, if it's
-    /// running: the agent's own in its session, the window's anywhere else.
-    fn find(&self, words: &str, limit: usize) -> Option<Result<Vec<Entry>, String>> {
-        match lock(&self.session).as_ref() {
-            Some(session) => Some(session.index()?.named(words, limit)),
-            None => Some(self.gate.running()?.named(words, limit)),
-        }
-    }
-
     /// `None` once the run is cancelled, whatever core answered.
     fn answer(&self, id: u64, packet: &[u8]) -> Option<Answer> {
         let Stop { progress, mount } = lock(&self.runs).get(&id)?.clone();
@@ -296,12 +275,11 @@ impl Desk {
             Ask::Changes { ask } => ask.answer(&run),
             Ask::Disk { ask } => ask.answer(&run),
             Ask::Edits { ask } => ask.answer(&run),
-            Ask::Files { ask } => ask.answer(&run),
+            Ask::Files { ask } => ask.answer(),
             Ask::LocalSend { ask } => ask.answer(&run),
             Ask::Host { ask } => ask.answer(&run),
             Ask::Linux { ask } => ask.answer(&run),
             Ask::Markdown { ask } => ask.answer(&run),
-            Ask::Mcp { ask } => ask.answer(&run),
             Ask::Media { ask } => ask.answer(&run),
             Ask::Names { ask } => ask.answer(),
             Ask::Notices { ask } => ask.answer(),

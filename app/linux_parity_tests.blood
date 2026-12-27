@@ -407,30 +407,6 @@ test "Blood and Rust agree on Omarchy theme files, Hyprland IPC socket, thumbnai
             let _ = parity_sh(root, "printf '#!/bin/sh\\nprintf \"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==\" | base64 -d > \"$$2\"\\n' > thumb_bin/fake-thumb; chmod 755 thumb_bin/fake-thumb")?
             let sample = "$root/doc.fakedoc"
             parity_write(sample, "hello")?
-            let t_envs: Vec<str> = [
-                "HOME=$home", "XDG_DATA_HOME=$t_data", "XDG_DATA_DIRS=$t_data",
-                "XDG_RUNTIME_DIR=$runtime", "PATH=$t_bin:/usr/bin:/bin",
-            ]
-            let r_thumb = run_linux_over(t_envs, ["thumbnail", sample.clone(), "64"])?
-            assert r_thumb.get_view("ok") is .Some(v) && v.len() == 2
-            let t_env = core.LinuxEnv {
-                home: .Some(home.clone())
-                xdg_data_home: .Some(t_data.clone())
-                xdg_data_dirs: .Some(t_data.clone())
-                xdg_runtime_dir: .Some(runtime.clone())
-                path: .Some("$t_bin:/usr/bin:/bin")
-            }
-            provide { EnvCore(desk, 1, t_env, []) } {
-                let jpeg = core.linux_thumbnail_jpeg(sample, 64)?
-                assert jpeg.len() > 2 && jpeg[0] == 0xffu8 && jpeg[1] == 0xd8u8
-                // Unknown MIME type produces the exact same refusal text.
-                let unk = "$root/mystery.zzzzunknown"
-                parity_write(unk, "hello")?
-                let r_unk = run_linux_over(t_envs, ["thumbnail", unk.clone(), "64"])?
-                let b_unk_err = try { let _ = core.linux_thumbnail_jpeg(unk, 64)?; "" } catch { core.Failure.Said(e) => e, core.Failure.Cancelled => "cancelled" }
-                assert r_unk.get_view("err") is .Some(v) && v.as_str() == .Some(b_unk_err)
-            }
-
             // Update put_in_place parity: bad checksum, bad version, and good tarball replacement.
             let info = core.build_info()?
             let ver = "0.2.0"

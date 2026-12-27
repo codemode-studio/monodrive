@@ -6,7 +6,7 @@ Windows, runs too. The operation owner, with its journal, undo, jobs, Trash,
 archives and batch renames, is there (see [operations](operations.md)), and so
 are the connections to servers (see [remote](remote.md)).
 
-The MCP server, LocalSend, Git and worktrees, places, folder scans, edits
+LocalSend, Git and worktrees, places, folder scans, edits
 and Linux's desktop integration still decide things in Blood and ask Rust one
 system or library call at a time. They're moving back to core an area at a time,
 so add no new rules to them in Blood. Until an area has moved, core holds a copy
@@ -65,22 +65,6 @@ more in `THREADS`: a call into core keeps its thread from Blood's pool.
 
 ## MCP
 
-`monodrive mcp` runs `serve_mcp` over a desk with no window. Blood speaks the
-protocol and answers every tool, and `McpSession` keeps what they share:
-connections, the plans of dry runs and who the agent is. `core.local_paths` says
-which paths a tool may take. Rust keeps the session's index, which its first
-search starts, and the folder `list_dir` last read, so paging lists it once.
-
-A dry run keeps its change in the session's plans under a token, and
-`OwnTool.confirm` carries it out once.
-
-To add a tool: write its arguments and reply as structs that derive `Shaped`,
-which gives their schemas and says what's wrong with an argument in serde's
-words; add a variant to `OwnTool`, which the compiler then wants an entry and a
-`run` for. While GPUI's app has the same tool in Rust, `mcp_parity_tests.blood` sends the
-same requests to the Rust server, over the same made-up home, and compares what
-the two say and save: add the tool's requests there. One that changes files
-goes through a whole session with an operation owner of its own, as those in
-`mcp_changes_parity_tests.blood` do. Its contract test holds `tools/list` to
-`contract/v1.json`. An index can't start in a test, so
-`search_parity_tests.blood` compares what the two would ask one for.
+`monodrive mcp` is core's server, as in GPUI's app: `monodrive_mcp` runs it and
+nothing in Blood takes part. The Agents page lists core's own tools. See
+[mcp](mcp.md).

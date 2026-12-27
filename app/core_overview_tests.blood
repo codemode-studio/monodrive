@@ -178,41 +178,6 @@ test "a folder behind consent or on another volume is never touched unasked" {
     }
 }
 
-/// `MadeUpCore`, with an index that found `paths`.
-layer IndexedCore(desk: u64, run: u64, m: MadeUp, paths: Vec<str>): core.Core needs { core.Calls } {
-    fn ask(ask: core.Ask) -> Vec<u8> fails { core.Failure } {
-        if ask is .Files { ask: .Named { .. } } { return std.bytes.of_str(std.json.encode(paths.map({ path => core.IndexHit { name: path_name(path), path: path.clone() } }))) }
-        provide { MadeUpCore(desk, run, m) } { core.Core.ask(ask)? }
-    }
-}
-
-test "discovery keeps only what Git or the tag confirms" {
-    provide { std.sys.Host, core.Calls } {
-        // Not under the checkout or the test's own folder: either may be hidden, and hidden repositories aren't projects.
-        let dir = "${std.sys.Fs.resolve("/tmp")?}/monodrive-discovery-${std.sys.Process.pid()}"
-        defer std.sys.Fs.remove_tree(dir)?
-        let m = MadeUp.under(dir)?
-        let target = m.cargo_project("app")?
-        m.file("home/fake/target/CACHEDIR.TAG", TAGGED)?
-        for repo in ["home/app", "home/.hidden/tool"] {
-            std.sys.Fs.make_dir_all("${m.dir}/$repo")?
-            m.git(repo, ["init", "-q"])?
-            m.git(repo, ["commit", "-q", "--allow-empty", "-m", "Start"])?
-        }
-        m.git("home/app", ["worktree", "add", "-q", "../linked"])?
-        std.sys.Fs.make_dir_all("${m.home}/empty/.git")?
-        let home = m.home.clone()
-        let found: Vec<str> = ["$target/CACHEDIR.TAG", "$home/fake/target/CACHEDIR.TAG", "$home/app/.git", "$home/app/.gitignore", "$home/.hidden/tool/.git", "$home/linked/.git", "$home/empty/.git"]
-        let desk = core.Calls.open()
-        core.Calls.begin(desk, 1)
-        for _ in 0..2u64 { provide { IndexedCore(desk, 1, m, found) } { core.discover(core.env()?)? } }
-        let saved = std.json.Value.parse(std.sys.Fs.read_text("${m.dir}/support/overview.json")?)?
-        assert member(saved, "projects").encode() == "[\"$home/app\"]"
-        assert member(saved, "tagged").encode() == "[\"$target\"]"
-        core.Calls.close(desk)
-    }
-}
-
 test "storage is said past its line, then not again for a week" {
     let now = 1_800_000_000u64
     let gb = 1_000_000_000u64

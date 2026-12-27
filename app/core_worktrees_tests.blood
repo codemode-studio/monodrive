@@ -187,7 +187,7 @@ test "Blood worktrees rules match every Git state, filter guard, risk, removal g
             wt_git(main, ["config", "core.fsmonitor", mark.clone()])?
             wt_git(main, ["config", "filter.m.smudge", mark.clone()])?
             let clean_st = core.worktree_status(main)?
-            assert clean_st.is_clean() && !std.sys.Fs.exists(marker)?
+            assert clean_st.staged + clean_st.unstaged + clean_st.untracked + clean_st.conflicted == 0 && !std.sys.Fs.exists(marker)?
             wt_git(main, ["config", "filter.m.clean", mark.clone()])?
             assert wt_why(try core.worktree_status(main)) == "This repository's own config sets filters that run commands (m), so Monodrive skipped status."
             assert !std.sys.Fs.exists(marker)?
@@ -242,7 +242,6 @@ test "Blood worktrees rules match every Git state, filter guard, risk, removal g
             let reg = core.register_repo(store, lone)?
             assert reg.common_dir == "$lone/.git" && reg.path == lone
             assert core.register_repo(store, "$lone/.git")? == reg
-            assert core.resolve_repos([reg.clone()])? == [.Available(lone.clone())]
 
             let trashed = "$root/.Trash/old"
             std.sys.Fs.make_dir_all(trashed)?
@@ -259,7 +258,6 @@ test "Blood worktrees rules match every Git state, filter guard, risk, removal g
             assert scanned.repositories[0].common_dir == "$lone/.git" && scanned.repositories[1].common_dir == "$main/.git"
 
             std.sys.Fs.rename(lone, "$root/lone-moved")?
-            assert core.resolve_repos([reg.clone()])? == [.Unavailable("$lone no longer exists.")]
             assert core.forget_repo(store, lone)? == reg
             assert wt_why(try core.forget_repo(store, lone)) == "$lone isn't a registered repository."
         }

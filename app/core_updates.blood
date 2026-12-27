@@ -106,27 +106,6 @@ pub fn cmp_semver(a: SemVer, b: SemVer) -> std.Ordering {
 
 pub fn is_blood_version(ver: SemVer) -> bool { ver.pre.starts_with("blood") }
 
-/// The channel this build came from.
-pub fn default_channel(version: str) -> Channel {
-    if version.contains("-nightly") { .Nightly } else { .Stable }
-}
-
-@derive(std.Json, Copy)
-priv struct UpdateChannelSetting {
-    update_channel: Option<Channel> = .None
-}
-
-/// The channel Settings saved. A missing or unreadable file means the default.
-pub fn saved_update_channel(settings_path: str, version: str) -> Channel needs { Core } fails { Failure } {
-    let text = texts([settings_path.clone()])?[0] ?? ""
-    if text != "" {
-        if (try std.json.decode<UpdateChannelSetting>(text)) is .Ok(s) && s.update_channel is .Some(ch) {
-            return ch
-        }
-    }
-    default_channel(version)
-}
-
 /// This platform's release asset filename for `ver`.
 pub fn release_asset_name(ver: SemVer, os: std.os.Os, arch: str) -> str {
     let prefix = if is_blood_version(ver) { "Monodrive-Blood" } else { "Monodrive" }

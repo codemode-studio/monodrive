@@ -1,5 +1,6 @@
 use super::*;
 use crate::service::Event;
+use std::sync::mpsc;
 
 pub(super) fn desk() -> Desk {
     Desk::new(

@@ -1,0 +1,31 @@
+namespace monodrive.core
+
+/// Runs one send to completion (used by MCP and loopback tests).
+pub fn ls_send_blocking(
+    identity: LsIdentity, device: LsDevice, outgoing: LsOutgoing, pin: Option<str>,
+    register_port: u16 = LS_PORT, timeout_ms: u64 = LS_ANSWER_WAIT_MS
+) -> LsSent needs { Core } fails { LsSendError } {
+    let op_id = std.sync.next_unique_id()
+    let cancel_id = std.sync.next_unique_id()
+    let job = LsSendJob.start(op_id, cancel_id, identity, device, outgoing, pin, register_port, timeout_ms)?
+    loop {
+        let ev = try { ls_next_event(.None)? } catch {
+            Failure.Said(why) => fail LsSendError.Failed { why }
+            Failure.Cancelled => {
+                let _ = try ls_cancel_op(cancel_id)
+                fail LsSendError.Cancelled
+            }
+        }
+        let .Some(event) = ev else { fail LsSendError.Failed { why: "LocalSend stopped." } }
+        let step: Option<LsSendStep> = match event {
+            .Prepared { op_id: got, outcome } if got == op_id => .Some(job.on_prepared(outcome))
+            .Uploaded { op_id: got, error } if got == op_id => .Some(job.on_uploaded(error))
+            _ => .None
+        }
+        match step {
+            .Some(.Done { sent }) => return sent
+            .Some(.Failed { error }) => fail error
+            _ => {}
+        }
+    }
+}

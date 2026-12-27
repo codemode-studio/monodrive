@@ -37,19 +37,6 @@ fn mcp_command_for(exe: str) -> str {
     "${shell_quote(exe)} mcp"
 }
 
-fn format_mcp_tools(tools: Vec<core.ToolListed>) -> Vec<McpTool> {
-    let out: Vec<McpTool> = []
-    for tool in tools {
-        out.push(McpTool {
-            name: tool.name.clone()
-            description: tool.description.clone()
-            core: tool.profile == .Core
-            localsend: tool.name.starts_with("localsend_")
-        })
-    }
-    move out
-}
-
 fn installed_terminals(selected: Option<str>, os: std.os.Os) -> Vec<TerminalOption> needs { core.Core } fails { core.Failure } {
     let list: Vec<(str, str, str)> = []
     if os is .MacOs {
@@ -72,7 +59,7 @@ fn installed_terminals(selected: Option<str>, os: std.os.Os) -> Vec<TerminalOpti
 fn read_settings_meta(terminal: Option<str>) -> SettingsMeta needs { core.Core } fails { core.Failure } {
     let info = core.build_info()?
     let env = core.agent_env()?
-    let tools = format_mcp_tools(mcp_tools())
+    let tools = core.agent_tools()?
     let terminals = installed_terminals(terminal, std.os.target())?
     let tiling = if std.os.target() is .Linux { core.takes_window_rules()? } else { false }
     SettingsMeta {

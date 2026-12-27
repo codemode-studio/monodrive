@@ -957,19 +957,6 @@ priv fn encode_commands(list: Vec<CommandDef>) -> str {
     std.json.Writer.finish(move w)
 }
 
-/// The saved commands in the order they were saved.
-pub fn saved_commands(store: Store) -> Vec<CommandDef> needs { Core } fails { Failure } {
-    let root = read_places_root(store)?
-    decode_commands(root) ?? { fail .Said("${store.places}: invalid commands") }
-}
-
-pub fn saved_command(store: Store, name: str) -> CommandDef needs { Core } fails { Failure } {
-    for cmd in saved_commands(store)? {
-        if cmd.name == name { return cmd.clone() }
-    }
-    fail .Said("$name isn't a saved command.")
-}
-
 /// Last index of ASCII byte `needle` in `text`.
 pub fn rfind_byte(text: str, needle: u8) -> Option<u64> {
     let found: Option<u64> = .None

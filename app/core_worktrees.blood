@@ -37,9 +37,6 @@ pub struct Found { repositories: Vec<Inventory> = [], problems: Vec<str> = [] }
 @derive(std.Json, Eq)
 pub struct Registration { common_dir: str, path: str }
 
-@derive(Eq)
-pub enum RepoAvailability { Available(str), Unavailable(str) }
-
 @derive(std.Json)
 pub struct Status {
     head: Option<str> = .None
@@ -75,8 +72,6 @@ pub struct Removal {
     folder: Option<str> = .None
     risk: Risk = Risk {}
 }
-
-pub fn Status.is_clean(s: Status) -> bool { s.staged + s.unstaged + s.conflicted + s.untracked == 0 }
 
 pub fn Risk.is_empty(r: Risk) -> bool { r.paths == 0 && r.unpushed == 0 }
 
@@ -890,25 +885,4 @@ pub fn register_repo(store: Store, dir: str) -> Registration needs { Core } fail
     let reg = Registration { common_dir: inventory.common_dir.clone(), path: move path }
     save_repo(store, reg.clone())?
     reg
-}
-
-/// Whether each registered repository is still there, without running Git.
-pub fn resolve_repos(repos: Vec<Registration>) -> Vec<RepoAvailability> needs { Core } fails { Failure } {
-    if repos.is_empty() { return [] }
-    let dirs = probe_paths(repos.map { r => r.common_dir.clone() })?
-    let heads = probe_paths(repos.map { r => join_path(r.common_dir, "HEAD") })?
-    let out: Vec<RepoAvailability> = []
-    for i in 0..repos.len() {
-        let shown = repos[i].path.clone()
-        out.push(match dirs[i].kind {
-            .Missing { .. } => .Unavailable("$shown no longer exists.")
-            .Err { message } => .Unavailable("$shown: $message")
-            .Folder | .File | .Other => if heads[i].kind == .File {
-                .Available(shown)
-            } else {
-                .Unavailable("$shown is no longer a Git repository.")
-            }
-        })
-    }
-    out
 }

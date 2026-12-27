@@ -39,7 +39,6 @@ pub enum Ask {
     Host { ask: HostAsk }
     Linux { ask: LinuxAsk }
     Markdown { ask: MarkdownAsk }
-    Mcp { ask: McpAsk }
     Media { ask: MediaAsk }
     Names { ask: NamesAsk }
     Notices { ask: NoticesAsk }

@@ -49,10 +49,6 @@ priv const MAX_SUGGESTIONS: u64 = 3
 priv const REMEASURE: u64 = 3600
 /// A total this old says how old it is.
 priv const CURRENT: u64 = 300
-/// How many of what the index finds for a name one look goes through, and how
-/// many new repositories it adds.
-priv const MAX_SEARCHED: u64 = 500
-priv const MAX_FOUND: u64 = 200
 /// How every cache directory tag starts, by the Cache Directory Tagging spec.
 priv const CACHE_TAG: str = "Signature: 8a477f597d28d172789f06886806bc55"
 
@@ -745,48 +741,6 @@ pub fn forget(env: Env, path: str, scanned: bool) needs { Core } fails { Failure
     } else {
         try change_saved(env) { mut saved => let _ = saved.totals.shift_remove(path) }
     })?
-}
-
-/// Adds what the agent's index finds to the repositories and tagged folders
-/// saved, each once Git or its tag confirms it. Never starts an index.
-pub fn discover(env: Env) needs { Core } fails { Failure } {
-    let .Some(tags) = indexed("CACHEDIR.TAG")? else { return }
-    let saved = saved(env)?
-    tags.retain { dir => !saved.tagged.contains(dir) }
-    let proof = proofs(env, tags)?
-    let tagged: Vec<str> = []
-    for i in 0..tags.len() { if proof[i] is .Some(.BuildOutput { .. }) { tagged.push(tags[i].clone()) } }
-    let projects: Vec<str> = []
-    for dir in indexed(".git")? ?? [] {
-        if projects.len() == MAX_FOUND { break }
-        if hidden_or_tool_folder(dir) || saved.projects.contains(dir) { continue }
-        if said(try is_main_checkout(dir))? ?? false { projects.push(dir.clone()) }
-    }
-    if projects.is_empty() && tagged.is_empty() { return }
-    change_saved(env) { mut saved =>
-        saved.projects.append_cloned(projects)
-        saved.tagged.append_cloned(tagged)
-    }?
-}
-
-/// The folders the agent's index finds an item called `name` in.
-priv fn indexed(name: str) -> Option<Vec<str>> needs { Core } fails { Failure } {
-    let .Some(hits) = session_find(name, MAX_SEARCHED)? else { return .None }
-    let folders: Vec<str> = []
-    for hit in hits { if hit.name == name { folders.push(std.path.parent(hit.path) ?? "/") } }
-    .Some(move folders)
-}
-
-/// A repository's own checkout: Git knows it, and it isn't a linked worktree.
-priv fn is_main_checkout(dir: str) -> bool needs { Core } fails { Failure } {
-    let common = common_dir(dir)?
-    resolved([dir.clone()])?[0] is .Some(real) && common == std.path.join(real, ".git")
-}
-
-/// Repositories under these belong to tools, not the user's projects.
-priv fn hidden_or_tool_folder(path: str) -> bool {
-    for part in path.split("/") { if part.starts_with(".") || part == "node_modules" || part == "Library" { return true } }
-    false
 }
 
 /// Asks Git which linked worktrees could go to the Trash with nothing lost,

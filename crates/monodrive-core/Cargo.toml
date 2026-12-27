@@ -71,10 +71,6 @@ tokio = { version = "1", features = ["io-util", "net"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 
 [[example]]
-name = "mcp_over"
-required-features = ["test-support"]
-
-[[example]]
 name = "localsend_over"
 required-features = ["test-support"]
 

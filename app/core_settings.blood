@@ -7,6 +7,7 @@ pub enum Channel { Stable, Nightly }
 @derive(std.Json)
 pub enum SettingsAsk {
     BuildInfo
+    Tools
     SupportDir
     ApplyAppIcon { icon: Option<str> = .None, startup: bool }
     ImportBackground { source: str, dir: str }
@@ -154,6 +155,8 @@ pub struct OmarchyInfo {
     corners: Option<u32> = .None
     font: Option<str> = .None
 }
+
+pub fn agent_tools() -> Vec<monodrive.McpTool> needs { Core } fails { Failure } { read(.Settings { ask: .Tools })? }
 
 pub fn build_info() -> BuildInfo needs { Core } fails { Failure } {
     read(.Settings { ask: .BuildInfo })?

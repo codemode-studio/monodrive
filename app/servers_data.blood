@@ -42,11 +42,7 @@ fn connect_server(typed: str) -> Connected needs { core.Core, std.sys.Clock } fa
             .Smb { mount }
         }
         .Sftp { host, start } => {
-            let source = try { core.remote_connect(store, host, start)? } catch {
-                ToolError { message, .. } => fail core.Failure.Said(message)
-                core.Failure.Said(why) => fail core.Failure.Said(why)
-                core.Failure.Cancelled => fail core.Failure.Cancelled
-            }
+            let source = core.remote_connect(store, host, start)?
             .Sftp { source: source.id }
         }
     }
@@ -69,23 +65,9 @@ fn forget_server(target: str, say: |move Event| -> ()) needs { core.Core } fails
 }
 
 fn new_remote_folder(source: str, folder: str, name: str) -> str needs { core.Core } fails { core.Failure } {
-    let store = core.env()?.store
-    let made = try { core.remote_make_folder(store, "$source:$folder", .Some(name.clone()))? } catch {
-        ToolError { message, .. } => fail core.Failure.Said(message)
-        core.Failure.Said(why) => fail core.Failure.Said(why)
-        core.Failure.Cancelled => fail core.Failure.Cancelled
-    }
-    made.path.clone()
+    core.remote_make_folder(core.env()?.store, "$source:$folder", name)?
 }
 
 fn rename_remote_item(source: str, path: str, name: str) -> str needs { core.Core } fails { core.Failure } {
-    if path == "/" { fail .Said("Can't rename the root folder.") }
-    if path_name(path) == name { return path.clone() }
-    let store = core.env()?.store
-    let moved = try { core.remote_rename(store, "$source:$path", name)? } catch {
-        ToolError { message, .. } => fail core.Failure.Said(message)
-        core.Failure.Said(why) => fail core.Failure.Said(why)
-        core.Failure.Cancelled => fail core.Failure.Cancelled
-    }
-    moved.b.path.clone()
+    core.remote_rename(core.env()?.store, "$source:$path", name)?
 }

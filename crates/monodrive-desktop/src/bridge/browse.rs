@@ -262,7 +262,7 @@ impl Ask {
                 }
                 let mut hits = Vec::new();
                 let mut error = None;
-                match desk.find(&query, limit) {
+                match desk.gate.running().map(|index| index.named(&query, limit)) {
                     Some(Ok(found)) => {
                         hits.extend(found.into_iter().map(|entry| IndexHit {
                             name: entry.name,

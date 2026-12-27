@@ -24,12 +24,34 @@ mod storage;
 mod syntax;
 mod transport;
 
+use monodrive_core::{mcp, ops};
+
+/// `monodrive mcp`, with the core tools (1), all of them (2), or as Settings
+/// says (0).
+#[unsafe(no_mangle)]
+pub extern "C" fn monodrive_mcp(tools: u8) -> i32 {
+    let profile = match tools {
+        1 => Some(mcp::Profile::Core),
+        2 => Some(mcp::Profile::All),
+        _ => None,
+    };
+    monodrive_core::survive_broken_pipes();
+    monodrive_core::seed_dev_support();
+    match mcp::serve_stdio(profile) {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("monodrive mcp: {e}");
+            1
+        }
+    }
+}
+
 /// `monodrive ops`. Blood's `main` leaves SIGPIPE as the system has it, which
 /// would end the owner when a client or a server hangs up.
 #[unsafe(no_mangle)]
 pub extern "C" fn monodrive_owner() -> i32 {
     monodrive_core::survive_broken_pipes();
-    monodrive_core::ops::run_owner()
+    ops::run_owner()
 }
 
 #[unsafe(no_mangle)]

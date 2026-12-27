@@ -10,43 +10,17 @@ pub enum RemoteAsk {
     Folder { source: str, path: str, hidden: bool, sort: monodrive.Order, limit: u64 }
     Kind { at: str }
     Fetch { at: str, cache: str }
-    MakeFolder { at: str, name: Option<str> }
+    MakeFolder { at: str, name: str }
     Rename { at: str, name: str }
-    List { at: str, offset: u64, limit: u64 }
-    Stat { at: str }
-    Read { at: str, offset: u64, limit: u64 }
 }
-
-/// The most `remote_read` returns.
-const REMOTE_MOST_READ: u64 = 1_048_576
-
-@derive(std.Json)
-priv enum Tried<T> { Done { value: T }, Refused { error: monodrive.ToolError } }
-
-/// A server's path as it's shown, and as it is.
-@derive(std.Json)
-pub struct RemoteNamed { shown: str, path: str }
-
-@derive(std.Json)
-priv struct RemoteItems { path: str, items: Vec<ListedItem>, more: bool, left_out: u64 }
 
 priv fn remote<T: std.Json>(store: Store, move ask: RemoteAsk) -> T needs { Core } fails { Failure } {
     read(.Remote { store: store.clone(), ask: move ask })?
 }
 
-priv fn settled<T>(move tried: Tried<T>) -> T fails { monodrive.ToolError } {
-    match move tried { .Done { value } => move value, .Refused { error } => { fail move error } }
-}
-
-/// The same, saying why it was refused as the error an agent gets.
-priv fn remote_tried<T: std.Json>(store: Store, move ask: RemoteAsk) -> T needs { Core } fails { Failure, monodrive.ToolError } {
-    let said: Tried<T> = remote(store, move ask)?
-    settled(move said)?
-}
-
 /// Connects to `host`, and saves it once that worked.
-pub fn remote_connect(store: Store, host: str, start: Option<str>) -> monodrive.RemoteSource needs { Core } fails { Failure, monodrive.ToolError } {
-    remote_tried(store, .Connect { host: host.clone(), start: start.clone() })?
+pub fn remote_connect(store: Store, host: str, start: Option<str>) -> monodrive.RemoteSource needs { Core } fails { Failure } {
+    remote(store, .Connect { host: host.clone(), start: start.clone() })?
 }
 
 /// Which of the servers `ids` are connected.
@@ -69,33 +43,12 @@ pub fn remote_kind(store: Store, at: str) -> EntryKind needs { Core } fails { Fa
 /// Where the file at `at` is on this computer, until the desktop closes.
 pub fn remote_fetch(store: Store, at: str) -> str needs { Core } fails { Failure } { remote(store, .Fetch { at: at.clone(), cache: "${support_dir()?}/previews" })? }
 
-/// Makes the folder `at`, or `name` in it.
-pub fn remote_make_folder(store: Store, at: str, name: Option<str>) -> RemoteNamed needs { Core } fails { Failure, monodrive.ToolError } {
-    remote_tried(store, .MakeFolder { at: at.clone(), name: name.clone() })?
+/// Makes the folder `name` in `at`, and says where it is.
+pub fn remote_make_folder(store: Store, at: str, name: str) -> str needs { Core } fails { Failure } {
+    remote(store, .MakeFolder { at: at.clone(), name: name.clone() })?
 }
 
-/// Where the item was, and where it is now.
-pub fn remote_rename(store: Store, at: str, name: str) -> Pair<RemoteNamed, RemoteNamed> needs { Core } fails { Failure, monodrive.ToolError } {
-    remote_tried(store, .Rename { at: at.clone(), name: name.clone() })?
-}
-
-pub fn remote_list(store: Store, at: str, offset: u64, limit: u64) -> ListedPage needs { Core } fails { Failure, monodrive.ToolError } {
-    let page: RemoteItems = remote_tried(store, .List { at: at.clone(), offset, limit })?
-    let short: Short = if page.left_out == 0 { .Nothing } else { .Names { count: page.left_out } }
-    ListedPage { path: page.path.clone(), items: page.items.clone(), more: page.more, short }
-}
-
-pub fn remote_stat(store: Store, at: str) -> ServerEntry needs { Core } fails { Failure, monodrive.ToolError } {
-    remote_tried(store, .Stat { at: at.clone() })?
-}
-
-/// Up to `limit` bytes of a file from `offset`.
-pub fn remote_read(store: Store, at: str, offset: u64, limit: u64) -> (FilePart, Vec<u8>) needs { Core } fails { Failure, monodrive.ToolError } {
-    let answer = Core.ask(.Remote { store: store.clone(), ask: .Read { at: at.clone(), offset, limit } })?
-    if answer.len() < 8 { fail Failure.Said(UNREADABLE) }
-    let view = answer.view_of()
-    let head = std.bytes.load_u64_le(view, 0)
-    if head > view.len - 8 { fail Failure.Said(UNREADABLE) }
-    let said: Tried<FilePart> = decoded(view[8..8 + head])?
-    (settled(move said)?, view[8 + head..].to_vec())
+/// Where the item is under its new name.
+pub fn remote_rename(store: Store, at: str, name: str) -> str needs { Core } fails { Failure } {
+    remote(store, .Rename { at: at.clone(), name: name.clone() })?
 }

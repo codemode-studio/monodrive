@@ -411,13 +411,6 @@ test "settings meta helpers, terminals, onboarding paths and index status match 
     assert shell_quote("it's") == "'it'\\''s'"
     assert mcp_command_for("/bin/monodrive") == "/bin/monodrive mcp"
 
-    let tools = format_mcp_tools([
-        core.ToolListed { name: "search", description: "Find", profile: .Core }
-        core.ToolListed { name: "localsend_send", description: "Send", profile: .All }
-    ])
-    assert tools[0].core && !tools[0].localsend
-    assert !tools[1].core && tools[1].localsend
-
     provide { FakeSettingsEnvCore } {
         let linux_terms = installed_terminals(.Some("ghostty"), .Linux) ?? []
         assert linux_terms.len() == 3

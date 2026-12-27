@@ -159,24 +159,6 @@ pub fn linux_thumbnail_plan_in(env: LinuxEnv, db: MimeDb, path: str, side: u64, 
     ThumbnailPlan { program: cmd.a, args: cmd.b, out_path: move out, side: clamped }
 }
 
-/// Generates a JPEG thumbnail of `path` on Linux: direct image decode first,
-/// then freedesktop.org `.thumbnailer`.
-pub fn linux_thumbnail_jpeg(path: str, side: u64) -> Vec<u8> needs { Core } fails { Failure } {
-    let direct: Option<Vec<u8>> = try {
-        .Some(Core.ask(.Linux { ask: .DecodeJpeg { path: path.clone(), side } })?)
-    } catch {
-        Failure.Said(_) => .None
-        Failure.Cancelled => fail Failure.Cancelled
-    }
-    if direct is .Some(bytes) { return move bytes }
-    let env = read_linux_env()?
-    let db = load_mime_db(env)?
-    let plan = linux_thumbnail_plan_in(env, db, path, side, linux_next_seq()?)?
-    Core.ask(.Linux { ask: .RunThumbnailer {
-        program: plan.program, args: plan.args, out_path: plan.out_path, side: plan.side, jpeg: true, source: path.clone()
-    } })?
-}
-
 /// Draws a window grid/preview picture for `path` on Linux, posting the RGBA
 /// frame directly on the bridge reply channel.
 pub fn linux_window_picture(path: str, edge: u64, env: LinuxEnv, db: MimeDb, seq: u64) needs { Core } fails { Failure } {
@@ -185,7 +167,7 @@ pub fn linux_window_picture(path: str, edge: u64, env: LinuxEnv, db: MimeDb, seq
     try {
         let plan = linux_thumbnail_plan_in(env, db, path, clamped, seq)?
         let _ = Core.ask(.Linux { ask: .RunThumbnailer {
-            program: plan.program, args: plan.args, out_path: plan.out_path, side: plan.side, jpeg: false, source: path.clone()
+            program: plan.program, args: plan.args, out_path: plan.out_path, side: plan.side, source: path.clone()
         } })?
     } catch {
         Failure.Said(_) => {

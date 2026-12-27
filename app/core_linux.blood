@@ -27,17 +27,15 @@ pub enum LinuxAsk {
     Pid
     Uid
     TempDir
-    NextSeq
     Executable { paths: Vec<str> }
     Writable { path: str }
     MkdirMode { path: str, recursive: bool = false, mode: Option<u64> = .None }
     ClearDir { path: str }
     CopyFile { from: str, to: str }
     RenameReplace { from: str, to: str }
-    DecodeJpeg { path: str, side: u64 }
     TryWindowPicture { path: str, edge: u64 }
     PostEmptyPicture
-    RunThumbnailer { program: str, args: Vec<str>, out_path: str, side: u64, jpeg: bool, source: str }
+    RunThumbnailer { program: str, args: Vec<str>, out_path: str, side: u64, source: str }
     RawCurrentExe
     DbusShowItems { uris: Vec<str>, token: str }
     DbusPortalOpenFile { directory: bool, multiple: bool, prompt: str, title: str }
@@ -260,10 +258,6 @@ pub fn linux_uid() -> u64 needs { Core } fails { Failure } {
 
 pub fn linux_temp_dir() -> str needs { Core } fails { Failure } {
     linux_read(.TempDir)?
-}
-
-pub fn linux_next_seq() -> u64 needs { Core } fails { Failure } {
-    linux_read(.NextSeq)?
 }
 
 pub fn linux_executable(paths: Vec<str>) -> Vec<bool> needs { Core } fails { Failure } {

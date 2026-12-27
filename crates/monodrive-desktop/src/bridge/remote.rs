@@ -1,16 +1,14 @@
-//! Saved SFTP servers, over the connections a desktop or an agent's session
-//! keeps. What's asked of one runs on a thread of its own, so leaving a server
+//! Saved SFTP servers, over the connections the desktop keeps. What's asked of one runs on a thread of its own, so leaving a server
 //! that hangs doesn't hold up the next.
 
 use super::{Answer, Run, browse, json, lock};
 use monodrive_core::{
-    entries::{self, Kind, Sort},
-    mcp::ToolError,
+    entries::{self, Sort},
     places::Store,
     remote::{self, Connections, Preview, Previews, RemoteEntry, RemoteError, RemotePath},
     storage::Progress,
 };
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use std::{
     path::{Path, PathBuf},
     sync::{
@@ -56,28 +54,14 @@ pub(super) enum Ask {
         at: String,
         cache: PathBuf,
     },
-    /// Makes the folder `at`, or `name` in it.
+    /// Makes the folder `name` in `at`.
     MakeFolder {
         at: String,
-        name: Option<String>,
+        name: String,
     },
     Rename {
         at: String,
         name: String,
-    },
-    List {
-        at: String,
-        offset: usize,
-        limit: usize,
-    },
-    Stat {
-        at: String,
-    },
-    /// How long the head is, the head, then the bytes.
-    Read {
-        at: String,
-        offset: u64,
-        limit: u32,
     },
 }
 
@@ -87,80 +71,6 @@ pub(super) struct Servers {
     pub(super) connections: OnceLock<Connections>,
     cache: Mutex<Option<Arc<Previews>>>,
     fetched: Mutex<Vec<Preview>>,
-}
-
-/// An answer whose error an agent gets with its code.
-#[derive(Serialize)]
-enum Tried<T> {
-    Done { value: T },
-    Refused { error: ToolError },
-}
-
-fn tried<T: Serialize>(done: Result<T, ToolError>) -> Answer {
-    json(&match done {
-        Ok(value) => Tried::Done { value },
-        Err(error) => Tried::Refused { error },
-    })
-}
-
-/// A path as it's shown, and as it is.
-#[derive(Serialize)]
-struct Named {
-    shown: String,
-    path: String,
-}
-
-impl From<&RemotePath> for Named {
-    fn from(at: &RemotePath) -> Self {
-        Self {
-            shown: at.to_string(),
-            path: at.path().to_owned(),
-        }
-    }
-}
-
-#[derive(Serialize)]
-struct Item {
-    name: String,
-    kind: Kind,
-    size: u64,
-}
-
-#[derive(Serialize)]
-struct Page {
-    path: String,
-    items: Vec<Item>,
-    more: bool,
-    left_out: u64,
-}
-
-#[derive(Serialize)]
-struct About {
-    path: String,
-    kind: Kind,
-    size: u64,
-    modified: u64,
-    permissions: Option<u32>,
-    link: Option<String>,
-}
-
-impl From<RemoteEntry> for About {
-    fn from(entry: RemoteEntry) -> Self {
-        Self {
-            path: entry.path.to_string(),
-            kind: entry.kind,
-            size: entry.size,
-            modified: entry.modified,
-            permissions: entry.permissions,
-            link: entry.link,
-        }
-    }
-}
-
-#[derive(Serialize)]
-struct Part {
-    path: String,
-    size: u64,
 }
 
 /// Why a server couldn't connect, in the few words its row has room for.
@@ -239,11 +149,9 @@ impl Servers {
             .connections
             .get_or_init(|| Connections::new(store, remote::ssh::connector()));
         match ask {
-            Ask::Connect { host, start } => tried(
-                connections
-                    .add(&host, start.as_deref(), || progress.is_cancelled())
-                    .map_err(ToolError::from),
-            ),
+            Ask::Connect { host, start } => {
+                json(&connections.add(&host, start.as_deref(), || progress.is_cancelled())?)
+            }
             Ask::Connected { ids } => {
                 let open = |id: &String| connections.is_connected(id);
                 json(&ids.into_iter().filter(open).collect::<Vec<_>>())
@@ -282,27 +190,19 @@ impl Servers {
                 json(&server.follow(&at)?.kind)
             }
             Ask::Fetch { at, cache } => json(&self.fetch(connections, &at, &cache, progress)?),
-            Ask::MakeFolder { at, name } => tried(make_folder(connections, &at, name.as_deref())),
-            Ask::Rename { at, name } => tried(rename(connections, &at, &name)),
-            Ask::List { at, offset, limit } => tried(list(connections, &at, offset, limit)),
-            Ask::Stat { at } => {
-                let entry = connections
-                    .at(&at)
-                    .and_then(|(server, at)| server.metadata(&at));
-                tried(entry.map(About::from).map_err(ToolError::from))
+            Ask::MakeFolder { at, name } => {
+                let made = RemotePath::parse(&at)?.join(&name)?;
+                connections.connect(made.source())?.mkdir(&made)?;
+                json(&made.path())
             }
-            Ask::Read { at, offset, limit } => {
-                let read = connections.at(&at).and_then(|(server, at)| {
-                    let (data, size) = server.read(&at, offset, limit.min(remote::MOST_READ))?;
-                    let path = at.to_string();
-                    Ok((Part { path, size }, data))
-                });
-                let (part, data) = match read {
-                    Ok((part, data)) => (Ok(part), data),
-                    Err(e) => (Err(e.into()), Vec::new()),
-                };
-                let head = tried(part)?;
-                Ok([&(head.len() as u64).to_le_bytes(), &head[..], &data].concat())
+            Ask::Rename { at, name } => {
+                let at = RemotePath::parse(&at)?;
+                let root = "Can't rename the root folder.";
+                let to = at.parent().ok_or(root)?.join(&name)?;
+                if to != at {
+                    connections.connect(at.source())?.rename(&at, &to)?;
+                }
+                json(&to.path())
             }
         }
     }
@@ -324,51 +224,4 @@ impl Servers {
             }
         }
     }
-}
-
-fn make_folder(
-    connections: &Connections,
-    at: &str,
-    name: Option<&str>,
-) -> Result<Named, ToolError> {
-    let (server, at) = match name {
-        Some(name) => {
-            let at = RemotePath::parse(at)?.join(name)?;
-            (connections.connect(at.source())?, at)
-        }
-        None => connections.at(at)?,
-    };
-    server.mkdir(&at)?;
-    Ok(Named::from(&at))
-}
-
-fn rename(connections: &Connections, at: &str, name: &str) -> Result<(Named, Named), ToolError> {
-    let (server, at) = connections.at(at)?;
-    let to = at
-        .parent()
-        .ok_or_else(|| ToolError::invalid(format!("{at} has no name to change.")))?
-        .join(name)?;
-    server.rename(&at, &to)?;
-    Ok((Named::from(&at), Named::from(&to)))
-}
-
-fn list(
-    connections: &Connections,
-    at: &str,
-    offset: usize,
-    limit: usize,
-) -> Result<Page, ToolError> {
-    let (server, at) = connections.at(at)?;
-    let page = server.list(&at, offset, limit)?;
-    let item = |entry: RemoteEntry| Item {
-        name: entry.name,
-        kind: entry.kind,
-        size: entry.size,
-    };
-    Ok(Page {
-        path: at.to_string(),
-        items: page.entries.into_iter().map(item).collect(),
-        more: page.more,
-        left_out: page.left_out,
-    })
 }

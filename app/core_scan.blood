@@ -238,20 +238,6 @@ pub struct FolderScan {
     summary: ScanSummary
 }
 
-/// Scans `folder` for `seconds` at most: its totals, its `largest` files and
-/// `depth` levels of its largest folders, `limit` of each.
-pub fn scan_folder(folder: str, seconds: u64, largest: u64, depth: u64, limit: u64) -> FolderScan needs { Core, std.sys.Clock } fails { Failure } {
-    let scan = walk_folder(folder, Walking { keeps: true, ends: ends_in(seconds) }) { _ => }?
-    let tree: Vec<Branch> = []
-    scan.branches(0, 0, depth, limit, mut tree)
-    let root = scan.folders[0]
-    FolderScan {
-        total: used(root.path, root.space), files: root.space.files, folders: scan.inside, top: root.children.len()
-        largest: scan.largest(largest).map { file => used(scan.path_of(file), scan.files[file].space) }
-        tree: move tree, unreadable: scan.unreadable.clone(), stopped: scan.stopped, summary: scan.summary()
-    }
-}
-
 priv fn Walked.branches(scan: Walked, at: u64, level: u64, depth: u64, limit: u64, mut out: Vec<Branch>) {
     if level == depth { return }
     let children = scan.folders[at].children
@@ -260,29 +246,6 @@ priv fn Walked.branches(scan: Walked, at: u64, level: u64, depth: u64, limit: u6
         out.push(Branch { level, used: used(folder.path, folder.space), unreadable: folder.unreadable, folders: folder.children.len() })
         scan.branches(children[i], level + 1, depth, limit, mut out)
     }
-}
-
-/// The `n` files that take up the most on disk, largest first, then by length,
-/// then in the order the scan met them. Sorts only once twice as many are held,
-/// so each file costs little however many are wanted.
-priv fn Walked.largest(scan: Walked, n: u64) -> Vec<u64> {
-    let top: Vec<u64> = []
-    if n == 0 { return move top }
-    for i in 0..scan.files.len() {
-        top.push(i)
-        if top.len() >= n.saturating_mul(2) && top.len() >= 1024 { scan.keep_largest(mut top, n) }
-    }
-    scan.keep_largest(mut top, n)
-    move top
-}
-
-priv fn Walked.keep_largest(scan: Walked, mut top: Vec<u64>, n: u64) {
-    top.sort_by { (a: u64, b: u64) -> std.Ordering =>
-        let first = scan.files[a].space
-        let second = scan.files[b].space
-        second.on_disk.cmp(first.on_disk).then(second.bytes.cmp(first.bytes)).then(a.cmp(b))
-    }
-    if top.len() > n { top.truncate(n) }
 }
 
 /// What's kept of a drive's scan.
@@ -296,27 +259,4 @@ pub fn Walked.summary(scan: Walked) -> ScanSummary {
 priv fn Walked.taken(scan: Walked, at: u64, whole: bool) -> Taken {
     let folder = scan.folders[at]
     Taken { path: plain_path(folder.path), on_disk: folder.space.on_disk, unshared: folder.space.unshared, complete: whole && !folder.unreadable }
-}
-
-/// A folder added up, until it stopped.
-pub struct FolderTotal {
-    bytes: u64
-    on_disk: u64
-    files: u64
-    folders: u64
-    /// Folders that couldn't be read whole.
-    unreadable: u64
-    /// Cloud placeholders, counted at their size.
-    placeholders: u64
-    complete: bool
-}
-
-/// Adds up `folder` for `seconds` at most.
-pub fn measure_folder(folder: str, seconds: u64) -> FolderTotal needs { Core, std.sys.Clock } fails { Failure } {
-    let scan = walk_folder(folder, Walking { unshared: false, ends: ends_in(seconds) }) { _ => }?
-    let own = scan.folders[0].space
-    FolderTotal {
-        bytes: own.bytes, on_disk: own.on_disk, files: own.files, folders: scan.inside, unreadable: scan.unread
-        placeholders: own.placeholders, complete: scan.stopped.is_none()
-    }
 }

@@ -5,14 +5,15 @@
 use super::{Answer, Run, json};
 #[cfg(target_os = "linux")]
 use crate::{chooser, details, file_icons, platform, service::Event};
-use monodrive_core::{cloud, disk, thumbnails, volumes::Volume};
+#[cfg(target_os = "linux")]
+use monodrive_core::thumbnails;
+use monodrive_core::{cloud, disk, volumes::Volume};
 use serde::{Deserialize, Serialize};
 use std::{
     io,
     os::unix::fs::{DirBuilderExt as _, MetadataExt as _},
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::atomic::{AtomicU64, Ordering},
     time::Duration,
 };
 
@@ -90,8 +91,6 @@ pub(super) enum Ask {
     Uid,
     /// System temp directory (`std::env::temp_dir`).
     TempDir,
-    /// Process-unique monotonic counter (for thumbnail temp files).
-    NextSeq,
     /// Whether each path is an executable file (`disk::executable`).
     Executable {
         paths: Vec<PathBuf>,
@@ -122,11 +121,6 @@ pub(super) enum Ask {
         from: PathBuf,
         to: PathBuf,
     },
-    /// Decodes `path` directly as a picture and encodes JPEG bytes.
-    DecodeJpeg {
-        path: PathBuf,
-        side: u32,
-    },
     /// Linux window picture direct path (PDF or decoded image); posts
     /// `Event::Picture` and returns `None` when done/skipped, or `Some(edge)`
     /// when Blood should run a freedesktop.org `.thumbnailer`.
@@ -136,15 +130,12 @@ pub(super) enum Ask {
     },
     /// Posts `Event::Picture(None)` for this run.
     PostEmptyPicture,
-    /// Runs a freedesktop.org thumbnailer with 20s timeout / cancellation,
-    /// decodes `out_path`, cleans it up, and either returns raw JPEG bytes
-    /// (`jpeg == true`) or posts `Event::Picture` (`jpeg == false`).
+    /// Runs a thumbnailer and posts the picture it draws.
     RunThumbnailer {
         program: String,
         args: Vec<String>,
         out_path: PathBuf,
         side: u32,
-        jpeg: bool,
         source: String,
     },
     /// Raw `std::env::current_exe()`.
@@ -623,10 +614,6 @@ impl Ask {
             Self::Pid => json(&(std::process::id() as u64)),
             Self::Uid => json(&(disk::uid() as u64)),
             Self::TempDir => json(&std::env::temp_dir().to_string_lossy().into_owned()),
-            Self::NextSeq => {
-                static N: AtomicU64 = AtomicU64::new(0);
-                json(&N.fetch_add(1, Ordering::Relaxed))
-            }
             Self::Executable { paths } => json(
                 &paths
                     .iter()
@@ -672,10 +659,6 @@ impl Ask {
                 std::fs::rename(&from, &to).map_err(|e| format!("{}: {e}", to.display()))?;
                 json(&())
             }
-            Self::DecodeJpeg { path, side } => {
-                let bitmap = thumbnails::picture(&path, side)?;
-                thumbnails::jpeg(&bitmap)
-            }
             Self::TryWindowPicture { path, edge } => {
                 #[cfg(target_os = "linux")]
                 {
@@ -705,7 +688,6 @@ impl Ask {
                 args,
                 out_path,
                 side,
-                jpeg,
                 source,
             } => {
                 #[cfg(target_os = "linux")]
@@ -715,18 +697,14 @@ impl Ask {
                         run_thumbnailer(&program, &args, &out_path, side, &source, &|| {
                             progress.is_cancelled()
                         })?;
-                    if jpeg {
-                        thumbnails::jpeg(&bitmap)
-                    } else {
-                        run.desk
-                            .replies
-                            .post(run.id, Event::Picture(details::from_bitmap(bitmap)));
-                        json(&())
-                    }
+                    run.desk
+                        .replies
+                        .post(run.id, Event::Picture(details::from_bitmap(bitmap)));
+                    json(&())
                 }
                 #[cfg(not(target_os = "linux"))]
                 {
-                    let _ = (program, args, out_path, side, jpeg, source, run);
+                    let _ = (program, args, out_path, side, source, run);
                     Err("Linux only".into())
                 }
             }

@@ -13,16 +13,22 @@ pub extern service Native {
     fn detach() = "monodrive_detach"
     fn send(bytes: [u8]) -> u8 = "monodrive_send"
     fn receive(mut bytes: [u8], wait: u8, window: u64) -> u64 = "monodrive_receive"
+    fn mcp(tools: u8) -> i32 = "monodrive_mcp"
     fn owner() -> i32 = "monodrive_owner"
     fn version() = "monodrive_version"
     fn set_font(bytes: [u8]) = "monodrive_set_font"
 }
 
+/// Which tools `monodrive mcp` offers when it's told, instead of as Settings
+/// says.
+@derive(Eq, Show, Copy)
+enum McpTools { Core, All }
+
 @derive(Eq, Show)
 enum Launch {
     Window(str)
     Chooser
-    Mcp(Option<core.McpProfile>)
+    Mcp(Option<McpTools>)
     Owner
     Version
     Usage
@@ -50,7 +56,7 @@ fn launch(args: Vec<str>) -> Launch {
 pub fn main() -> u8 {
     provide { std.sys.Host, std.tasks.PoolTasks, Native, core.Calls, ui.WindowHost } {
         match launch(std.os.args()) {
-            .Mcp(profile) => run_mcp(profile)
+            .Mcp(tools) => Native.mcp(match tools { .None => 0u8, .Some(.Core) => 1u8, .Some(.All) => 2u8 }).to_u8()
             .Owner => Native.owner().to_u8()
             .Version => { Native.version(); 0 }
             .Usage => {
