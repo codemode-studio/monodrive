@@ -9,8 +9,7 @@ use monodrive_core::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    fs::{File, Metadata},
-    os::unix::fs::MetadataExt,
+    fs::File,
     path::{Path, PathBuf},
 };
 
@@ -31,8 +30,6 @@ pub(super) enum Ask {
     Stamp { path: PathBuf },
     /// Where each name sorts among them, and what an item of its kind is called.
     Rank { items: Vec<(String, Kind)> },
-    /// What's directly in a folder, in no order.
-    Inside { folder: PathBuf },
 }
 
 impl Ask {
@@ -50,7 +47,6 @@ impl Ask {
             } => json(&archives::tar_items(&path, packing, most)?),
             Self::Stamp { path } => json(&stamp(&path)?),
             Self::Rank { items } => json(&rank(&items)),
-            Self::Inside { folder } => json(&inside(&folder)?),
         }
     }
 }
@@ -77,50 +73,4 @@ fn rank(items: &[(String, Kind)]) -> Vec<Ranked> {
         .map(|(name, kind)| entries::kind_label(*kind, Path::new(name)));
     let ranked = ranks.into_iter().zip(labels);
     ranked.map(|(rank, label)| Ranked { rank, label }).collect()
-}
-
-#[derive(Serialize)]
-struct Member {
-    name: Option<String>,
-    kind: Kind,
-    size: u64,
-    mode: u32,
-    mtime: i64,
-    target: Option<String>,
-    why: Option<String>,
-}
-
-fn member(name: Option<String>, path: &Path) -> Member {
-    let read = std::fs::symlink_metadata(path).and_then(|meta| {
-        let link = meta.is_symlink().then(|| std::fs::read_link(path));
-        Ok((meta, link.transpose()?))
-    });
-    let (meta, target, why): (Option<Metadata>, _, _) = match read {
-        Ok((meta, target)) => (Some(meta), target, None),
-        Err(e) => (None, None, Some(e.to_string())),
-    };
-    let meta = meta.as_ref();
-    Member {
-        name,
-        kind: meta.map_or(Kind::Other, |meta| Kind::of(meta.file_type())),
-        size: meta.map_or(0, Metadata::len),
-        mode: meta.map_or(0, MetadataExt::mode),
-        mtime: meta.map_or(0, MetadataExt::mtime),
-        target: target.and_then(|target| target.into_os_string().into_string().ok()),
-        why,
-    }
-}
-
-fn inside(folder: &Path) -> Result<Vec<Member>, String> {
-    std::fs::read_dir(folder)
-        .and_then(|items| {
-            items
-                .map(|item| {
-                    let item = item?;
-                    let name = item.file_name().into_string().ok();
-                    Ok(member(name, &item.path()))
-                })
-                .collect::<std::io::Result<Vec<_>>>()
-        })
-        .map_err(|e| format!("{}: {e}", folder.display()))
 }

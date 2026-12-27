@@ -136,3 +136,47 @@ fn leaving_a_server_that_hangs_does_not_wait_for_it() {
     });
     drop(release);
 }
+
+#[test]
+fn a_stopped_look_for_duplicates_answers_with_what_it_found_and_verifies_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["a", "b"] {
+        std::fs::write(dir.path().join(name), "same bytes").unwrap();
+    }
+    let stopping: Arc<Mutex<Weak<Desk>>> = Arc::default();
+    let desk = Arc::new(Desk::new(
+        Sender::new({
+            let stopping = Arc::clone(&stopping);
+            move |run, event| {
+                if let Event::Pages {
+                    event: PagesEvent::DuplicatesReading,
+                } = event
+                {
+                    lock(&stopping).upgrade().unwrap().stop(run);
+                }
+            }
+        }),
+        IndexGate::system(),
+        Arc::default(),
+        Arc::default(),
+    ));
+    *lock(&stopping) = Arc::downgrade(&desk);
+    let ask = |run: u64, ask: serde_json::Value| {
+        let ask = serde_json::to_vec(&serde_json::json!({ "Space": { "ask": ask } })).unwrap();
+        desk.answer(run, &ask).unwrap()
+    };
+    begin(&desk, 7);
+    let look = serde_json::json!({ "Duplicates": { "folder": dir.path(), "least": 1 } });
+    let mut found: serde_json::Value = serde_json::from_slice(&ask(7, look).unwrap()).unwrap();
+    assert_eq!(found["stopped"], "Cancelled");
+    assert_eq!(found["groups"][0]["matched"], "Size");
+
+    // Nothing the window sends back passes for a file core read whole.
+    begin(&desk, 8);
+    found["groups"][0]["matched"] = "Content".into();
+    let trash = [dir.path().join("a")];
+    let review = serde_json::json!({ "groups": found["groups"], "trash": trash });
+    let refused = ask(8, serde_json::json!({ "ReviewCopies": review }));
+    assert!(refused.is_err_and(|why| why.contains("not a verified duplicate")));
+    assert!(desk.replies.take(8).is_none());
+}

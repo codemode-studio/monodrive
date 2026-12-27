@@ -88,6 +88,11 @@ test "duplicate review keeps the last copy and dismissing never changes either f
         b.update(.Pages(.DuplicatesSmaller { pane: 0, smaller: true }))
         assert b.outbox.remove(0)?.task is .Dismiss { .. }
         land_answer(desk, dir, mut b)?
+        // Core said when it started to read, for each of the two looks.
+        for _ in 0..2u64 {
+            let said = receive(mut d, true).get()?
+            b.reply(said.id, said.event)
+        }
         assert b.tabs[0].panes[0].pages.duplicates.reading
         assert b.tabs[0].panes[0].pages.duplicates.found is .Some(found) && found.groups.len() == 1
         b.update(.Pages(.DuplicatesToggleCopy { pane: 0, group: 0, member: 0 }))
@@ -116,38 +121,6 @@ test "duplicate review keeps the last copy and dismissing never changes either f
         assert b.tabs[0].panes[0].history.here.page == .Folder
         assert std.sys.Fs.read_text(first)? == "same bytes"
         assert std.sys.Fs.read_text(second)? == "same bytes"
-    }
-}
-
-test "a stopped scan shows what it found and stays open to review" {
-    provide { std.sys.Host, Native, core.Calls } {
-        let tmp = std.r#test.TempDir.with_prefix("monodrive-")?
-        defer std.r#test.TempDir.close(move tmp)?
-        let dir = tmp.path()
-        std.sys.write_text("$dir/a.txt", "same bytes")?
-        std.sys.write_text("$dir/b.txt", "same bytes")?
-        let d = Desktop.open()
-        defer d.close()
-        let desk = d.desk
-        let last = Event.Done
-        core.Calls.begin(desk, 7)
-        provide { ScratchCore(desk, 7, dir) } {
-            last = answer(.Pages { task: .ScanDuplicates { folder: dir.clone(), smaller: true } }) { move event =>
-                if event is .Pages { event: .DuplicatesReading } { core.Calls.stop(desk, 7) }
-            }
-        }
-        core.Calls.end(desk, 7)
-        let .Pages { event: .DuplicatesFound { data } } = last else { std.r#test.fail_msg("the scan found nothing"); return }
-        assert data.stopped == .Some(.Cancelled) && data.groups.len() == 1 && data.groups[0].matched == .Size
-        core.Calls.begin(desk, 8)
-        provide { ScratchCore(desk, 8, dir) } {
-            let review = last_answer(.Pages { task: .ReviewDuplicates { token: 7, groups: data.groups.clone(), trash: ["$dir/a.txt"] } })
-            assert review is .Failed { error } && error.contains("not a verified duplicate")
-            // Core holds no cleanup of a file it didn't read whole, whatever it's told.
-            let told = DupGroup { matched: .Content, ..data.groups[0].clone() }
-            let forced = last_answer(.Pages { task: .ReviewDuplicates { token: 7, groups: [move told], trash: ["$dir/a.txt"] } })
-            assert forced is .Failed { error } && error.contains("wasn't read whole")
-        }
     }
 }
 

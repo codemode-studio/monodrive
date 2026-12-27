@@ -46,9 +46,7 @@ fn suggest_names(paths: Vec<str>, style: core.Style) -> Vec<SuggestedName> needs
 fn name_style(sentence_case: bool) -> core.Style { if sentence_case { .Sentence } else { .Hyphens } }
 
 fn propose_folders(folder: str) -> OrganizeData needs { core.Core } fails { core.Failure } {
-    if !folder.starts_with("/") { fail .Said("$folder: paths must be absolute.") }
     let proposal = core.organize(folder)?
-    core.hold_organize(proposal.groups)?
     let data = OrganizeData { unplaced: proposal.unplaced }
     for to in proposal.groups {
         data.groups.push(OrganizeGroup {

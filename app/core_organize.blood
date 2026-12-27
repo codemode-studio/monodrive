@@ -2,135 +2,38 @@ namespace monodrive.core
 
 @derive(std.Json)
 pub enum NamesAsk {
-    /// Which of these files macOS marked as screenshots.
-    Screenshots { paths: Vec<str> }
-    Read { path: str, source: Option<Source> }
+    Organize { folder: str }
+    Suggest { path: str, style: Style }
 }
 
-/// A file Organize could move.
-pub struct Loose {
-    name: str
-    /// macOS marked it a screenshot.
-    screenshot: bool = false
-    /// What it's like now, so whether it changes can be told. `None` when that
-    /// can't be read, so it can't be moved.
-    found: Option<monodrive.owner.Found>
-}
-
-/// What's in a folder, but hidden items and links.
-pub struct Sortable { folders: Vec<str>, files: Vec<Loose> }
+/// How a suggestion is written: `residential-lease-agreement.pdf`, or
+/// `Residential lease agreement.pdf`.
+@derive(Copy, Eq, std.Json, std.Name, std.Variants)
+@std.Json(rename_all: "snake_case")
+pub enum Style { Hyphens, Sentence }
 
 /// Files going to one folder inside the one being sorted.
+@derive(std.Json)
 pub struct Destination {
     folder: str
     /// Why, in words a person reads.
     reason: str
-    /// The names of its files, and the files as they were listed.
-    items: Vec<str> = []
-    files: Vec<monodrive.owner.Member> = []
+    /// The names of its files.
+    items: Vec<str>
 }
 
 /// What sorting a folder would do. Most files first.
+@derive(std.Json)
 pub struct Proposal {
     groups: Vec<Destination>
     /// Files no rule placed, which stay.
     unplaced: u64
 }
 
-/// How many files must share a name's start before they count as a series.
-priv const SERIES: u64 = 3
+/// What sorting `folder` would do, by rules read from names and marks, held for
+/// a `Confirm`. Opens nothing.
+pub fn organize(folder: str) -> Proposal needs { Core } fails { Failure } { read(.Names { ask: .Organize { folder: folder.clone() } })? }
 
-/// Starts that say which camera, not what the pictures are of.
-priv const CAMERA: [str; 6] = ["img", "dsc", "dscn", "pxl", "mvimg", "screenshot"]
-
-/// The folder a file of the kind `extension` says goes to, and why.
-priv fn kind_folder(extension: str) -> Option<(str, str)> {
-    match extension {
-        "jpg" | "jpeg" | "png" | "gif" | "webp" | "heic" | "heif" | "tif" | "tiff" | "bmp" | "svg" | "raw" | "cr2" | "nef" | "arw" | "dng" =>
-            .Some(("Images", "Pictures, by their extension"))
-        "mp4" | "mov" | "m4v" | "mkv" | "webm" | "avi" | "mpg" | "mpeg" | "3gp" => .Some(("Videos", "Videos, by their extension"))
-        "mp3" | "m4a" | "aac" | "wav" | "flac" | "aiff" | "ogg" | "opus" => .Some(("Audio", "Audio, by its extension"))
-        "pdf" | "doc" | "docx" | "pages" | "rtf" | "txt" | "md" | "odt" | "xls" | "xlsx" | "numbers" | "csv" | "ppt" | "pptx" | "key" =>
-            .Some(("Documents", "Documents, by their extension"))
-        "zip" | "tar" | "gz" | "tgz" | "bz2" | "xz" | "7z" | "rar" => .Some(("Archives", "Archives, by their extension"))
-        _ => .None
-    }
-}
-
-/// The start of a name like `invoice-2026-03`, up to the first digit: its
-/// words, if it has any and they aren't a camera's.
-fn series_start(name: str) -> Option<str> {
-    let stem = try { std.text.rsplit_once(name, ".")?.before } catch { NotFound { .. } => name.clone() }
-    let digit = stem.find_byte_from(0) { b => std.text.is_ascii_digit(b) } ?? { return .None }
-    let start = only_words(stem[..digit])
-    if std.text.char_count(start) < 3 { return .None }
-    let lower = std.text.lower(start)
-    for camera in CAMERA { if lower == camera { return .None } }
-    .Some(capitalized(start))
-}
-
-/// Where the files of `folder` go, by rules read from their names and marks:
-/// screenshots, installers, a shared start, then kind. One whose name didn't
-/// cross whole stays.
-fn propose(folder: str, found: Sortable, problems: Vec<str> -> Vec<Option<str>> fails E) -> Proposal fails E {
-    let existing: Map<str, str> = Map.new()
-    for name in found.folders { if whole(name) { existing.insert(std.text.lower(name), name.clone()) } }
-    let starts: Map<str, u64> = Map.new()
-    for file in found.files { if series_start(file.name) is .Some(start) { starts.insert(start.clone(), (starts.lookup(start) ?? 0) + 1) } }
-
-    let proposal = Proposal { groups: [], unplaced: 0 }
-    let places: Map<str, u64> = Map.new()
-    for file in found.files {
-        let extension = std.text.lower(std.path.extension(file.name) ?? "")
-        let start = series_start(file.name)
-        let rule: Option<(str, str)> = if file.screenshot { .Some(("Screenshots", "macOS marked these as screenshots")) }
-            else if extension == "dmg" || extension == "pkg" || extension == "mpkg" { .Some(("Installers", "Disk images and installers")) }
-            else if start is .Some(shared) && (starts.lookup(shared) ?? 0) >= SERIES { .Some((shared.clone(), "Names starting with \"$shared\"")) }
-            else { kind_folder(extension) }
-        let .Some((wanted, reason)) = rule else { proposal.unplaced += 1; continue }
-        let .Some(was) = file.found else { proposal.unplaced += 1; continue }
-        if !whole(file.name) { proposal.unplaced += 1; continue }
-        // An existing folder of that name is where they go, as it's spelled.
-        let name = existing.lookup(std.text.lower(wanted)) ?? wanted.clone()
-        let at = places.lookup(name) ?? proposal.groups.len()
-        if at == proposal.groups.len() {
-            places.insert(name.clone(), at)
-            proposal.groups.push(Destination { folder: std.path.join(folder, name), reason: reason.clone() })
-        }
-        proposal.groups[at].items.push(file.name.clone())
-        proposal.groups[at].files.push(monodrive.owner.Member { path: std.path.join(folder, file.name), id: was.id, stamp: was.stamp })
-    }
-    let why = problems(proposal.groups.map { group => monodrive.path_name(group.folder) })?
-    for i in 0..why.len() { if why[i].is_some() { proposal.unplaced += proposal.groups[i].files.len(); proposal.groups[i].files = [] } }
-    proposal.groups.retain { group => !group.files.is_empty() }
-    proposal.groups.sort_by { (a: Destination, b: Destination) -> std.Ordering =>
-        if a.files.len() != b.files.len() { b.files.len().cmp(a.files.len()) } else { path_order(a.folder, b.folder) }
-    }
-    move proposal
-}
-
-/// What sorting `folder` would do. Reads names and marks, and opens nothing.
-pub fn organize(folder: str) -> Proposal needs { Core } fails { Failure } {
-    let inside: Vec<Member> = read(.Archives { ask: .Inside { folder: folder.clone() } })?
-    let found = Sortable { folders: [], files: [] }
-    let names: Vec<str> = []
-    for item in inside {
-        let name = item.name.clone() ?? "\u{FFFD}"
-        if name.starts_with(".") { continue }
-        if item.kind == .Dir { found.folders.push(move name) } else if item.kind == .File { names.push(move name) }
-    }
-    names.sort()
-    let paths = names.map { name => std.path.join(folder, name) }
-    let marked: Vec<bool> = read(.Names { ask: .Screenshots { paths: paths.clone() } })?
-    let looked = look(paths)?
-    for i in 0..names.len() {
-        found.files.push(Loose { name: names[i].clone(), screenshot: marked[i], found: if looked[i] is .Ok(was) { .Some(was) } else { .None } })
-    }
-    propose(folder, found) { names => name_problems(names)? }?
-}
-
-/// Holds `groups` under this request's id. The operation owner refuses it
-/// whole when a file isn't as it was listed.
-pub fn hold_organize(groups: Vec<Destination>) needs { Core } fails { Failure } {
-    hold(.Organize { groups: groups.map { group => monodrive.owner.Group { folder: group.folder.clone(), reason: group.reason.clone(), items: group.files.clone() } } })?
-}
+/// A new name for the file at `path`, made of what it says, or why it keeps its
+/// old one.
+pub fn suggest_name(path: str, style: Style) -> str needs { Core } fails { Failure } { read(.Names { ask: .Suggest { path: path.clone(), style } })? }

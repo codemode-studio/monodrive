@@ -2,31 +2,69 @@ namespace monodrive.core
 
 @derive(std.Json)
 pub enum SpaceAsk {
-    /// Where a walk of `folder` starts, its links resolved, and the folders that
-    /// opening would show a privacy prompt for.
-    WalkFrom { folder: str }
-    /// The items directly in a folder, as `walk_folder` reads them.
-    Inside { folder: str, unshared: bool }
-    /// Hashes each file, `whole` or at its start, middle and end, for `left`
-    /// milliseconds at most.
-    Hash { files: Vec<HashFile>, whole: bool, left: Option<u64> }
+    Duplicates { folder: str, least: u64 }
+    ReviewCopies { groups: Vec<CopyGroup>, trash: Vec<str> }
 }
-
-/// A file to hash, only while it's as it was met.
-@derive(std.Json)
-pub struct HashFile { path: str, id: monodrive.owner.FileId, size: u64, modified: Pair<i64, i64> }
 
 @derive(std.Json, Copy, Eq)
 pub enum Stop { Cancelled, Deadline, Budget }
 
-/// What reading a file found: a hash that's the same for the same contents, and
-/// what the file was just before when all of it was read; or why it has none.
-@derive(std.Json)
-priv struct Hashed { hash: str = "", found: Option<monodrive.owner.Found> = .None, failed: Option<str> = .None }
+/// How much copies were found to have in common. `Content` was read whole.
+@derive(std.Json, Copy, Eq)
+pub enum Match { Size, Sample, Content }
 
-/// What reading some files found, in the order they were asked about, `None` for
-/// one it didn't reach.
 @derive(std.Json)
-priv struct HashedFiles { files: Vec<Option<Hashed>>, stopped: Option<Stop> }
+pub struct Copy {
+    path: str
+    on_disk: u64 = 0
+    /// What trashing it alone frees once the Trash is emptied: less than its
+    /// size when it's a clone or a snapshot holds it.
+    unshared: u64
+    /// What it was just before it was read whole, which is all a cleanup can be
+    /// made of.
+    found: Option<monodrive.owner.Found> = .None
+}
 
-priv fn space<T: std.Json>(move ask: SpaceAsk) -> T needs { Core } fails { Failure } { read(.Space { ask: move ask })? }
+@derive(std.Json)
+pub struct CopyGroup {
+    /// Each member's length.
+    size: u64
+    matched: Match
+    /// By path.
+    members: Vec<Copy>
+}
+
+@derive(std.Json)
+pub struct Duplicates {
+    /// Verified groups first, then candidates; each by the space all but one
+    /// copy take, most first.
+    groups: Vec<CopyGroup> = []
+    files: u64 = 0
+    /// How many files and folders couldn't be read.
+    unreadable: u64 = 0
+    /// How many cloud placeholders are the size of another file, so neither
+    /// verified nor ruled out.
+    away: u64 = 0
+    /// Why the scan or the reading stopped early, if it did.
+    stopped: Option<Stop> = .None
+}
+
+/// Those of one group that go to the Trash, and those that stay.
+@derive(std.Json)
+pub struct Copies { keep: Vec<str>, trash: Vec<str> }
+
+/// Which verified copies go to the Trash and which stay, and what that frees
+/// once the Trash is emptied, at least: copies sharing blocks only with each
+/// other free those too.
+@derive(std.Json)
+pub struct Cleanup { groups: Vec<Copies>, frees: u64 }
+
+/// The files of `least` bytes and up in `folder` that are the same as another.
+/// `Calls.stop` ends it early, with what it found by then.
+pub fn duplicates(folder: str, least: u64) -> Duplicates needs { Core } fails { Failure } { read(.Space { ask: .Duplicates { folder: folder.clone(), least } })? }
+
+/// Reviews moving exactly `trash` to the Trash, each a verified copy, and holds
+/// that for a `Confirm`. Refused when it would leave a group without a copy.
+pub fn review_copies(groups: Vec<CopyGroup>, trash: Vec<str>) -> Cleanup needs { Core } fails { Failure } {
+    read(.Space { ask: .ReviewCopies { groups: groups.clone(), trash: trash.clone() } })?
+}

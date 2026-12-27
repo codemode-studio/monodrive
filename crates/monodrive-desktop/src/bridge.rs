@@ -291,7 +291,7 @@ impl Desk {
             Ask::Linux { ask } => ask.answer(&run),
             Ask::Markdown { ask } => ask.answer(&run),
             Ask::Media { ask } => ask.answer(&run),
-            Ask::Names { ask } => ask.answer(),
+            Ask::Names { ask } => ask.answer(&run),
             Ask::Notices { ask } => ask.answer(),
             Ask::Overview { ask } => ask.answer(&run),
             Ask::Plans { ask } => ask.answer(&run),

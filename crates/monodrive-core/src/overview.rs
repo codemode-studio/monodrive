@@ -26,7 +26,7 @@ use crate::paths;
 use crate::places;
 use crate::places::Source;
 use crate::servers;
-use crate::storage::{self, Report, Stop, Taken};
+use crate::storage::{self, Report, Stop, Usage};
 use crate::volumes::{self, Volume, VolumeId, holding};
 use crate::worktrees::{self, Git};
 use layout::{
@@ -46,6 +46,8 @@ const MAX_SUGGESTIONS: usize = 3;
 const REMEASURE: u64 = 60 * 60;
 /// A total this old says how old it is.
 const CURRENT: u64 = 5 * 60;
+/// What a drive's scan keeps: its largest folders, and the rest as one number.
+const SCAN_ROWS: usize = 12;
 /// How many of what the index finds for a name one look goes through, and how
 /// many new repositories it adds.
 const MAX_SEARCHED: usize = 500;
@@ -103,6 +105,15 @@ pub struct Measured {
 }
 
 impl Measured {
+    fn of(usage: Usage, complete: bool, at: u64) -> Self {
+        Self {
+            on_disk: usage.on_disk,
+            unshared: usage.unshared,
+            at,
+            complete,
+        }
+    }
+
     /// How old it is, when it isn't current: "3 days ago".
     pub fn age(&self, now: u64) -> Option<String> {
         age(self.at, now)
@@ -1222,12 +1233,11 @@ pub fn measure(
     if total.stopped == Some(Stop::Cancelled) {
         return None;
     }
-    let size = Measured {
-        on_disk: total.usage.on_disk,
-        unshared: total.usage.unshared,
-        at: now,
-        complete: total.stopped.is_none() && !total.unreadable,
-    };
+    let size = Measured::of(
+        total.usage,
+        total.stopped.is_none() && !total.unreadable,
+        now,
+    );
     let _ = Saved::change(&env.saved(), |saved| saved.measured(folder, size));
     Some(size)
 }
@@ -1256,27 +1266,28 @@ pub fn volume_at<'a>(volumes: &'a [Volume], folder: &Path) -> Option<&'a Volume>
 }
 
 fn scan_of(volume: &Volume, report: &Report, now: u64) -> Scan {
-    let summary = report.summary();
-    let measured = |taken: &Taken| Measured {
-        on_disk: taken.on_disk,
-        unshared: taken.unshared,
-        at: now,
-        complete: taken.complete,
+    let root = report.root();
+    let row = |at: &usize| {
+        let folder = &report.folders[*at];
+        ScanRow {
+            name: crate::paths::name(&folder.path),
+            path: folder.path.clone(),
+            size: Measured::of(folder.usage, !folder.unreadable, now),
+            remote: remote_of(&folder.path),
+        }
     };
+    let largest = root.children.iter().take(SCAN_ROWS);
     Scan {
         volume: VolumeKey::of(volume),
         name: volume.name.clone(),
-        total: measured(&summary.total),
-        rows: summary
-            .folders
-            .iter()
-            .filter(|folder| is_text(&folder.path))
-            .map(|folder| ScanRow {
-                name: crate::paths::name(&folder.path),
-                size: measured(folder),
-                remote: remote_of(&folder.path),
-                path: folder.path.clone(),
-            })
+        total: Measured::of(
+            root.usage,
+            report.stopped.is_none() && !root.unreadable,
+            now,
+        ),
+        rows: largest
+            .filter(|at| is_text(&report.folders[**at].path))
+            .map(row)
             .collect(),
     }
 }

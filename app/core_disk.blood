@@ -168,18 +168,3 @@ pub fn volumes_of(paths: Vec<str>) -> Vec<Option<u64>> needs { Core } fails { Fa
 pub fn within(path: str, folder: str) -> bool {
     path == folder || path.starts_with(if folder.ends_with("/") { folder.clone() } else { "$folder/" })
 }
-
-/// Paths as their parts order them, which comparing the text would not: `/` comes before any other byte.
-pub fn path_order(a: str, b: str) -> std.Ordering {
-    let first: [u8] = a
-    let second: [u8] = b
-    let shared = std.num.min(first.len, second.len)
-    for i in 0..shared {
-        let (x, y) = (first[i], second[i])
-        if x == y { continue }
-        if x == '/' { return .Less }
-        if y == '/' { return .Greater }
-        return x.cmp(y)
-    }
-    a.len().cmp(b.len())
-}

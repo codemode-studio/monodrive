@@ -1,5 +1,4 @@
 use super::*;
-use crate::ops::{Request, Seen};
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 

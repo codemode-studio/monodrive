@@ -78,6 +78,7 @@ impl Sender {
 #[derive(Serialize)]
 pub(crate) enum PagesEvent {
     DuplicatesProgress { items: u64, read: u64 },
+    DuplicatesReading,
 }
 
 #[derive(Deserialize)]

@@ -10,23 +10,6 @@ pub enum ArchivesAsk {
     Stamp { path: str }
     /// Where each name sorts among them, and what an item of its kind is called.
     Rank { items: Vec<Pair<str, EntryKind>> }
-    /// What's directly in a folder, in no order.
-    Inside { folder: str }
-}
-
-/// Something in a folder, for an archive to hold.
-@derive(std.Json)
-pub struct Member {
-    /// `None` when it isn't UTF-8.
-    name: Option<str>
-    kind: EntryKind
-    size: u64 = 0
-    mode: u32 = 0
-    mtime: i64 = 0
-    /// Where a link leads, or `None` when that isn't UTF-8.
-    target: Option<str> = .None
-    /// Why it couldn't be read, if it couldn't.
-    why: Option<str> = .None
 }
 
 /// What a tar archive is compressed with as a whole.
