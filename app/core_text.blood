@@ -17,15 +17,6 @@ pub fn is_unicode_whitespace(c: u32) -> bool {
         || c == 0x2029u32 || c == 0x202fu32 || c == 0x205fu32 || c == 0x3000u32
 }
 
-/// Last index of ASCII byte `needle` in `text`.
-pub fn rfind_byte(text: str, needle: u8) -> Option<u64> {
-    let found: Option<u64> = .None
-    for i in 0..text.len() {
-        if text.byte(i) == needle { found = .Some(i) }
-    }
-    found
-}
-
 /// Decodes UTF-8 lossily, replacing invalid sequences with U+FFFD as Rust does.
 pub fn utf8_lossy(bytes: [u8]) -> str {
     if (try std.text.from_utf8_slice(bytes)) is .Ok(text) { return move text }

@@ -57,6 +57,9 @@ pub(super) enum Ask {
     },
     /// Volume / device identifier for each path, if readable.
     Volumes { paths: Vec<PathBuf> },
+    /// Where the user keeps Documents, Downloads and the rest under `home`, by
+    /// their XDG names. None on macOS, which has no such setting.
+    UserDirs { home: PathBuf },
     /// The size of the picture or video at `path` as it shows.
     Dimensions { path: PathBuf },
 }
@@ -229,6 +232,13 @@ impl Ask {
                     .map(|text| agents::toml_has(text, &table, &key))
                     .collect::<Vec<_>>(),
             ),
+            Self::UserDirs { home } => {
+                #[cfg(target_os = "linux")]
+                let dirs = disk::user_dirs(&home);
+                #[cfg(not(target_os = "linux"))]
+                let dirs = std::iter::once(home).filter_map(|_| None::<(String, PathBuf)>);
+                json(&dirs.into_iter().collect::<Vec<_>>())
+            }
             Self::Dimensions { path } => json(&details::dimensions(&path)),
             Self::Volumes { paths } => json(
                 &paths

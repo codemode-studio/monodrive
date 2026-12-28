@@ -44,7 +44,6 @@ pub fn start_watches() needs { Core } fails { Failure } {
 }
 
 pub fn reduce_motion() -> bool needs { Core } fails { Failure } {
-    if std.os.target() is .Linux { return linux_reduce_motion()? }
     read(.Host { ask: .ReduceMotion })?
 }
 
@@ -73,17 +72,14 @@ pub fn forget_sizes() needs { Core } fails { Failure } {
 }
 
 pub fn host_open(path: str) needs { Core } fails { Failure } {
-    if std.os.target() is .Linux { linux_refuse_placeholders([path.clone()])?; linux_open_path(path)?; return }
     let _: bool = read(.Host { ask: .Open { path: path.clone() } })?
 }
 
 pub fn reveal_path(path: str) needs { Core } fails { Failure } {
-    if std.os.target() is .Linux { linux_reveal(path)?; return }
     let _: bool = read(.Host { ask: .Reveal { path: path.clone() } })?
 }
 
 pub fn open_terminal(path: str, terminal: Option<str>) needs { Core } fails { Failure } {
-    if std.os.target() is .Linux { linux_open_terminal(path, terminal)?; return }
     let _: bool = read(.Host { ask: .Terminal { path: path.clone(), terminal: terminal.clone() } })?
 }
 

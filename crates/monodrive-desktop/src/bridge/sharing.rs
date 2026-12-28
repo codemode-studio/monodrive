@@ -1,24 +1,26 @@
+use super::{Answer, Run, json};
 #[cfg(target_os = "macos")]
-use super::json;
-use super::{Answer, Run};
-#[cfg(target_os = "macos")]
-use crate::{service::Event as DesktopEvent, sharing};
+use crate::service::Event as DesktopEvent;
+use crate::sharing;
 use serde::Deserialize;
+#[cfg(target_os = "macos")]
 use std::path::PathBuf;
 
 #[derive(Deserialize)]
 pub(super) enum Ask {
+    #[cfg(target_os = "macos")]
     ReadAirDrop,
+    #[cfg(target_os = "macos")]
     OpenAirDropSettings,
-    SendAirDrop {
-        paths: Vec<PathBuf>,
-    },
+    #[cfg(target_os = "macos")]
+    SendAirDrop { paths: Vec<PathBuf> },
     ChoosePaths {
         files: bool,
         directories: bool,
         multiple: bool,
         prompt: String,
     },
+    #[cfg(target_os = "macos")]
     ShareMenu {
         paths: Vec<PathBuf>,
         x: f32,
@@ -29,13 +31,17 @@ pub(super) enum Ask {
 
 impl Ask {
     pub(super) fn answer(self, run: &Run) -> Answer {
-        #[cfg(target_os = "macos")]
+        #[cfg(not(target_os = "macos"))]
+        let _ = run;
         match self {
+            #[cfg(target_os = "macos")]
             Self::ReadAirDrop => json(&sharing::read_airdrop()),
+            #[cfg(target_os = "macos")]
             Self::OpenAirDropSettings => {
                 sharing::open_airdrop_settings();
                 json(&())
             }
+            #[cfg(target_os = "macos")]
             Self::SendAirDrop { paths } => {
                 sharing::send_airdrop(&paths)?;
                 json(&())
@@ -55,6 +61,7 @@ impl Ask {
                 });
                 json(&wire)
             }
+            #[cfg(target_os = "macos")]
             Self::ShareMenu {
                 paths,
                 x,
@@ -78,33 +85,6 @@ impl Ask {
                 sharing::share(&paths, x, y, on_localsend)?;
                 json(&())
             }
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            match self {
-                Self::ReadAirDrop | Self::OpenAirDropSettings => {}
-                Self::SendAirDrop { paths } => {
-                    let _ = paths;
-                }
-                Self::ChoosePaths {
-                    files,
-                    directories,
-                    multiple,
-                    prompt,
-                } => {
-                    let _ = (files, directories, multiple, prompt);
-                }
-                Self::ShareMenu {
-                    paths,
-                    x,
-                    y,
-                    localsend,
-                } => {
-                    let _ = (paths, x, y, localsend);
-                }
-            }
-            let _ = run;
-            Err("macOS only".into())
         }
     }
 }

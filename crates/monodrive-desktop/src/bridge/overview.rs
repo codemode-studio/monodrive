@@ -144,16 +144,7 @@ impl Ask {
                     .ok_or("Couldn't locate the Trash folder.")?;
                 json(&Env::new(home, trash, user::user_store()?))
             }
-            Self::Volumes => {
-                #[cfg(target_os = "macos")]
-                {
-                    json(&monodrive_core::volumes::list())
-                }
-                #[cfg(not(target_os = "macos"))]
-                {
-                    json(&Vec::<Volume>::new())
-                }
-            }
+            Self::Volumes => json(&monodrive_core::volumes::list()),
             Self::CloudFolders => {
                 json(&user::home_dir().map_or_else(Vec::new, |home| cloud::folders(&home)))
             }

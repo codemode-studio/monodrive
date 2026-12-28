@@ -7,6 +7,7 @@ pub enum ChangesAsk {
     RequestId
     PreviewNames { paths: Vec<str>, rule: monodrive.owner.Rule }
     AgentChanges { state: str, since: u64, limit: u64 }
+    Eject { mount: str }
     CloudDownload { path: str }
     CloudProgress { paths: Vec<str> }
     CloudRemove { path: str }
@@ -88,6 +89,10 @@ pub fn agent_changes(state: str, since: u64, limit: u64) -> Vec<AgentChange> nee
 pub fn submit_change(request: monodrive.owner.Request) -> monodrive.owner.Outcome needs { Core } fails { Failure } {
     monodrive.owner.send(request, .Window, .None)?
 }
+
+/// Ejects the volume mounted at `mount`, unless a job is using it, and says what
+/// went.
+pub fn eject_volume(mount: str) -> str needs { Core } fails { Failure } { read(.Changes { ask: .Eject { mount: mount.clone() } })? }
 
 pub fn cloud_download(path: str) -> CloudAsked needs { Core } fails { Failure } {
     read(.Changes { ask: .CloudDownload { path: path.clone() } })?

@@ -42,14 +42,10 @@ linear struct Lanes {
     edit_renders: std.sync.Sink<Request>
     /// Live media player control.
     media: std.sync.Sink<Request>
-    /// File icons on Linux, keeping the icon theme and MIME tables warm.
-    icons: std.sync.Sink<Request>
-    /// Grid thumbnails and preview pictures on Linux.
-    pictures: std.sync.Sink<Request>
 }
 
 fn Lanes.close(move lanes: Lanes) {
-    let Lanes { desk: _, analysis, scans, names, plans, folders, shares, places, searches, servers, clouds, saves, changes, previews, sizes, updates, launcher, localsend, edits, edit_renders, media, icons, pictures } = move lanes
+    let Lanes { desk: _, analysis, scans, names, plans, folders, shares, places, searches, servers, clouds, saves, changes, previews, sizes, updates, launcher, localsend, edits, edit_renders, media } = move lanes
     std.sync.Sink.release(move analysis)
     std.sync.Sink.release(move scans)
     std.sync.Sink.release(move names)
@@ -70,8 +66,6 @@ fn Lanes.close(move lanes: Lanes) {
     std.sync.Sink.release(move edits)
     std.sync.Sink.release(move edit_renders)
     std.sync.Sink.release(move media)
-    std.sync.Sink.release(move icons)
-    std.sync.Sink.release(move pictures)
 }
 
 /// False when nothing took `request`.
@@ -126,8 +120,6 @@ fn Lanes.send(lanes: Lanes, request: Request) -> bool needs { Native, core.Calls
         .LocalSend { task } =>
             lanes.localsend.try_send(.Task { reply_id: request.id, task: task.clone() }) is .Ok(_)
         .MeasureFolder { .. } | .ForgetSizes => queue(lanes.desk, lanes.sizes, request)
-        .Icon { .. } => if std.os.target() is .Linux { queue(lanes.desk, lanes.icons, request) } else { submit(request) }
-        .Picture { .. } => if std.os.target() is .Linux { queue(lanes.desk, lanes.pictures, request) } else { submit(request) }
         _ => submit(request)
     }
 }
@@ -220,57 +212,6 @@ priv fn answer_localsend_launcher(task: LocalSendTask, to_localsend: std.sync.Si
     } catch {
         core.Failure.Said(error) => .Failed { error }
         core.Failure.Cancelled => .Done
-    }
-}
-
-fn work_icons_lane(desk: u64, requests: std.sync.Channel<Request>) needs { core.Calls } {
-    let cache: Option<core.LinuxIconCache> = .None
-    loop {
-        let request = try { requests.recv()? } catch { std.sync.ChannelClosed => return }
-        let id = request.id
-        provide { core.Native(desk, id) } {
-            let _ = try {
-                if request.task is .Icon { art, pixels } {
-                    let loaded = if cache is .Some(c) { c } else {
-                        let c = core.load_linux_icon_cache(core.read_linux_env()?, true)?
-                        cache = .Some(c.clone())
-                        move c
-                    }
-                    let files = core.resolve_icon_art(art, loaded)?
-                    core.render_icon_files(files, pixels)?
-                }
-            }
-            core.Calls.end(desk, id)
-        }
-    }
-}
-
-fn work_pictures_lane(desk: u64, requests: std.sync.Channel<Request>) needs { core.Calls } {
-    let env_cache: Option<core.LinuxEnv> = .None
-    let db_cache: Option<core.MimeDb> = .None
-    let seq = 0u64
-    loop {
-        let request = try { requests.recv()? } catch { std.sync.ChannelClosed => return }
-        let id = request.id
-        provide { core.Native(desk, id) } {
-            let _ = try {
-                if request.task is .Picture { path, edge } {
-                    let env = if env_cache is .Some(e) { e } else {
-                        let e = core.read_linux_env()?
-                        env_cache = .Some(e.clone())
-                        move e
-                    }
-                    let db = if db_cache is .Some(d) { d } else {
-                        let d = core.load_mime_db(env)?
-                        db_cache = .Some(d.clone())
-                        move d
-                    }
-                    seq += 1
-                    core.linux_window_picture(path, edge, env, db, seq)?
-                }
-            }
-            core.Calls.end(desk, id)
-        }
     }
 }
 

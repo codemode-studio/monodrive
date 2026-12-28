@@ -1,13 +1,22 @@
-//! Rasterizes an icon file (SVG via resvg, raster via `image`) to straight-alpha
-//! sRGB RGBA8. Icon theme selection, inheritance and lookup live in Blood
-//! (`app/core_linux_icons.blood`).
+//! Icons from the desktop's icon theme as straight-alpha sRGB RGBA8. SVGs draw
+//! through resvg.
 
-use super::unpremultiply_rgba;
+use super::{Art, unpremultiply_rgba};
 use crate::details::Picture;
+use monodrive_core::icon_theme;
 use std::path::Path;
 
+pub(super) fn draw_art(art: &Art, pixels: u32) -> Option<Picture> {
+    let files = match art {
+        Art::Type { ext } => icon_theme::for_type(ext),
+        Art::Folder => icon_theme::for_folder(),
+        Art::Path { path } => icon_theme::for_path(path),
+    };
+    files.iter().find_map(|file| draw_file(file, pixels))
+}
+
 /// `file` drawn `pixels` square, centered, as straight-alpha sRGB RGBA8.
-pub(super) fn draw_file(file: &Path, pixels: u32) -> Option<Picture> {
+fn draw_file(file: &Path, pixels: u32) -> Option<Picture> {
     let rgba = if file
         .extension()
         .and_then(|ext| ext.to_str())
@@ -39,4 +48,29 @@ pub(super) fn draw_file(file: &Path, pixels: u32) -> Option<Picture> {
         height: pixels,
         rgba,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_desktop_entry_draws_its_own_icon() {
+        let dir = tempfile::tempdir().unwrap();
+        let red = dir.path().join("red.svg");
+        std::fs::write(
+            &red,
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><rect width="32" height="32" fill="#ff0000"/></svg>"##,
+        )
+        .unwrap();
+        let path = dir.path().join("good.desktop");
+        let entry = format!(
+            "[Desktop Entry]\nType=Application\nName=Good\nIcon={}\n",
+            red.display()
+        );
+        std::fs::write(&path, entry).unwrap();
+        let drawn = draw_art(&Art::Path { path }, 16).unwrap();
+        let middle = (8 * 16 + 8) * 4;
+        assert_eq!(drawn.rgba[middle..middle + 4], [255, 0, 0, 255]);
+    }
 }

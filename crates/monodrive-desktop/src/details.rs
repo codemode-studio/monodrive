@@ -53,7 +53,6 @@ fn is_pdf(path: &Path) -> bool {
 
 /// Decodes a grid thumbnail or preview image for `path`, sized to at most
 /// `edge.min(FULL_EDGE)` pixels on its longer side, as straight-alpha sRGB RGBA8.
-#[cfg(any(target_os = "macos", test))]
 pub(crate) fn image(path: &Path, edge: u32) -> Option<Picture> {
     if edge == 0 || sizes::needs_consent(path) {
         return None;
@@ -70,20 +69,14 @@ pub(crate) fn image(path: &Path, edge: u32) -> Option<Picture> {
         return Some(pic);
     }
     let bitmap = match preview::classify(path) {
-        Kind::Picture | Kind::Animated => {
+        // Linux's thumbnailers draw formats that don't decode here, such as HEIC.
+        Kind::Picture | Kind::Animated if cfg!(target_os = "macos") => {
             monodrive_core::cloud::without_downloads(|| thumbnails::picture(path, edge).ok())?
         }
-        Kind::Video | Kind::System | Kind::Unplayable => {
-            #[cfg(target_os = "macos")]
-            {
-                monodrive_core::cloud::without_downloads(|| {
-                    thumbnails::generate(path, edge, &|| false).ok()
-                })?
-            }
-            #[cfg(not(target_os = "macos"))]
-            {
-                thumbnails::picture(path, edge).ok()?
-            }
+        Kind::Picture | Kind::Animated | Kind::Video | Kind::System | Kind::Unplayable => {
+            monodrive_core::cloud::without_downloads(|| {
+                thumbnails::generate(path, edge, &|| false).ok()
+            })?
         }
         Kind::Markdown
         | Kind::Html
@@ -95,47 +88,6 @@ pub(crate) fn image(path: &Path, edge: u32) -> Option<Picture> {
         | Kind::NeedsAccess => return None,
     };
     from_bitmap(bitmap)
-}
-
-/// Linux direct picture attempt: returns `Ok(pic)` if decoded directly (or
-/// skipped for non-pictured kinds), or `Err(clamped_edge)` if Blood should run
-/// a freedesktop.org `.thumbnailer`.
-#[cfg(target_os = "linux")]
-pub(crate) fn try_window_picture(path: &Path, edge: u32) -> Result<Option<Picture>, u32> {
-    if edge == 0 || sizes::needs_consent(path) {
-        return Ok(None);
-    }
-    let Ok(meta) = std::fs::metadata(path) else {
-        return Ok(None);
-    };
-    if !meta.is_file() || meta.len() == 0 || !Availability::of(&meta).is_local() {
-        return Ok(None);
-    }
-    let limit = if edge > MAX_EDGE { FULL_EDGE } else { MAX_EDGE };
-    let edge = edge.min(limit);
-    if is_pdf(path)
-        && let Some(pic) = pdf_page(path, 1, edge)
-    {
-        return Ok(Some(pic));
-    }
-    match preview::classify(path) {
-        Kind::Picture | Kind::Animated | Kind::Video | Kind::System | Kind::Unplayable => {
-            if let Ok(bitmap) = thumbnails::picture(path, edge)
-                && let Some(pic) = from_bitmap(bitmap)
-            {
-                return Ok(Some(pic));
-            }
-            Err(edge)
-        }
-        Kind::Markdown
-        | Kind::Html
-        | Kind::Text
-        | Kind::Env
-        | Kind::Archive
-        | Kind::Audio
-        | Kind::NotDownloaded
-        | Kind::NeedsAccess => Ok(None),
-    }
 }
 
 /// Number of pages in a PDF file.

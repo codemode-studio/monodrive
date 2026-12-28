@@ -9,10 +9,10 @@ with its [worktrees](worktrees.md), finding duplicates, Organize, suggested
 names, running a search, LocalSend, editing pictures and video, and the lists of favorites, searches, servers and
 recently opened files.
 
-Linux's desktop integration still decides things in Blood and asks Rust one
-system or library call at a time. It's moving back to core too, so add no new
-rules to it in Blood. Until it has, core holds a copy that GPUI runs, and a fix
-to one is a fix to both.
+Being Linux's default file browser and answering other apps' file dialogs still
+decide things in Blood and ask Rust one system call at a time. They're moving
+to Rust too, so add no new rules to them in Blood. Until they have, GPUI's app
+has its own copy, and a fix to one is a fix to both.
 
 A request goes from the window to a lane, a Blood task of its own, through
 `Lanes.send`. The lane runs `answer`, plain code that may block, and posts
@@ -35,8 +35,6 @@ thread waits, decodes or shapes what grows with the user's files.
   show. `Confirm` carries out that copy, which the window never gets to send back.
 - **Running a program.** `core_proc.blood` starts, reads, signals and reaps one.
   Updates go through it, and Blood decides what they mean.
-- **Linux.** `core.native` asks `core_linux.blood` first, which answers what
-  Linux needs from files, D-Bus and Wayland; Rust there only makes those calls.
 - **State lanes share.** What outlives one request sits in
   `LaneMemory`. LocalSend's is an actor on a lane of its own, which keeps what
   the windows show and hears the rest from core through the one blocking `Next`.

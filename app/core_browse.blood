@@ -4,7 +4,7 @@ namespace monodrive.core
 pub enum BrowseAsk {
     NeedsConsent { path: str }
     Free { path: str }
-    Folder { path: str, hidden: bool, sort: monodrive.Order, group: Option<str> }
+    Folder { path: str, hidden: bool, sort: monodrive.Order, group: Option<str>, takes: Option<Vec<str>> }
     Trash { trash: str, volumes: Vec<Volume>, sort: monodrive.Order, group: Option<str> }
     Recents { store: Store, group: Option<str> }
     Search { search: monodrive.Query, limit: u64 }
@@ -68,24 +68,7 @@ pub fn free(path: str) -> Option<u64> needs { Core } fails { Failure } { browse(
 
 /// `from`'s own folder, or another as `from` lists its own.
 pub fn folder(path: str, from: monodrive.Browse, group: Option<str>) -> Packed needs { Core } fails { Failure } {
-    let out = packed(.Folder { path: path.clone(), hidden: from.hidden, sort: from.sort.clone(), group: group.clone() })?
-    if std.os.target() is .Linux && from.takes is .Some(globs) {
-        dim_unmatched(mut out, globs)
-    }
-    move out
-}
-
-priv fn dim_unmatched(mut out: Packed, globs: Vec<str>) {
-    for i in 0..out.count {
-        let start = std.bytes.load_u64_le(out.block.view_of(), out.base + i * 8)
-        let flags = out.block[start]
-        if (flags & 3u8) == 1u8 { continue } // Dir is never dimmed
-        let len = std.bytes.load_u32_le(out.block.view_of(), start + 17).to_u64()
-        let name = std.text.from_utf8_slice(out.block.view_range(start + 21, start + 21 + len)) ?? ""
-        let matched = false
-        for g in globs { if linux_name_matches(g, name) { matched = true; break } }
-        if !matched { out.block[start] = flags | 64u8 }
-    }
+    packed(.Folder { path: path.clone(), hidden: from.hidden, sort: from.sort.clone(), group: group.clone(), takes: from.takes.clone() })?
 }
 
 pub fn trash(env: Env, volumes: Vec<Volume>, sort: monodrive.Order, group: Option<str>) -> Packed needs { Core } fails { Failure } {

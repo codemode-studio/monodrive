@@ -10,6 +10,8 @@ pub mod edits;
 pub mod entries;
 #[cfg(target_os = "linux")]
 pub mod hyprland;
+#[cfg(target_os = "linux")]
+pub mod icon_theme;
 pub mod index;
 pub mod info;
 pub mod localsend;

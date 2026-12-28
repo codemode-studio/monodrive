@@ -28,6 +28,9 @@ pub(super) enum Ask {
         hidden: bool,
         sort: Sort,
         group: Option<GroupBy>,
+        /// Patterns for the names an app's file dialog takes, which leaves the
+        /// other files dimmed.
+        takes: Option<Vec<String>>,
     },
     Trash {
         trash: PathBuf,
@@ -99,9 +102,22 @@ pub(super) struct Row<'a> {
 const PLACEHOLDER: u8 = 1 << 2;
 /// Its path isn't text, so nothing can act on it.
 const LOST: u8 = 1 << 3;
+/// An app's file dialog doesn't take it.
+const DIMMED: u8 = 64;
 const ARCHIVE: u8 = 1 << 4;
 const BUNDLE: u8 = 1 << 5;
 const HAS_PATH: u8 = 1 << 7;
+
+#[cfg(target_os = "linux")]
+fn takes_name(glob: &str, entry: &Entry) -> bool {
+    monodrive_core::apps::name_matches(glob, &entry.name)
+}
+
+/// Only Linux has other apps' file dialogs here.
+#[cfg(not(target_os = "linux"))]
+fn takes_name(_: &str, _: &Entry) -> bool {
+    true
+}
 
 fn row(entry: &Entry, in_folder: bool) -> Row<'_> {
     let path = entry.path.to_str();
@@ -182,11 +198,23 @@ impl Ask {
                 hidden,
                 sort,
                 group,
+                takes,
             } => {
                 let found = entries::list_dir(&path, hidden, sort)
                     .map_err(|e| format!("{}: {e}", path.display()))?;
                 let (head, found) = listed(found, group);
-                pack(&head, found.iter().map(|entry| row(entry, true)))
+                let dimmed = |entry: &Entry| {
+                    entry.kind != Kind::Dir
+                        && takes
+                            .as_ref()
+                            .is_some_and(|globs| !globs.iter().any(|glob| takes_name(glob, entry)))
+                };
+                let rows = found.iter().map(|entry| {
+                    let mut row = row(entry, true);
+                    row.flags |= if dimmed(entry) { DIMMED } else { 0 };
+                    row
+                });
+                pack(&head, rows)
             }
             Self::Trash {
                 trash,

@@ -21,10 +21,15 @@ pub enum DiskAsk {
     TomlHave { texts: Vec<str>, table: str, key: str }
     Volumes { paths: Vec<str> }
     Dimensions { path: str }
+    UserDirs { home: str }
 }
 
 /// The item itself at each path and how it is, or why there's none.
 pub fn look(paths: Vec<str>) -> Vec<monodrive.owner.Try<monodrive.owner.Found>> needs { Core } fails { Failure } { read(.Disk { ask: .Look { paths: paths.clone() } })? }
+
+/// Where the user keeps Documents, Downloads and the rest, by their XDG names.
+/// None on macOS, which has no such setting.
+pub fn user_dirs(home: str) -> Vec<Pair<str, str>> needs { Core } fails { Failure } { read(.Disk { ask: .UserDirs { home: home.clone() } })? }
 
 /// The size of the picture or video at `path` as it shows.
 pub fn image_dimensions(path: str) -> Option<Pair<u64, u64>> needs { Core } fails { Failure } { read(.Disk { ask: .Dimensions { path: path.clone() } })? }

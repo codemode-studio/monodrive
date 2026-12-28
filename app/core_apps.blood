@@ -1,0 +1,24 @@
+namespace monodrive.core
+
+@derive(std.Json)
+pub enum AppsAsk {
+    Offered { files: Vec<str> }
+    OpenWith { files: Vec<str>, app: str }
+    MakeDefault { app: str, like: str }
+    Installed { id: str }
+}
+
+/// The apps that open all of `files`, the default first.
+pub fn list_handlers(files: Vec<str>) -> monodrive.Handlers needs { Core } fails { Failure } { read(.Apps { ask: .Offered { files: files.clone() } })? }
+
+/// Opens `files` with `app`, if they're here and it's still offered.
+pub fn open_with_handler(files: Vec<str>, app: str) needs { Core } fails { Failure } {
+    let _ = Core.ask(.Apps { ask: .OpenWith { files: files.clone(), app: app.clone() } })?
+}
+
+/// Makes `app` open every file of `like`'s type.
+pub fn set_default_handler(app: str, like: str) needs { Core } fails { Failure } {
+    let _ = Core.ask(.Apps { ask: .MakeDefault { app: app.clone(), like: like.clone() } })?
+}
+
+pub fn has_app(id: str) -> bool needs { Core } fails { Failure } { read(.Apps { ask: .Installed { id: id.clone() } })? }

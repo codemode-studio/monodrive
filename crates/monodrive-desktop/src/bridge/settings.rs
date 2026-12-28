@@ -3,12 +3,10 @@
 //! payloads/POSTs and onboarding rules live in Blood.
 
 use super::{Answer, Run, absolute, json};
-#[cfg(target_os = "macos")]
-use crate::platform;
-use crate::settings;
-#[cfg(target_os = "macos")]
-use monodrive_core::updates;
-use monodrive_core::{mcp, support_dir, usage};
+use crate::{platform, settings};
+#[cfg(target_os = "linux")]
+use monodrive_core::{hyprland, omarchy};
+use monodrive_core::{mcp, support_dir, updates, usage};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -27,20 +25,16 @@ pub(super) enum Ask {
         dir: PathBuf,
     },
     NewUsageId,
-    #[cfg(target_os = "macos")]
     InstalledApp,
-    #[cfg(target_os = "macos")]
     InstallUpdate {
         file: PathBuf,
         published: String,
         version: String,
         app: PathBuf,
     },
-    #[cfg(target_os = "macos")]
     Relaunch {
         path: Option<PathBuf>,
     },
-    #[cfg(target_os = "macos")]
     OpenUrl {
         url: String,
     },
@@ -52,6 +46,60 @@ pub(super) enum Ask {
     },
     StartIndex,
     IndexStatus,
+    /// The desktop's theme, on Omarchy.
+    #[cfg(target_os = "linux")]
+    Omarchy,
+    /// Whether the desktop places windows by rules Monodrive may add.
+    #[cfg(target_os = "linux")]
+    PlacesWindows,
+    /// Has the desktop float this app's windows, or tile them.
+    #[cfg(target_os = "linux")]
+    FloatWindows {
+        float: bool,
+    },
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Serialize)]
+struct Theme {
+    light: bool,
+    surface: u32,
+    content: u32,
+    accent: u32,
+    selection: u32,
+    corners: Option<u32>,
+    font: Option<String>,
+    syntax: [u32; 11],
+}
+
+#[cfg(target_os = "linux")]
+impl From<omarchy::Colors> for Theme {
+    fn from(colors: omarchy::Colors) -> Self {
+        let ink = |named: Option<omarchy::Color>| named.unwrap_or(colors.foreground).0;
+        Self {
+            light: colors.light(),
+            surface: colors.background.0,
+            content: colors.foreground.0,
+            accent: colors.accent.0,
+            selection: colors.selection().0,
+            corners: omarchy::corners(),
+            font: omarchy::font(),
+            syntax: [
+                colors.magenta,
+                colors.blue,
+                colors.green,
+                colors.cyan,
+                colors.red,
+                colors.orange.or(colors.yellow),
+                colors.muted,
+                colors.bright_blue.or(colors.blue),
+                colors.yellow,
+                colors.bright_red.or(colors.red),
+                colors.bright_magenta.or(colors.magenta),
+            ]
+            .map(ink),
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -136,11 +184,9 @@ impl Ask {
                 json(&path.to_string_lossy().into_owned())
             }
             Self::NewUsageId => json(&usage::new_id()),
-            #[cfg(target_os = "macos")]
             Self::InstalledApp => {
                 json(&updates::installed_app().map(|p| p.to_string_lossy().into_owned()))
             }
-            #[cfg(target_os = "macos")]
             Self::InstallUpdate {
                 file,
                 published,
@@ -151,12 +197,10 @@ impl Ask {
                 updates::install_downloaded(&file, &published, &version, &app)?;
                 json(&restart.map(|p| p.to_string_lossy().into_owned()))
             }
-            #[cfg(target_os = "macos")]
             Self::Relaunch { path } => {
                 platform::relaunch(path.as_deref())?;
                 json(&true)
             }
-            #[cfg(target_os = "macos")]
             Self::OpenUrl { url } => {
                 platform::open_url(&url)?;
                 json(&true)
@@ -167,6 +211,15 @@ impl Ask {
             Self::SetGateHeld { held } => {
                 run.desk.gate.set_held(held);
                 json(&true)
+            }
+            #[cfg(target_os = "linux")]
+            Self::Omarchy => json(&omarchy::colors().map(Theme::from)),
+            #[cfg(target_os = "linux")]
+            Self::PlacesWindows => json(&hyprland::takes_window_rules()),
+            #[cfg(target_os = "linux")]
+            Self::FloatWindows { float } => {
+                hyprland::float_windows("monodrive", float)?;
+                json(&())
             }
             Self::StartIndex => {
                 run.desk.gate.spawn_start(run.desk.replies.clone());

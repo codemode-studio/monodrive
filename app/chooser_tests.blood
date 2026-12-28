@@ -98,9 +98,7 @@ test "a dialog wears the desktop's theme, alone or beside windows that already h
     a.apply(Reply { id: 0, event: .Picker { dialog: picker.clone() } })
     let asked = for request in a.windows[0].outbox { if request.task is .SettingsOp { op: .ReadOmarchy } { break true } } else { false }
     assert asked && !a.waiting
-    a.apply(Reply { id: 0, event: .Omarchy { theme: .Some(omarchy_from_core(core.OmarchyColors {
-        background: 0x1a1b26u32, foreground: 0xc0caf5u32, accent: 0x7aa2f7u32
-    }, .None, .None)) } })
+    a.apply(Reply { id: 0, event: .Omarchy { theme: .Some(Omarchy { light: false, surface: 0x1a1b26u32, content: 0xc0caf5u32, accent: 0x7aa2f7u32, selection: 0x1a1b26u32 }) } })
     a.apply(Reply { id: 0, event: .Picker { dialog: move picker } })
     a.add(Location { path: "/work" })
     assert a.windows.len() == 3 && a.windows[1].omarchy.is_some() && a.windows[2].omarchy.is_some()

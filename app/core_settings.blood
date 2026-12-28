@@ -22,6 +22,9 @@ pub enum SettingsAsk {
     SetGateHeld { held: bool }
     StartIndex
     IndexStatus
+    Omarchy
+    PlacesWindows
+    FloatWindows { float: bool }
 }
 
 @derive(std.Json)
@@ -125,36 +128,14 @@ pub struct IndexStatus {
     full_disk_access: Option<bool> = .None
 }
 
-@derive(std.Json, Copy, Eq)
-@std.Json(rename_all: "lowercase")
-pub enum OmarchyMode { Light, Dark }
+/// The desktop's theme, on Omarchy.
+pub fn omarchy() -> Option<monodrive.Omarchy> needs { Core } fails { Failure } { read(.Settings { ask: .Omarchy })? }
 
-@derive(std.Json)
-pub struct OmarchyColors {
-    mode: Option<OmarchyMode> = .None
-    background: u32
-    foreground: u32
-    accent: u32
-    selection: Option<u32> = .None
-    muted: Option<u32> = .None
-    red: Option<u32> = .None
-    orange: Option<u32> = .None
-    yellow: Option<u32> = .None
-    green: Option<u32> = .None
-    cyan: Option<u32> = .None
-    blue: Option<u32> = .None
-    magenta: Option<u32> = .None
-    bright_red: Option<u32> = .None
-    bright_blue: Option<u32> = .None
-    bright_magenta: Option<u32> = .None
-}
+/// Whether the desktop places windows by rules Monodrive may add.
+pub fn places_windows() -> bool needs { Core } fails { Failure } { read(.Settings { ask: .PlacesWindows })? }
 
-@derive(std.Json)
-pub struct OmarchyInfo {
-    colors: Option<OmarchyColors> = .None
-    corners: Option<u32> = .None
-    font: Option<str> = .None
-}
+/// Has the desktop float this app's windows, or tile them.
+pub fn float_windows(float: bool) needs { Core } fails { Failure } { let _ = Core.ask(.Settings { ask: .FloatWindows { float } })? }
 
 pub fn agent_tools() -> Vec<monodrive.McpTool> needs { Core } fails { Failure } { read(.Settings { ask: .Tools })? }
 
@@ -293,27 +274,20 @@ pub fn new_usage_id() -> str needs { Core } fails { Failure } {
 }
 
 pub fn installed_app() -> Option<str> needs { Core } fails { Failure } {
-    if std.os.target() is .Linux { return linux_installed_app()? }
     read(.Settings { ask: .InstalledApp })?
 }
 
 pub fn install_downloaded(file: str, published: str, version: str, app: str) -> Option<str> needs { Core } fails { Failure } {
-    if std.os.target() is .Linux {
-        linux_put_in_place(file, published, version, build_info()?.arch, app)?
-        return .Some(app.clone())
-    }
     read(.Settings { ask: .InstallUpdate {
         file: file.clone(), published: published.clone(), version: version.clone(), app: app.clone()
     } })?
 }
 
 pub fn relaunch(path: Option<str> = .None) needs { Core } fails { Failure } {
-    if std.os.target() is .Linux { linux_relaunch(path)?; return }
     let _: bool = read(.Settings { ask: .Relaunch { path: path.clone() } })?
 }
 
 pub fn open_url(url: str) needs { Core } fails { Failure } {
-    if std.os.target() is .Linux { linux_open_url(url)?; return }
     let _: bool = read(.Settings { ask: .OpenUrl { url: url.clone() } })?
 }
 

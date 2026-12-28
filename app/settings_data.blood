@@ -49,7 +49,7 @@ fn installed_terminals(selected: Option<str>, os: std.os.Os) -> Vec<TerminalOpti
     let out: Vec<TerminalOption> = []
     for item in list {
         let (id, name, bundle_id) = item
-        if id == default_id || id == chosen || (bundle_id != "" && core.has_app_on(os, bundle_id)?) {
+        if id == default_id || id == chosen || (bundle_id != "" && core.has_app(bundle_id)?) {
             out.push(TerminalOption { id: id.clone(), name: name.clone() })
         }
     }
@@ -61,7 +61,7 @@ fn read_settings_meta(terminal: Option<str>) -> SettingsMeta needs { core.Core }
     let env = core.agent_env()?
     let tools = core.agent_tools()?
     let terminals = installed_terminals(terminal, std.os.target())?
-    let tiling = if std.os.target() is .Linux { core.takes_window_rules()? } else { false }
+    let tiling = if std.os.target() is .Linux { core.places_windows()? } else { false }
     SettingsMeta {
         version: info.version.clone()
         terminals: move terminals
@@ -75,8 +75,8 @@ fn read_settings_meta(terminal: Option<str>) -> SettingsMeta needs { core.Core }
 
 fn apply_placement(placement: str) needs { core.Core } fails { core.Failure } {
     if !(std.os.target() is .Linux) { return }
-    if !core.takes_window_rules()? { return }
-    core.float_windows("monodrive", placement == "floating")?
+    if !core.places_windows()? { return }
+    core.float_windows(placement == "floating")?
 }
 
 fn choose_background() -> Event needs { core.Core } fails { core.Failure } {
@@ -144,51 +144,6 @@ fn usage_set(memory: std.sync.Mutex<LaneMemory>, on: bool) -> UsageEvent needs {
     report_usage(memory, usage)?
 }
 
-priv fn omarchy_light(colors: core.OmarchyColors) -> bool {
-    match colors.mode {
-        .Some(.Light) => true
-        .Some(.Dark) => false
-        .None => {
-            let r = (colors.background >> 16u32) & 0xffu32
-            let g = (colors.background >> 8u32) & 0xffu32
-            let b = colors.background & 0xffu32
-            299u32 * r + 587u32 * g + 114u32 * b > 127_500u32
-        }
-    }
-}
-
-priv fn pick_color(first: Option<u32>, second: Option<u32>, fallback: u32) -> u32 {
-    first ?? (second ?? fallback)
-}
-
-fn omarchy_from_core(colors: core.OmarchyColors, corners: Option<u32>, font: Option<str>) -> Omarchy {
-    let text = colors.foreground
-    Omarchy {
-        light: omarchy_light(colors)
-        surface: colors.background
-        content: text
-        accent: colors.accent
-        selection: colors.selection ?? colors.background
-        corners
-        font: font.clone()
-        syntax: [
-            pick_color(colors.magenta, .None, text),
-            pick_color(colors.blue, .None, text),
-            pick_color(colors.green, .None, text),
-            pick_color(colors.cyan, .None, text),
-            pick_color(colors.red, .None, text),
-            pick_color(colors.orange, colors.yellow, text),
-            pick_color(colors.muted, .None, text),
-            pick_color(colors.bright_blue, colors.blue, text),
-            pick_color(colors.yellow, .None, text),
-            pick_color(colors.bright_red, colors.red, text),
-            pick_color(colors.bright_magenta, colors.magenta, text)
-        ]
-    }
-}
-
 fn read_omarchy() -> Option<Omarchy> needs { core.Core } fails { core.Failure } {
-    if !(std.os.target() is .Linux) { return .None }
-    let .Some(colors) = core.omarchy_colors()? else { return .None }
-    .Some(omarchy_from_core(colors, core.omarchy_corners()?, core.omarchy_font()?))
+    if std.os.target() is .Linux { core.omarchy()? } else { .None }
 }

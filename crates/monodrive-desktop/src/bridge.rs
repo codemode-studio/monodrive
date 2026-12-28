@@ -2,6 +2,7 @@
 //! of Blood's threads, answered with core's own types. Each module takes one
 //! area's asks. Wording, sorting, grouping and sequencing belong to Blood.
 
+mod apps;
 pub(crate) mod archives;
 mod browse;
 mod changes;
@@ -52,6 +53,7 @@ use std::{
 
 #[derive(Deserialize)]
 enum Ask {
+    Apps { ask: apps::Ask },
     Archives { ask: archives::Ask },
     Browse { ask: browse::Ask },
     Changes { ask: changes::Ask },
@@ -281,6 +283,7 @@ impl Desk {
             mount,
         };
         let answer = catch_unwind(AssertUnwindSafe(|| match ask? {
+            Ask::Apps { ask } => ask.answer(),
             Ask::Archives { ask } => ask.answer(&run),
             Ask::Browse { ask } => ask.answer(&run),
             Ask::Changes { ask } => ask.answer(&run),
@@ -289,7 +292,7 @@ impl Desk {
             Ask::Files { ask } => ask.answer(),
             Ask::LocalSend { ask } => ask.answer(&run),
             Ask::Host { ask } => ask.answer(&run),
-            Ask::Linux { ask } => ask.answer(&run),
+            Ask::Linux { ask } => ask.answer(),
             Ask::Markdown { ask } => ask.answer(&run),
             Ask::Media { ask } => ask.answer(&run),
             Ask::Names { ask } => ask.answer(&run),

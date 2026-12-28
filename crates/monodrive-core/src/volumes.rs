@@ -3,19 +3,15 @@
 //! volume's contents, so nothing here raises a privacy prompt.
 
 use serde::{Deserialize, Serialize};
-use std::path::Path;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[cfg_attr(target_os = "macos", path = "volumes/macos.rs")]
 #[cfg_attr(target_os = "linux", path = "volumes/linux.rs")]
 #[cfg_attr(windows, path = "volumes/windows.rs")]
 mod platform;
 use platform::FIXED_DISKS_EJECT;
-pub(crate) use platform::mounted;
-#[cfg(all(target_os = "linux", feature = "test-support"))]
-pub use platform::parity;
-pub use platform::unmount;
 pub use platform::{Watch, watch};
+pub(crate) use platform::{mounted, unmount};
 
 /// Which volume this is, whatever it's called and wherever it's mounted.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

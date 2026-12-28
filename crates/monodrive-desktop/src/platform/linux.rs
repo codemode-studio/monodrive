@@ -1,11 +1,12 @@
 //! Linux session D-Bus server: single-instance handoff (`OWN_NAME`),
 //! `org.freedesktop.FileManager1`, and the `xdg-desktop-portal` FileChooser
-//! backend registration. Path/app/terminal/relaunch logic lives in Blood
-//! (`app/core_linux_platform.blood`).
+//! backend registration. Also opens files, web pages and terminals.
 
 use crate::chooser;
 use monodrive_core::reveal::Asker;
+use std::io;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::{Arc, OnceLock};
 use zbus::blocking::Connection;
 use zbus::fdo::RequestNameFlags;
@@ -159,9 +160,7 @@ pub(crate) fn sync_file_browser_bus(on: bool) {
 }
 
 fn hand_off(bus: &Connection, folder: Option<&Path>) -> Result<(), String> {
-    let token = std::env::var("XDG_ACTIVATION_TOKEN")
-        .or_else(|_| std::env::var("DESKTOP_STARTUP_ID"))
-        .unwrap_or_default();
+    let token = activation_token();
     let sent = match folder {
         Some(folder) => {
             let abs = super::abs_path(folder)?;
@@ -204,4 +203,140 @@ fn decode_uris(uris: &[String]) -> Vec<PathBuf> {
     uris.iter()
         .filter_map(|uri| url::Url::parse(uri).ok()?.to_file_path().ok())
         .collect()
+}
+
+/// Starts `command` with no terminal of ours, and reaps it when it exits. What it
+/// opens may outlive this process.
+fn start(command: &mut Command) -> io::Result<()> {
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    std::thread::spawn(move || child.wait());
+    Ok(())
+}
+
+/// Opens a web page in the default browser.
+pub(crate) fn open_url(url: &str) -> Result<(), String> {
+    hand_over(url.as_ref(), url)
+}
+
+/// Opens `path` with the default app for it.
+pub(crate) fn open(path: &Path) -> Result<(), String> {
+    let path = super::existing_path(path)?;
+    hand_over(path.as_ref(), &path.display().to_string())
+}
+
+fn hand_over(what: &std::ffi::OsStr, shown: &str) -> Result<(), String> {
+    match start(Command::new("xdg-open").arg(what)) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            start(Command::new("gio").arg("open").arg(what))
+                .map_err(|e| format!("{shown}: couldn't run xdg-open or gio: {e}"))
+        }
+        done => done.map_err(|e| format!("{shown}: couldn't run xdg-open: {e}")),
+    }
+}
+
+/// Has the file manager show `path` selected, or opens its folder when none
+/// answers.
+pub(crate) fn reveal(path: &Path) -> Result<(), String> {
+    let path = super::existing_entry(path)?;
+    let uri = url::Url::from_file_path(&path)
+        .map_err(|()| format!("{}: not an absolute file path", path.display()))?;
+    let shown = Connection::session().and_then(|bus| {
+        bus.call_method(
+            Some(FILE_MANAGER),
+            FILE_MANAGER_PATH,
+            Some(FILE_MANAGER),
+            "ShowItems",
+            &(vec![String::from(uri)], activation_token()),
+        )
+    });
+    match shown {
+        Ok(_) => Ok(()),
+        Err(_) => open(path.parent().unwrap_or(&path)),
+    }
+}
+
+fn activation_token() -> String {
+    std::env::var("XDG_ACTIVATION_TOKEN")
+        .or_else(|_| std::env::var("DESKTOP_STARTUP_ID"))
+        .unwrap_or_default()
+}
+
+/// Opens the terminal `chosen` at `folder`, or without one the desktop's own.
+pub(crate) fn terminal(folder: &Path, chosen: Option<&str>) -> Result<(), String> {
+    let folder = super::existing_dir(folder)?;
+    if let Some(chosen) = chosen.filter(|chosen| !["", "system"].contains(chosen)) {
+        return start(&mut at_folder(chosen, &folder))
+            .map_err(|e| format!("{chosen} couldn't start: {e}"));
+    }
+    let named = std::env::var("TERMINAL").unwrap_or_default();
+    let known = [
+        "xdg-terminal-exec",
+        &named,
+        "ghostty",
+        "alacritty",
+        "kitty",
+        "foot",
+        "wezterm",
+        "x-terminal-emulator",
+    ];
+    for program in known.into_iter().filter(|program| !program.is_empty()) {
+        match start(&mut at_folder(program, &folder)) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            started => return started.map_err(|e| format!("{program} couldn't start: {e}")),
+        }
+    }
+    Err("No terminal emulator found (tried xdg-terminal-exec and common terminals).".into())
+}
+
+fn at_folder(program: &str, folder: &Path) -> Command {
+    let mut command = Command::new(program);
+    command.current_dir(folder);
+    let mut joined = std::ffi::OsString::from("--working-directory=");
+    joined.push(folder);
+    match Path::new(program)
+        .file_name()
+        .and_then(|name| name.to_str())
+    {
+        Some("ghostty" | "foot") => command.arg(joined),
+        Some("alacritty") => command.arg("--working-directory").arg(folder),
+        Some("kitty") => command.arg("--directory").arg(folder),
+        Some("wezterm") => command.args(["start", "--cwd"]).arg(folder),
+        _ => &mut command,
+    };
+    command
+}
+
+/// Whether GTK's settings turn animations off.
+pub(crate) fn reduce_motion() -> bool {
+    let settings = std::env::home_dir()
+        .and_then(|home| std::fs::read_to_string(home.join(".config/gtk-3.0/settings.ini")).ok());
+    settings.is_some_and(|settings| {
+        settings
+            .lines()
+            .filter_map(|line| {
+                let value = line.strip_prefix("gtk-enable-animations")?.trim_start();
+                Some(value.strip_prefix('=')?.trim())
+            })
+            .any(|value| ["0", "false", "False"].contains(&value))
+    })
+}
+
+/// Starts `target`, or this app, once this process exits.
+pub(crate) fn relaunch(target: Option<&Path>) -> Result<(), String> {
+    let target = match target {
+        Some(target) => target.to_path_buf(),
+        None => monodrive_core::current_exe().map_err(|e| e.to_string())?,
+    };
+    let script = r#"while kill -0 "$1" 2>/dev/null; do sleep 0.1; done; exec "$2""#;
+    let pid = std::process::id().to_string();
+    start(
+        Command::new("/bin/sh")
+            .args(["-c", script, "monodrive-relaunch", &pid])
+            .arg(target),
+    )
+    .map_err(|e| format!("couldn't relaunch Monodrive: {e}"))
 }

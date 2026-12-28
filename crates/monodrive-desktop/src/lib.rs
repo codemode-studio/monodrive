@@ -18,7 +18,6 @@ mod platform;
 mod quick_look;
 mod service;
 mod settings;
-#[cfg(target_os = "macos")]
 mod sharing;
 mod storage;
 mod syntax;

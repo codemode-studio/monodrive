@@ -1,6 +1,6 @@
 use super::{Answer, Run, json};
 use monodrive_core::{
-    cloud,
+    Origin, cloud,
     ops::{self, Request, rename},
 };
 use serde::Deserialize;
@@ -26,6 +26,10 @@ pub(super) enum Ask {
         state: PathBuf,
         since: u64,
         limit: usize,
+    },
+    /// Ejects the volume mounted at `mount`, and says what went.
+    Eject {
+        mount: PathBuf,
     },
     CloudDownload {
         path: PathBuf,
@@ -65,6 +69,9 @@ impl Ask {
                     trash: PathBuf::new(),
                 };
                 json(&ops::agent_changes(&paths, since, limit))
+            }
+            Self::Eject { mount } => {
+                json(&run.with_client(|owner| owner.eject(&mount, &Origin::Window))?)
             }
             Self::CloudDownload { path } => json(&cloud::download(&path)?),
             Self::CloudProgress { paths } => {

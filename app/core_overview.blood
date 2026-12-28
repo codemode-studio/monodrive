@@ -38,6 +38,11 @@ pub struct Volume {
     system: Option<u64> = .None
 }
 
+/// Whether Eject is offered for `volume`, as core's `Volume::ejects` has it.
+pub fn ejects(volume: Volume) -> bool {
+    !volume.startup && (std.os.target() is .MacOs || volume.network || volume.ejectable || volume.removable)
+}
+
 @derive(std.Json)
 pub struct CloudFolder { name: str, path: str }
 

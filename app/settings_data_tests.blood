@@ -352,37 +352,7 @@ test "concurrent settings saves merge cleanly without losing keys, and agent CLI
 layer FakeSettingsEnvCore: core.Core {
     fn ask(ask: core.Ask) -> Vec<u8> fails { core.Failure } {
         match ask {
-            .Linux { ask: .Env { keys } } => {
-                let out: Vec<Option<str>> = []
-                for k in keys {
-                    if k == "XDG_DATA_DIRS" { out.push(.Some("/fake/share")) }
-                    else { out.push(.None) }
-                }
-                std.bytes.of_str(std.json.encode(out))
-            }
-            .Linux { ask: .WalkFiles { roots, .. } } => {
-                let out: Vec<Vec<str>> = []
-                for r in roots {
-                    if r == "/fake/share/applications" { out.push(["/fake/share/applications/kitty.desktop"]) }
-                    else { out.push([]) }
-                }
-                std.bytes.of_str(std.json.encode(out))
-            }
-            .Disk { ask: .Texts { paths } } => {
-                let out: Vec<Option<str>> = []
-                for p in paths {
-                    if p == "/fake/share/applications/kitty.desktop" {
-                        out.push(.Some("[Desktop Entry]\nType=Application\nName=Kitty\n"))
-                    } else { out.push(.None) }
-                }
-                std.bytes.of_str(std.json.encode(out))
-            }
-            .Linux { ask: .MacWithBundleId { id } } => {
-                let found: Option<core.App> = if id == "com.googlecode.iterm2" {
-                    .Some(core.App { name: "iTerm", bundle_id: .Some(id.clone()), path: "/Applications/iTerm.app" })
-                } else { .None }
-                std.bytes.of_str(std.json.encode(found))
-            }
+            .Apps { ask: .Installed { id } } => std.bytes.of_str(std.json.encode(id == "kitty.desktop" || id == "com.googlecode.iterm2"))
             .Settings { ask: .FullDiskAccess } => std.bytes.of_str("true")
             .Settings { ask: .GateHeld } => std.bytes.of_str("true")
             .Settings { ask: .SetGateHeld { .. } } => std.bytes.of_str("true")
@@ -440,26 +410,4 @@ test "settings meta helpers, terminals, onboarding paths and index status match 
     for unknown in [core.IndexProgress.Listing { listed: 2_000_000, estimate: .None }, .Listing { listed: 1, estimate: .Some(0) }, .NotStarted { saved: true }, .Following] {
         assert index_at(unknown).fraction.is_none()
     }
-}
-
-test "omarchy theme shaping infers lightness and maps all 11 syntax colors with fallbacks" {
-    let dark = omarchy_from_core(core.OmarchyColors {
-        background: 0x1a1b26u32, foreground: 0xc0caf5u32, accent: 0x7aa2f7u32
-        red: .Some(0xf7768eu32), yellow: .Some(0xe0af68u32), blue: .Some(0x7aa2f7u32), magenta: .Some(0xbb9af7u32)
-    }, .Some(6u32), .Some("JetBrains Mono"))
-    assert !dark.light
-    assert dark.selection == 0x1a1b26u32
-    assert dark.corners == .Some(6u32) && dark.font == .Some("JetBrains Mono")
-    // orange falls back to yellow; bright_blue to blue; bright_red to red; bright_magenta to magenta; missing green/cyan/muted to foreground.
-    assert dark.syntax[0] == 0xbb9af7u32
-    assert dark.syntax[2] == 0xc0caf5u32
-    assert dark.syntax[5] == 0xe0af68u32
-    assert dark.syntax[7] == 0x7aa2f7u32
-    assert dark.syntax[9] == 0xf7768eu32
-    assert dark.syntax[10] == 0xbb9af7u32
-
-    let light = omarchy_from_core(core.OmarchyColors {
-        background: 0xfaf4edu32, foreground: 0x222222u32, accent: 0x112233u32, selection: .Some(0xdddddd)
-    }, .None, .None)
-    assert light.light && light.selection == 0xddddddu32
 }

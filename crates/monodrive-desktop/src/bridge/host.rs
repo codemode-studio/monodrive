@@ -13,9 +13,7 @@ use crate::{
     feedback, notify, platform, quick_look,
     service::{Event, OpenTarget},
 };
-#[cfg(target_os = "macos")]
-use monodrive_core::cloud;
-use monodrive_core::{disk, info, paths, volumes};
+use monodrive_core::{cloud, disk, info, paths, volumes};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
@@ -78,7 +76,6 @@ pub(super) enum Ask {
     /// Starts appearance, Omarchy, journal, favorites, volumes and notification
     /// listeners that push unsolicited events to the desktop.
     StartWatches,
-    #[cfg(target_os = "macos")]
     ReduceMotion,
     Observe {
         folders: Vec<PathBuf>,
@@ -98,15 +95,12 @@ pub(super) enum Ask {
         path: PathBuf,
     },
     ForgetSizes,
-    #[cfg(target_os = "macos")]
     Open {
         path: PathBuf,
     },
-    #[cfg(target_os = "macos")]
     Reveal {
         path: PathBuf,
     },
-    #[cfg(target_os = "macos")]
     Terminal {
         path: PathBuf,
         terminal: Option<String>,
@@ -232,7 +226,6 @@ impl Ask {
                 state.volumes = volumes;
                 json(&true)
             }
-            #[cfg(target_os = "macos")]
             Self::ReduceMotion => json(&platform::reduce_motion()),
             Self::Observe { folders } => {
                 let mut state = lock(&run.desk.host.state);
@@ -284,18 +277,15 @@ impl Ask {
                 run.desk.sizes.invalidate(Path::new("/"));
                 json(&true)
             }
-            #[cfg(target_os = "macos")]
             Self::Open { path } => {
                 cloud::refuse_placeholder(&path)?;
                 platform::open(&path)?;
                 json(&true)
             }
-            #[cfg(target_os = "macos")]
             Self::Reveal { path } => {
                 platform::reveal(&path)?;
                 json(&true)
             }
-            #[cfg(target_os = "macos")]
             Self::Terminal { path, terminal } => {
                 platform::terminal(&path, terminal.as_deref())?;
                 json(&true)

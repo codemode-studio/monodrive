@@ -15,30 +15,14 @@ pub enum LinuxAsk {
         skip_dirs: Vec<str> = []
         follow_dir_links: bool = false
     }
-    ReadEntries { dirs: Vec<str> }
     Stat { paths: Vec<str> }
     Lstat { paths: Vec<str> }
     Absolute { paths: Vec<str> }
-    RefusePlaceholders { paths: Vec<str> }
     Run { program: str, args: Vec<str>, cwd: Option<str> = .None, how: RunHow = .Read }
-    ReadLossy { path: str }
-    StatVfs { paths: Vec<str> }
-    RenderIconFiles { paths: Vec<str>, pixels: u64 }
-    Pid
-    Uid
     TempDir
-    Executable { paths: Vec<str> }
     Writable { path: str }
-    MkdirMode { path: str, recursive: bool = false, mode: Option<u64> = .None }
     ClearDir { path: str }
-    CopyFile { from: str, to: str }
-    RenameReplace { from: str, to: str }
-    TryWindowPicture { path: str, edge: u64 }
-    PostEmptyPicture
-    RunThumbnailer { program: str, args: Vec<str>, out_path: str, side: u64, source: str }
     RawCurrentExe
-    DbusShowItems { uris: Vec<str>, token: str }
-    DbusPortalOpenFile { directory: bool, multiple: bool, prompt: str, title: str }
     ReplaceFile { path: str, text: str }
     RemoveFile { path: str }
     RenameNew { from: str, to: str }
@@ -50,14 +34,6 @@ pub enum LinuxAsk {
         choices: Vec<Pair<str, str>>
         current_filter: Option<RawPortalFilter> = .None
     }
-    HyprSocket { path: str, message: str }
-    MacCanOpen { path: str }
-    MacDefaultFor { path: str }
-    MacOpenWith { files: Vec<str>, app: str }
-    MacMakeDefault { app: str, like: str }
-    MacWithBundleId { id: str }
-    MacVolumes { hidden: bool }
-    MacUnmount { volume: Volume }
 }
 
 @derive(std.Json, Copy, Eq)
@@ -208,10 +184,6 @@ pub fn linux_walk_files(
     })?
 }
 
-pub fn linux_read_entries(dirs: Vec<str>) -> Vec<Option<Vec<str>>> needs { Core } fails { Failure } {
-    linux_read(.ReadEntries { dirs: dirs.clone() })?
-}
-
 pub fn linux_stat(paths: Vec<str>) -> Vec<OsTry<FileMeta>> needs { Core } fails { Failure } {
     linux_read(.Stat { paths: paths.clone() })?
 }
@@ -224,78 +196,12 @@ pub fn linux_absolute(paths: Vec<str>) -> Vec<OsTry<str>> needs { Core } fails {
     linux_read(.Absolute { paths: paths.clone() })?
 }
 
-pub fn linux_refuse_placeholders(paths: Vec<str>) needs { Core } fails { Failure } {
-    let _ = Core.ask(.Linux { ask: .RefusePlaceholders { paths: paths.clone() } })?
-}
-
 pub fn linux_run(program: str, args: Vec<str>, cwd: Option<str>, how: RunHow) -> RunOut needs { Core } fails { Failure } {
     linux_read(.Run { program: program.clone(), args: args.clone(), cwd: cwd.clone(), how })?
 }
 
-pub fn linux_read_lossy(path: str) -> Option<str> needs { Core } fails { Failure } {
-    linux_read(.ReadLossy { path: path.clone() })?
-}
-
-pub fn linux_statvfs(paths: Vec<str>) -> Vec<Option<Pair<u64, u64>>> needs { Core } fails { Failure } {
-    linux_read(.StatVfs { paths: paths.clone() })?
-}
-
-pub fn linux_pid() -> u64 needs { Core } fails { Failure } {
-    linux_read(.Pid)?
-}
-
-pub fn linux_raw_current_exe() -> OsTry<str> needs { Core } fails { Failure } {
-    linux_read(.RawCurrentExe)?
-}
-
-pub fn linux_remove_file(path: str) needs { Core } fails { Failure } {
-    let _ = Core.ask(.Linux { ask: .RemoveFile { path: path.clone() } })?
-}
-
-pub fn linux_uid() -> u64 needs { Core } fails { Failure } {
-    linux_read(.Uid)?
-}
-
-pub fn linux_temp_dir() -> str needs { Core } fails { Failure } {
-    linux_read(.TempDir)?
-}
-
-pub fn linux_executable(paths: Vec<str>) -> Vec<bool> needs { Core } fails { Failure } {
-    linux_read(.Executable { paths: paths.clone() })?
-}
-
-pub fn linux_writable(path: str) -> bool needs { Core } fails { Failure } {
-    linux_read(.Writable { path: path.clone() })?
-}
-
-pub fn linux_mkdir_mode(path: str, recursive: bool, mode: Option<u64>) -> OsTry<bool> needs { Core } fails { Failure } {
-    linux_read(.MkdirMode { path: path.clone(), recursive, mode })?
-}
-
 pub fn linux_clear_dir(path: str) needs { Core } fails { Failure } {
     let _ = Core.ask(.Linux { ask: .ClearDir { path: path.clone() } })?
-}
-
-pub fn linux_copy_file(from: str, to: str) needs { Core } fails { Failure } {
-    let _ = Core.ask(.Linux { ask: .CopyFile { from: from.clone(), to: to.clone() } })?
-}
-
-pub fn linux_rename_replace(from: str, to: str) needs { Core } fails { Failure } {
-    let _ = Core.ask(.Linux { ask: .RenameReplace { from: from.clone(), to: to.clone() } })?
-}
-
-/// The parent folder of a Unix path, matching `Path::parent`.
-pub fn unix_parent(path: str) -> Option<str> {
-    if path == "" || path == "/" { return .None }
-    let end = path.len()
-    while end > 1 && path.byte(end - 1) == '/' { end -= 1 }
-    if end == 1 && path.byte(0) == '/' { return .None }
-    let at = end
-    while at > 0 && path.byte(at - 1) != '/' { at -= 1 }
-    if at == 0 { return .Some("") }
-    if at == 1 && path.byte(0) == '/' { return .Some("/") }
-    while at > 1 && path.byte(at - 1) == '/' { at -= 1 }
-    .Some(path[..at].clone())
 }
 
 /// Joins `base` and `child` the way `Path::join` does on Unix.
@@ -314,15 +220,6 @@ pub fn unix_file_name(path: str) -> Option<str> {
     while start > 0 && path.byte(start - 1) != '/' { start -= 1 }
     let name = path[start..end].clone()
     if name == "." || name == ".." { .None } else { .Some(move name) }
-}
-
-/// The extension of a Unix path (after the last `.` in the file name, unless
-/// the name starts with `.` and has no other `.`), matching `Path::extension`.
-pub fn unix_extension(path: str) -> Option<str> {
-    let name = unix_file_name(path) ?? { return .None }
-    let at = name.len()
-    while at > 0 && name.byte(at - 1) != '.' { at -= 1 }
-    if at <= 1 { .None } else { .Some(name[at..].clone()) }
 }
 
 /// `$XDG_DATA_HOME`, then `$XDG_DATA_DIRS`, most important first.
@@ -363,75 +260,4 @@ pub fn xdg_current_desktops(env: LinuxEnv) -> Vec<str> {
         if part != "" { out.push(std.text.lower(part)) }
     }
     out
-}
-
-/// Parses `~/.config/user-dirs.dirs` as `xdg-user-dirs` writes it.
-pub fn parse_user_dirs(text: str, home: str) -> Vec<Pair<str, str>> {
-    let out: Map<str, str> = Map.new()
-    for line in text.lines() {
-        let eq = line.find("=") ?? { continue }
-        let raw_key = line[..eq].trim()
-        if !raw_key.starts_with("XDG_") || !raw_key.ends_with("_DIR") || raw_key.len() < 8 { continue }
-        let key = raw_key[4..raw_key.len() - 4].clone()
-        let val = trim_quotes(line[eq + 1..].trim())
-        let path = if val.starts_with("$$HOME/") {
-            let rel = val[6..].clone()
-            while rel.starts_with("/") { rel = rel[1..].clone() }
-            unix_join(home, rel)
-        } else if val == "$$HOME" {
-            home.clone()
-        } else {
-            val
-        }
-        if path.starts_with("/") {
-            out.insert(key, path)
-        }
-    }
-    let pairs: Vec<Pair<str, str>> = []
-    out.for_each { k, v => pairs.push(Pair { a: k.clone(), b: v.clone() }) }
-    pairs
-}
-
-priv fn trim_quotes(s: str) -> str {
-    let start = 0u64
-    let end = s.len()
-    while start < end && s.byte(start) == '"' { start += 1 }
-    while end > start && s.byte(end - 1) == '"' { end -= 1 }
-    s[start..end].clone()
-}
-
-/// Reads `$XDG_CONFIG_HOME/user-dirs.dirs` (or `$home/.config/user-dirs.dirs`).
-pub fn linux_user_dirs_in(env: LinuxEnv, home: str) -> Vec<Pair<str, str>> needs { Core } fails { Failure } {
-    let config = if env.xdg_config_home is .Some(d) && d.starts_with("/") {
-        d.clone()
-    } else {
-        unix_join(home, ".config")
-    }
-    let path = unix_join(config, "user-dirs.dirs")
-    let raw = texts([path])?[0].clone()
-    if raw is .Some(text) { parse_user_dirs(text, home) } else { [] }
-}
-
-/// Reads the current user's XDG user directories for `home`.
-pub fn user_dirs(home: str) -> Vec<Pair<str, str>> needs { Core } fails { Failure } {
-    let vals = linux_env_vars(["XDG_CONFIG_HOME"])?
-    let env = LinuxEnv { xdg_config_home: vals[0].clone() }
-    linux_user_dirs_in(env, home)?
-}
-
-priv fn encoded<T: std.Json>(value: T) -> Option<Vec<u8>> { .Some(std.bytes.of_str(std.json.encode(value))) }
-
-/// What Blood itself answers on Linux, or `None` for Rust to.
-fn linux_answer(ask: Ask) -> Option<Vec<u8>> needs { Core } fails { Failure } {
-    match ask {
-        .Overview { ask: .Volumes } => encoded(linux_mounted(false)?)
-        .Sharing { ask: share } => match share {
-            .ReadAirDrop => .Some(std.bytes.of_str("[\"\",null]"))
-            .OpenAirDropSettings => .Some(std.bytes.of_str("null"))
-            .SendAirDrop { .. } => fail .Said("AirDrop is only on macOS.")
-            .ShareMenu { .. } => fail .Said("Share is only on macOS.")
-            .ChoosePaths { files, directories, multiple, prompt } => encoded(linux_choose_paths(files, directories, multiple, prompt)?)
-        }
-        _ => .None
-    }
 }

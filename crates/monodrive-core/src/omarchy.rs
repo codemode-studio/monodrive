@@ -4,7 +4,7 @@
 
 use crate::disk::Watch;
 use crate::hyprland;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use std::ffi::OsStr;
 use std::io::{BufRead, BufReader};
 use std::os::unix::net::UnixStream;
@@ -58,17 +58,6 @@ pub fn font() -> Option<String> {
     (!family.is_empty()).then(|| family.to_owned())
 }
 
-fn hyprland_events_socket() -> Option<PathBuf> {
-    let runtime = std::env::var_os("XDG_RUNTIME_DIR")?;
-    let instance = std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE")?;
-    Some(
-        PathBuf::from(runtime)
-            .join("hypr")
-            .join(instance)
-            .join(".socket2.sock"),
-    )
-}
-
 /// Calls `changed` on its own thread when another theme is applied, and when
 /// Hyprland reloads its config, as a theme switch and a corners change do.
 /// None off Omarchy.
@@ -79,7 +68,7 @@ pub fn watch(changed: impl Fn() + Send + Sync + 'static) -> Option<Watching> {
         .into_iter()
         .find(|folder| folder.is_dir())
         .and_then(|folder| Watch::start(&folder, OsStr::new("theme"), move || heard()).ok());
-    let reloads = hyprland_events_socket()
+    let reloads = hyprland::socket(".socket2.sock")
         .and_then(|path| UnixStream::connect(path).ok())
         .and_then(|socket| {
             let events = BufReader::new(socket.try_clone().ok()?);
@@ -114,7 +103,7 @@ impl Drop for Watching {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 pub struct Colors {
     mode: Option<Mode>,
     pub background: Color,
@@ -154,7 +143,7 @@ impl Colors {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum Mode {
     Light,
@@ -162,7 +151,7 @@ enum Mode {
 }
 
 /// `#rrggbb` as `0xrrggbb`. An alpha after it is dropped.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "String")]
 pub struct Color(pub u32);
 

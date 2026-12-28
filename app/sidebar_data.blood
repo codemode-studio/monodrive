@@ -36,7 +36,7 @@ fn read_sidebar() -> Sidebar needs { core.Core } fails { core.Failure } {
     let volumes = core.volumes()?
     let kept = core.place_lists(env.store, volumes)?
     let s = Sidebar { shares: kept.servers.clone(), remote_sources: kept.remotes.clone() }
-    if std.os.target() is .Linux { for dir in core.user_dirs(env.home)? { s.folders.insert(dir.a.clone(), dir.b.clone()) } }
+    for dir in core.user_dirs(env.home)? { s.folders.insert(dir.a.clone(), dir.b.clone()) }
     for place in kept.favorites {
         let (path, reason) = match place.availability {
             .Available(at) => (at.clone(), "")
