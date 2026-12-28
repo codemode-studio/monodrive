@@ -420,15 +420,16 @@ fn Browser.edit_handle_failed(mut b: Browser, id: u64, move error: str) -> bool 
     false
 }
 
-fn Browser.edit_picture_reply(mut b: Browser, host: u64, id: u64, w: u64, h: u64, rgba: [u8]) -> bool needs { ui.WindowHost } {
+/// `w` by `h` pixels to show, shrunk from a picture of the size `of`.
+fn Browser.edit_picture_reply(mut b: Browser, host: u64, id: u64, of: (u64, u64), w: u64, h: u64, rgba: [u8]) -> bool needs { ui.WindowHost } {
     if id == 0 { return false }
     if id == b.viewer.edit.render_request {
         b.viewer.edit.render_request = 0
+        b.viewer.edit.img_w = of.0
+        b.viewer.edit.img_h = of.1
         if host != 0 && w > 0 && h > 0 {
             let raw = ui.WindowHost.image(host, b.viewer.edit.image.raw.to_u64(), rgba, w, h)
             b.viewer.edit.image = ui.ImageId { raw: raw.to_u32() }
-            b.viewer.edit.img_w = w
-            b.viewer.edit.img_h = h
         }
         return true
     }

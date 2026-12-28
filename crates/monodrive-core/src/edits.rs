@@ -3,14 +3,23 @@
 //! `ops` then checks the original didn't change, and moves the file into place
 //! as one operation that Undo reverses, so a long export never holds the owner.
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod ffmpeg;
 #[cfg(target_os = "macos")]
 mod marks;
-#[cfg(target_os = "macos")]
-pub mod native;
+#[cfg(target_os = "linux")]
+mod raster;
 #[cfg(target_os = "macos")]
 mod render;
 #[cfg(target_os = "macos")]
 mod video;
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub use ffmpeg::export_audio;
+#[cfg(target_os = "linux")]
+pub use ffmpeg::{export, filmstrip, frame, frame_bitmap, size as video_size};
+#[cfg(target_os = "linux")]
+pub use raster::{flatten, render};
 
 #[cfg(target_os = "macos")]
 pub use marks::{Frame, Handle, render_mark};
@@ -223,7 +232,7 @@ pub fn video_extension(source: &Path) -> String {
     }
 }
 
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 mod tests {
     use super::*;
 
@@ -366,6 +375,7 @@ mod tests {
 
     /// A long note clicked near the right edge stays on the picture, and one
     /// clicked in the last sliver doesn't become a column of letters.
+    #[cfg(target_os = "macos")]
     #[test]
     fn long_text_wraps_inside_the_picture() {
         let dir = tempfile::tempdir().unwrap();
@@ -405,6 +415,7 @@ mod tests {
     }
 
     /// A JPEG whose EXIF description says `SECRET-PLACE`.
+    #[cfg(target_os = "macos")]
     fn jpeg_with_exif(path: &Path) {
         let mut body = std::io::Cursor::new(Vec::new());
         image::RgbImage::from_pixel(30, 30, image::Rgb([10, 200, 10]))
@@ -426,11 +437,13 @@ mod tests {
         std::fs::write(path, out).unwrap();
     }
 
+    #[cfg(target_os = "macos")]
     fn says_secret(path: &Path) -> bool {
         let bytes = std::fs::read(path).unwrap();
         bytes.windows(12).any(|window| window == b"SECRET-PLACE")
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn metadata_stays_unless_a_redact_means_it_could_leak() {
         let dir = tempfile::tempdir().unwrap();
@@ -509,6 +522,7 @@ mod tests {
         assert!(matches!(steps[1], Step::Redact { rotation: 0., .. }));
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn a_picture_keeps_a_format_macos_can_write_and_never_lies_about_one() {
         assert_eq!(picture_extension(Path::new("a.JPG")), "JPG");

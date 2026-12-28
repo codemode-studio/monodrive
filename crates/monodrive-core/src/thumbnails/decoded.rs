@@ -6,6 +6,11 @@ use std::path::Path;
 /// `path` decoded, `side` pixels on its longer edge at most, the right way
 /// up, never enlarged. Blocks, so call it off the UI thread.
 pub fn picture(path: &Path, side: u32) -> Result<Bitmap, String> {
+    Ok(bgra(decode(path)?, side))
+}
+
+/// `path` at full size, the right way up.
+pub(crate) fn decode(path: &Path) -> Result<image::DynamicImage, String> {
     use image::ImageDecoder as _;
     let cannot =
         |e: image::ImageError| format!("{} can't be read as a picture: {e}", path.display());
@@ -18,28 +23,25 @@ pub fn picture(path: &Path, side: u32) -> Result<Bitmap, String> {
     let orientation = decoder.orientation().map_err(cannot)?;
     let mut image = image::DynamicImage::from_decoder(decoder).map_err(cannot)?;
     image.apply_orientation(orientation);
-    Ok(bgra(&image, side))
+    Ok(image)
 }
 
 /// The picture shrunk to `side` on its longer edge, as premultiplied BGRA.
-fn bgra(image: &image::DynamicImage, side: u32) -> Bitmap {
-    let image = if image.width().max(image.height()) > side {
-        image.thumbnail(side, side)
-    } else {
-        image.clone()
-    };
+pub(crate) fn bgra(mut image: image::DynamicImage, side: u32) -> Bitmap {
+    if image.width().max(image.height()) > side {
+        image = image.thumbnail(side, side);
+    }
     let rgba = image.into_rgba8();
     let (width, height) = rgba.dimensions();
-    let bytes = rgba
-        .into_raw()
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .flat_map(|&[red, green, blue, alpha]| {
-            let times = |c: u8| ((u16::from(c) * u16::from(alpha) + 127) / 255) as u8;
-            [times(blue), times(green), times(red), alpha]
-        })
-        .collect();
+    let mut bytes = rgba.into_raw();
+    for pixel in bytes.as_chunks_mut::<4>().0 {
+        let [red, green, blue, alpha] = *pixel;
+        let times = |c: u8| ((u16::from(c) * u16::from(alpha) + 127) / 255) as u8;
+        *pixel = match alpha {
+            255 => [blue, green, red, alpha],
+            _ => [times(blue), times(green), times(red), alpha],
+        };
+    }
     Bitmap {
         width,
         height,

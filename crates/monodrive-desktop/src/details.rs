@@ -1,6 +1,7 @@
 //! Picture and PDF decoding for thumbnails and previews. Preview decisions,
 //! text reading, env redaction and formatting live in `app/details_data.blood`.
 
+use image::{ImageDecoder as _, metadata::Orientation};
 use monodrive_core::{
     cloud::Availability,
     preview::{self, Kind},
@@ -231,6 +232,34 @@ pub(crate) fn pdf_page(path: &Path, page: u32, edge: u32) -> Option<Picture> {
             rgba: rgba.into_raw(),
         })
     }
+}
+
+/// The size of the picture or video at `path` as it shows.
+pub(crate) fn dimensions(path: &Path) -> Option<(u32, u32)> {
+    let picture = || {
+        let reader = image::ImageReader::open(path).ok()?;
+        let mut decoder = reader.with_guessed_format().ok()?.into_decoder().ok()?;
+        let turned = matches!(
+            decoder.orientation(),
+            Ok(Orientation::Rotate90
+                | Orientation::Rotate270
+                | Orientation::Rotate90FlipH
+                | Orientation::Rotate270FlipH)
+        );
+        let (width, height) = decoder.dimensions();
+        Some(if turned {
+            (height, width)
+        } else {
+            (width, height)
+        })
+    };
+    let video = || {
+        let (width, height) = monodrive_core::edits::video_size(path).ok()?;
+        Some((width.round() as u32, height.round() as u32))
+    };
+    picture()
+        .or_else(video)
+        .filter(|(width, height)| *width > 0 && *height > 0)
 }
 
 /// Converts core's premultiplied BGRA8 bitmap into straight-alpha sRGB RGBA8.

@@ -6,13 +6,13 @@ Windows, runs too. The operation owner, with its journal, undo, jobs, Trash,
 archives and batch renames, is there (see [operations](operations.md)), and so
 are the connections to servers (see [remote](remote.md)), the Overview, Git
 with its [worktrees](worktrees.md), finding duplicates, Organize, suggested
-names, running a search, LocalSend, and the lists of favorites, searches, servers and
+names, running a search, LocalSend, editing pictures and video, and the lists of favorites, searches, servers and
 recently opened files.
 
-Edits and Linux's desktop integration still decide things in Blood
-and ask Rust one system or library call at a time. They're moving back to core an area at a time,
-so add no new rules to them in Blood. Until an area has moved, core holds a copy
-that GPUI runs, and a fix to one is a fix to both.
+Linux's desktop integration still decides things in Blood and asks Rust one
+system or library call at a time. It's moving back to core too, so add no new
+rules to it in Blood. Until it has, core holds a copy that GPUI runs, and a fix
+to one is a fix to both.
 
 A request goes from the window to a lane, a Blood task of its own, through
 `Lanes.send`. The lane runs `answer`, plain code that may block, and posts

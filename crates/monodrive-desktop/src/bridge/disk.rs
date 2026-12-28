@@ -1,6 +1,7 @@
 //! What rules in Blood read off the disk, many paths at a time.
 
 use super::{Answer, Run, json};
+use crate::details;
 use monodrive_core::{agents, disk, paths, sizes};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -56,6 +57,8 @@ pub(super) enum Ask {
     },
     /// Volume / device identifier for each path, if readable.
     Volumes { paths: Vec<PathBuf> },
+    /// The size of the picture or video at `path` as it shows.
+    Dimensions { path: PathBuf },
 }
 
 #[derive(Serialize)]
@@ -226,6 +229,7 @@ impl Ask {
                     .map(|text| agents::toml_has(text, &table, &key))
                     .collect::<Vec<_>>(),
             ),
+            Self::Dimensions { path } => json(&details::dimensions(&path)),
             Self::Volumes { paths } => json(
                 &paths
                     .iter()

@@ -33,7 +33,7 @@ pub enum Ask {
     Carry { @std.Json(raw: true) ask: str, bytes: Vec<u8> }
     Changes { ask: ChangesAsk }
     Disk { ask: DiskAsk }
-    Edits { ask: EditsAsk }
+    Edits { ask: monodrive.EditTask }
     Files { ask: FilesAsk }
     LocalSend { ask: LocalSendAsk }
     Host { ask: HostAsk }

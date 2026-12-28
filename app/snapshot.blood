@@ -28,7 +28,7 @@ priv fn settle(mut b: Browser, mut desktop: Desktop, host: u64) -> bool needs { 
             if reply.event is .Done { continue }
             if reply.event is .Picture { width, height } {
                 let pixels = desktop.buffer.view_range(17, 17 + width * height * 4)
-                if !b.edit_picture_reply(host, reply.id, width, height, pixels)
+                if !b.edit_picture_reply(host, reply.id, (width, height), width, height, pixels)
                     && !b.preview_picture_reply(host, reply.id, width, height, pixels)
                 {
                     b.picture(host, reply.id, width, height, pixels)

@@ -124,7 +124,6 @@ pub(crate) struct Desk {
     /// Connections to saved SFTP servers.
     servers: Arc<remote::Servers>,
     /// Open canvases for Blood's picture and video edit lanes.
-    edits: edits::State,
     /// Live media players for Blood's media lane.
     media: media::State,
     /// Single-instance handle, OS watches and Linux portal dialogs.
@@ -220,7 +219,6 @@ impl Desk {
             scans: Mutex::default(),
             proc: proc::Table::default(),
             servers: Arc::default(),
-            edits: edits::State::default(),
             media: media::State::default(),
             host: host::Host::default(),
         }

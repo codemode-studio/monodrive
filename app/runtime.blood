@@ -1170,7 +1170,7 @@ priv fn show_windows(folder: str, chooser: bool, mut desktop: Desktop, lanes: La
                     if app.windows[i].id == owner {
                         let host = r.window_handle(owner)
                         let pixels = desktop.buffer.view_range(17, 17 + width * height * 4)
-                        if !app.windows[i].edit_picture_reply(host, reply.id, width, height, pixels)
+                        if !app.windows[i].edit_picture_reply(host, reply.id, (width, height), width, height, pixels)
                             && !app.windows[i].preview_picture_reply(host, reply.id, width, height, pixels)
                         {
                             app.windows[i].picture(host, reply.id, width, height, pixels)
@@ -1182,11 +1182,11 @@ priv fn show_windows(folder: str, chooser: bool, mut desktop: Desktop, lanes: La
             } else { app.land(mut r, move reply) }
         }
         while replies.try_recv() is .Ok(reply) {
-            if reply.event is .Pixels { width, height, rgba } {
+            if reply.event is .EditPixels { of_width, of_height, width, height, answer } {
                 let owner = reply.id / REQUESTS_PER_WINDOW
                 for i in 0..app.windows.len() {
                     if app.windows[i].id == owner {
-                        let _ = app.windows[i].edit_picture_reply(r.window_handle(owner), reply.id, width, height, rgba.view_of())
+                        let _ = app.windows[i].edit_picture_reply(r.window_handle(owner), reply.id, (of_width, of_height), width, height, answer.view_range(EDIT_PIXELS_AT, answer.len()))
                         r.invalidate(owner)
                         break
                     }

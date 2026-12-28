@@ -341,13 +341,13 @@ struct EditRect {
     height: f64
 }
 
-@derive(std.Json, Copy)
+@derive(Copy)
 struct EditPt {
     x: f64
     y: f64
 }
 
-@derive(std.Json, Copy)
+@derive(Copy)
 struct EditColor {
     r: f64
     g: f64
@@ -355,7 +355,9 @@ struct EditColor {
     a: f64
 }
 
+/// One edit, as core's recipes write it.
 @derive(std.Json)
+@std.Json(tag: "type", rename_all: "snake_case")
 enum EditStep {
     Crop { rect: EditRect }
     Rotate { quarter_turns: i64 }
@@ -370,6 +372,7 @@ enum EditStep {
 }
 
 @derive(std.Json, Copy)
+@std.Json(tag: "type", rename_all: "snake_case")
 enum EditClip {
     Trim { start: f64, end: f64 }
     Crop { rect: EditRect }
@@ -378,6 +381,7 @@ enum EditClip {
 }
 
 @derive(std.Json)
+@std.Json(tag: "type", rename_all: "snake_case")
 enum SaveTarget {
     Copy
     Replace
@@ -394,6 +398,8 @@ enum EditTask {
     FreezeFrame { path: str, seconds: f64, turns: i64 }
     Filmstrip { path: str, count: u64, height: u64 }
 }
+
+const EDIT_PIXELS_AT: u64 = 16
 
 @derive(std.Json)
 enum EditEvent {
@@ -574,7 +580,9 @@ enum Event {
     Destination { path: str, select: Option<str> }
     Completions { paths: Vec<str> }
     Picture { width: u64, height: u64 }
-    Pixels { width: u64, height: u64, rgba: Vec<u8> }
+    /// Pixels to show from `EDIT_PIXELS_AT` on in `answer`, shrunk from a picture
+    /// of `of_width` by `of_height`, which an edit's coordinates are out of.
+    EditPixels { of_width: u64, of_height: u64, width: u64, height: u64, answer: Vec<u8> }
     VideoFrame { width: u64, height: u64 }
     Details { details: Details }
     FolderSize { size: FolderSizeDto }

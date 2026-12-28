@@ -8,6 +8,8 @@ use std::time::Duration;
 
 #[cfg(not(target_os = "macos"))]
 mod decoded;
+#[cfg(target_os = "linux")]
+pub(crate) use decoded::{bgra, decode};
 #[cfg(target_os = "macos")]
 #[path = "thumbnails/macos.rs"]
 mod platform;

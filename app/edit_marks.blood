@@ -176,16 +176,6 @@ fn text_frame_box(at: EditPt, text: str, size: f64, wrap: Option<f64>, pic_w: f6
     EditRect { x: at.x, y: at.y, width: max_len.to_f64() * char_adv, height: line_count.to_f64() * line_h }
 }
 
-/// Exact macOS text sliver placement given measured single-line width.
-fn text_sliver_room(at_x: f64, single_w: f64, wrap: Option<f64>, pic_w: f64) -> (f64, f64) {
-    if wrap is .Some(w) { return (at_x, w) }
-    let room = pic_w - at_x
-    let x = if single_w > room && room < pic_w * 0.25 {
-        (pic_w - single_w).max(pic_w * 0.75)
-    } else { at_x }
-    (x, pic_w - x)
-}
-
 /// Drawn on the picture, as opposed to changing its shape.
 fn step_is_mark(step: EditStep) -> bool {
     match step {
