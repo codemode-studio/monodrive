@@ -15,6 +15,17 @@ priv fn route(mut scene: ui.Scene<Msg>, mut app: App, move event: ui.Input) {
     scene.input_with(mut app, event, first_window, dispatch)
 }
 
+test "leaving the search field for the palette leaves the focus with the palette" {
+    let a = App { windows: [browser(1, "/projects", "/", Settings {})] }
+    a.windows[0].searching = true
+    a.windows[0].open_palette()
+    let left = dispatch(mut a, .Update { id: 1, intent: .Overlay(.SearchBar(.Blur)) }, ui.Cmds.new<Msg>())
+    assert left.is_empty() && !a.windows[0].searching
+    a.windows[0].close_overlays()
+    a.windows[0].searching = true
+    assert !dispatch(mut a, .Update { id: 1, intent: .Overlay(.SearchBar(.Blur)) }, ui.Cmds.new<Msg>()).is_empty()
+}
+
 test "keyboard navigation, palette text and Escape stay in the focused surface" {
     let b = browser(1, "/projects", "/", Settings {})
     b.tabs[0].panes[0].accept(Listing { folder: "/projects", rows: [

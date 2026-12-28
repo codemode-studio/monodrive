@@ -787,7 +787,7 @@ fn window_update(mut app: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                     let toolbar = if app.windows[i].prefs.show_sidebar { area.child("sidebar").child("body") } else { area.child("main").child("titlebar").child("find") }
                     cmds.focus(toolbar.child("search").child("words").child("box").child("field"))
                     app.windows[i].overlays.search_bar.focus_words = false
-                } else if after != before || (was_searching && !app.windows[i].searching)
+                } else if after != before || (was_searching && !app.windows[i].searching && !(is_palette || is_goto || is_connect || is_address || is_menu || is_naming))
                     || (was_palette && !is_palette) || (was_goto && !is_goto) || (was_connect && !is_connect)
                     || (was_address && !is_address) || (was_menu && !is_menu) {
                     cmds.focus(root)
