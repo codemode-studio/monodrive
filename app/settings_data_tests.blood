@@ -206,9 +206,6 @@ layer FakeUpdatesCore(installed: bool, fail_msg: Option<str>, step: std.sync.Mut
                 version: "0.2.1-blood.2", dev: false, usage_available: false, arch: "x86_64", exe: "/Applications/Monodrive.app/Contents/MacOS/monodrive"
             }))
             .Settings { ask: .InstalledApp } => std.bytes.of_str(if installed { std.json.encode(Option.Some("/Applications/Monodrive.app")) } else { "null" })
-            .Linux { ask: .RawCurrentExe } => std.bytes.of_str(std.json.encode(core.OsTry.Ok("/opt/bin/monodrive")))
-            .Linux { ask: .Env { keys } } => std.bytes.of_str(std.json.encode(keys.map { _ => Option.None<str> }))
-            .Linux { ask: .Writable { .. } } => std.bytes.of_str(if installed { "true" } else { "false" })
             .Proc { ask: .Start { .. } } => {
                 if fail_msg is .Some(err) { fail .Said(err.clone()) }
                 step.with { mut n => n = 0 }

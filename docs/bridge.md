@@ -6,13 +6,9 @@ Windows, runs too. The operation owner, with its journal, undo, jobs, Trash,
 archives and batch renames, is there (see [operations](operations.md)), and so
 are the connections to servers (see [remote](remote.md)), the Overview, Git
 with its [worktrees](worktrees.md), finding duplicates, Organize, suggested
-names, running a search, LocalSend, editing pictures and video, and the lists of favorites, searches, servers and
+names, running a search, LocalSend, editing pictures and video, being Linux's default
+file browser, and the lists of favorites, searches, servers and
 recently opened files.
-
-Being Linux's default file browser and answering other apps' file dialogs still
-decide things in Blood and ask Rust one system call at a time. They're moving
-to Rust too, so add no new rules to them in Blood. Until they have, GPUI's app
-has its own copy, and a fix to one is a fix to both.
 
 A request goes from the window to a lane, a Blood task of its own, through
 `Lanes.send`. The lane runs `answer`, plain code that may block, and posts

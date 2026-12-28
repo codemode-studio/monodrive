@@ -1,15 +1,16 @@
 //! Standing in for the system's file manager. On macOS: other apps' Show in
 //! Finder (`NSFileViewer` + login-item guard) and Open in Monodrive in Finder's
-//! context menu (`docs/finder.md`). On Linux: default handler for
-//! `inode/directory` (`mimeapps.list`), `org.freedesktop.FileManager1`
-//! activation, and `xdg-desktop-portal` FileChooser dialogs.
+//! context menu (`docs/finder.md`). On Linux: being the default file browser,
+//! which `monodrive_core::file_browser` decides.
 
 #[cfg_attr(target_os = "macos", path = "finder/macos.rs")]
 #[cfg_attr(target_os = "linux", path = "finder/linux.rs")]
 mod platform;
 
 #[cfg(target_os = "linux")]
-pub(crate) use platform::is_default;
+pub(crate) use monodrive_core::file_browser::{Status, Viewer};
+#[cfg(target_os = "linux")]
+pub(crate) use platform::launched;
 pub(crate) use platform::{GROUP, OFFER, set, status};
 
 use serde::{Deserialize, Serialize};
@@ -17,6 +18,7 @@ use std::path::PathBuf;
 
 pub(crate) const AVAILABLE: bool = cfg!(any(target_os = "macos", target_os = "linux"));
 
+#[cfg(target_os = "macos")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Viewer {
     Finder,
@@ -24,22 +26,19 @@ pub(crate) enum Viewer {
     Other(String),
 }
 
+#[cfg(target_os = "macos")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Blocked {
     DevBuild,
-    #[cfg(target_os = "macos")]
     OutsideApplications,
-    #[cfg(target_os = "linux")]
-    NoDesktopEntry,
 }
 
+#[cfg(target_os = "macos")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Status {
     pub(crate) viewer: Viewer,
     pub(crate) blocked: Option<Blocked>,
     pub(crate) failed: Option<String>,
-    #[cfg(target_os = "linux")]
-    pub(crate) dialogs: bool,
 }
 
 #[derive(Deserialize)]
@@ -60,24 +59,20 @@ pub(crate) struct StatusView {
     pub(crate) dialogs: bool,
 }
 
-impl Status {
-    pub(crate) fn into_view(self) -> StatusView {
-        let summary = self.summary();
-        let is_default = self.viewer == Viewer::Monodrive;
-        let can_switch = self.blocked.is_none();
-        #[cfg(target_os = "linux")]
-        let dialogs = self.dialogs;
-        #[cfg(not(target_os = "linux"))]
-        let dialogs = false;
-        StatusView {
+impl From<Status> for StatusView {
+    fn from(status: Status) -> Self {
+        Self {
             available: AVAILABLE,
             group: GROUP.into(),
             offer: OFFER.into(),
-            is_default,
-            can_switch,
-            summary,
-            failed: self.failed,
-            dialogs,
+            is_default: status.viewer == Viewer::Monodrive,
+            can_switch: status.blocked.is_none(),
+            summary: status.summary(),
+            #[cfg(target_os = "linux")]
+            dialogs: status.dialogs,
+            #[cfg(not(target_os = "linux"))]
+            dialogs: false,
+            failed: status.failed,
         }
     }
 }

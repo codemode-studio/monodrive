@@ -23,6 +23,9 @@ pub enum HostAsk {
     Reveal { path: str }
     Terminal { path: str, terminal: Option<str> }
     Finder { task: monodrive.FinderTask }
+    AnswerOtherApps
+    Pick { picker: u64, filter: u64, paths: Vec<str>, name: Option<str>, replace: Option<str> }
+    CancelPicker { picker: u64 }
     Feedback { task: monodrive.FeedbackTask }
     QuickLook { task: monodrive.QuickLookTask }
 }
@@ -84,9 +87,28 @@ pub fn open_terminal(path: str, terminal: Option<str>) needs { Core } fails { Fa
 }
 
 pub fn run_finder(task: monodrive.FinderTask) -> monodrive.FinderStatus needs { Core } fails { Failure } {
-    if std.os.target() is .Linux { return match task { .Status => linux_finder_status()?, .Set { on } => linux_finder_set(on)? } }
     read(.Host { ask: .Finder { task } })?
 }
+
+/// Takes up being Linux's default file browser once the first window shows.
+pub fn answer_other_apps() needs { Core } fails { Failure } { let _ = Core.ask(.Host { ask: .AnswerOtherApps })? }
+
+@derive(std.Json)
+pub enum Picked {
+    Answered
+    /// The name is a folder's, so the window goes in it.
+    Folder { path: str }
+    /// These are there already.
+    Taken { paths: Vec<str> }
+}
+
+/// Answers another app's dialog with what someone chose in its window, unless it
+/// says what has to be settled first.
+pub fn pick(picker: u64, filter: u64, paths: Vec<str>, name: Option<str>, replace: Option<str>) -> Picked needs { Core } fails { Failure } {
+    read(.Host { ask: .Pick { picker, filter, paths: paths.clone(), name: name.clone(), replace: replace.clone() } })?
+}
+
+pub fn cancel_picker(picker: u64) needs { Core } fails { Failure } { let _ = Core.ask(.Host { ask: .CancelPicker { picker } })? }
 
 pub fn run_feedback(task: monodrive.FeedbackTask) needs { Core } fails { Failure } {
     let _: bool = read(.Host { ask: .Feedback { task } })?

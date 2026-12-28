@@ -10,7 +10,6 @@ mod details;
 mod drag;
 mod feedback;
 mod file_icons;
-#[cfg(target_os = "macos")]
 mod finder;
 mod notify;
 mod onboarding;

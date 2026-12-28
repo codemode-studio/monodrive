@@ -3,7 +3,10 @@
 //! backend registration. Also opens files, web pages and terminals.
 
 use crate::chooser;
-use monodrive_core::reveal::Asker;
+use monodrive_core::{
+    file_browser::{FILE_MANAGER, dialogs},
+    reveal::Asker,
+};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -20,7 +23,6 @@ const OWN_NAME: &str = if monodrive_core::DEV {
 } else {
     "dev.donnes.Monodrive.Blood"
 };
-const FILE_MANAGER: &str = "org.freedesktop.FileManager1";
 const FILE_MANAGER_PATH: &str = "/org/freedesktop/FileManager1";
 const LAUNCHES: &str = "dev.donnes.Monodrive";
 
@@ -66,7 +68,7 @@ impl Launches {
     /// a regular browser window.
     async fn claim_chooser(&self, #[zbus(connection)] bus: &zbus::Connection) {
         let flags = RequestNameFlags::ReplaceExisting | RequestNameFlags::AllowReplacement;
-        let _ = bus.request_name_with_flags(chooser::NAME, flags).await;
+        let _ = bus.request_name_with_flags(dialogs::NAME, flags).await;
     }
 }
 
@@ -111,9 +113,9 @@ fn register_with(
         Ok(_) => {
             let flags = RequestNameFlags::ReplaceExisting | RequestNameFlags::AllowReplacement;
             if choosing {
-                bus.request_name_with_flags(chooser::NAME, flags)
+                bus.request_name_with_flags(dialogs::NAME, flags)
                     .map_err(|e| {
-                        format!("couldn't claim {} on session D-Bus: {e}", chooser::NAME)
+                        format!("couldn't claim {} on session D-Bus: {e}", dialogs::NAME)
                     })?;
             }
             let _ = BUS.set(bus.clone());
@@ -140,11 +142,11 @@ pub(crate) fn sync_file_browser_bus(on: bool) {
     };
     if on {
         let flags = RequestNameFlags::ReplaceExisting | RequestNameFlags::AllowReplacement;
-        for name in [FILE_MANAGER, chooser::NAME] {
+        for name in [FILE_MANAGER, dialogs::NAME] {
             let _ = bus.request_name_with_flags(name, flags);
         }
     } else {
-        for name in [FILE_MANAGER, chooser::NAME] {
+        for name in [FILE_MANAGER, dialogs::NAME] {
             if bus.release_name(name).unwrap_or(false) {
                 continue;
             }

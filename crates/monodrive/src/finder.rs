@@ -6,6 +6,8 @@
 //! asks for, so one copy runs. Windows has none of it.
 
 use gpui::{App, Global};
+#[cfg(target_os = "linux")]
+pub use monodrive_core::file_browser::{Status, Viewer};
 pub use monodrive_core::reveal::Move;
 use monodrive_core::reveal::{Asker, targets};
 use std::path::PathBuf;
@@ -23,6 +25,7 @@ pub use platform::{GROUP, OFFER, claim, set, status};
 pub const AVAILABLE: bool = !cfg!(windows);
 
 /// Who gets other apps' Show in Finder.
+#[cfg(not(target_os = "linux"))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Viewer {
     Finder,
@@ -34,6 +37,7 @@ pub enum Viewer {
 /// Why this copy can't take Show in Finder. A key naming an app that's gone
 /// stops Show in Finder in every app, with nothing saying why, so only a
 /// copy that stays put takes it.
+#[cfg(not(target_os = "linux"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Blocked {
     /// Not built by `scripts/release`.
@@ -41,11 +45,9 @@ pub enum Blocked {
     /// In Downloads, on a disk image, or anywhere else it gets moved from.
     #[cfg(target_os = "macos")]
     OutsideApplications,
-    /// No desktop entry names Monodrive, so the desktop can't launch it.
-    #[cfg(target_os = "linux")]
-    NoDesktopEntry,
 }
 
+#[cfg(not(target_os = "linux"))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Status {
     pub viewer: Viewer,
@@ -54,9 +56,6 @@ pub struct Status {
     pub blocked: Option<Blocked>,
     /// Why switching it on just now failed.
     pub failed: Option<String>,
-    /// Apps' Open and Save dialogs come here too while it's on.
-    #[cfg(target_os = "linux")]
-    pub dialogs: bool,
 }
 
 /// Files another app asked to see.

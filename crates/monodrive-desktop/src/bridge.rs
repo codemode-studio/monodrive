@@ -10,7 +10,6 @@ mod disk;
 pub(crate) mod edits;
 mod files;
 mod host;
-mod linux;
 mod localsend;
 mod markdown;
 pub(crate) mod media;
@@ -62,7 +61,6 @@ enum Ask {
     Files { ask: files::Ask },
     LocalSend { ask: localsend::Ask },
     Host { ask: host::Ask },
-    Linux { ask: linux::Ask },
     Markdown { ask: markdown::Ask },
     Media { ask: media::Ask },
     Names { ask: names::Ask },
@@ -292,7 +290,6 @@ impl Desk {
             Ask::Files { ask } => ask.answer(),
             Ask::LocalSend { ask } => ask.answer(&run),
             Ask::Host { ask } => ask.answer(&run),
-            Ask::Linux { ask } => ask.answer(),
             Ask::Markdown { ask } => ask.answer(&run),
             Ask::Media { ask } => ask.answer(&run),
             Ask::Names { ask } => ask.answer(&run),

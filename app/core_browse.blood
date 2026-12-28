@@ -98,6 +98,5 @@ pub fn prefer(move preferences: SidebarPreferences) needs { Core } fails { Failu
 
 /// Opens `path` in the app it opens in.
 pub fn open_file(path: str) needs { Core } fails { Failure } {
-    if std.os.target() is .Linux { linux_open_path(path)?; return }
     tell(.Open { path: path.clone() })?
 }

@@ -1,7 +1,7 @@
 namespace monodrive
 
 /// The lanes' threads, LocalSend's actor + event pump, and the window's.
-const THREADS: u64 = 24
+const THREADS: u64 = 22
 
 /// Where requests go. Blood answers them away from the window's thread: a lane
 /// takes one at a time, in order, so what waits on the same thing shares a
@@ -84,7 +84,7 @@ fn Lanes.send(lanes: Lanes, request: Request) -> bool needs { Native, core.Calls
             core.Calls.stop(lanes.desk, token)
             true
         }
-        .Start { .. } | .LinuxSync | .DecodePicker { .. } | .Pick { .. } | .CancelPicker { .. }
+        .Start { .. } | .AnswerOtherApps | .Pick { .. } | .CancelPicker { .. }
         | .Pin { .. } | .PinAt { .. } | .EditSidebar { .. } | .SearchHistory { .. } | .SaveSearch { .. } | .ForgetSearch { .. }
         | .ClearRecents | .AddRemote { .. } | .Settings { .. } | .Remember { .. } | .Usage { .. } | .Agents | .ConfigureAgent { .. }
         | .SettingsOp { op: .Meta { .. } | .ApplyPlacement { .. } | .ReadOmarchy }
@@ -247,9 +247,12 @@ fn answer_with(memory: std.sync.Mutex<LaneMemory>, task: Task, say: |move Event|
     try {
         match task {
             .Start { folder, chooser } => start_desktop(folder, chooser, say)?
-            .Pick { picker, filter, paths, name, replace, dialog } =>
-                if dialog is .Some(asked) { core.answer_portal_picker(asked, filter, paths, name, replace)? } else { .PickerClosed { picker } }
-            .CancelPicker { picker } => { core.portal_reply(picker, 1, [], [], .None)?; .PickerClosed { picker } }
+            .Pick { picker, filter, paths, name, replace } => match core.pick(picker, filter, paths, name, replace)? {
+                .Answered => .PickerClosed { picker }
+                .Folder { path } => .PickerFolder { path }
+                .Taken { paths: taken } => .Overwrite { paths: taken }
+            }
+            .CancelPicker { picker } => { core.cancel_picker(picker)?; .PickerClosed { picker } }
             .Observe { folders } => { core.observe_folders(folders)?; .Done }
             .Device { paths } => device_of(paths)?
             .Resolve { path, tab } => resolve_path(path, tab)?
@@ -368,13 +371,7 @@ fn answer_with(memory: std.sync.Mutex<LaneMemory>, task: Task, say: |move Event|
             .Suggest { path, sentence_case } => .Suggested { name: core.suggest_name(path, name_style(sentence_case))? }
             .Details { path, mode } => .Details { details: read_details(path, mode)? }
             .Edit { task: edit_task } => answer_edit(edit_task)
-            .LinuxSync => { core.linux_startup_sync()?; .Done }
-            .DecodePicker { raw } => {
-                if core.decode_portal_ask(core.read_linux_env()?, raw)? is .Some(dialog) { .Picker { dialog: move dialog } } else {
-                    core.portal_reply(raw.id, 2, [], [], .None)?
-                    .Done
-                }
-            }
+            .AnswerOtherApps => { core.answer_other_apps()?; .Done }
             .Share { task: share_task } => answer_share(share_task)?
             _ => .Failed { error: "The desktop service is unavailable." }
         }

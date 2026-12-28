@@ -1,5 +1,4 @@
 use super::{Answer, Run, json, search::Typed};
-#[cfg(target_os = "macos")]
 use crate::platform;
 use monodrive_core::{
     archives,
@@ -266,17 +265,7 @@ impl Ask {
             }
             Self::ReportsSpace { folder } => json(&folder.reports_free_space()),
             Self::CloudSpace { folder } => json(&cloud::free_space(&folder)),
-            Self::Open { path } => {
-                #[cfg(target_os = "macos")]
-                {
-                    json(&platform::open(&path)?)
-                }
-                #[cfg(not(target_os = "macos"))]
-                {
-                    let _ = path;
-                    Err("macOS only".into())
-                }
-            }
+            Self::Open { path } => json(&platform::open(&path)?),
         }
     }
 }

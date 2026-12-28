@@ -9,6 +9,8 @@ pub mod disk;
 pub mod edits;
 pub mod entries;
 #[cfg(target_os = "linux")]
+pub mod file_browser;
+#[cfg(target_os = "linux")]
 pub mod hyprland;
 #[cfg(target_os = "linux")]
 pub mod icon_theme;

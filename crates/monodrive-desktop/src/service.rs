@@ -114,8 +114,8 @@ pub(crate) enum Event {
         target: OpenTarget,
     },
     #[cfg(target_os = "linux")]
-    PortalAsk {
-        raw: Box<chooser::RawPortalAsk>,
+    Picker {
+        dialog: chooser::Dialog,
     },
     #[cfg(target_os = "linux")]
     PickerClosed {

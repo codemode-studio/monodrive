@@ -5,12 +5,10 @@
 use super::{Answer, Run, json, lock};
 #[cfg(target_os = "linux")]
 use crate::chooser;
-#[cfg(target_os = "macos")]
-use crate::finder;
 use crate::{
     browse::store,
     details::FolderSizeDto,
-    feedback, notify, platform, quick_look,
+    feedback, finder, notify, platform, quick_look,
     service::{Event, OpenTarget},
 };
 use monodrive_core::{cloud, disk, info, paths, volumes};
@@ -105,9 +103,23 @@ pub(super) enum Ask {
         path: PathBuf,
         terminal: Option<String>,
     },
-    #[cfg(target_os = "macos")]
     Finder {
         task: finder::Task,
+    },
+    /// Takes up being the default file browser once the first window shows.
+    #[cfg(target_os = "linux")]
+    AnswerOtherApps,
+    /// Answers another app's dialog with what someone chose, unless it says what
+    /// has to be settled first.
+    #[cfg(target_os = "linux")]
+    Pick {
+        picker: u64,
+        #[serde(flatten)]
+        choice: chooser::Choice,
+    },
+    #[cfg(target_os = "linux")]
+    CancelPicker {
+        picker: u64,
     },
     Feedback {
         task: feedback::Task,
@@ -290,13 +302,24 @@ impl Ask {
                 platform::terminal(&path, terminal.as_deref())?;
                 json(&true)
             }
-            #[cfg(target_os = "macos")]
             Self::Finder { task } => {
                 let status = match task {
                     finder::Task::Status => finder::status(),
                     finder::Task::Set { on } => finder::set(on),
                 };
-                json(&status.into_view())
+                json(&finder::StatusView::from(status))
+            }
+            #[cfg(target_os = "linux")]
+            Self::AnswerOtherApps => {
+                finder::launched();
+                json(&true)
+            }
+            #[cfg(target_os = "linux")]
+            Self::Pick { picker, choice } => json(&chooser::pick(picker, choice)?),
+            #[cfg(target_os = "linux")]
+            Self::CancelPicker { picker } => {
+                chooser::cancel(picker);
+                json(&true)
             }
             Self::Feedback { task } => {
                 feedback::run(task);

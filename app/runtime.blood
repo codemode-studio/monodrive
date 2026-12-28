@@ -215,7 +215,7 @@ fn App.apply(mut app: App, move reply: Reply) {
                 if !app.waiting {
                     let _ = app.windows[0].send(.Usage { task: .Launch })
                 }
-                if std.os.target() is .Linux && !app.waiting { let _ = app.windows[0].send(.LinuxSync) }
+                if std.os.target() is .Linux && !app.waiting { let _ = app.windows[0].send(.AnswerOtherApps) }
             }
             .Onboarding { event: .Launch { due, granted, app_path, bare, .. } } => {
                 app.onboarding.granted = granted
@@ -232,9 +232,6 @@ fn App.apply(mut app: App, move reply: Reply) {
             }
             .OmarchyChanged => {
                 if !app.windows.is_empty() { let _ = app.windows[0].send(.SettingsOp { op: .ReadOmarchy }) }
-            }
-            .PortalAsk { raw } => {
-                app.windows[0].outbox.push(Request { id: 0, task: .DecodePicker { raw: move raw } })
             }
             .Picker { dialog } => {
                 let path = dialog.folder.clone().unwrap_or(app.windows[0].home.clone())
