@@ -687,7 +687,7 @@ fn empty_trash_lists_and_erases_what_went_to_a_volume_s_trash_too() {
         total: 0,
         free: 0,
         read_only: false,
-        network: false,
+        kind: crate::volumes::VolumeKind::Disk,
         ejectable: false,
         removable: false,
         startup: false,

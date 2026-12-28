@@ -2,7 +2,7 @@
 //! come and go by asking for the letters every couple of seconds, which
 //! reads nothing from the drives.
 
-use super::{Volume, VolumeId};
+use super::{Volume, VolumeId, VolumeKind};
 use std::io;
 use std::os::windows::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
@@ -64,7 +64,11 @@ fn drive(letter: char, system: Option<&Path>) -> Option<Volume> {
         total,
         free,
         read_only: flags & FILE_READ_ONLY_VOLUME != 0,
-        network: kind == DRIVE_REMOTE,
+        kind: if kind == DRIVE_REMOTE {
+            VolumeKind::Share
+        } else {
+            VolumeKind::Disk
+        },
         ejectable: kind == DRIVE_CDROM,
         removable: kind == DRIVE_REMOVABLE,
         startup,
@@ -80,7 +84,7 @@ pub(crate) const FIXED_DISKS_EJECT: bool = false;
 /// it, which for a USB drive means it can be unplugged. Never forces.
 pub(crate) fn unmount(volume: &Volume) -> Result<(), String> {
     let letter: Vec<u16> = volume.mount.as_os_str().encode_wide().take(2).collect();
-    let ejected = if volume.network {
+    let ejected = if volume.kind.network() {
         disconnect(&letter)
     } else {
         eject(&letter)

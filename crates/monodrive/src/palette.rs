@@ -1418,11 +1418,7 @@ fn cloud_row(folder: &CloudFolder) -> Row {
 fn drive_row(volume: &Volume) -> Row {
     let row = Row::new(
         "",
-        if volume.network {
-            "server"
-        } else {
-            "hard-drive"
-        },
+        crate::system::volume_glyph(volume.kind),
         volume.name.clone(),
         Target::Folder(volume.mount.clone()),
     );

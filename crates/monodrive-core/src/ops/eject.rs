@@ -124,7 +124,7 @@ mod tests {
             total: 0,
             free: 0,
             read_only: false,
-            network: false,
+            kind: crate::volumes::VolumeKind::Disk,
             ejectable,
             removable: false,
             startup: mount == Path::new("/"),

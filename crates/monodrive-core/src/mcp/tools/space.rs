@@ -285,7 +285,8 @@ impl Call for Overview {
 
 fn location_kind(kind: &LocationKind) -> &'static str {
     match kind {
-        LocationKind::Drive | LocationKind::Disconnected => "drive",
+        LocationKind::Mounted(kind) if kind.network() => "share",
+        LocationKind::Mounted(_) | LocationKind::Disconnected => "drive",
         LocationKind::Share { .. } => "share",
         LocationKind::Sftp { .. } => "sftp",
     }

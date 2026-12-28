@@ -131,7 +131,7 @@ use monodrive_core::search::{Looks, Scope, Search};
 use monodrive_core::servers::Cancel;
 use monodrive_core::sizes::FolderSize;
 use monodrive_core::updates::{Change, Channel, Notes, Release};
-use monodrive_core::volumes::{Volume, VolumeId};
+use monodrive_core::volumes::{Volume, VolumeId, VolumeKind};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 

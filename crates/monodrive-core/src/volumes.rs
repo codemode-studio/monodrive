@@ -24,6 +24,32 @@ pub enum VolumeId {
     Url(String),
 }
 
+/// What a volume is, which its icon shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VolumeKind {
+    Disk,
+    /// A folder another computer shares.
+    Share,
+    GoogleDrive,
+    /// An iPhone or iPad on USB.
+    Apple,
+    /// An Android phone on USB.
+    Android,
+    /// A camera on USB, or a phone acting as one.
+    Camera,
+}
+
+impl VolumeKind {
+    pub fn network(self) -> bool {
+        matches!(self, Self::Share | Self::GoogleDrive)
+    }
+
+    /// Whether what's deleted from it can go to a Trash of its own.
+    pub fn has_trash(self) -> bool {
+        self == Self::Disk
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Volume {
     pub name: String,
@@ -37,7 +63,7 @@ pub struct Volume {
     /// What Finder calls available, purgeable space included.
     pub free: u64,
     pub read_only: bool,
-    pub network: bool,
+    pub kind: VolumeKind,
     /// Its media can be ejected, as a disk image or a card can.
     pub ejectable: bool,
     /// Its drive can be unplugged, as a USB drive can.
@@ -51,7 +77,8 @@ impl Volume {
     /// Whether Eject is offered for it: never for the startup disk, and a
     /// fixed disk's volume only where the platform ejects those.
     pub fn ejects(&self) -> bool {
-        !self.startup && (FIXED_DISKS_EJECT || self.network || self.ejectable || self.removable)
+        !self.startup
+            && (FIXED_DISKS_EJECT || self.kind.network() || self.ejectable || self.removable)
     }
 }
 
@@ -164,7 +191,7 @@ mod tests {
         #[cfg(target_os = "macos")]
         assert!(matches!(startup.id, Some(VolumeId::Uuid(_))));
         assert!(!matches!(startup.id, Some(VolumeId::Url(_))));
-        assert!(!startup.network);
+        assert!(!startup.kind.network());
         #[cfg(not(windows))]
         assert!(startup.disk.is_some(), "{startup:?}\n{}", root_mount());
         #[cfg(target_os = "macos")]

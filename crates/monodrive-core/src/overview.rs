@@ -27,7 +27,7 @@ use crate::places;
 use crate::places::Source;
 use crate::servers;
 use crate::storage::{self, Report, Stop, Usage};
-use crate::volumes::{self, Volume, VolumeId, holding};
+use crate::volumes::{self, Volume, VolumeId, VolumeKind, holding};
 use crate::worktrees::{self, Git};
 use layout::{
     APP_DATA, APPLICATIONS, CLOUD_HOMES, DEVELOPER_TOOLS, KNOWN_FOLDERS, SYSTEM_FILES, TOOL_CACHES,
@@ -358,10 +358,10 @@ impl Group {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LocationKind {
-    Drive,
-    /// `address` is saved, without any password.
+    Mounted(VolumeKind),
+    /// A saved share that isn't mounted, without any password.
     Share {
-        address: Option<String>,
+        address: String,
     },
     Sftp {
         id: String,
@@ -415,7 +415,7 @@ pub struct Location {
     pub kind: LocationKind,
     /// Where it's mounted. `None` means there's nothing to open or scan.
     pub mount: Option<PathBuf>,
-    /// Total and free. Each location's stands alone: free space on a backup
+    /// Total and free, when it says. Each location's stands alone: free space on a backup
     /// doesn't help a full startup disk, so it's never added up.
     pub capacity: Option<(u64, u64)>,
     pub connected: bool,
@@ -954,16 +954,12 @@ pub fn read(
         }
         locations.push(Location {
             name: volume.name.clone(),
-            kind: if volume.network {
-                LocationKind::Share { address: None }
-            } else {
-                LocationKind::Drive
-            },
+            kind: LocationKind::Mounted(volume.kind),
             mount: Some(volume.mount.clone()),
-            capacity: Some((volume.total, volume.free)),
+            capacity: (volume.total > 0).then_some((volume.total, volume.free)),
             connected: true,
             scan,
-            takes_trash: !volume.network && !volume.read_only,
+            takes_trash: volume.kind.has_trash() && !volume.read_only,
         });
     }
     for scan in saved.scans_besides(&matched) {
@@ -982,7 +978,7 @@ pub fn read(
             locations.push(Location {
                 name: volumes::without_password(&address),
                 kind: LocationKind::Share {
-                    address: Some(volumes::without_password(&address)),
+                    address: volumes::without_password(&address),
                 },
                 mount: None,
                 capacity: None,
