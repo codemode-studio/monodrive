@@ -286,6 +286,7 @@ impl Browser {
             });
         let described = space.as_ref().map(|(_, text)| text.clone());
         let reports = folder.reports_free_space();
+        let glyph = crate::system::cloud_glyph(&folder.path);
         let row = self
             .location_frame(ix, selected, hidden, cursor)
             .h(px(if reports { DRIVE_HEIGHT } else { ROW_HEIGHT }))
@@ -299,7 +300,7 @@ impl Browser {
                     .gap_2()
                     .h(px(24.))
                     .children(self.location_handle(ix, &name))
-                    .child(icon("cloud", 16.).text_color(glyph_ink("cloud", selected, hidden)))
+                    .child(icon(glyph, 16.).text_color(glyph_ink(glyph, selected, hidden)))
                     .child(self.location_name(&drive, &name, cx))
                     .children(self.eye_button(Row::Cloud(at), ix, hidden, cx)),
             )

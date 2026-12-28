@@ -5411,6 +5411,10 @@
           "volumes": {
             "items": {
               "properties": {
+                "device": {
+                  "description": "What it is when it's a device on USB: apple (an iPhone or iPad), android or camera.",
+                  "type": "string"
+                },
                 "free": {
                   "minimum": 0,
                   "type": "integer"

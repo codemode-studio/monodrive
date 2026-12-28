@@ -38,6 +38,10 @@ pub struct Volume {
     pub read_only: bool,
     pub network: bool,
     pub removable: bool,
+    /// What it is when it's a device on USB: apple (an iPhone or iPad),
+    /// android or camera.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub device: Option<&'static str>,
     /// Its UUID, or a share's address.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
@@ -108,6 +112,7 @@ impl Call for ListPlaces {
                 read_only: volume.read_only,
                 network: volume.kind.network(),
                 removable: volume.ejectable || volume.removable,
+                device: volume.kind.device(),
                 id: volume.id.as_ref().map(|id| match id {
                     VolumeId::Uuid(uuid) => uuid.clone(),
                     VolumeId::Url(url) => url.clone(),
@@ -206,6 +211,7 @@ fn places_text(
                 about.push(label.into());
             }
         }
+        about.extend(volume.device.map(str::to_owned));
         if let Some(id) = &volume.id {
             about.push(id.clone());
         }

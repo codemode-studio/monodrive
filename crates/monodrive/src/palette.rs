@@ -1408,7 +1408,7 @@ fn remote_row(source: &Source, link: Option<&Link>) -> Row {
 fn cloud_row(folder: &CloudFolder) -> Row {
     Row::new(
         "",
-        "cloud",
+        crate::system::cloud_glyph(&folder.path),
         folder.name.clone(),
         Target::Folder(folder.path.clone()),
     )
