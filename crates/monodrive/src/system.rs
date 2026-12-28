@@ -184,9 +184,22 @@ pub(crate) fn label_of(path: &Path) -> String {
 
 pub(crate) fn volume_glyph(kind: VolumeKind) -> &'static str {
     match kind {
-        VolumeKind::Share | VolumeKind::GoogleDrive => "server",
-        VolumeKind::Apple | VolumeKind::Android => "smartphone",
+        VolumeKind::Share => "server",
+        VolumeKind::GoogleDrive => "google-drive",
+        VolumeKind::Apple => "apple",
+        VolumeKind::Android => "android",
+        VolumeKind::Pixel => "google",
         VolumeKind::Disk | VolumeKind::Camera => "hard-drive",
+    }
+}
+
+/// Google Drive's app names its folders `GoogleDrive-` and the account.
+pub(crate) fn cloud_glyph(folder: &Path) -> &'static str {
+    let name = folder.file_name().unwrap_or_default();
+    if name.as_encoded_bytes().starts_with(b"GoogleDrive-") {
+        "google-drive"
+    } else {
+        "cloud"
     }
 }
 

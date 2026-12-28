@@ -35,6 +35,8 @@ pub enum VolumeKind {
     Apple,
     /// An Android phone on USB.
     Android,
+    /// An Android phone Google makes, on USB.
+    Pixel,
     /// A camera on USB, or a phone acting as one.
     Camera,
 }
@@ -42,6 +44,16 @@ pub enum VolumeKind {
 impl VolumeKind {
     pub fn network(self) -> bool {
         matches!(self, Self::Share | Self::GoogleDrive)
+    }
+
+    /// What's on USB, as agents read it.
+    pub fn device(self) -> Option<&'static str> {
+        match self {
+            Self::Apple => Some("apple"),
+            Self::Android | Self::Pixel => Some("android"),
+            Self::Camera => Some("camera"),
+            Self::Disk | Self::Share | Self::GoogleDrive => None,
+        }
     }
 
     /// Whether what's deleted from it can go to a Trash of its own.

@@ -99,6 +99,9 @@ pub(super) fn identify(folder: &Path) -> Option<(VolumeKind, String)> {
         "smb-share" => VolumeKind::Share,
         "google-drive" => VolumeKind::GoogleDrive,
         "afc" => VolumeKind::Apple,
+        // The host is the device's maker, model and serial number, as USB
+        // reports them.
+        "mtp" if value("host")?.starts_with("Google_") => VolumeKind::Pixel,
         "mtp" => VolumeKind::Android,
         "gphoto2" => VolumeKind::Camera,
         _ => return None,
@@ -179,6 +182,11 @@ mod tests {
                 "mtp:host=Unisoc_TECNO_POP_10_0123",
                 VolumeKind::Android,
                 "mtp://Unisoc_TECNO_POP_10_0123/",
+            ),
+            (
+                "mtp:host=Google_Pixel_9_0123",
+                VolumeKind::Pixel,
+                "mtp://Google_Pixel_9_0123/",
             ),
             (
                 "afc:host=00008101-000A,port=3",

@@ -227,9 +227,9 @@ const PIN_EDGE: f32 = 8.;
 fn glyph_ink(glyph: &str, selected: bool, dimmed: bool) -> gpui::Hsla {
     let kind = match glyph {
         "arrow-down-circle" => Syntax::String,
-        "hard-drive" => Syntax::Type,
+        "hard-drive" | "apple" | "android" | "google" => Syntax::Type,
         "server" => Syntax::Keyword,
-        "cloud" | "airdrop" | "localsend" => Syntax::Property,
+        "cloud" | "google-drive" | "airdrop" | "localsend" => Syntax::Property,
         "clock" => Syntax::Meta,
         "git-branch" => Syntax::Number,
         "app-window" => Syntax::Heading,
@@ -1399,7 +1399,9 @@ mod tests {
             ("arrow-down-circle", Syntax::String),
             ("hard-drive", Syntax::Type),
             ("server", Syntax::Keyword),
+            ("android", Syntax::Type),
             ("cloud", Syntax::Property),
+            ("google-drive", Syntax::Property),
             ("airdrop", Syntax::Property),
             ("localsend", Syntax::Property),
             ("clock", Syntax::Meta),

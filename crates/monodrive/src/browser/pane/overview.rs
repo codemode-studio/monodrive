@@ -1213,8 +1213,12 @@ impl Pane {
             None if room => End::Room,
             None => End::Size,
         };
+        let glyph = match group.kind {
+            Kind::Cloud => crate::system::cloud_glyph(&spot.path),
+            kind => glyph(kind),
+        };
         let row = stuff_row(
-            (glyph(group.kind), tint(group.kind)),
+            (glyph, tint(group.kind)),
             name,
             said,
             Bar {
