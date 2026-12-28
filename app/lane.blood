@@ -211,19 +211,9 @@ priv fn answer_localsend_launcher(task: LocalSendTask, to_localsend: std.sync.Si
                 } else { .Done }
             }
             .ReadPicture { hold } => {
-                let pic = core.ls_read_clipboard_picture()?
-                match pic {
-                    .Some((ext, bytes)) => {
-                        let name = clipboard_picture_name(ext)
-                        let size = bytes.len()
-                        let _ = to_localsend.try_send(.SetPicture { picture: .Some((name.clone(), move bytes)) })
-                        .LocalSend { event: .PictureRead { picture: .Some(.Picture { name: move name, bytes: size }), hold } }
-                    }
-                    .None => {
-                        let _ = to_localsend.try_send(.SetPicture { picture: .None })
-                        .LocalSend { event: .PictureRead { picture: .None, hold } }
-                    }
-                }
+                let read: Option<core.LsPicture> = core.ls_ask<Option<core.LsPicture>>(.ReadPicture)?
+                let picture: Option<LocalSendOutgoing> = if read is .Some(it) { .Some(.Picture { name: it.name.clone(), bytes: it.bytes }) } else { .None }
+                .LocalSend { event: .PictureRead { picture, hold } }
             }
             _ => .Done
         }

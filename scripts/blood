@@ -77,13 +77,12 @@ esac
 if [[ $verb == test ]]; then
   # The Rust search language and Linux desktop integration,
   # which Blood's are compared with.
-  examples=(--example search_over --example localsend_over)
+  examples=(--example search_over)
   if [[ $host == linux-* ]]; then
     examples+=(--example linux_over)
   fi
   cargo build --locked -p monodrive-core "${examples[@]}" --features test-support --target-dir "$root/target" ${flags[@]+"${flags[@]}"}
   export MONODRIVE_SEARCH_OVER=$MONODRIVE_LIB/examples/search_over
-  export MONODRIVE_LOCALSEND_OVER=$MONODRIVE_LIB/examples/localsend_over
   if [[ $host == linux-* ]]; then
     export MONODRIVE_LINUX_OVER=$MONODRIVE_LIB/examples/linux_over
   fi

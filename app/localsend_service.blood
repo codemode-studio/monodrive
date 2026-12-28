@@ -5,52 +5,8 @@ namespace monodrive
 enum LocalSendActorMsg {
     FollowSettings { settings: Settings, home: str }
     Task { reply_id: u64, task: LocalSendTask }
-    SetPicture { picture: Option<(str, Vec<u8>)> }
-    Native { event: core.LsEvent }
+    Heard { event: core.LsHeard }
     Shutdown
-}
-
-priv fn ui_kind(kind: core.LsKind) -> DeviceKind {
-    match kind {
-        .Phone => .Phone
-        .Computer => .Computer
-        .Browser => .Browser
-        .Headless => .Headless
-        .Server => .Server
-    }
-}
-
-priv fn core_kind(kind: DeviceKind) -> core.LsKind {
-    match kind {
-        .Phone => .Phone
-        .Computer => .Computer
-        .Browser => .Browser
-        .Headless => .Headless
-        .Server => .Server
-    }
-}
-
-fn ui_device(d: core.LsDevice) -> LocalSendDevice {
-    LocalSendDevice {
-        alias: d.alias.clone(), fingerprint: d.fingerprint.clone(), kind: ui_kind(d.kind)
-        model: d.model.clone(), host: d.host.clone(), port: d.port, https: d.https
-    }
-}
-
-fn core_device(d: LocalSendDevice) -> core.LsDevice {
-    core.LsDevice {
-        alias: d.alias.clone(), fingerprint: d.fingerprint.clone(), kind: core_kind(d.kind)
-        model: d.model.clone(), host: d.host.clone(), port: d.port, https: d.https
-    }
-}
-
-priv fn ui_offer(o: core.LsOffer) -> LocalSendOffer {
-    let files: Vec<LocalSendOfferFile> = []
-    for f in o.files { files.push(LocalSendOfferFile { name: f.a.clone(), bytes: f.b }) }
-    LocalSendOffer {
-        id: o.id.clone(), from: o.from.clone(), kind: ui_kind(o.kind)
-        model: o.model.clone(), files: move files, bytes: o.bytes, text: o.text.clone()
-    }
 }
 
 priv fn ui_messages(messages: Vec<core.LsMessage>) -> Vec<LocalSendMessage> needs { std.sys.Clock } {
@@ -71,25 +27,15 @@ priv fn trim_trailing_dots(text: str) -> str {
 }
 
 /// Formats what a finished receive transfer reports in the window's toast.
-fn localsend_received_text(ended: core.LsEnded) -> (str, bool, Option<str>) {
-    let what = if ended.received.len() == 1 {
-        let name = std.path.file_name(ended.received[0]) ?? ""
-        "\"$name\""
-    } else {
-        count_word(ended.received.len(), "item")
+fn localsend_received_text(from: str, received: Vec<str>, failed: Vec<core.Pair<str, str>>, cancelled: bool) -> (str, bool, Option<str>) {
+    let what = if received.len() == 1 { "\"${path_name(received[0])}\"" } else { count_word(received.len(), "item") }
+    let show: Option<str> = if received.is_empty() { .None } else { .Some(received[0].clone()) }
+    if cancelled {
+        let after = if received.is_empty() { "" } else { " after $what" }
+        return ("Receiving from $from stopped$after", false, move show)
     }
-    let show: Option<str> = if ended.received.is_empty() { .None } else { .Some(ended.received[0].clone()) }
-    let from = ended.from
-    if ended.cancelled {
-        if ended.received.is_empty() {
-            return ("Receiving from $from stopped", false, move show)
-        }
-        return ("Receiving from $from stopped after $what", false, move show)
-    }
-    if !ended.failed.is_empty() {
-        let first = ended.failed[0]
-        let reason = trim_trailing_dots(first.b)
-        return ("${count_word(ended.failed.len(), "file")} from $from didn't arrive: \"${first.a}\" $reason", true, move show)
+    if !failed.is_empty() {
+        return ("${count_word(failed.len(), "file")} from $from didn't arrive: \"${failed[0].a}\" ${trim_trailing_dots(failed[0].b)}", true, move show)
     }
     ("Received $what from $from", false, move show)
 }
@@ -109,107 +55,39 @@ fn new_localsend_pin() -> str needs { std.sys.Clock, std.sys.Random } {
     move digits
 }
 
-/// Formats the file name for a copied picture read from the clipboard.
-fn clipboard_picture_name(ext: str) -> str needs { std.sys.Clock } {
-    let stamp = try {
-        let dt = std.time.local(std.sys.Clock.wall())?
-        std.time.format_civil(dt, "%Y-%m-%d at %H.%M.%S")
-    } catch {
-        std.sys.IoError { .. } => {
-            let dt = std.time.utc(std.sys.Clock.wall())
-            std.time.format_civil(dt, "%Y-%m-%d at %H.%M.%S")
-        }
-    }
-    "Clipboard $stamp.$ext"
-}
+priv struct AppliedReceive { pin: Option<str> = .None, folder: str }
 
-priv struct AppliedReceive {
-    pin: Option<str> = .None
-    folder: str
-}
+/// What stops a transfer: a receive by its id, a send by its key.
+priv struct ActiveTransfer { info: LocalSendTransfer, receive: Option<str> = .None }
 
-priv struct ActiveServer {
-    id: u64
-    generation: u64
-    port: u16
-}
+priv struct RunningSend { key: u64, device: LocalSendDevice, outgoing: LocalSendOutgoing, gave_pin: bool }
 
-priv struct PendingStart {
-    pin: Option<str> = .None
-    generation: u64
-}
-
-priv enum TransferStop {
-    Send { cancel_id: u64, op_id: u64 }
-    Receive { session_id: str }
-}
-
-priv struct ActiveTransfer {
-    info: LocalSendTransfer
-    stop: TransferStop
-}
-
-priv struct RunningSend {
-    key: u64
-    device: LocalSendDevice
-    outgoing: LocalSendOutgoing
-    gave_pin: bool
-    job: core.LsSendJob
-}
-
-priv struct ActorPendingCheck {
-    id: u64
-    claimed: core.LsDevice
-    from_scan: bool
-}
-
-/// App-wide LocalSend state owned by the single LocalSend actor task.
+/// App-wide LocalSend state owned by the single LocalSend actor task: what the
+/// windows show of what core's LocalSend is doing.
 struct LocalSendActor {
     enabled: bool = false
     home: str = ""
-    identity: Option<core.LsIdentity> = .None
-    identity_dir: Option<str> = .None
-    identity_alias: Option<str> = .None
-    save_folder: str = ""
+    alias: str = ""
     applied: Option<AppliedReceive> = .None
+    /// Counts each start and stop, so what an older receiver says is dropped.
     generation: u64 = 0
     receiving: LocalSendReceiving = .Off
-    active_server: Option<ActiveServer> = .None
-    stopping_servers: Vec<u64> = []
-    pending_start: Option<PendingStart> = .None
-    inbox: core.LsInbox = core.LsInbox.new("", "")
-    offers: Vec<core.LsOffer> = []
+    offers: Vec<LocalSendOffer> = []
     transfers: Vec<ActiveTransfer> = []
     sends: Vec<RunningSend> = []
     next_key: u64 = 0
+    /// Windows showing the LocalSend page.
     lookers: u64 = 0
-    multicast_id: Option<u64> = .None
-    scan_id: Option<u64> = .None
-    scan_probing: bool = false
-    scan_checks: u64 = 0
-    checking: Vec<ActorPendingCheck> = []
-    devices: Vec<core.LsDevice> = []
+    devices: Vec<LocalSendDevice> = []
     scanning: bool = false
     messages: Vec<core.LsMessage> = []
     messages_read: bool = false
-    messages_path: Option<str> = .None
-    picture: Option<(str, Vec<u8>)> = .None
-    discover: bool = true
-    listen_port: u16 = core.LS_PORT
 }
 
 fn LocalSendActor.snapshot(actor: LocalSendActor) -> LocalSendSnapshot needs { std.sys.Clock } {
-    let alias = if actor.identity is .Some(id) { id.alias.clone() } else { "" }
-    let devices: Vec<LocalSendDevice> = []
-    for d in actor.devices { devices.push(ui_device(d)) }
-    let offers: Vec<LocalSendOffer> = []
-    for o in actor.offers { offers.push(ui_offer(o)) }
-    let transfers: Vec<LocalSendTransfer> = []
-    for t in actor.transfers { transfers.push(t.info.clone()) }
     LocalSendSnapshot {
-        alias, receiving: actor.receiving.clone(), devices: move devices
-        scanning: actor.scanning, offers: move offers, transfers: move transfers
-        messages: ui_messages(actor.messages)
+        alias: actor.alias.clone(), receiving: actor.receiving.clone(), devices: actor.devices.clone(), scanning: actor.scanning
+        offers: actor.offers.clone(), transfers: actor.transfers.map { t => t.info.clone() }, messages: ui_messages(actor.messages)
     }
 }
 
@@ -221,203 +99,94 @@ priv fn LocalSendActor.say(text: str, failed: bool, show: Option<str>, emit: |u6
     emit(0, .LocalSend { event: .Said { text: text.clone(), failed, show: show.clone() } })
 }
 
-priv fn LocalSendActor.ensure_identity(mut actor: LocalSendActor, emit: |u64, move Event| -> ()) -> Option<core.LsIdentity> needs { core.Core, std.sys.Clock } {
-    if actor.identity is .Some(id) { return .Some(id.clone()) }
-    let loaded: Result<core.LsIdentity, str> = try {
-        let id = match (actor.identity_dir, actor.identity_alias) {
-            (.Some(dir), .Some(alias)) => core.ls_load_identity(dir, alias)?
-            _ => core.ls_load_user_identity()?
-        }
-        Result.Ok(move id)
-    } catch {
-        core.Failure.Said(why) => Result.Err(why)
-        core.Failure.Cancelled => Result.Err("LocalSend stopped.")
-    }
-    match loaded {
-        .Ok(id) => {
-            actor.inbox.fingerprint = id.fingerprint.clone()
-            actor.identity = .Some(id.clone())
-            actor.emit_state(emit)
-            .Some(move id)
-        }
-        .Err(why) => {
-            actor.scanning = false
-            if actor.receiving == .Starting { actor.receiving = .Failed { error: why.clone() } }
-            actor.emit_state(emit)
-            LocalSendActor.say(why, true, .None, emit)
-            .None
-        }
+/// Has core do something, and says why when it can't.
+priv fn LocalSendActor.tell(move ask: core.LocalSendAsk, emit: |u64, move Event| -> ()) -> Option<str> needs { core.Core } {
+    match try core.ls_tell(move ask) {
+        .Ok(_) => .None
+        .Err(core.Failure.Said(why)) => { LocalSendActor.say(why, true, .None, emit); .Some(why) }
+        .Err(core.Failure.Cancelled) => .Some("LocalSend stopped.")
     }
 }
 
-priv fn LocalSendActor.messages_file(mut actor: LocalSendActor) -> Option<str> needs { core.Core } {
-    if actor.messages_path is .Some(path) { return .Some(path.clone()) }
-    let got = try core.ls_support_paths()
-    if got is .Ok(paths) && paths.support is .Some(support) {
-        let path = std.path.join(support, "localsend/messages.json")
-        actor.messages_path = .Some(path.clone())
-        return .Some(move path)
+/// The name other devices see. Reads this computer's key, or makes it the first
+/// time, so only what's about to use it asks.
+priv fn LocalSendActor.know_alias(mut actor: LocalSendActor) needs { core.Core } {
+    if actor.alias != "" { return }
+    let got: Result<str, core.Failure> = try core.ls_ask<str>(.Alias)
+    if got is .Ok(alias) { actor.alias = move alias }
+}
+
+priv fn LocalSendActor.start_receiving(mut actor: LocalSendActor, move wanted: AppliedReceive, emit: |u64, move Event| -> ()) needs { core.Core, std.sys.Clock } {
+    actor.generation += 1
+    actor.receiving = .Starting
+    actor.applied = .Some(wanted.clone())
+    actor.emit_state(emit)
+    actor.know_alias()
+    if LocalSendActor.tell(.Receive { generation: actor.generation, folder: wanted.folder.clone(), pin: wanted.pin.clone() }, emit) is .Some(error) {
+        actor.receiving = .Failed { error }
     }
-    .None
+    actor.emit_state(emit)
 }
 
-priv fn LocalSendActor.receiving_port(actor: LocalSendActor) -> u16 {
-    if actor.active_server is .Some(s) { s.port } else { core.LS_PORT }
+/// Offers waiting are declined, and receives under way end where they are.
+priv fn LocalSendActor.stop_receiving(mut actor: LocalSendActor, emit: |u64, move Event| -> ()) needs { core.Core } {
+    for offer in actor.offers { let _ = LocalSendActor.tell(.Answer { id: offer.id.clone(), accept: false }, emit) }
+    actor.offers.clear()
+    actor.transfers.retain { t => t.info.direction == .Out }
+    actor.applied = .None
+    actor.receiving = .Off
+    actor.generation += 1
+    let _ = LocalSendActor.tell(.StopReceiving { generation: actor.generation }, emit)
 }
 
-priv fn LocalSendActor.stop_sending(mut actor: LocalSendActor) needs { core.Core } {
-    for t in actor.transfers {
-        if t.stop is .Send { cancel_id, .. } { let _ = try core.ls_cancel_op(cancel_id) }
-    }
-}
-
-priv fn LocalSendActor.stop_looking_now(mut actor: LocalSendActor) needs { core.Core } {
+priv fn LocalSendActor.stop_looking(mut actor: LocalSendActor, emit: |u64, move Event| -> ()) needs { core.Core } {
     actor.lookers = 0
-    if actor.multicast_id.take() is .Some(id) { let _ = try core.ls_stop_multicast(id) }
-    if actor.scan_id.take() is .Some(id) { let _ = try core.ls_stop_probe(id) }
-    actor.scan_probing = false
-    actor.scan_checks = 0
-    actor.checking.clear()
     actor.devices.clear()
     actor.scanning = false
+    let _ = LocalSendActor.tell(.StopLooking, emit)
 }
 
-priv fn LocalSendActor.stop_receiving_now(mut actor: LocalSendActor) needs { core.Core } {
-    actor.generation += 1
-    actor.applied = .None
-    actor.pending_start = .None
-    actor.inbox.clear_all()
-    actor.offers.clear()
-    if actor.active_server.take() is .Some(srv) {
-        actor.stopping_servers.push(srv.id)
-        let _ = try core.ls_stop_server(srv.id)
-    }
-    actor.transfers.retain { t => t.info.direction == .Out }
-    actor.receiving = .Off
-}
-
-priv fn LocalSendActor.queue_start_receiving(mut actor: LocalSendActor, pin: Option<str>, emit: |u64, move Event| -> ()) needs { core.Core, std.sys.Clock } {
-    actor.pending_start = .Some(PendingStart { pin: pin.clone(), generation: actor.generation })
-    actor.maybe_start_server(emit)
-}
-
-priv fn LocalSendActor.maybe_start_server(mut actor: LocalSendActor, emit: |u64, move Event| -> ()) needs { core.Core, std.sys.Clock } {
-    if !actor.stopping_servers.is_empty() { return }
-    let .Some(spec) = actor.pending_start.take() else { return }
-    if spec.generation != actor.generation { return }
-    let .Some(identity) = actor.ensure_identity(emit) else { return }
-    if spec.generation != actor.generation { return }
-    let server_id = std.sync.next_unique_id()
-    let outcome = try {
-        core.ls_start_server(server_id, identity, actor.listen_port, spec.pin, actor.discover)?
-    } catch {
-        core.Failure.Said(error) => core.LsStartOutcome.Failed { error }
-        core.Failure.Cancelled => core.LsStartOutcome.Failed { error: "LocalSend stopped." }
-    }
-    match outcome {
-        .Started { port } => {
-            actor.active_server = .Some(ActiveServer { id: server_id, generation: spec.generation, port })
-            actor.receiving = .On { port }
-            if actor.lookers > 0 && actor.discover { let _ = try core.ls_server_announce(server_id) }
-        }
-        .Elsewhere => { actor.receiving = .Elsewhere }
-        .Failed { error } => { actor.receiving = .Failed { error } }
-    }
-    actor.emit_state(emit)
-}
-
-priv fn LocalSendActor.retry_receive_if_elsewhere(mut actor: LocalSendActor, emit: |u64, move Event| -> ()) needs { core.Core, std.sys.Clock } {
-    if actor.receiving != .Elsewhere { return }
-    let .Some(applied) = actor.applied.clone() else { return }
-    actor.stop_receiving_now()
-    actor.applied = .Some(applied.clone())
-    actor.receiving = .Starting
-    actor.generation += 1
-    actor.emit_state(emit)
-    actor.queue_start_receiving(applied.pin, emit)
+/// Tries LocalSend's port again once the app that had it may have quit.
+priv fn LocalSendActor.receive_if_free(mut actor: LocalSendActor, emit: |u64, move Event| -> ()) needs { core.Core, std.sys.Clock } {
+    if actor.receiving == .Elsewhere && actor.applied.clone() is .Some(applied) { actor.start_receiving(move applied, emit) }
 }
 
 fn LocalSendActor.follow_settings(mut actor: LocalSendActor, settings: Settings, home: str, emit: |u64, move Event| -> ()) needs { core.Core, std.sys.Clock } {
     if home != "" { actor.home = home.clone() }
     let on = settings.localsend
-    let receive = settings.localsend_receive
-    let pin = settings.localsend_pin.clone()
-    let folder = settings.localsend_folder.clone().unwrap_or(std.path.join(actor.home, "Downloads"))
     let toggled = actor.enabled != on
     actor.enabled = on
-    actor.save_folder = folder.clone()
-    actor.inbox.save_to = folder.clone()
-
-    let load_messages = false
-    if !on {
-        actor.stop_sending()
-        actor.stop_looking_now()
-    } else if !actor.messages_read {
-        actor.messages_read = true
-        load_messages = true
+    if !on && toggled {
+        for send in actor.sends { let _ = LocalSendActor.tell(.CancelSend { key: send.key }, emit) }
+        actor.stop_looking(emit)
     }
-
-    let wanted: Option<AppliedReceive> = if on && receive { .Some(AppliedReceive { pin: move pin, folder: folder.clone() }) } else { .None }
-    let start_pin: Option<Option<str>> = .None
-    let should_emit = toggled
+    if on && !actor.messages_read {
+        actor.messages_read = true
+        actor.change_messages(.Messages, emit)
+    }
+    let folder = settings.localsend_folder.clone().unwrap_or(std.path.join(actor.home, "Downloads"))
+    let wanted: Option<AppliedReceive> = if on && settings.localsend_receive { .Some(AppliedReceive { pin: settings.localsend_pin.clone(), folder: folder.clone() }) } else { .None }
     match (wanted, actor.applied.clone()) {
         (.None, .None) => {}
-        (.None, .Some(_)) => {
-            actor.stop_receiving_now()
-            should_emit = true
-        }
+        (.None, .Some(_)) => actor.stop_receiving(emit)
         (.Some(w), .Some(had)) if w.pin == had.pin => {
+            if w.folder != had.folder { let _ = LocalSendActor.tell(.SaveTo { folder: move folder }, emit) }
             actor.applied = .Some(move w)
-            should_emit = true
         }
-        (.Some(w), _) => {
-            actor.stop_receiving_now()
-            let want_pin = w.pin.clone()
-            actor.applied = .Some(move w)
-            actor.receiving = .Starting
-            actor.generation += 1
-            should_emit = true
-            start_pin = .Some(move want_pin)
+        (.Some(w), had) => {
+            if had.is_some() { actor.stop_receiving(emit) }
+            actor.start_receiving(move w, emit)
         }
     }
-
-    if load_messages {
-        if actor.messages_file() is .Some(path) {
-            match try core.ls_messages_list(path) {
-                .Ok(list) => {
-                    actor.messages = move list
-                    should_emit = true
-                }
-                .Err(core.Failure.Said(why)) => LocalSendActor.say(why, true, .None, emit)
-                .Err(core.Failure.Cancelled) => {}
-            }
-        }
-    }
-    if should_emit { actor.emit_state(emit) }
+    actor.emit_state(emit)
     if toggled { emit(0, .PlacesChanged) }
-    if start_pin is .Some(p) { actor.queue_start_receiving(p, emit) }
-}
-
-priv fn LocalSendActor.start_scan(mut actor: LocalSendActor, identity: core.LsIdentity) needs { core.Core } {
-    if actor.scan_probing { return }
-    let hosts = if actor.discover {
-        match try core.ls_local_interfaces() {
-            .Ok(ifaces) => core.ls_subnet_hosts(ifaces)
-            .Err(_) => []
-        }
-    } else { [] }
-    let scan_id = std.sync.next_unique_id()
-    actor.scan_id = .Some(scan_id)
-    actor.scan_probing = true
-    actor.scanning = true
-    let _ = try core.ls_probe_hosts(scan_id, identity, hosts, core.LS_PORT, core.LS_ASK_TIMEOUT_MS)
 }
 
 priv fn LocalSendActor.look(mut actor: LocalSendActor, active: bool, emit: |u64, move Event| -> ()) needs { core.Core, std.sys.Clock } {
     if !active {
-        if actor.lookers > 0 { actor.lookers -= 1 }
+        actor.lookers = actor.lookers.saturating_sub(1)
         if actor.lookers == 0 {
-            actor.stop_looking_now()
+            actor.stop_looking(emit)
             actor.emit_state(emit)
         }
         return
@@ -425,445 +194,174 @@ priv fn LocalSendActor.look(mut actor: LocalSendActor, active: bool, emit: |u64,
     if !actor.enabled { return }
     actor.lookers += 1
     if actor.lookers > 1 { return }
-    actor.retry_receive_if_elsewhere(emit)
+    actor.receive_if_free(emit)
     actor.scanning = true
-    if actor.active_server is .Some(srv) && actor.discover { let _ = try core.ls_server_announce(srv.id) }
     actor.emit_state(emit)
-    let .Some(identity) = actor.ensure_identity(emit) else { return }
-    if !actor.enabled || actor.lookers == 0 { return }
-    if actor.discover && actor.multicast_id.is_none() {
-        let lid = std.sync.next_unique_id()
-        actor.multicast_id = .Some(lid)
-        let _ = try core.ls_start_multicast(lid, identity, core.LS_PORT)
-    }
-    actor.start_scan(identity)
+    actor.know_alias()
+    let _ = LocalSendActor.tell(.Announce, emit)
+    if LocalSendActor.tell(.Look, emit).is_some() { actor.scanning = false }
+    actor.emit_state(emit)
 }
 
+/// Looks again: asks the subnets, and says this computer is here if it's
+/// receiving.
 priv fn LocalSendActor.scan(mut actor: LocalSendActor, emit: |u64, move Event| -> ()) needs { core.Core, std.sys.Clock } {
     if !actor.enabled { return }
-    actor.retry_receive_if_elsewhere(emit)
-    if actor.active_server is .Some(srv) && actor.discover { let _ = try core.ls_server_announce(srv.id) }
-    if actor.lookers > 0 {
-        if actor.identity is .Some(id) { actor.start_scan(id.clone()) }
-    }
+    actor.receive_if_free(emit)
+    let _ = LocalSendActor.tell(.Announce, emit)
+    let _ = LocalSendActor.tell(.Scan, emit)
     actor.emit_state(emit)
 }
 
 priv fn LocalSendActor.send(mut actor: LocalSendActor, device: LocalSendDevice, outgoing: LocalSendOutgoing, pin: Option<str>, emit: |u64, move Event| -> ()) needs { core.Core, std.sys.Clock } {
     if !actor.enabled { return }
-    let core_out: core.LsOutgoing = match outgoing {
-        .Files { paths } => .Files { paths: paths.clone() }
-        .Text { text } => .Text { text: text.clone() }
-        .Picture { .. } => {
-            let .Some((name, bytes)) = actor.picture.clone() else { return }
-            .Bytes { name, bytes }
-        }
-    }
     actor.next_key += 1
     let key = actor.next_key
-    let op_id = std.sync.next_unique_id()
-    let cancel_id = std.sync.next_unique_id()
-    actor.transfers.push(ActiveTransfer {
-        info: LocalSendTransfer { key, direction: .Out, peer: device.alias.clone(), done: 0, total: 0, waiting: true }
-        stop: .Send { cancel_id, op_id }
-    })
+    actor.transfers.push(ActiveTransfer { info: LocalSendTransfer { key, direction: .Out, peer: device.alias.clone(), done: 0, total: 0, waiting: true } })
+    actor.sends.push(RunningSend { key, device: device.clone(), outgoing: outgoing.clone(), gave_pin: pin.is_some() })
     actor.emit_state(emit)
-    let .Some(identity) = actor.ensure_identity(emit) else {
-        actor.transfers.retain { t => t.info.key != key }
-        actor.emit_state(emit)
-        return
-    }
-    let reg_port = actor.receiving_port()
-    let started: Result<core.LsSendJob, core.LsSendError> = try {
-        Result.Ok(core.LsSendJob.start(op_id, cancel_id, identity, core_device(device), core_out, pin, reg_port)?)
-    } catch {
-        err => Result.Err(err)
-    }
-    match started {
-        .Ok(job) => {
-            actor.sends.push(RunningSend {
-                key, device: device.clone(), outgoing: outgoing.clone()
-                gave_pin: pin.is_some(), job: move job
-            })
-        }
-        .Err(err) => actor.finish_send(key, device, outgoing, pin.is_some(), .Err(err), emit)
+    if LocalSendActor.tell(.Send { key, device: device.clone(), outgoing: outgoing.clone(), pin: pin.clone() }, emit).is_some() {
+        let _ = actor.take_send(key, emit)
     }
 }
 
-priv fn LocalSendActor.finish_send(
-    mut actor: LocalSendActor, key: u64, device: LocalSendDevice, outgoing: LocalSendOutgoing,
-    gave_pin: bool, result: Result<core.LsSent, core.LsSendError>, emit: |u64, move Event| -> ()
-) needs { std.sys.Clock } {
-    actor.transfers.retain { t => t.info.key != key }
+/// The send `key`, which has ended, off the list of what's under way.
+priv fn LocalSendActor.take_send(mut actor: LocalSendActor, key: u64, emit: |u64, move Event| -> ()) -> Option<RunningSend> needs { std.sys.Clock } {
+    actor.transfers.retain { t => t.info.key != key || t.receive.is_some() }
     actor.emit_state(emit)
-    let to = device.alias
-    match result {
-        .Ok(sent) => {
-            let what = localsend_described(outgoing)
-            let declined = if sent.declined == 0 { "" } else { "; it declined ${count_word(sent.declined, "file")}" }
-            LocalSendActor.say("Sent $what to $to$declined", false, .None, emit)
-        }
-        .Err(.Pin { .. }) if !actor.enabled => {}
-        .Err(.Pin { wrong }) => {
-            emit(0, .LocalSend { event: .PinWanted { wanted: LocalSendPinWanted {
-                device: device.clone(), outgoing: outgoing.clone(), what: localsend_described(outgoing)
-                wrong: wrong || gave_pin
-            } } })
-        }
-        .Err(.Cancelled) => LocalSendActor.say("Stopped sending to $to", false, .None, emit)
-        .Err(err) => LocalSendActor.say(err.says(to), true, .None, emit)
+    for i in 0..actor.sends.len() {
+        if actor.sends[i].key != key { continue }
+        return Result.ok(try actor.sends.remove(i))
     }
-}
-
-priv fn LocalSendActor.apply_inbox_events(mut actor: LocalSendActor, move events: Vec<core.LsInboxEvent>, emit: |u64, move Event| -> ()) needs { core.Core, std.sys.Clock } {
-    let changed = false
-    for ev in move events {
-        match ev {
-            .Offer { offer } => {
-                actor.offers.push(move offer)
-                changed = true
-            }
-            .Withdrawn { id } => {
-                let found: Option<u64> = for i in 0..actor.offers.len() {
-                    if actor.offers[i].id == id { break .Some(i) }
-                } else { .None }
-                if found is .Some(i) {
-                    let removed = try actor.offers.remove(i)
-                    if removed is .Ok(offer) {
-                        changed = true
-                        actor.emit_state(emit)
-                        changed = false
-                        LocalSendActor.say("${offer.from} stopped asking.", false, .None, emit)
-                    }
-                }
-            }
-            .Started { id, from, bytes, .. } => {
-                actor.next_key += 1
-                let key = actor.next_key
-                actor.transfers.push(ActiveTransfer {
-                    info: LocalSendTransfer { key, direction: .In, peer: from, done: 0, total: bytes, waiting: false }
-                    stop: .Receive { session_id: id }
-                })
-                changed = true
-            }
-            .Progress { id, done, total } => {
-                for i in 0..actor.transfers.len() {
-                    if actor.transfers[i].stop is .Receive { session_id } && session_id == id {
-                        actor.transfers[i].info.done = done
-                        actor.transfers[i].info.total = total
-                        changed = true
-                        break
-                    }
-                }
-            }
-            .Ended { id, ended } => {
-                actor.transfers.retain { t => !(t.stop is .Receive { session_id } && session_id == id) }
-                actor.emit_state(emit)
-                changed = false
-                let (text, failed, show) = localsend_received_text(ended)
-                LocalSendActor.say(text, failed, show, emit)
-            }
-            .Seen { device } => {
-                if actor.lookers > 0 {
-                    let self_fp = if actor.identity is .Some(id) { id.fingerprint.clone() } else { "" }
-                    if core.ls_remember_device(mut actor.devices, self_fp, move device) { changed = true }
-                }
-            }
-            .Stopped { error } => {
-                actor.active_server = .None
-                actor.receiving = .Failed { error }
-                changed = true
-            }
-        }
-    }
-    if changed { actor.emit_state(emit) }
+    .None
 }
 
 priv fn LocalSendActor.answer_offer(mut actor: LocalSendActor, id: str, accept: bool, emit: |u64, move Event| -> ()) needs { core.Core, std.sys.Clock } {
+    let found: Option<LocalSendOffer> = for offer in actor.offers { if offer.id == id { break .Some(offer.clone()) } } else { .None }
+    let .Some(offer) = found else { return }
     actor.offers.retain { o => o.id != id }
-    let (events, accepted_text) = actor.inbox.answer(id, accept)
     actor.emit_state(emit)
-    if !events.is_empty() { actor.apply_inbox_events(move events, emit) }
-    if accepted_text is .Some((from, text)) {
+    let _ = LocalSendActor.tell(.Answer { id: id.clone(), accept }, emit)
+    if accept && offer.text is .Some(text) {
         emit(0, .LocalSend { event: .CopyText { text: text.clone() } })
-        LocalSendActor.say("Copied text from $from", false, .None, emit)
-        if actor.messages_file() is .Some(path) {
-            let wall_ms = std.num.max(std.sys.Clock.wall().ns / 1_000_000, 0).to_u64()
-            match try core.ls_messages_add(path, from, text, wall_ms) {
-                .Ok(list) => {
-                    actor.messages = move list
-                    actor.emit_state(emit)
-                }
-                .Err(core.Failure.Said(why)) => LocalSendActor.say(why, true, .None, emit)
-                .Err(core.Failure.Cancelled) => {}
-            }
-        }
+        LocalSendActor.say("Copied text from ${offer.from}", false, .None, emit)
+        actor.change_messages(.KeepMessage { from: offer.from.clone(), text: text.clone() }, emit)
     }
 }
 
-priv fn LocalSendActor.cancel_transfer(mut actor: LocalSendActor, key: u64, emit: |u64, move Event| -> ()) needs { core.Core, std.sys.Clock } {
-    let found: Option<TransferStop> = for t in actor.transfers {
-        if t.info.key == key { break .Some(t.stop.clone()) }
-    } else { .None }
-    let .Some(stop) = found else { return }
-    match stop {
-        .Send { cancel_id, .. } => {
-            let _ = try core.ls_cancel_op(cancel_id)
-            actor.emit_state(emit)
-        }
-        .Receive { session_id } => {
-            if actor.inbox.stop_transfer(session_id) is .Some((server_id, peer, events)) {
-                let _ = try core.ls_server_cancel(server_id, session_id)
-                if actor.identity is .Some(id) {
-                    let dev = core.LsDevice {
-                        alias: "", fingerprint: peer.fingerprint, kind: .Computer, model: .None
-                        host: peer.host, port: peer.port, https: peer.https
-                    }
-                    let _ = try core.ls_cancel_http(id, dev, session_id, .Some(5000))
-                }
-                actor.apply_inbox_events(move events, emit)
-            }
-            actor.emit_state(emit)
-        }
-    }
-}
-
-priv fn LocalSendActor.forget_message(mut actor: LocalSendActor, at: u64, emit: |u64, move Event| -> ()) needs { core.Core, std.sys.Clock } {
-    let .Some(path) = actor.messages_file() else { return }
-    match try core.ls_messages_forget(path, at) {
+/// Reads or changes the messages, then shows them.
+priv fn LocalSendActor.change_messages(mut actor: LocalSendActor, move ask: core.LocalSendAsk, emit: |u64, move Event| -> ()) needs { core.Core, std.sys.Clock } {
+    let changed: Result<Vec<core.LsMessage>, core.Failure> = try core.ls_ask<Vec<core.LsMessage>>(move ask)
+    match changed {
         .Ok(list) => { actor.messages = move list; actor.emit_state(emit) }
         .Err(core.Failure.Said(why)) => LocalSendActor.say(why, true, .None, emit)
         .Err(core.Failure.Cancelled) => {}
     }
 }
 
-priv fn LocalSendActor.clear_messages(mut actor: LocalSendActor, emit: |u64, move Event| -> ()) needs { core.Core, std.sys.Clock } {
-    let .Some(path) = actor.messages_file() else { return }
-    match try core.ls_messages_clear(path) {
-        .Ok(list) => { actor.messages = move list; actor.emit_state(emit) }
-        .Err(core.Failure.Said(why)) => LocalSendActor.say(why, true, .None, emit)
-        .Err(core.Failure.Cancelled) => {}
+priv fn LocalSendActor.cancel_transfer(actor: LocalSendActor, key: u64, emit: |u64, move Event| -> ()) needs { core.Core } {
+    for t in actor.transfers {
+        if t.info.key != key { continue }
+        let _ = LocalSendActor.tell(if t.receive is .Some(id) { .CancelReceive { id: id.clone() } } else { .CancelSend { key } }, emit)
     }
 }
 
-priv fn LocalSendActor.maybe_check_device(mut actor: LocalSendActor, move claimed: core.LsDevice, from_scan: bool) needs { core.Core } {
-    let .Some(identity) = actor.identity.clone() else { return }
-    if claimed.fingerprint == identity.fingerprint { return }
-    if !from_scan {
-        let known = for d in actor.devices {
-            if d.fingerprint == claimed.fingerprint && d.host == claimed.host && d.port == claimed.port { break true }
-        } else { false }
-        if known { return }
-    }
-    let busy = for c in actor.checking {
-        if c.claimed.fingerprint == claimed.fingerprint && c.claimed.host == claimed.host { break true }
-    } else { false }
-    if busy { return }
-    let cid = std.sync.next_unique_id()
-    if from_scan { actor.scan_checks += 1 }
-    actor.checking.push(ActorPendingCheck { id: cid, claimed: claimed.clone(), from_scan })
-    let _ = try core.ls_check_device(cid, identity, claimed.pin(), claimed.https, claimed.host, claimed.port, core.LS_ASK_TIMEOUT_MS)
+priv fn LocalSendActor.receive_of(actor: LocalSendActor, id: str) -> Option<u64> {
+    for i in 0..actor.transfers.len() { if actor.transfers[i].receive == .Some(id.clone()) { return .Some(i) } }
+    .None
 }
 
-priv fn LocalSendActor.is_active_server(actor: LocalSendActor, server_id: u64) -> bool {
-    actor.active_server is .Some(s) && s.id == server_id
+priv fn LocalSendActor.send_of(actor: LocalSendActor, key: u64) -> Option<u64> {
+    for i in 0..actor.transfers.len() { if actor.transfers[i].info.key == key && actor.transfers[i].receive.is_none() { return .Some(i) } }
+    .None
 }
 
-fn LocalSendActor.handle_native(mut actor: LocalSendActor, move event: core.LsEvent, emit: |u64, move Event| -> ()) needs { core.Core, std.sys.Clock } {
+/// Which receiver said it, if one did.
+priv fn receiver_of(event: core.LsHeard) -> Option<u64> {
     match event {
-        .Woken => {}
-        .ServerStopped { server_id } => {
-            actor.stopping_servers.retain { id => id != server_id }
-            actor.maybe_start_server(emit)
-        }
-        .ServerRegister { server_id, host, info } => {
-            if !actor.is_active_server(server_id) { return }
-            let evs = actor.inbox.on_register(host, info)
-            actor.apply_inbox_events(move evs, emit)
-        }
-        .ServerDiscovered { server_id, host, info } => {
-            if !actor.is_active_server(server_id) { return }
-            let evs = actor.inbox.on_register(host, info)
-            actor.apply_inbox_events(move evs, emit)
-        }
-        .ServerPrepareUpload { server_id, decision_id, session_id, host, info, cert_fingerprint, files } => {
-            if !actor.is_active_server(server_id) {
-                let _ = try core.ls_answer_prepare(decision_id, .None)
-                return
-            }
-            let evs = actor.inbox.on_prepare_upload(server_id, decision_id, session_id, host, info, cert_fingerprint, files)
-            actor.apply_inbox_events(move evs, emit)
-        }
-        .ServerFileUpload { server_id, upload_id, session_id, file_id } => {
-            if !actor.is_active_server(server_id) {
-                let _ = try core.ls_answer_upload(upload_id, .None)
-                return
-            }
-            actor.inbox.on_file_upload(upload_id, session_id, file_id)
-        }
-        .ServerUploadProgress { server_id, session_id, file_id, bytes } => {
-            if !actor.is_active_server(server_id) { return }
-            if actor.inbox.on_upload_progress(session_id, file_id, bytes, std.sys.Clock.now()) is .Some(ev) {
-                actor.apply_inbox_events([move ev], emit)
-            }
-        }
-        .ServerUploadResult { server_id, upload_id, session_id, file_id, error } => {
-            if !actor.is_active_server(server_id) { return }
-            let evs = actor.inbox.on_upload_result(upload_id, session_id, file_id, error)
-            actor.apply_inbox_events(move evs, emit)
-        }
-        .ServerSessionEnd { server_id, session_id, cancelled } => {
-            if !actor.is_active_server(server_id) { return }
-            let evs = actor.inbox.on_session_end(session_id, cancelled)
-            actor.apply_inbox_events(move evs, emit)
-        }
-        .ServerPrepareAborted { server_id, session_id } => {
-            if !actor.is_active_server(server_id) { return }
-            let evs = actor.inbox.on_prepare_aborted(session_id)
-            actor.apply_inbox_events(move evs, emit)
-        }
-        .ServerListenerFailed { server_id, error } => {
-            if !actor.is_active_server(server_id) { return }
-            actor.apply_inbox_events([.Stopped { error }], emit)
-        }
-        .MulticastDiscovered { listener_id, host, info } => {
-            if actor.multicast_id != .Some(listener_id) { return }
-            let self_fp = if actor.identity is .Some(id) { id.fingerprint.clone() } else { "" }
-            if core.ls_device_from_register(self_fp, host, info) is .Some(claimed) {
-                actor.maybe_check_device(move claimed, false)
-            }
-        }
-        .ProbeHit { scan_id, host, port, info } => {
-            if actor.scan_id != .Some(scan_id) { return }
-            let model: Option<str> = if info.model is .Some(m) { .Some(core.ls_tidy(m)) } else { .None }
-            let claimed = core.LsDevice {
-                alias: core.ls_tidy(info.alias), fingerprint: info.fingerprint.clone(), kind: info.kind
-                model: move model, host: host.clone(), port, https: true
-            }
-            actor.maybe_check_device(move claimed, true)
-        }
-        .ProbeDone { scan_id } => {
-            if actor.scan_id != .Some(scan_id) { return }
-            actor.scan_probing = false
-            if actor.scan_checks == 0 {
-                actor.scanning = false
-                actor.emit_state(emit)
-            }
-        }
-        .Checked { check_id, info } => {
-            let found: Option<u64> = for i in 0..actor.checking.len() {
-                if actor.checking[i].id == check_id { break .Some(i) }
-            } else { .None }
-            let .Some(idx) = found else { return }
-            let removed = try actor.checking.remove(idx)
-            let .Ok(pending) = removed else { return }
-            let changed = false
-            if pending.from_scan && actor.scan_checks > 0 {
-                actor.scan_checks -= 1
-                if !actor.scan_probing && actor.scan_checks == 0 && actor.scanning {
-                    actor.scanning = false
-                    changed = true
-                }
-            }
-            if actor.lookers > 0 && info is .Some(raw) {
-                let self_fp = if actor.identity is .Some(id) { id.fingerprint.clone() } else { "" }
-                let fp = if pending.claimed.https { pending.claimed.fingerprint.clone() } else { raw.fingerprint.clone() }
-                let model: Option<str> = if raw.model is .Some(m) { .Some(core.ls_tidy(m)) } else { .None }
-                let verified = core.LsDevice {
-                    alias: core.ls_tidy(raw.alias), fingerprint: move fp, kind: raw.kind
-                    model: move model, host: pending.claimed.host, port: pending.claimed.port, https: pending.claimed.https
-                }
-                if core.ls_remember_device(mut actor.devices, self_fp, move verified) { changed = true }
-            }
-            if changed { actor.emit_state(emit) }
-        }
-        .Prepared { op_id, outcome } => {
-            let found: Option<u64> = for i in 0..actor.sends.len() {
-                if actor.sends[i].job.op_id == op_id { break .Some(i) }
-            } else { .None }
-            let .Some(idx) = found else { return }
-            let step = actor.sends[idx].job.on_prepared(outcome)
-            actor.apply_send_step(idx, move step, emit)
-        }
-        .SendProgress { op_id, bytes } => {
-            let found: Option<u64> = for i in 0..actor.sends.len() {
-                if actor.sends[i].job.op_id == op_id { break .Some(i) }
-            } else { .None }
-            let .Some(idx) = found else { return }
-            let step = actor.sends[idx].job.on_progress(bytes)
-            actor.apply_send_step(idx, move step, emit)
-        }
-        .Uploaded { op_id, error } => {
-            let found: Option<u64> = for i in 0..actor.sends.len() {
-                if actor.sends[i].job.op_id == op_id { break .Some(i) }
-            } else { .None }
-            let .Some(idx) = found else { return }
-            let step = actor.sends[idx].job.on_uploaded(error)
-            actor.apply_send_step(idx, move step, emit)
-        }
+        .Receiving { generation, .. } | .Offered { generation, .. } | .Withdrawn { generation, .. } | .Started { generation, .. }
+        | .Progress { generation, .. } | .Ended { generation, .. } => .Some(generation)
+        _ => .None
     }
 }
 
-priv fn LocalSendActor.apply_send_step(mut actor: LocalSendActor, idx: u64, move step: core.LsSendStep, emit: |u64, move Event| -> ()) needs { std.sys.Clock } {
-    let key = actor.sends[idx].key
-    match step {
-        .Waiting => {
-            for i in 0..actor.transfers.len() {
-                if actor.transfers[i].info.key == key {
-                    actor.transfers[i].info.waiting = true
-                    actor.emit_state(emit)
-                    return
-                }
-            }
+fn LocalSendActor.hear(mut actor: LocalSendActor, move event: core.LsHeard, emit: |u64, move Event| -> ()) needs { std.sys.Clock } {
+    if receiver_of(event) is .Some(generation) && generation != actor.generation { return }
+    match move event {
+        .Woken => {}
+        .Receiving { now, .. } => { actor.receiving = move now; actor.emit_state(emit) }
+        .Offered { offer, .. } => { actor.offers.push(move offer); actor.emit_state(emit) }
+        .Withdrawn { id, .. } => {
+            let from: Option<str> = for offer in actor.offers { if offer.id == id { break .Some(offer.from.clone()) } } else { .None }
+            actor.offers.retain { offer => offer.id != id }
+            actor.emit_state(emit)
+            if from is .Some(name) { LocalSendActor.say("$name stopped asking.", false, .None, emit) }
         }
-        .Progress { sent, total } => {
-            for i in 0..actor.transfers.len() {
-                if actor.transfers[i].info.key == key {
-                    actor.transfers[i].info.waiting = false
-                    actor.transfers[i].info.done = sent
-                    actor.transfers[i].info.total = total
-                    actor.emit_state(emit)
-                    return
-                }
-            }
+        .Started { id, from, bytes, .. } => {
+            actor.next_key += 1
+            actor.transfers.push(ActiveTransfer {
+                info: LocalSendTransfer { key: actor.next_key, direction: .In, peer: move from, done: 0, total: bytes, waiting: false }, receive: .Some(move id)
+            })
+            actor.emit_state(emit)
         }
-        .Done { sent } => {
-            let removed = try actor.sends.remove(idx)
-            if removed is .Ok(done) {
-                actor.finish_send(done.key, done.device, done.outgoing, done.gave_pin, .Ok(sent), emit)
-            }
+        .Progress { id, done, total, .. } => if actor.receive_of(id) is .Some(i) {
+            actor.transfers[i].info.done = done
+            actor.transfers[i].info.total = total
+            actor.emit_state(emit)
         }
-        .Failed { error } => {
-            let removed = try actor.sends.remove(idx)
-            if removed is .Ok(done) {
-                actor.finish_send(done.key, done.device, done.outgoing, done.gave_pin, .Err(error), emit)
-            }
+        .Ended { id, from, received, failed, cancelled, .. } => {
+            actor.transfers.retain { t => t.receive != .Some(id.clone()) }
+            actor.emit_state(emit)
+            let (text, bad, show) = localsend_received_text(from, received, failed, cancelled)
+            LocalSendActor.say(text, bad, show, emit)
         }
+        .Nearby { devices, scanning } => if actor.lookers > 0 {
+            actor.devices = move devices
+            actor.scanning = scanning
+            actor.emit_state(emit)
+        }
+        .Waiting { key } => if actor.send_of(key) is .Some(i) { actor.transfers[i].info.waiting = true; actor.emit_state(emit) }
+        .Sending { key, sent, total } => if actor.send_of(key) is .Some(i) {
+            actor.transfers[i].info.waiting = false
+            actor.transfers[i].info.done = sent
+            actor.transfers[i].info.total = total
+            actor.emit_state(emit)
+        }
+        .Sent { key, declined } => if actor.take_send(key, emit) is .Some(send) {
+            let but = if declined == 0 { "" } else { "; it declined ${count_word(declined, "file")}" }
+            LocalSendActor.say("Sent ${localsend_described(send.outgoing)} to ${send.device.alias}$but", false, .None, emit)
+        }
+        // With LocalSend turned off since, nobody asks.
+        .PinWanted { key, wrong } => if actor.take_send(key, emit) is .Some(send) && actor.enabled {
+            let what = localsend_described(send.outgoing)
+            emit(0, .LocalSend { event: .PinWanted { wanted: LocalSendPinWanted { device: send.device.clone(), outgoing: send.outgoing.clone(), what, wrong: wrong || send.gave_pin } } })
+        }
+        .SendCancelled { key } => if actor.take_send(key, emit) is .Some(send) { LocalSendActor.say("Stopped sending to ${send.device.alias}", false, .None, emit) }
+        .Unsent { key, why } => { let _ = actor.take_send(key, emit); LocalSendActor.say(why, true, .None, emit) }
     }
 }
 
 fn LocalSendActor.handle(mut actor: LocalSendActor, move msg: LocalSendActorMsg, emit: |u64, move Event| -> ()) -> bool needs { core.Core, std.sys.Clock, std.sys.Random } {
     match msg {
         .FollowSettings { settings, home } => actor.follow_settings(settings, home, emit)
-        .SetPicture { picture } => { actor.picture = move picture }
-        .Native { event } => actor.handle_native(move event, emit)
+        .Heard { event } => actor.hear(move event, emit)
         .Shutdown => {
-            actor.stop_sending()
-            actor.stop_looking_now()
-            actor.stop_receiving_now()
-            let _ = try core.ls_shutdown()
+            let _ = LocalSendActor.tell(.Shutdown, emit)
             return false
         }
-        .Task { reply_id, task } => match task {
-            .Look { active } => { actor.look(active, emit); if reply_id != 0 { emit(reply_id, .Done) } }
-            .Scan => { actor.scan(emit); if reply_id != 0 { emit(reply_id, .Done) } }
-            .Send { device, outgoing, pin } => { actor.send(device, outgoing, pin, emit); if reply_id != 0 { emit(reply_id, .Done) } }
-            .Answer { id, accept } => { actor.answer_offer(id, accept, emit); if reply_id != 0 { emit(reply_id, .Done) } }
-            .Cancel { key } => { actor.cancel_transfer(key, emit); if reply_id != 0 { emit(reply_id, .Done) } }
-            .ForgetMessage { at } => { actor.forget_message(at, emit); if reply_id != 0 { emit(reply_id, .Done) } }
-            .ClearMessages => { actor.clear_messages(emit); if reply_id != 0 { emit(reply_id, .Done) } }
-            .NewPin => emit(reply_id, .LocalSend { event: .PinGenerated { pin: new_localsend_pin() } })
-            _ => if reply_id != 0 { emit(reply_id, .Done) }
+        .Task { reply_id, task } => {
+            match task {
+                .Look { active } => actor.look(active, emit)
+                .Scan => actor.scan(emit)
+                .Send { device, outgoing, pin } => actor.send(device, outgoing, pin, emit)
+                .Answer { id, accept } => actor.answer_offer(id, accept, emit)
+                .Cancel { key } => actor.cancel_transfer(key, emit)
+                .ForgetMessage { at } => actor.change_messages(.ForgetMessage { at }, emit)
+                .ClearMessages => actor.change_messages(.ClearMessages, emit)
+                .NewPin => { emit(reply_id, .LocalSend { event: .PinGenerated { pin: new_localsend_pin() } }); return true }
+                _ => {}
+            }
+            if reply_id != 0 { emit(reply_id, .Done) }
         }
     }
     true
@@ -883,24 +381,22 @@ fn run_localsend_actor(desk: u64, inbox: std.sync.Channel<LocalSendActorMsg>, re
             }
             if !keep_going { break }
         }
-        let _ = try core.ls_shutdown()
+        let _ = try core.ls_tell(.Shutdown)
     }
     core.Calls.end(desk, run_id)
 }
 
-/// Reads Rust's raw LocalSend events through the one blocking `NextEvent` ask
-/// and forwards them into the LocalSend actor's channel.
+/// Waits for what core's LocalSend says and hands it to the actor.
 fn pump_localsend_events(desk: u64, move to_actor: std.sync.Sink<LocalSendActorMsg>) needs { core.Calls } {
     let run_id = 0x4c53_0002u64
     core.Calls.begin(desk, run_id)
     provide { core.Native(desk, run_id) } {
         loop {
-            let next = try { core.ls_next_event(.None)? } catch {
+            let event: core.LsHeard = try { core.ls_ask<core.LsHeard>(.Next)? } catch {
                 core.Failure.Said(_) | core.Failure.Cancelled => break
             }
-            let .Some(event) = next else { break }
             if event is .Woken { break }
-            if to_actor.try_send(.Native { event: move event }) is .Err(_) { break }
+            if to_actor.try_send(.Heard { event: move event }) is .Err(_) { break }
         }
     }
     core.Calls.end(desk, run_id)

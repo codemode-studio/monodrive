@@ -1,352 +1,507 @@
-//! Thin Rust asks for Blood's LocalSend implementation (`app/core_localsend.blood`
-//! and `app/localsend_service.blood`): system calls, certificate generation,
-//! filename sanitization, clipboard picture reads, and the `localsend` crate's
-//! HTTP server, client, discovery and multicast handles.
+//! LocalSend for every window: the receiver, the look for devices nearby and
+//! the sends under way, which `monodrive_core::localsend` runs. What they say
+//! waits for `Next`; what the windows show of it is Blood's.
 
-use super::{Answer, Run, json};
-use monodrive_core::{
-    disk,
-    localsend::{self, wire},
+use super::{Answer, Run, json, lock};
+use monodrive_core::localsend::{
+    Cancel, Device, Event, Identity, Kind, Messages, Nearby, Offer, Outgoing, Progress, Receiver,
+    SendError, Unstarted, Update, spawn_send,
 };
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+        mpsc,
+    },
+    time::{SystemTime, UNIX_EPOCH},
+};
 
-#[derive(Default)]
 pub(super) struct State {
-    hub: wire::Hub,
+    tell: mpsc::Sender<Heard>,
+    heard: Mutex<mpsc::Receiver<Heard>>,
+    identity: Mutex<Option<Arc<Identity>>>,
+    receiving: Arc<Receiving>,
+    nearby: Arc<Mutex<Option<Nearby>>>,
+    sends: Arc<Mutex<HashMap<u64, Cancel>>>,
+    /// The picture last read off the clipboard, by its file's name.
+    picture: Mutex<Option<(String, Vec<u8>)>>,
 }
 
-impl State {
-    pub(super) fn shutdown(&self) {
-        self.hub.shutdown();
+#[derive(Default)]
+struct Receiving {
+    /// Which start or stop is the latest, so an older one gives way.
+    generation: AtomicU64,
+    /// Held while one receiver stops and the next starts, so a new one never
+    /// starts while an old one keeps the port.
+    turning: Mutex<()>,
+    live: Mutex<Option<Receiver>>,
+    folder: Mutex<PathBuf>,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        let (tell, heard) = mpsc::channel();
+        Self {
+            tell,
+            heard: Mutex::new(heard),
+            identity: Mutex::default(),
+            receiving: Arc::default(),
+            nearby: Arc::default(),
+            sends: Arc::default(),
+            picture: Mutex::default(),
+        }
     }
 }
 
 #[derive(Deserialize)]
 pub(super) enum Ask {
-    SupportPaths,
-    ComputerName,
-    GenerateCert,
-    PublishPrivate {
-        path: PathBuf,
+    /// The name other devices see, once this computer's key is read or made.
+    Alias,
+    /// Starts receiving once the receiver before has let go of its port.
+    Receive {
+        generation: u64,
+        folder: PathBuf,
+        pin: Option<String>,
+    },
+    StopReceiving {
+        generation: u64,
+    },
+    /// Where the next accepted offer goes.
+    SaveTo {
+        folder: PathBuf,
+    },
+    /// Tells devices nearby this computer is here.
+    Announce,
+    Answer {
+        id: String,
+        accept: bool,
+    },
+    CancelReceive {
+        id: String,
+    },
+    Look,
+    StopLooking,
+    Scan,
+    Send {
+        key: u64,
+        device: Device,
+        outgoing: Sending,
+        pin: Option<String>,
+    },
+    CancelSend {
+        key: u64,
+    },
+    Messages,
+    KeepMessage {
+        from: String,
         text: String,
     },
-    ReplacePrivate {
-        path: PathBuf,
-        text: String,
+    ForgetMessage {
+        at: u64,
     },
-    SanitizeNames {
-        names: Vec<String>,
-    },
-    LocalInterfaces,
-    StatPaths {
-        paths: Vec<PathBuf>,
-    },
-    ReadDir {
-        path: PathBuf,
-    },
-    MakeDirs {
-        path: PathBuf,
-    },
-    Quarantine {
-        path: PathBuf,
-    },
-    RenameNew {
-        from: PathBuf,
-        to: PathBuf,
-    },
-    ReadClipboardPicture,
-    StartServer {
-        server_id: u64,
-        me: wire::WireSelf,
-        port: u16,
-        pin: Option<String>,
-        discover: bool,
-    },
-    StopServer {
-        server_id: u64,
-    },
-    ServerAnnounce {
-        server_id: u64,
-    },
-    ServerCancel {
-        server_id: u64,
-        session_id: String,
-    },
-    AnswerPrepare {
-        decision_id: u64,
-        accept_ids: Option<Vec<String>>,
-    },
-    AnswerUpload {
-        upload_id: u64,
-        temp_path: Option<PathBuf>,
-    },
-    StartMulticast {
-        listener_id: u64,
-        me: wire::WireSelf,
-        port: u16,
-    },
-    StopMulticast {
-        listener_id: u64,
-    },
-    ProbeHosts {
-        scan_id: u64,
-        cert_pem: String,
-        key_pem: String,
-        hosts: Vec<String>,
-        port: u16,
-        timeout_ms: u64,
-    },
-    StopProbe {
-        scan_id: u64,
-    },
-    CheckDevice {
-        check_id: u64,
-        peer: wire::WirePeer,
-        timeout_ms: u64,
-    },
-    PrepareUpload {
-        op_id: u64,
-        cancel_id: u64,
-        me: wire::WireSelf,
-        peer: wire::WirePeer,
-        register_port: u16,
-        files: Vec<wire::WireFileDto>,
-        pin: Option<String>,
-        timeout_ms: u64,
-    },
-    UploadFile {
-        op_id: u64,
-        cancel_id: u64,
-        peer: wire::WirePeer,
-        session_id: String,
-        file_id: String,
-        token: String,
-        path: Option<PathBuf>,
-    },
-    CancelHttp {
-        peer: wire::WirePeer,
-        session_id: String,
-        timeout_ms: Option<u64>,
-    },
-    CancelOp {
-        cancel_id: u64,
-    },
-    ForgetCancel {
-        cancel_id: u64,
-    },
-    NextEvent {
-        timeout_ms: Option<u64>,
-    },
-    Wake,
+    ClearMessages,
+    /// Keeps the picture on the clipboard to send, and says its name and size.
+    ReadPicture,
+    /// Waits for what happens next.
+    Next,
     Shutdown,
 }
 
-#[derive(Serialize)]
-struct SupportPaths {
-    support: Option<String>,
-    installed: Option<String>,
-    dev: bool,
+#[derive(Deserialize)]
+pub(super) enum Sending {
+    Files { paths: Vec<PathBuf> },
+    Text { text: String },
+    Picture {},
 }
 
 #[derive(Serialize)]
-enum ExclusiveWrite {
-    Ok,
-    Exists,
-    Err { message: String },
+enum Heard {
+    /// LocalSend is shutting down.
+    Woken,
+    Receiving {
+        generation: u64,
+        now: Now,
+    },
+    Offered {
+        generation: u64,
+        offer: Offered,
+    },
+    Withdrawn {
+        generation: u64,
+        id: String,
+    },
+    Started {
+        generation: u64,
+        id: String,
+        from: String,
+        bytes: u64,
+    },
+    Progress {
+        generation: u64,
+        id: String,
+        done: u64,
+        total: u64,
+    },
+    Ended {
+        generation: u64,
+        id: String,
+        from: String,
+        received: Vec<String>,
+        failed: Vec<(String, String)>,
+        cancelled: bool,
+    },
+    Nearby {
+        devices: Vec<Device>,
+        scanning: bool,
+    },
+    Waiting {
+        key: u64,
+    },
+    Sending {
+        key: u64,
+        sent: u64,
+        total: u64,
+    },
+    Sent {
+        key: u64,
+        declined: usize,
+    },
+    PinWanted {
+        key: u64,
+        wrong: bool,
+    },
+    SendCancelled {
+        key: u64,
+    },
+    Unsent {
+        key: u64,
+        why: String,
+    },
 }
 
-fn exclusive(result: std::io::Result<()>) -> ExclusiveWrite {
-    match result {
-        Ok(()) => ExclusiveWrite::Ok,
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => ExclusiveWrite::Exists,
-        Err(e) => ExclusiveWrite::Err {
-            message: e.to_string(),
+#[derive(Serialize)]
+enum Now {
+    On { port: u16 },
+    Elsewhere,
+    Failed { error: String },
+}
+
+#[derive(Serialize)]
+struct Offered {
+    id: String,
+    from: String,
+    kind: Kind,
+    model: Option<String>,
+    files: Vec<OfferedFile>,
+    bytes: u64,
+    text: Option<String>,
+}
+
+#[derive(Serialize)]
+struct OfferedFile {
+    name: String,
+    bytes: u64,
+}
+
+#[derive(Serialize)]
+struct Picture {
+    name: String,
+    bytes: usize,
+}
+
+impl From<Offer> for Offered {
+    fn from(offer: Offer) -> Self {
+        let files = offer.files.into_iter();
+        Self {
+            id: offer.id,
+            from: offer.from,
+            kind: offer.kind,
+            model: offer.model,
+            files: files
+                .map(|(name, bytes)| OfferedFile { name, bytes })
+                .collect(),
+            bytes: offer.bytes,
+            text: offer.text,
+        }
+    }
+}
+
+/// What a receiver says, or `None` for a device it saw.
+fn received(generation: u64, event: Event) -> Result<Heard, Device> {
+    Ok(match event {
+        Event::Seen(device) => return Err(device),
+        Event::Offer(offer) => Heard::Offered {
+            generation,
+            offer: offer.into(),
+        },
+        Event::Withdrawn(id) => Heard::Withdrawn { generation, id },
+        Event::Started {
+            id, from, bytes, ..
+        } => Heard::Started {
+            generation,
+            id,
+            from,
+            bytes,
+        },
+        Event::Progress { id, done, total } => Heard::Progress {
+            generation,
+            id,
+            done,
+            total,
+        },
+        Event::Ended { id, ended } => Heard::Ended {
+            generation,
+            id,
+            from: ended.from,
+            received: ended
+                .received
+                .iter()
+                .map(|path| path.to_string_lossy().into_owned())
+                .collect(),
+            failed: ended.failed,
+            cancelled: ended.cancelled,
+        },
+        Event::Stopped(error) => Heard::Receiving {
+            generation,
+            now: Now::Failed { error },
+        },
+    })
+}
+
+fn sending(key: u64, to: &str, update: Update) -> Heard {
+    match update {
+        Update::Progress(Progress::Waiting) => Heard::Waiting { key },
+        Update::Progress(Progress::Sending { sent, total }) => Heard::Sending { key, sent, total },
+        Update::Done(Ok(sent)) => Heard::Sent {
+            key,
+            declined: sent.declined,
+        },
+        Update::Done(Err(SendError::Pin { wrong })) => Heard::PinWanted { key, wrong },
+        Update::Done(Err(SendError::Cancelled)) => Heard::SendCancelled { key },
+        Update::Done(Err(why)) => Heard::Unsent {
+            key,
+            why: why.says(to),
         },
     }
 }
 
+impl Receiving {
+    fn is_current(&self, generation: u64) -> bool {
+        self.generation.load(Ordering::Acquire) == generation
+    }
+
+    /// Stops the receiver before, and with `start` puts another in its place.
+    /// Both wait on ports, so a thread of its own runs this.
+    fn turn(
+        self: Arc<Self>,
+        generation: u64,
+        start: impl FnOnce() -> Option<Receiver> + Send + 'static,
+    ) {
+        self.generation.store(generation, Ordering::Release);
+        std::thread::spawn(move || {
+            let _turning = lock(&self.turning);
+            let before = lock(&self.live).take();
+            if let Some(before) = before {
+                before.stop();
+            }
+            if !self.is_current(generation) {
+                return;
+            }
+            let Some(started) = start() else { return };
+            started.save_to(lock(&self.folder).clone());
+            let mut live = lock(&self.live);
+            if self.is_current(generation) {
+                *live = Some(started);
+            } else {
+                drop(live);
+                started.stop();
+            }
+        });
+    }
+}
+
+impl State {
+    fn identity(&self) -> Result<Arc<Identity>, String> {
+        let mut identity = lock(&self.identity);
+        if let Some(known) = &*identity {
+            return Ok(known.clone());
+        }
+        let read = Arc::new(Identity::user()?);
+        *identity = Some(read.clone());
+        Ok(read)
+    }
+
+    fn receive(&self, generation: u64, pin: Option<String>) -> Result<(), String> {
+        let (identity, tell) = (self.identity()?, self.tell.clone());
+        let (receiving, nearby) = (self.receiving.clone(), self.nearby.clone());
+        self.receiving.clone().turn(generation, move || {
+            let folder = lock(&receiving.folder).clone();
+            let says = tell.clone();
+            let started = Receiver::start(identity, folder, pin, move |event| {
+                match received(generation, event) {
+                    Ok(heard) => {
+                        let _ = says.send(heard);
+                    }
+                    Err(device) => {
+                        if let Some(nearby) = &*lock(&nearby) {
+                            nearby.add(device);
+                        }
+                    }
+                }
+            });
+            let (receiver, now) = match started {
+                Ok(receiver) => {
+                    let port = receiver.port();
+                    (Some(receiver), Now::On { port })
+                }
+                Err(Unstarted::Elsewhere) => (None, Now::Elsewhere),
+                Err(Unstarted::Failed(error)) => (None, Now::Failed { error }),
+            };
+            let _ = tell.send(Heard::Receiving { generation, now });
+            receiver
+        });
+        Ok(())
+    }
+
+    fn look(&self) -> Result<(), String> {
+        let (identity, tell) = (self.identity()?, self.tell.clone());
+        let mut nearby = lock(&self.nearby);
+        if nearby.is_none() {
+            *nearby = Some(Nearby::start(identity, move |devices, scanning| {
+                let devices = devices.to_vec();
+                let _ = tell.send(Heard::Nearby { devices, scanning });
+            }));
+        }
+        Ok(())
+    }
+
+    fn send(
+        &self,
+        key: u64,
+        device: Device,
+        outgoing: Sending,
+        pin: Option<String>,
+    ) -> Result<(), String> {
+        let outgoing = match outgoing {
+            Sending::Files { paths } => Outgoing::Files(paths),
+            Sending::Text { text } => Outgoing::Text(text),
+            Sending::Picture {} => {
+                let picture = lock(&self.picture).clone();
+                let (name, bytes) = picture.ok_or("That picture isn't copied anymore.")?;
+                Outgoing::Bytes { name, bytes }
+            }
+        };
+        let (identity, tell) = (self.identity()?, self.tell.clone());
+        let (cancel, to) = (Cancel::new(), device.alias.clone());
+        lock(&self.sends).insert(key, cancel.clone());
+        let sends = self.sends.clone();
+        spawn_send(identity, device, outgoing, pin, cancel, move |update| {
+            if matches!(update, Update::Done(_)) {
+                lock(&sends).remove(&key);
+            }
+            let _ = tell.send(sending(key, &to, update));
+        });
+        Ok(())
+    }
+
+    fn read_picture(&self) -> Option<Picture> {
+        let read = crate::clipboard_picture::read().map(|(extension, bytes)| {
+            let at = chrono::Local::now().format("%Y-%m-%d at %H.%M.%S");
+            (format!("Clipboard {at}.{extension}"), bytes)
+        });
+        let shown = read.as_ref().map(|(name, bytes)| Picture {
+            name: name.clone(),
+            bytes: bytes.len(),
+        });
+        *lock(&self.picture) = read;
+        shown
+    }
+
+    pub(super) fn shutdown(&self) {
+        self.receiving.generation.store(u64::MAX, Ordering::Release);
+        drop(lock(&self.receiving.live).take());
+        drop(lock(&self.nearby).take());
+        for (_, cancel) in lock(&self.sends).drain() {
+            cancel.cancel();
+        }
+        let _ = self.tell.send(Heard::Woken);
+    }
+}
+
+fn messages() -> Result<Messages, String> {
+    Messages::user().ok_or_else(|| "Couldn't locate Monodrive's data folder.".into())
+}
+
 impl Ask {
     pub(super) fn answer(self, run: &Run) -> Answer {
-        let hub = &run.desk.localsend.hub;
+        let state = &run.desk.localsend;
         match self {
-            Self::SupportPaths => json(&SupportPaths {
-                support: monodrive_core::support_dir().map(|p| p.to_string_lossy().into_owned()),
-                installed: monodrive_core::installed_support_dir()
-                    .map(|p| p.to_string_lossy().into_owned()),
-                dev: monodrive_core::DEV,
-            }),
-            Self::ComputerName => json(&localsend::computer_name()),
-            Self::GenerateCert => json(&wire::generate_cert()?),
-            Self::PublishPrivate { path, text } => json(&exclusive(localsend::publish_private(
-                &path,
-                text.as_bytes(),
-            ))),
-            Self::ReplacePrivate { path, text } => {
-                localsend::replace_private(&path, text.as_bytes())
-                    .map_err(|e| format!("Couldn't save {}: {e}", path.display()))?;
-                json(&true)
+            Self::Alias => return json(&state.identity()?.alias),
+            Self::Messages => return json(&messages()?.list()?),
+            Self::KeepMessage { from, text } => {
+                let now = SystemTime::now().duration_since(UNIX_EPOCH);
+                let at = now.map_or(0, |now| now.as_millis() as u64);
+                return json(&messages()?.add(from, text, at)?);
             }
-            Self::SanitizeNames { names } => json(&wire::sanitize_names(&names)),
-            Self::LocalInterfaces => json(&wire::local_ipv4_interfaces()),
-            Self::StatPaths { paths } => json(&wire::stat_paths(&paths)),
-            Self::ReadDir { path } => json(&wire::read_dir(&path)?),
-            Self::MakeDirs { path } => {
-                std::fs::create_dir_all(&path).map_err(|e| e.to_string())?;
-                json(&true)
+            Self::ForgetMessage { at } => return json(&messages()?.forget(at)?),
+            Self::ClearMessages => return json(&messages()?.clear()?),
+            Self::ReadPicture => return json(&state.read_picture()),
+            Self::Next => return json(&lock(&state.heard).recv().unwrap_or(Heard::Woken)),
+            Self::Receive {
+                generation,
+                folder,
+                pin,
+            } => {
+                *lock(&state.receiving.folder) = folder;
+                state.receive(generation, pin)?;
             }
-            Self::Quarantine { path } => {
-                localsend::quarantine(&path);
-                json(&true)
+            Self::StopReceiving { generation } => {
+                state.receiving.clone().turn(generation, || None);
             }
-            Self::RenameNew { from, to } => json(&exclusive(disk::rename_new(&from, &to))),
-            Self::ReadClipboardPicture => match crate::clipboard_picture::read() {
-                None => Ok(Vec::new()),
-                Some((ext, bytes)) => {
-                    let ext_bytes = ext.as_bytes();
-                    let mut out = Vec::with_capacity(1 + ext_bytes.len() + bytes.len());
-                    out.push(ext_bytes.len() as u8);
-                    out.extend_from_slice(ext_bytes);
-                    out.extend_from_slice(&bytes);
-                    Ok(out)
+            Self::SaveTo { folder } => {
+                *lock(&state.receiving.folder) = folder.clone();
+                if let Some(receiver) = &*lock(&state.receiving.live) {
+                    receiver.save_to(folder);
                 }
-            },
-            Self::StartServer {
-                server_id,
-                me,
-                port,
+            }
+            Self::Announce => {
+                if let Some(receiver) = &*lock(&state.receiving.live) {
+                    receiver.announce();
+                }
+            }
+            Self::Answer { id, accept } => {
+                if let Some(receiver) = &*lock(&state.receiving.live) {
+                    receiver.answer(&id, accept);
+                }
+            }
+            Self::CancelReceive { id } => {
+                if let Some(receiver) = &*lock(&state.receiving.live) {
+                    receiver.cancel(&id);
+                }
+            }
+            Self::Look => state.look()?,
+            Self::StopLooking => drop(lock(&state.nearby).take()),
+            Self::Scan => {
+                if let Some(nearby) = &mut *lock(&state.nearby) {
+                    nearby.scan();
+                }
+            }
+            Self::Send {
+                key,
+                device,
+                outgoing,
                 pin,
-                discover,
-            } => json(&hub.start_server(server_id, me, port, pin, discover)),
-            Self::StopServer { server_id } => {
-                hub.stop_server(server_id);
-                json(&true)
+            } => state.send(key, device, outgoing, pin)?,
+            Self::CancelSend { key } => {
+                if let Some(cancel) = lock(&state.sends).get(&key) {
+                    cancel.cancel();
+                }
             }
-            Self::ServerAnnounce { server_id } => {
-                hub.announce(server_id);
-                json(&true)
-            }
-            Self::ServerCancel {
-                server_id,
-                session_id,
-            } => {
-                hub.cancel_server_session(server_id, session_id);
-                json(&true)
-            }
-            Self::AnswerPrepare {
-                decision_id,
-                accept_ids,
-            } => json(&hub.answer_prepare(decision_id, accept_ids)),
-            Self::AnswerUpload {
-                upload_id,
-                temp_path,
-            } => {
-                hub.answer_upload(upload_id, temp_path);
-                json(&true)
-            }
-            Self::StartMulticast {
-                listener_id,
-                me,
-                port,
-            } => {
-                hub.start_multicast(listener_id, me, port);
-                json(&true)
-            }
-            Self::StopMulticast { listener_id } => {
-                hub.stop_multicast(listener_id);
-                json(&true)
-            }
-            Self::ProbeHosts {
-                scan_id,
-                cert_pem,
-                key_pem,
-                hosts,
-                port,
-                timeout_ms,
-            } => {
-                hub.probe_hosts(scan_id, cert_pem, key_pem, hosts, port, timeout_ms);
-                json(&true)
-            }
-            Self::StopProbe { scan_id } => {
-                hub.stop_probe(scan_id);
-                json(&true)
-            }
-            Self::CheckDevice {
-                check_id,
-                peer,
-                timeout_ms,
-            } => {
-                hub.check_device(check_id, peer, timeout_ms);
-                json(&true)
-            }
-            Self::PrepareUpload {
-                op_id,
-                cancel_id,
-                me,
-                peer,
-                register_port,
-                files,
-                pin,
-                timeout_ms,
-            } => {
-                hub.prepare_upload(
-                    op_id,
-                    cancel_id,
-                    me,
-                    peer,
-                    register_port,
-                    files,
-                    pin,
-                    timeout_ms,
-                );
-                json(&true)
-            }
-            Self::UploadFile {
-                op_id,
-                cancel_id,
-                peer,
-                session_id,
-                file_id,
-                token,
-                path,
-            } => {
-                hub.upload_file(
-                    op_id,
-                    cancel_id,
-                    peer,
-                    session_id,
-                    file_id,
-                    token,
-                    path,
-                    run.bytes.to_vec(),
-                );
-                json(&true)
-            }
-            Self::CancelHttp {
-                peer,
-                session_id,
-                timeout_ms,
-            } => {
-                hub.cancel_http(peer, session_id, timeout_ms);
-                json(&true)
-            }
-            Self::CancelOp { cancel_id } => {
-                hub.cancel_op(cancel_id);
-                json(&true)
-            }
-            Self::ForgetCancel { cancel_id } => {
-                hub.forget_cancel(cancel_id);
-                json(&true)
-            }
-            Self::NextEvent { timeout_ms } => json(&hub.next_event(timeout_ms)),
-            Self::Wake => {
-                hub.wake();
-                json(&true)
-            }
-            Self::Shutdown => {
-                hub.shutdown();
-                json(&true)
-            }
+            Self::Shutdown => state.shutdown(),
         }
+        json(&())
     }
 }

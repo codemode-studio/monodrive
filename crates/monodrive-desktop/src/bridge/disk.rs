@@ -12,8 +12,6 @@ use std::{
 pub(super) enum Ask {
     /// What's at each path, links followed.
     Kinds { paths: Vec<PathBuf> },
-    /// What's at each path, without following links.
-    SymlinkKinds { paths: Vec<PathBuf> },
     /// Canonical path for each path, or the error string.
     Canonical { paths: Vec<PathBuf> },
     /// Metadata kind and symlink status for each path.
@@ -31,8 +29,6 @@ pub(super) enum Ask {
     NeedConsent { paths: Vec<PathBuf> },
     /// What's at each path: its identity and stamp, a folder walked whole.
     Look { paths: Vec<PathBuf> },
-    /// Moves an item to its volume's Trash.
-    Trash { path: PathBuf },
     /// Whether anything is at each path itself, a link counting as one.
     Present { paths: Vec<PathBuf> },
     /// `path` if nothing's there, else the next free name for it.
@@ -110,10 +106,6 @@ fn kind(path: &Path) -> Option<Kind> {
     std::fs::metadata(path).ok().map(kind_of)
 }
 
-fn symlink_kind(path: &Path) -> Option<Kind> {
-    std::fs::symlink_metadata(path).ok().map(kind_of)
-}
-
 fn canonical(path: &Path) -> Canonical {
     match paths::canonical(path) {
         Ok(real) => Canonical::Ok {
@@ -174,7 +166,6 @@ impl Ask {
     pub(super) fn answer(self, run: &Run) -> Answer {
         match self {
             Self::Kinds { paths } => each(&paths, kind),
-            Self::SymlinkKinds { paths } => each(&paths, symlink_kind),
             Self::Canonical { paths } => each(&paths, canonical),
             Self::Probe { paths } => each(&paths, probe_one),
             Self::Texts { paths } => each(&paths, |path| std::fs::read_to_string(path).ok()),
@@ -188,7 +179,6 @@ impl Ask {
             Self::Look { paths } => {
                 each(&paths, |path| disk::stamp(path).map_err(|e| e.to_string()))
             }
-            Self::Trash { path } => json(&disk::trash(&path)?),
             Self::Present { paths } => each(&paths, |path| path.symlink_metadata().is_ok()),
             Self::FreeName { path } => json(&disk::free_name(&path)),
             Self::NameProblems { names } => {

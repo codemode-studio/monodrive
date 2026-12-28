@@ -3,7 +3,6 @@ namespace monodrive.core
 @derive(std.Json)
 pub enum DiskAsk {
     Kinds { paths: Vec<str> }
-    SymlinkKinds { paths: Vec<str> }
     Canonical { paths: Vec<str> }
     Probe { paths: Vec<str> }
     Texts { paths: Vec<str> }
@@ -12,7 +11,6 @@ pub enum DiskAsk {
     StartWith { paths: Vec<str>, text: str }
     NeedConsent { paths: Vec<str> }
     Look { paths: Vec<str> }
-    Trash { path: str }
     Present { paths: Vec<str> }
     FreeName { path: str }
     NameProblems { names: Vec<str> }
@@ -64,9 +62,6 @@ priv fn disk<T: std.Json>(move ask: DiskAsk) -> T needs { Core } fails { Failure
 
 /// What's at each path, links followed.
 pub fn kinds(paths: Vec<str>) -> Vec<Option<FileKind>> needs { Core } fails { Failure } { disk(.Kinds { paths: paths.clone() })? }
-
-/// What's at each path, without following links.
-pub fn symlink_kinds(paths: Vec<str>) -> Vec<Option<FileKind>> needs { Core } fails { Failure } { disk(.SymlinkKinds { paths: paths.clone() })? }
 
 /// Each path canonicalized, or why it couldn't be.
 pub fn canonical(paths: Vec<str>) -> Vec<Canonical> needs { Core } fails { Failure } { disk(.Canonical { paths: paths.clone() })? }

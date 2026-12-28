@@ -1,6 +1,7 @@
 namespace monodrive
 
 @derive(std.Json, Eq, Copy)
+@std.Json(rename_all: "snake_case")
 enum DeviceKind { Phone, Computer, Browser, Headless, Server }
 
 @derive(std.Json, Eq)

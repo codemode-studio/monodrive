@@ -6,7 +6,6 @@ mod messages;
 mod nearby;
 mod receive;
 mod send;
-pub mod wire;
 
 #[cfg(test)]
 mod tests;
@@ -126,7 +125,7 @@ impl Identity {
             fingerprint: made.fingerprint,
         };
         let bytes = serde_json::to_vec(&saved).map_err(|e| e.to_string())?;
-        match publish_private(&path, &bytes) {
+        match publish(&path, &bytes) {
             Ok(()) => Ok(Identity {
                 alias,
                 fingerprint: saved.fingerprint,
@@ -211,7 +210,7 @@ impl Identity {
 
 /// Writes `bytes` beside `path` and moves them there whole, never over
 /// another identity.
-pub fn publish_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+fn publish(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let staging = path.with_extension(format!("json.{}", std::process::id()));
     write_private(&staging, bytes)?;
     crate::disk::rename_new(&staging, path).inspect_err(|_| {
@@ -221,33 +220,6 @@ pub fn publish_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         )]
         let _ = std::fs::remove_file(&staging);
     })
-}
-
-/// Writes `bytes` privately beside `path` and atomically replaces `path`.
-pub fn replace_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let staging = path.with_extension(format!("json.{}", std::process::id()));
-    write_private(&staging, bytes)?;
-    std::fs::rename(&staging, path).inspect_err(|_| {
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "our own temporary staging copy before rename"
-        )]
-        let _ = std::fs::remove_file(&staging);
-    })
-}
-
-/// What Gatekeeper reads to ask before an app or script from the network
-/// first runs.
-pub fn quarantine(path: &Path) {
-    use crate::os_ext::OsStrExt;
-    let Ok(path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
-        return;
-    };
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |since| since.as_secs());
-    let value = format!("0081;{now:08x};Monodrive;");
-    let _ = crate::disk::set_xattr(&path, c"com.apple.quarantine", value.as_bytes());
 }
 
 /// The key never leaves this account.

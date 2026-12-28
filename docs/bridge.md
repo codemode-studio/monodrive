@@ -6,10 +6,10 @@ Windows, runs too. The operation owner, with its journal, undo, jobs, Trash,
 archives and batch renames, is there (see [operations](operations.md)), and so
 are the connections to servers (see [remote](remote.md)), the Overview, Git
 with its [worktrees](worktrees.md), finding duplicates, Organize, suggested
-names, running a search, and the lists of favorites, searches, servers and
+names, running a search, LocalSend, and the lists of favorites, searches, servers and
 recently opened files.
 
-LocalSend, edits and Linux's desktop integration still decide things in Blood
+Edits and Linux's desktop integration still decide things in Blood
 and ask Rust one system or library call at a time. They're moving back to core an area at a time,
 so add no new rules to them in Blood. Until an area has moved, core holds a copy
 that GPUI runs, and a fix to one is a fix to both.
@@ -38,7 +38,8 @@ thread waits, decodes or shapes what grows with the user's files.
 - **Linux.** `core.native` asks `core_linux.blood` first, which answers what
   Linux needs from files, D-Bus and Wayland; Rust there only makes those calls.
 - **State lanes share.** What outlives one request sits in
-  `LaneMemory`. LocalSend's is an actor on a lane of its own.
+  `LaneMemory`. LocalSend's is an actor on a lane of its own, which keeps what
+  the windows show and hears the rest from core through the one blocking `Next`.
 - **What crosses.** JSON, or a frame of bytes where a reply is large. A folder
   crosses as `Listing`'s packed rows, sorted and grouped by core, and Blood
   words a row's kind and date only when it draws it. A pair is
