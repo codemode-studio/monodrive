@@ -350,7 +350,7 @@ mod tests {
             total: 0,
             free: 0,
             read_only: false,
-            network: true,
+            kind: crate::volumes::VolumeKind::Share,
             ejectable: false,
             removable: false,
             startup: false,

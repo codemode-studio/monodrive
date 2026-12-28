@@ -1,13 +1,16 @@
 //! Volumes on Linux: `/proc/self/mountinfo`, sysfs for the disk under each,
-//! udisks for unmounting and powering off, and the mount table's poll for
-//! changes.
+//! udisks for unmounting and powering off, the mount table's poll for
+//! changes, and GVfs for shares and phones.
 
-use super::{Volume, VolumeId, whole_disk};
+use super::{Volume, VolumeId, VolumeKind, whole_disk};
 use std::ffi::{CString, OsStr};
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+mod gvfs;
 
 /// One line of `/proc/self/mountinfo`.
 #[derive(Debug, PartialEq, Eq)]
@@ -41,64 +44,9 @@ pub(crate) fn mounted(hidden: bool) -> Vec<Volume> {
         mounts.retain(|mount| !is_block(mount) || seen.insert(mount.source.clone()));
     }
     let mut volumes: Vec<Volume> = mounts.into_iter().map(volume).collect();
-    volumes.extend(gvfs_shares());
+    volumes.extend(gvfs::mounted());
     volumes.sort_by_key(|volume| !volume.startup);
     volumes
-}
-
-/// The SMB shares GVfs has mounted, each a folder of its FUSE mount named
-/// like `smb-share:server=nas.local,share=media`.
-fn gvfs_shares() -> Vec<Volume> {
-    let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR") else {
-        return Vec::new();
-    };
-    let Ok(items) = std::fs::read_dir(Path::new(&runtime).join("gvfs")) else {
-        return Vec::new();
-    };
-    items
-        .filter_map(Result::ok)
-        .filter_map(|item| {
-            let name = item.file_name().into_string().ok()?;
-            let address = gvfs_address(&name)?;
-            let mount = item.path();
-            let (total, free) = capacity(&mount).unwrap_or((0, 0));
-            let share = address.rsplit('/').next().unwrap_or(&address).to_owned();
-            Some(Volume {
-                name: share,
-                disk: None,
-                id: Some(VolumeId::Url(address)),
-                total,
-                free,
-                read_only: false,
-                network: true,
-                ejectable: false,
-                removable: false,
-                startup: false,
-                system: None,
-                mount,
-            })
-        })
-        .collect()
-}
-
-/// `smb://[user@]server[:port]/share` for a GVfs folder's name.
-fn gvfs_address(name: &str) -> Option<String> {
-    let keys = name.strip_prefix("smb-share:")?;
-    let value = |key: &str| {
-        keys.split(',')
-            .find_map(|pair| pair.strip_prefix(key)?.strip_prefix('='))
-    };
-    let user = value("user")
-        .map(|user| format!("{user}@"))
-        .unwrap_or_default();
-    let port = value("port")
-        .map(|port| format!(":{port}"))
-        .unwrap_or_default();
-    Some(format!(
-        "smb://{user}{}{port}/{}",
-        value("server")?,
-        value("share")?
-    ))
 }
 
 fn parse(table: &[u8]) -> Vec<Mount> {
@@ -228,7 +176,11 @@ fn volume(mount: Mount) -> Volume {
         total,
         free,
         read_only: mount.read_only,
-        network: network(&mount),
+        kind: if network(&mount) {
+            VolumeKind::Share
+        } else {
+            VolumeKind::Disk
+        },
         ejectable: disk_name.is_some_and(|disk| disk.starts_with("sr") || disk.starts_with("loop")),
         removable: disk_name.is_some_and(removable),
         startup,
@@ -355,17 +307,8 @@ pub(crate) fn unmount(volume: &Volume) -> Result<(), String> {
         }
     };
     let path = volume.mount.as_os_str();
-    // A GVfs share is a folder of GVfs's one FUSE mount, which gio unmounts.
-    if mount.is_none()
-        && gvfs_address(
-            &volume
-                .mount
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy(),
-        )
-        .is_some()
-    {
+    // What GVfs mounts is a folder of its one FUSE mount, which gio unmounts.
+    if mount.is_none() && gvfs::identify(&volume.mount).is_some() {
         return run("gio", &["mount".as_ref(), "-u".as_ref(), path]);
     }
     match mount {
@@ -416,15 +359,20 @@ fn mount_of(path: &Path) -> Option<Mount> {
 }
 
 /// Calls `changed` on its own thread each time a volume is mounted,
-/// unmounted or changes, which the kernel signals on the mount table: no
-/// polling, and nothing read. Hidden volumes count too, so `list` again to
+/// unmounted or changes, which the kernel signals on the mount table and
+/// GVfs on the session bus: no polling, and nothing read. Hidden volumes count too, so `list` again to
 /// see whether what's shown changed. Dropping it stops the thread.
 pub struct Watch {
     stop: OwnedFd,
     thread: Option<std::thread::JoinHandle<()>>,
+    /// `None` without a session bus, where GVfs has nothing to say.
+    _gvfs: Option<gvfs::Watch>,
 }
 
-pub fn watch(changed: impl Fn() + Send + 'static) -> io::Result<Watch> {
+pub fn watch(changed: impl Fn() + Send + Sync + 'static) -> io::Result<Watch> {
+    let changed = Arc::new(changed);
+    let heard = changed.clone();
+    let gvfs = gvfs::watch(move || heard()).ok();
     let table = std::fs::File::open("/proc/self/mountinfo")?;
     // SAFETY: eventfd has no preconditions; the descriptor is owned here.
     let stop = match unsafe { libc::eventfd(0, libc::EFD_CLOEXEC) } {
@@ -466,6 +414,7 @@ pub fn watch(changed: impl Fn() + Send + 'static) -> io::Result<Watch> {
     Ok(Watch {
         stop,
         thread: Some(thread),
+        _gvfs: gvfs,
     })
 }
 
@@ -535,19 +484,6 @@ mod tests {
             block_device(&mount),
             Some(Path::new("/dev").join(device.file_name().unwrap()))
         );
-    }
-
-    #[test]
-    fn a_gvfs_folder_names_its_share() {
-        assert_eq!(
-            gvfs_address("smb-share:server=nas.local,share=media").as_deref(),
-            Some("smb://nas.local/media")
-        );
-        assert_eq!(
-            gvfs_address("smb-share:port=445,server=nas,share=a,user=me").as_deref(),
-            Some("smb://me@nas:445/a")
-        );
-        assert_eq!(gvfs_address("sftp:host=nas"), None);
     }
 
     #[test]

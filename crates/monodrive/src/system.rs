@@ -14,7 +14,7 @@ use monodrive_core::places::Store;
 use monodrive_core::remote::{Connection, Connections, RemoteError};
 use monodrive_core::search::Search;
 use monodrive_core::servers::{self, Cancel, Prompt};
-use monodrive_core::volumes::{self, Volume};
+use monodrive_core::volumes::{self, Volume, VolumeKind};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
@@ -180,6 +180,14 @@ pub(crate) fn label_of(path: &Path) -> String {
         return "Home".into();
     }
     monodrive_core::paths::name(path)
+}
+
+pub(crate) fn volume_glyph(kind: VolumeKind) -> &'static str {
+    match kind {
+        VolumeKind::Share | VolumeKind::GoogleDrive => "server",
+        VolumeKind::Apple | VolumeKind::Android => "smartphone",
+        VolumeKind::Disk | VolumeKind::Camera => "hard-drive",
+    }
 }
 
 pub(crate) fn glyph_of(path: &Path) -> &'static str {

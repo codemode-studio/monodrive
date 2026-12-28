@@ -1333,7 +1333,7 @@ impl Pane {
                     ),
                 )
             }
-            (LocationKind::Share { address: Some(_) }, None) => Some(
+            (LocationKind::Share { .. }, None) => Some(
                 text_button(
                     format!("overview-connect-{}", location.name),
                     "Connect…",
@@ -1470,8 +1470,9 @@ fn mark_slot(mark: impl IntoElement) -> gpui::Div {
 /// A location's mark, fainter while it's away.
 fn location_mark(location: &Location) -> gpui::Svg {
     let glyph = match location.kind {
+        LocationKind::Mounted(kind) => crate::system::volume_glyph(kind),
         LocationKind::Share { .. } | LocationKind::Sftp { .. } => "server",
-        LocationKind::Drive | LocationKind::Disconnected => "hard-drive",
+        LocationKind::Disconnected => "hard-drive",
     };
     icon(glyph, 16.).text_color(content(if location.connected { 0.55 } else { 0.3 }))
 }

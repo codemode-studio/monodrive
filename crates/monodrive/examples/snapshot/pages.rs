@@ -335,7 +335,7 @@ pub(super) fn shoot_overview(
     };
     let backup = disk("Backup", 2000 * GB, 340 * GB);
     let media = Volume {
-        network: true,
+        kind: VolumeKind::Share,
         id: Some(VolumeId::Url("smb://nas.local/media".into())),
         ..disk("media", 8000 * GB, 5100 * GB)
     };
@@ -432,7 +432,7 @@ pub(super) fn disk(name: &str, total: u64, free: u64) -> Volume {
         total,
         free,
         read_only: false,
-        network: false,
+        kind: VolumeKind::Disk,
         ejectable: true,
         removable: true,
         startup: false,

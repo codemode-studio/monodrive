@@ -438,14 +438,15 @@ impl Browser {
         let mount = volume.mount.clone();
         let drive = Location::Drive(Drive::of(volume));
         let name = sidebar_name(&drive, &volume.name, cx).to_owned();
-        let glyph = if volume.network {
-            "server"
-        } else {
-            "hard-drive"
-        };
+        let glyph = crate::system::volume_glyph(volume.kind);
+        let fullness = fullness(volume);
         let row = self
             .location_frame(ix, selected, hidden, cursor)
-            .h(px(DRIVE_HEIGHT))
+            .h(px(if fullness.is_some() {
+                DRIVE_HEIGHT
+            } else {
+                ROW_HEIGHT
+            }))
             .flex()
             .flex_col()
             .justify_center()
@@ -487,7 +488,7 @@ impl Browser {
                     })
                     .children(self.eye_button(Row::Volume(vol), ix, hidden, cx)),
             )
-            .children(fullness(volume).map(|fullness| {
+            .children(fullness.map(|fullness| {
                 self.detail_line().child(
                     theme::progress_track()
                         .debug_selector(move || format!("volume-bar-{vol}"))

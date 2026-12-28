@@ -54,7 +54,7 @@ fn startup(total: u64, free: u64) -> Volume {
         total,
         free,
         read_only: false,
-        network: false,
+        kind: VolumeKind::Disk,
         ejectable: false,
         removable: false,
         startup: true,
@@ -320,7 +320,10 @@ fn a_gone_drive_keeps_its_dated_totals_and_nothing_can_act_on_them() {
 
     let mounted = read(&env, &[startup(1_000, 900), backup.clone()]);
     assert_eq!(mounted.locations.len(), 1);
-    assert_eq!(mounted.locations[0].kind, LocationKind::Drive);
+    assert_eq!(
+        mounted.locations[0].kind,
+        LocationKind::Mounted(VolumeKind::Disk)
+    );
     assert!(mounted.locations[0].takes_trash);
 
     let gone = read(&env, &[startup(1_000, 900)]);
@@ -341,7 +344,7 @@ fn opening_the_page_scans_no_drive_and_connects_to_no_server() {
     let env = env(&dir);
     env.store.save_server("smb://nas/photos").unwrap();
     let share = Volume {
-        network: true,
+        kind: VolumeKind::Share,
         ..drive("share", "Share")
     };
     let about = read(&env, &[startup(1_000, 900), drive("d", "Drive"), share]);

@@ -1,7 +1,7 @@
 //! Volumes on macOS: the mount table, NSURL's volume keys, IOKit's disks,
 //! NSFileManager's unmount and kqueue's file system events.
 
-use super::{Volume, VolumeId, whole_disk, without_password};
+use super::{Volume, VolumeId, VolumeKind, whole_disk, without_password};
 use block2::RcBlock;
 use objc2::runtime::AnyObject;
 use objc2_foundation::{
@@ -161,7 +161,11 @@ fn volume(
                 .or_else(|| bytes(NSURLVolumeAvailableCapacityKey))
                 .unwrap_or(0),
             read_only: flag(NSURLVolumeIsReadOnlyKey),
-            network,
+            kind: if network {
+                VolumeKind::Share
+            } else {
+                VolumeKind::Disk
+            },
             ejectable: flag(NSURLVolumeIsEjectableKey),
             removable: flag(NSURLVolumeIsRemovableKey),
             startup: flag(NSURLVolumeIsRootFileSystemKey),

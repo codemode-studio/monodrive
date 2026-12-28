@@ -106,7 +106,7 @@ impl Call for ListPlaces {
                 total: volume.total,
                 startup: volume.startup,
                 read_only: volume.read_only,
-                network: volume.network,
+                network: volume.kind.network(),
                 removable: volume.ejectable || volume.removable,
                 id: volume.id.as_ref().map(|id| match id {
                     VolumeId::Uuid(uuid) => uuid.clone(),
@@ -188,10 +188,14 @@ fn places_text(
     }
     out.push_str("Volumes\n");
     for volume in volumes {
-        let mut about = vec![
-            volume.name.clone(),
-            format!("{} free of {}", bytes(volume.free), bytes(volume.total)),
-        ];
+        let mut about = vec![volume.name.clone()];
+        if volume.total > 0 {
+            about.push(format!(
+                "{} free of {}",
+                bytes(volume.free),
+                bytes(volume.total)
+            ));
+        }
         for (yes, label) in [
             (volume.startup, "startup disk"),
             (volume.read_only, "read-only"),

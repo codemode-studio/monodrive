@@ -20,7 +20,7 @@ use monodrive_core::paths;
 use monodrive_core::places::{Favorite, Pinned, Store};
 use monodrive_core::search::Search;
 use monodrive_core::servers::Cancel;
-use monodrive_core::volumes::{Volume, VolumeId};
+use monodrive_core::volumes::{Volume, VolumeId, VolumeKind};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -135,7 +135,7 @@ fn volume(name: &str, mount: &Path, id: &str, total: u64, free: u64) -> Volume {
         total,
         free,
         read_only: false,
-        network: false,
+        kind: VolumeKind::Disk,
         ejectable: true,
         removable: true,
         startup: false,

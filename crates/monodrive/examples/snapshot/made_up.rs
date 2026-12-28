@@ -94,7 +94,7 @@ impl Drives for MadeUp {
             total: total * GB,
             free: free * GB,
             read_only: false,
-            network: false,
+            kind: VolumeKind::Disk,
             ejectable: true,
             removable: true,
             startup: false,
@@ -114,7 +114,7 @@ impl Drives for MadeUp {
                 ..volume("Installer", 14, 0)
             },
             Volume {
-                network: true,
+                kind: VolumeKind::Share,
                 ejectable: false,
                 removable: false,
                 id: Some(VolumeId::Url("smb://nas.local/media".into())),
@@ -371,7 +371,7 @@ pub(super) fn made_up_places(dir: &Path, trash: &Path) -> gpui::Result<Places> {
         total: 0,
         free: 0,
         read_only: false,
-        network: false,
+        kind: VolumeKind::Disk,
         ejectable: true,
         removable: true,
         startup: false,

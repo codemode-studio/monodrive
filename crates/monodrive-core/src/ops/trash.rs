@@ -19,7 +19,7 @@ pub struct TrashItem {
 pub fn trashes(home: &Path, volumes: &[Volume]) -> Vec<PathBuf> {
     let local = volumes
         .iter()
-        .filter(|volume| !volume.startup && !volume.network);
+        .filter(|volume| !volume.startup && volume.kind.has_trash());
     std::iter::once(home.to_path_buf())
         .chain(local.flat_map(|volume| disk::volume_trashes(&volume.mount)))
         .collect()
