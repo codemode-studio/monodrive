@@ -20,6 +20,7 @@ mod places;
 pub(crate) mod plans;
 mod proc;
 mod remote;
+mod search;
 mod settings;
 mod sharing;
 mod space;

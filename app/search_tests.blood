@@ -17,47 +17,6 @@ test "a search prints back as its canonical text, or says which word stops it an
     ] { assert canonical(typed) == kept }
 }
 
-test "what the index is asked for has ages, days and folders worked out" {
-    provide { std.sys.Host } {
-        let now = 1_800_000_000u64
-        let plain = terms_wanted(parse_terms("'a \"b c\" kind:doc,image ext:.RS size:>1mb modified:2h")?, .None, now)?
-        assert plain.words == "'a \"b c\"" && plain.kinds == [.Document, .Image] && plain.exts == ["rs"] && plain.folder.is_none()
-        assert plain.size is .Some(size) && size.a == 1_000_001 && size.b == 9_223_372_036_854_775_807
-        assert plain.modified is .Some(age) && age.a == now - 7200 && age.b == 4_294_967_295
-
-        // The day's midnight here, whatever the clocks do.
-        let day = local_day(now.to_i64())
-        let midnight = local_midnight(day)
-        assert midnight <= now.to_i64() && now.to_i64() < local_midnight(day + 1)
-        let today = terms_wanted([lone("modified:today")], .None, now)?
-        assert today.modified is .Some(one) && one.a.to_i64() == midnight && one.b.to_i64() == local_midnight(day + 1) - 1
-        let before = terms_wanted([lone("modified:<=yesterday")], .None, now)?
-        assert before.modified is .Some(old) && old.a == 0 && old.b.to_i64() == midnight - 1
-
-        for (text, folder) in [("a", "/work"), ("in:src", "/work/src"), ("in:/tmp", "/tmp"), ("in:~/Pictures", "~/Pictures")] {
-            assert terms_wanted(parse_terms(text)?, .Some("/work"), now)?.folder == .Some(folder.clone())
-        }
-        for (text, why) in [("in:src", "in:src: give a full path or one starting with ~"), ("contains:todo", "contains:todo: that looks inside files; use grep")] {
-            assert (try terms_wanted(parse_terms(text)?, .None, now)) is .Err(BadSearch { why: said }) && said == why
-        }
-    }
-}
-
-test "a kept search reopens as the same search, in plain words where they'd mean the same" {
-    for (text, contents, kept, again) in [
-        ("fix me kind:code", true, "contains:\"fix me\" kind:code", "fix me kind:code"), ("contains:todo notes", true, "contains:todo notes", "contains:todo notes"), ("contains:\"fix in:~/Work\"", false, "contains:\"fix in:~/Work\"", "contains:\"fix in:~/Work\"")
-        ("contains:size:big", true, "contains:size:big", "contains:size:big"), ("contains:\"two  spaces\"", true, "contains:\"two  spaces\"", "contains:\"two  spaces\""), ("Report   kind:doc", false, "Report kind:document", "Report kind:document")
-    ] {
-        let query = Query { text: text.clone(), contents }
-        let back = reopened_search(query.kept()?, .Some("/work"))
-        assert query.kept()? == kept && back.text == again && back.contents == kept.contains("contains:") && back.folder == .Some("/work")
-        assert back.parts()? == query.parts()?
-    }
-    // Filters alone have nothing to look for, so they find by name.
-    let (text, filters) = Query { text: "kind:image", contents: true }.parts()?
-    assert text.is_none() && terms_text(filters) == "kind:image"
-}
-
 test "finished filters lift into chips, the one being typed stays, and chips read as words" {
     assert search_lift([], "report kind:image", 17).is_none() && search_lift([], "notes kind:doc", 0).is_none()
     assert search_lift([], "size:>1gb a b modified:7d c", 11) is .Some(l) && terms_text(l.terms) == "size:>1gb modified:7d" && l.text == "a b c" && l.caret == 1

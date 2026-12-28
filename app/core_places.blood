@@ -7,10 +7,10 @@ pub enum PlacesAsk {
     PinBefore { paths: Vec<str>, at: u64, volumes: Vec<Volume> }
     Unpin { path: str, volumes: Vec<Volume> }
     MoveFavorite { from: u64, to: u64, volumes: Vec<Volume> }
-    SaveSearch { name: str, search: KeptSearch }
+    SaveSearch { name: str, search: monodrive.Query }
     RenameSearch { name: str, to: str }
     RemoveSearch { name: str }
-    Searched { search: KeptSearch }
+    Searched { search: monodrive.Query }
     ClearRecentSearches
     Server { typed: str }
     ConnectShare { address: str }
@@ -35,19 +35,15 @@ pub struct Favorite { path: str }
 @derive(std.Json)
 pub struct Place { favorite: Favorite, availability: Reach }
 
-/// A search as it's kept: `None` for the folder means everywhere.
 @derive(std.Json)
-pub struct KeptSearch { query: str, folder: Option<str> = .None }
-
-@derive(std.Json)
-pub struct NamedKept { name: str, search: KeptSearch }
+pub struct NamedKept { name: str, search: monodrive.Query }
 
 /// The user's saved lists.
 @derive(std.Json)
 pub struct Lists {
     favorites: Vec<Place>
     searches: Vec<NamedKept>
-    recent: Vec<KeptSearch>
+    recent: Vec<monodrive.Query>
     /// Shares' addresses, never with a password.
     servers: Vec<str>
     remotes: Vec<monodrive.RemoteSource>

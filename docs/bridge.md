@@ -6,11 +6,11 @@ Windows, runs too. The operation owner, with its journal, undo, jobs, Trash,
 archives and batch renames, is there (see [operations](operations.md)), and so
 are the connections to servers (see [remote](remote.md)), the Overview, Git
 with its [worktrees](worktrees.md), finding duplicates, Organize, suggested
-names, and the lists of favorites, searches, servers and recently opened files.
+names, running a search, and the lists of favorites, searches, servers and
+recently opened files.
 
-LocalSend, the search language, edits
-and Linux's desktop integration still decide things in Blood and ask Rust one
-system or library call at a time. They're moving back to core an area at a time,
+LocalSend, edits and Linux's desktop integration still decide things in Blood
+and ask Rust one system or library call at a time. They're moving back to core an area at a time,
 so add no new rules to them in Blood. Until an area has moved, core holds a copy
 that GPUI runs, and a fix to one is a fix to both.
 
@@ -50,9 +50,10 @@ thread waits, decodes or shapes what grows with the user's files.
   processes change goes through `change_shared`: core holds the file's lock only
   while one write replaces the one it was made from, and `change` runs again on
   what another process wrote first. Nothing in Blood holds a lock.
-- **Searching.** `search_terms.blood` turns what's typed into a `core.Wanted`,
-  whose ages, days and bounds are already numbers, and the index is asked once.
-  Rust only maps it onto fsearch's fields, so nothing in Blood runs per entry.
+- **Searching.** The window sends what's typed, and core reads it, runs it and
+  keeps it. `search_terms.blood` reads the same language again for the field
+  alone: its chips, completions and warnings change with each key.
+  `search_parity_tests.blood` holds the two together.
 - **Changing files by a rule.** The rule's check and its request are in one
   function in core, `overview::clean`'s way, with nothing read earlier passed in.
 - **Testing.** Logic that only shapes takes core's types and is tested without

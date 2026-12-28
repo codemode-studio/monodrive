@@ -1,9 +1,10 @@
 //! The user's saved lists: favorites, searches, servers and recently opened
 //! files, which `monodrive_core::places` keeps.
 
-use super::{Answer, Run, json};
+use super::{Answer, Run, json, search::Typed};
 use monodrive_core::{
-    places::{Place, RecentSearch, SavedSearch, Scope, Source, Store},
+    places::{Place, RecentSearch, SavedSearch, Source, Store},
+    search::Search,
     servers::{self, Prompt},
     volumes::Volume,
 };
@@ -37,10 +38,10 @@ pub(super) enum Ask {
         to: usize,
         volumes: Vec<Volume>,
     },
-    /// Keeps a search, its query as a kept one is written.
+    /// Keeps a search by name. Saving one never runs it.
     SaveSearch {
         name: String,
-        search: Kept,
+        search: Typed,
     },
     RenameSearch {
         name: String,
@@ -51,7 +52,7 @@ pub(super) enum Ask {
     },
     /// Remembers a search that ran.
     Searched {
-        search: Kept,
+        search: Typed,
     },
     ClearRecentSearches,
     /// What Connect to Server was given.
@@ -79,38 +80,17 @@ pub(super) enum Ask {
     ClearRecents,
 }
 
-/// A search's query, and the folder it searches unless it's everywhere.
-#[derive(Serialize, Deserialize)]
-pub(super) struct Kept {
-    query: String,
-    folder: Option<PathBuf>,
-}
-
-impl Kept {
-    fn of(query: String, scope: Scope) -> Self {
-        let folder = match scope {
-            Scope::Everywhere => None,
-            Scope::Folder(folder) => Some(folder),
-        };
-        Self { query, folder }
-    }
-
-    fn scope(folder: Option<PathBuf>) -> Scope {
-        folder.map_or(Scope::Everywhere, Scope::Folder)
-    }
-}
-
 #[derive(Serialize)]
 struct Named {
     name: String,
-    search: Kept,
+    search: Typed,
 }
 
 #[derive(Serialize)]
 struct Lists {
     favorites: Vec<Place>,
     searches: Vec<Named>,
-    recent: Vec<Kept>,
+    recent: Vec<Typed>,
     servers: Vec<String>,
     remotes: Vec<Source>,
 }
@@ -126,13 +106,13 @@ impl Ask {
                         .into_iter()
                         .map(|kept| Named {
                             name: kept.name,
-                            search: Kept::of(kept.query, kept.scope),
+                            search: Typed::reopened(&kept.query, kept.scope),
                         })
                         .collect(),
                     recent: store
                         .recent_searches()?
                         .into_iter()
-                        .map(|kept| Kept::of(kept.query, kept.scope))
+                        .map(|kept| Typed::reopened(&kept.query, kept.scope))
                         .collect(),
                     servers: store.servers()?,
                     remotes: store.remotes()?,
@@ -157,15 +137,13 @@ impl Ask {
                 store.move_favorite(&moved.favorite, to)?;
             }
             Self::SaveSearch { name, search } => {
-                let Kept { query, folder } = search;
-                let scope = Kept::scope(folder);
-                store.keep_search(SavedSearch { name, query, scope }, None)?;
+                let (Search { scope, .. }, query) = search.runnable()?;
+                store.save_search(SavedSearch { name, query, scope }, None)?;
             }
             Self::RenameSearch { name, to } => store.rename_search(&name, &to)?,
             Self::RemoveSearch { name } => store.remove_search(&name)?,
             Self::Searched { search } => {
-                let Kept { query, folder } = search;
-                let scope = Kept::scope(folder);
+                let (Search { scope, .. }, query) = search.runnable()?;
                 store.searched(RecentSearch { query, scope })?;
             }
             Self::ClearRecentSearches => store.clear_recent_searches()?,

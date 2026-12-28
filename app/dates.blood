@@ -23,11 +23,6 @@ fn wall_clock(seconds: i64) -> i64 needs { std.sys.Clock } {
     seconds + (std.sys.Clock.zone_offset(std.time.Timestamp { ns: known * 1_000_000_000 }) ?? 0)
 }
 
-/// When the day that many days after 1970 starts here, in seconds since 1970,
-/// so a day the clocks change in keeps its length. Where they skip midnight, it
-/// starts at one.
-fn local_midnight(day: i64) -> i64 needs { std.sys.Clock } { from_wall(day * DAY) ?? from_wall(day * DAY + 3600) ?? day * DAY }
-
 /// When a clock here first shows the time that would be `wall` seconds since
 /// 1970 in UTC, unless it skips that.
 fn from_wall(wall: i64) -> Option<i64> needs { std.sys.Clock } {

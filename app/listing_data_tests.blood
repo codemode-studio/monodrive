@@ -128,8 +128,6 @@ test "only a search that can run reaches the index, and the palette never starts
                 let refused = last_answer(.Search { query: Query { text: text.clone(), folder: .Some(folder.clone()) }, limit: 200 })
                 assert refused is .Failed { error } && error.starts_with(why)
             }
-            let ran = runnable(Query { text: "  budget ext:pdf  ", contents: true })?
-            assert ran.query.text == "budget ext:pdf" && ran.query.contents && ran.kept == "contains:budget ext:pdf"
             assert last_answer(.PaletteFiles { query: "report" }) is .PaletteFiles { rows, query } && rows.is_empty() && query == "report"
         }
     }

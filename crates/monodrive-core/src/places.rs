@@ -6,7 +6,7 @@
 //! settings.json.
 
 use crate::disk;
-use crate::search::Query;
+use crate::search::{Query, Scope};
 use crate::user_commands::Definition;
 use crate::volumes::{self, Volume, VolumeId};
 use serde::{Deserialize, Serialize};
@@ -107,17 +107,6 @@ pub struct Source {
     /// Where browsing starts; the server's default folder without one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start: Option<String>,
-}
-
-/// Where a search looks when its query has no `in:`.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Scope {
-    /// Every local folder the index holds.
-    #[default]
-    Everywhere,
-    /// Everything under this folder.
-    Folder(PathBuf),
 }
 
 /// A search kept by name. Saving one never runs it.
@@ -375,21 +364,8 @@ impl Store {
         search: SavedSearch,
         at: Option<usize>,
     ) -> Result<SavedSearch, String> {
-        named(&search.name)?;
-        let query = Query::parse(&search.query)?.to_string();
-        self.keep_search(SavedSearch { query, ..search }, at)
-    }
-
-    /// Saves `search`, whose query is as `Query` prints it, at position `at`,
-    /// or last, and returns it as saved. One already saved under its name is
-    /// replaced where it is, or moved to `at`.
-    pub fn keep_search(
-        &self,
-        search: SavedSearch,
-        at: Option<usize>,
-    ) -> Result<SavedSearch, String> {
         let name = named(&search.name)?;
-        let query = search.query;
+        let query = Query::parse(&search.query)?.to_string();
         if query.is_empty() {
             return Err(format!("{name}: type something to search for."));
         }

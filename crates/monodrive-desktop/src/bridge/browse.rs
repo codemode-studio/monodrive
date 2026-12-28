@@ -1,4 +1,4 @@
-use super::{Answer, Run, json};
+use super::{Answer, Run, json, search::Typed};
 #[cfg(target_os = "macos")]
 use crate::platform;
 use monodrive_core::{
@@ -6,7 +6,7 @@ use monodrive_core::{
     cloud::{self, Availability, CloudFolder},
     disk,
     entries::{self, Entry, Kind, Sort, groups::GroupBy},
-    index::{Caps, LineMatch, Wanted},
+    index::{Caps, LineMatch, Progress},
     places::Store,
     sizes,
     volumes::Volume,
@@ -38,18 +38,16 @@ pub(super) enum Ask {
         store: Store,
         group: Option<GroupBy>,
     },
-    /// Where the index is, starting it if it may start.
-    Indexing,
-    /// Names, or the files that have `text` with the lines that do.
+    /// Names, or the files that have the text looked for with the lines that
+    /// do. Starts the index if it may start, and says how far it is instead
+    /// until it's ready.
     Search {
-        text: Option<String>,
-        wanted: Wanted,
+        search: Typed,
         limit: usize,
-        caps: Caps,
     },
-    /// Never starts the index.
+    /// What `query` finds by name if the index runs already.
     Find {
-        wanted: Wanted,
+        query: String,
         limit: usize,
     },
     ReportsSpace {
@@ -78,6 +76,9 @@ pub(super) struct Head {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) complete: Option<bool>,
     pub(super) lines: Vec<Vec<LineMatch>>,
+    /// How far the index is, when a search has to wait for it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) indexing: Option<Progress>,
     /// The folder a server resolved.
     pub(super) path: String,
     /// Why a server wouldn't list one: in a few words, and in full.
@@ -202,17 +203,18 @@ impl Ask {
                 let (head, found) = listed(existing(store.recents()?.into_iter()), group);
                 pack(&head, found.iter().map(|entry| row(entry, false)))
             }
-            Self::Indexing => json(&desk.gate.for_search()?.status()),
-            Self::Search {
-                text,
-                wanted,
-                limit,
-                caps,
-            } => {
-                let found = desk
-                    .gate
-                    .for_search()?
-                    .rows(text.as_deref(), &wanted, limit, caps)?;
+            Self::Search { search, limit } => {
+                let (search, _) = search.runnable()?;
+                let index = desk.gate.for_search()?;
+                let progress = index.status().progress;
+                if !matches!(progress, Progress::Ready { .. }) {
+                    let head = Head {
+                        indexing: Some(progress),
+                        ..Head::default()
+                    };
+                    return pack(&head, std::iter::empty());
+                }
+                let found = index.run(&search, limit, Caps::default())?;
                 let (entries, lines): (Vec<_>, Vec<_>) = found
                     .hits
                     .into_iter()
@@ -225,12 +227,8 @@ impl Ask {
                 };
                 pack(&head, entries.iter().map(|entry| row(entry, false)))
             }
-            Self::Find { wanted, limit } => {
-                let found = desk
-                    .gate
-                    .running()
-                    .and_then(|index| index.names(&wanted, limit).ok())
-                    .unwrap_or_default();
+            Self::Find { query, limit } => {
+                let found = run.find(&query, limit).unwrap_or_default();
                 pack(
                     &Head::default(),
                     found.iter().map(|entry| row(entry, false)),

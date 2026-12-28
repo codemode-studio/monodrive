@@ -7,35 +7,13 @@ pub enum BrowseAsk {
     Folder { path: str, hidden: bool, sort: monodrive.Order, group: Option<str> }
     Trash { trash: str, volumes: Vec<Volume>, sort: monodrive.Order, group: Option<str> }
     Recents { store: Store, group: Option<str> }
-    Indexing
-    Search { text: Option<str>, wanted: Wanted, limit: u64, caps: Caps }
-    Find { wanted: Wanted, limit: u64 }
+    Search { search: monodrive.Query, limit: u64 }
+    Find { query: str, limit: u64 }
     ReportsSpace { folder: CloudFolder }
     CloudSpace { folder: CloudFolder }
     Open { path: str }
 }
 
-/// A search worked out: what the index tests each entry for, with ages and
-/// dates already seconds since 1970 and both ends of a range included.
-@derive(std.Json)
-pub struct Wanted {
-    /// For fsearch's own parser: fuzzy words, `'exact`, `!not` and globs.
-    words: str = ""
-    kinds: Vec<monodrive.FilterKind> = []
-    /// Lowercase and without the dot.
-    exts: Vec<str> = []
-    size: Option<Pair<u64, u64>> = .None
-    modified: Option<Pair<u64, u64>> = .None
-    /// The folder to search under. Absolute, or from `~`.
-    folder: Option<str> = .None
-}
-
-/// How much a search inside files returns: lines are counted in each file and
-/// in all.
-@derive(std.Json, Copy)
-pub struct Caps { files: u64 = 50, per_file: u64 = 5, lines: u64 = 250 }
-
-/// A search as places.json keeps it, a recent one without a name.
 /// A listing as core packed it: `base` is where the table of rows starts in
 /// `block`. `Listing` reads the rows.
 pub struct Packed { head: Head, block: Vec<u8>, base: u64, count: u64 }
@@ -46,6 +24,8 @@ pub struct Head {
     complete: bool = true
     /// A content search's matches in each row's file.
     lines: Vec<Vec<monodrive.MatchLine>> = []
+    /// How far the index is, when a search has to wait for it.
+    indexing: Option<IndexProgress> = .None
     /// The folder a server resolved.
     path: str = ""
     /// Why a server wouldn't list one: in a few words, and in full.
@@ -116,17 +96,12 @@ pub fn recents(store: Store, group: Option<str>) -> Packed needs { Core } fails 
     packed(.Recents { store: store.clone(), group: group.clone() })?
 }
 
-/// Where the index is. Starts it.
-pub fn indexing() -> IndexStatus needs { Core } fails { Failure } { browse(.Indexing)? }
+/// Up to `limit` names, or each file that has the text looked for, whose head
+/// has the lines that do. Starts the index.
+pub fn search(search: monodrive.Query, limit: u64) -> Packed needs { Core } fails { Failure } { packed(.Search { search: search.clone(), limit })? }
 
-/// Up to `limit` names, or with `text` each file that has it, whose head has
-/// the lines that do.
-pub fn search(text: Option<str>, wanted: Wanted, limit: u64) -> Packed needs { Core } fails { Failure } {
-    packed(.Search { text: text.clone(), wanted: wanted.clone(), limit, caps: Caps {} })?
-}
-
-/// What the index finds by name if it's running already.
-pub fn find(wanted: Wanted, limit: u64) -> Packed needs { Core } fails { Failure } { packed(.Find { wanted: wanted.clone(), limit })? }
+/// What `query` finds by name if the index runs already.
+pub fn find(query: str, limit: u64) -> Packed needs { Core } fails { Failure } { packed(.Find { query: query.clone(), limit })? }
 
 pub fn reports_space(folder: CloudFolder) -> bool needs { Core } fails { Failure } { browse(.ReportsSpace { folder: folder.clone() })? }
 

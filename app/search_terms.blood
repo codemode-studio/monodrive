@@ -356,80 +356,6 @@ priv fn SearchDay.said(day: SearchDay) -> str {
     }
 }
 
-/// `terms` as the index is asked for them at `now`, under `folder` unless they
-/// have an `in:` of their own. A relative one starts from `folder`.
-fn terms_wanted(terms: Vec<Term>, folder: Option<str>, now: u64) -> core.Wanted needs { std.sys.Clock } fails { BadSearch } {
-    let wanted = core.Wanted { folder: folder.clone() }
-    let words: Vec<str> = []
-    for term in terms {
-        match term {
-            .Word(_) => words.push(term.text())
-            .Kind(kinds) => wanted.kinds.append_copy(kinds)
-            .Ext(exts) => wanted.exts.append_cloned(exts)
-            .Size(size) => {
-                let (first, last) = size.span({ a => a.bytes() }, { a => a.bytes() })
-                wanted.size = .Some(core.Pair { a: std.num.max(first, 0).to_u64(), b: std.num.max(last, 0).to_u64() })
-            }
-            .Modified(date) => {
-                let (first, last) = date.seconds(now.to_i64())
-                wanted.modified = .Some(core.Pair { a: std.num.clamp(first, 0, LATEST).to_u64(), b: std.num.clamp(last, 0, LATEST).to_u64() })
-            }
-            .In(typed) => {
-                let whole = typed.starts_with("/") || typed == "~" || typed.starts_with("~/")
-                if !whole && folder.is_none() { fail BadSearch { why: "in:$typed: give a full path or one starting with ~" } }
-                wanted.folder = .Some(if whole { typed.clone() } else { std.path.join(folder ?? "", typed) })
-            }
-            .Contains(_) => { fail BadSearch { why: "${term.text()}: that looks inside files; use grep" } }
-        }
-    }
-    wanted.words = std.text.join(words, " ")
-    move wanted
-}
-
-/// The last second the index can hold.
-priv const LATEST: i64 = 4_294_967_295
-
-/// The first and last values it takes, both included, from the first and last
-/// each `T` covers.
-priv fn Bound.span<T>(bound: Bound<T>, first: T -> i64, last: T -> i64) -> (i64, i64) {
-    match bound {
-        .Over(x) => (last(x).saturating_add(1), std.i64.MAX)
-        .AtLeast(x) => (first(x), std.i64.MAX)
-        .Under(x) => (std.i64.MIN, first(x).saturating_sub(1))
-        .AtMost(x) => (std.i64.MIN, last(x))
-        .Between { from, to } => (first(from), last(to))
-        .Is(x) => (first(x), last(x))
-    }
-}
-
-priv fn Amount.bytes(a: Amount) -> i64 { (a.n * match a.unit { .B => 1.0, .Kb => 1e3, .Mb => 1e6, .Gb => 1e9, .Tb => 1e12 }).to_i64() }
-
-priv fn Age.seconds(age: Age) -> i64 {
-    let hours: i64 = match age.unit { .Hours => 1, .Days => 24, .Weeks => 7 * 24, .Months => 30 * 24, .Years => 365 * 24 }
-    age.n.to_i64() * hours * 3600
-}
-
-/// The first and last second it takes, both included, counted from 1970.
-priv fn SearchDate.seconds(date: SearchDate, now: i64) -> (i64, i64) needs { std.sys.Clock } {
-    match date {
-        .Within(age) => (now - age.seconds(), std.i64.MAX)
-        .OlderThan(age) => (std.i64.MIN, now - age.seconds())
-        .Days(days) => {
-            let today = local_day(now)
-            days.span({ day => local_midnight(day.number(today)) }, { day => local_midnight(day.number(today) + 1) - 1 })
-        }
-    }
-}
-
-/// As days since 1970.
-priv fn SearchDay.number(day: SearchDay, today: i64) -> i64 {
-    match day {
-        .Today => today
-        .Yesterday => today - 1
-        .Date(date) => std.time.days_from_civil(date)
-    }
-}
-
 /// The text `query` looks for inside files, if it does, and the terms that
 /// pick by name. Looking inside files, its plain words are the text, one
 /// phrase. Without any text it's a search by name, so filters alone still find
@@ -452,21 +378,4 @@ fn Query.kept(query: Query) -> str fails { BadSearch } {
     let all: Vec<Term> = if text is .Some(phrase) { [.Contains(phrase.clone())] } else { [] }
     all.append_move(move terms)
     terms_text(all)
-}
-
-/// What `kept` stored, ready to type and run again: plain words where they'd
-/// mean the same, or else as it's written. Words beside a `contains:` pick
-/// files by name, and a phrase can read as a filter, and only the token can
-/// say those.
-fn reopened_search(kept: str, folder: Option<str>) -> Query {
-    let written = Query { text: kept.clone(), contents: true, folder: folder.clone() }
-    let names = Query { text: kept.clone(), contents: false, folder: folder.clone() }
-    let terms = parse_terms(kept) ?? { return names }
-    if (for term in terms { if term is .Contains(_) { break false } } else { true }) { return names }
-    let plain = Query {
-        text: std.text.join(terms.map { term => if term is .Contains(phrase) { phrase.clone() } else { term.text() } }, " ")
-        ..written.clone()
-    }
-    let same = try { plain.parts()? == written.parts()? } catch { BadSearch { .. } => false }
-    if same { plain } else { written }
 }

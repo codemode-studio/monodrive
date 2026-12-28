@@ -123,7 +123,7 @@ test "searches are remembered, saved, renamed and forgotten as they were typed" 
         provide { ScratchCore(d.desk, 7, dir) } {
             let typed = Query { text: "needle ext:rs", contents: true, folder: .Some("/work") }
             assert last_answer(.SearchHistory { edit: .Remember { query: typed.clone() } }) is .Done
-            assert last_answer(.SearchHistory { edit: .Remember { query: Query { text: " " } } }) is .Failed { .. }
+            assert last_answer(.SearchHistory { edit: .Remember { query: Query { text: " " } } }) is .Done
             assert last_answer(.SaveSearch { name: "Code", query: typed.clone() }) is .PlacesChanged
             // As GPUI's app reads and writes them.
             let saved = std.sys.Fs.read_text("$dir/state/places.json")?.replace(" ", "").replace("\n", "")

@@ -70,28 +70,11 @@ priv fn InPlace.add(mut all: InPlace, found: core.Packed, under: str, browse: Br
     }
 }
 
-/// A search that can run.
-struct Runnable { query: Query, kept: str }
-
-/// `query` as it can run, or why it can't.
-fn runnable(query: Query) -> Runnable fails { core.Failure } {
-    if query.folder is .Some(folder) && !folder.starts_with("/") { fail .Said("Search needs an absolute folder path.") }
-    let trimmed = Query { text: query.text.trim(), ..query.clone() }
-    let kept = try { trimmed.kept()? } catch { BadSearch { why } => fail core.Failure.Said(why) }
-    if kept == "" { fail .Said("Enter a name, text or filter to search for.") }
-    Runnable { query: move trimmed, kept: move kept }
-}
-
-fn search_page(typed: Query, limit: u64) -> Event needs { core.Core, std.sys.Clock } fails { core.Failure } {
-    let query = runnable(typed)?.query
-    let (text, wanted) = try {
-        let (text, terms) = query.parts()?
-        (move text, terms_wanted(terms, query.folder, seconds_now())?)
-    } catch { BadSearch { why } => fail core.Failure.Said(why) }
-    let index = core.indexing()?
-    if !(index.progress is .Ready { .. }) { return .Indexing { progress: index.progress.text() } }
+fn search_page(query: Query, limit: u64) -> Event needs { core.Core, std.sys.Clock } fails { core.Failure } {
     let most = std.num.clamp(limit, FIRST_RESULTS, MOST_RESULTS)
-    .Listed { listing: results(core.search(text, wanted, most + 1)?, most) }
+    let found = core.search(query, most + 1)?
+    if found.head.indexing is .Some(progress) { return .Indexing { progress: progress.text() } }
+    .Listed { listing: results(move found, most) }
 }
 
 /// Up to `most` of what a search found, each with the lines that match.
@@ -129,11 +112,7 @@ fn MatchLine.shown(m: MatchLine) -> MatchLine {
 }
 
 fn palette_files(query: str) -> Event needs { core.Core, std.sys.Clock } fails { core.Failure } {
-    let wanted: Option<core.Wanted> = try { .Some(terms_wanted(parse_terms(query)?, .None, seconds_now())?) } catch { BadSearch { .. } => .None }
-    .PaletteFiles {
-        query: query.clone()
-        rows: if query.trim() != "" && wanted is .Some(names) { listing_of(core.find(names, PALETTE_FILES)?).entries(PALETTE_FILES) } else { [] }
-    }
+    .PaletteFiles { query: query.clone(), rows: if query.trim() == "" { [] } else { listing_of(core.find(query, PALETTE_FILES)?).entries(PALETTE_FILES) } }
 }
 
 fn palette_recents() -> Event needs { core.Core, std.sys.Clock } fails { core.Failure } {

@@ -407,7 +407,7 @@ fn answer_with(memory: std.sync.Mutex<LaneMemory>, task: Task, say: |move Event|
             .Pin { path, add } => { pin_folder(path, add)?; .PlacesChanged }
             .PinAt { paths, at } => { core.change_places(.PinBefore { paths: paths.clone(), at, volumes: core.volumes()? })?; .PlacesChanged }
             .SearchHistory { edit } => edit_searches(edit)?
-            .SaveSearch { name, query } => { core.change_places(.SaveSearch { name: name.clone(), search: kept_search(query)? })?; .PlacesChanged }
+            .SaveSearch { name, query } => { core.change_places(.SaveSearch { name: name.clone(), search: query.clone() })?; .PlacesChanged }
             .ForgetSearch { name } => { core.change_places(.RemoveSearch { name: name.clone() })?; .PlacesChanged }
             .ClearRecents => {
                 core.change_places(.ClearRecents)?

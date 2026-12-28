@@ -44,8 +44,8 @@ fn read_sidebar() -> Sidebar needs { core.Core } fails { core.Failure } {
         }
         s.favorites.push(Place { name: path_name(path), path, available: place.availability is .Available(_), reason })
     }
-    s.searches = kept.searches.map { one => NamedSearch { name: one.name.clone(), query: reopened_search(one.search.query, one.search.folder) } }
-    s.recent = kept.recent.map { one => reopened_search(one.query, one.folder) }
+    s.searches = kept.searches.map { one => NamedSearch { name: one.name.clone(), query: one.search.clone() } }
+    s.recent = kept.recent.clone()
     for source in s.remote_sources { s.remotes.push(source.id.clone()) }
     let saved = core.sidebar_preferences()?
     for drive in hidden_drives(saved) { s.hidden.push(HiddenPlace { id: drive.drive.id(), name: drive.name.clone() }) }
@@ -149,14 +149,10 @@ fn pin_folder(path: str, add: bool) needs { core.Core } fails { core.Failure } {
     core.change_places(if add { .Pin { path: path.clone(), volumes: move volumes } } else { .Unpin { path: path.clone(), volumes: move volumes } })?
 }
 
-/// `query` as it's kept.
-fn kept_search(query: Query) -> core.KeptSearch fails { core.Failure } { core.KeptSearch { query: runnable(query)?.kept, folder: query.folder.clone() } }
-
 fn edit_searches(edit: SearchEdit) -> Event needs { core.Core } fails { core.Failure } {
     match edit {
         .Remember { query } => {
-            let search = kept_search(query)?
-            core.change_places(.Searched { search }) ?? {}
+            core.change_places(.Searched { search: query.clone() }) ?? {}
             return .Done
         }
         .ClearRecent => core.change_places(.ClearRecentSearches)?

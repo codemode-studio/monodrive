@@ -14,20 +14,7 @@ priv fn typing(text: str, caret: u64) -> str {
     "{\"lifted\":$lifted,\"completions\":${list(items)},\"accepted\":$accepted}"
 }
 
-priv fn asked(query: Query, now: u64, home: str) -> str needs { std.sys.Clock } fails { BadSearch } {
-    let (text, terms) = query.parts()?
-    let wanted = terms_wanted(terms, query.folder, now)?
-    // Core reads `~` as it asks the index, and Rust before.
-    if wanted.folder is .Some(folder) && folder.starts_with("~") { wanted.folder = .Some(if folder == "~" { "$home/" } else { "$home${folder[1..]}" }) }
-    list([std.json.encode(text), std.json.encode(wanted)])
-}
-
-priv fn reopened(query: Query) -> str fails { BadSearch } {
-    let again = reopened_search(query.kept()?, .None)
-    list([std.json.encode(again.text), "${again.contents}"])
-}
-
-priv fn blood_makes(query: Query, now: u64, home: str) -> str needs { std.sys.Clock } {
+priv fn blood_makes(query: Query) -> str {
     let text = query.text
     let (terms, words) = search_split(text)
     let started: Vec<str> = []
@@ -38,10 +25,8 @@ priv fn blood_makes(query: Query, now: u64, home: str) -> str needs { std.sys.Cl
     let carets: Vec<str> = []
     for at in 0..=text.len() { if text.is_char_boundary(at) { carets.push(typing(text, at)) } }
     let kept = try { std.json.encode(query.kept()?) } catch { BadSearch { why } => refused(why) }
-    let asks = try { asked(query, now, home)? } catch { BadSearch { why } => refused(why) }
-    let again = try { reopened(query)? } catch { BadSearch { why } => refused(why) }
     let labels = try { list(parse_terms(text)?.map { term => std.json.encode(term.label()) }) } catch { BadSearch { why } => refused(why) }
-    "{\"kept\":$kept,\"asked\":$asks,\"reopened\":$again,\"labels\":$labels,\"split\":${list([std.json.encode(terms_text(terms)), std.json.encode(words)])},\"started\":${list(started)},\"typing\":${list(carets)}}"
+    "{\"kept\":$kept,\"labels\":$labels,\"split\":${list([std.json.encode(terms_text(terms)), std.json.encode(words)])},\"started\":${list(started)},\"typing\":${list(carets)}}"
 }
 
 test "Blood and Rust make the same of any search" {
@@ -70,21 +55,19 @@ test "Blood and Rust make the same of any search" {
         for text in alone {
             for contents in [false, true] {
                 queries.push(Query { text: text.clone(), contents })
-                if queries.len() < 1000 { queries.push(Query { text: text.clone(), contents, folder: .Some("/Volumes/Work") }) }
             }
         }
 
         let tmp = std.r#test.TempDir.with_prefix("monodrive-")?
         defer std.r#test.TempDir.close(move tmp)?
-        let (now, home) = (seconds_now(), std.sys.Env.var("HOME") ?? "")
         let file = "${tmp.path()}/searches"
         std.sys.write_text(file, std.text.join(queries.map { query => std.json.encode(query) }, "\n"))?
         let rust = std.sys.command(std.sys.Env.var("MONODRIVE_SEARCH_OVER") ?? "search_over")
-        for arg in [file, "$now"] { std.sys.arg(mut rust, arg) }
+        std.sys.arg(mut rust, file)
         let theirs = std.sys.Process.run(rust)?.stdout.lines()
         assert theirs.len() >= queries.len()
         for i in 0..queries.len() {
-            let (rust_says, ours) = (std.json.Value.parse(theirs[i])?, std.json.Value.parse(blood_makes(queries[i], now, home))?)
+            let (rust_says, ours) = (std.json.Value.parse(theirs[i])?, std.json.Value.parse(blood_makes(queries[i]))?)
             if difference(rust_says, ours, "${std.json.encode(queries[i])}") is .Some(found) { std.r#test.fail_msg(found) }
         }
     }
