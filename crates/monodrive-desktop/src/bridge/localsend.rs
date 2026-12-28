@@ -303,12 +303,12 @@ impl Receiving {
         self.generation.store(generation, Ordering::Release);
         std::thread::spawn(move || {
             let _turning = lock(&self.turning);
+            if !self.is_current(generation) {
+                return;
+            }
             let before = lock(&self.live).take();
             if let Some(before) = before {
                 before.stop();
-            }
-            if !self.is_current(generation) {
-                return;
             }
             let Some(started) = start() else { return };
             started.save_to(lock(&self.folder).clone());
