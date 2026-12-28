@@ -8,6 +8,7 @@ use monodrive_core::{
     entries::{self, Entry, Kind, Sort, groups::GroupBy},
     index::{Caps, LineMatch, Progress},
     places::Store,
+    search::Query,
     sizes,
     volumes::Volume,
 };
@@ -204,7 +205,8 @@ impl Ask {
                 pack(&head, found.iter().map(|entry| row(entry, false)))
             }
             Self::Search { search, limit } => {
-                let (search, _) = search.runnable()?;
+                let (search, stored) = search.runnable()?;
+                Query::parse(&stored)?.folder(&search.scope)?;
                 let index = desk.gate.for_search()?;
                 let progress = index.status().progress;
                 if !matches!(progress, Progress::Ready { .. }) {

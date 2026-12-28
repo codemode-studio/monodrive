@@ -180,3 +180,32 @@ fn a_stopped_look_for_duplicates_answers_with_what_it_found_and_verifies_nothing
     assert!(refused.is_err_and(|why| why.contains("not a verified duplicate")));
     assert!(desk.replies.take(8).is_none());
 }
+
+#[test]
+fn a_search_that_cannot_run_is_refused_before_the_index_is_asked() {
+    let gate = IndexGate::system();
+    gate.set_held(true);
+    let desk = Desk::new(
+        Sender::new(|_, _: Event| {}),
+        gate,
+        Arc::default(),
+        Arc::default(),
+    );
+    begin(&desk, 7);
+    let refused = |text: &str, folder: Option<&str>| {
+        let search = serde_json::json!({ "text": text, "contents": false, "folder": folder });
+        let ask = serde_json::to_vec(&serde_json::json!({
+            "Browse": { "ask": { "Search": { "search": search, "limit": 1 } } }
+        }))
+        .unwrap();
+        desk.answer(7, &ask).unwrap().unwrap_err()
+    };
+    assert_eq!(
+        refused("in:src", None),
+        "in:src: give a full path or one starting with ~"
+    );
+    assert!(refused("size:big", None).starts_with("size:big"));
+    assert!(refused(" ", None).starts_with("Enter a name"));
+    let waits = refused("in:src", Some("/work"));
+    assert!(waits.starts_with("Search starts when"), "{waits}");
+}

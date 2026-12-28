@@ -31,7 +31,7 @@ priv fn blood_makes(query: Query) -> str {
 
 test "Blood and Rust make the same of any search" {
     provide { std.sys.Host } {
-        // Each on its own, looking at names and inside files, here and everywhere.
+        // Each on its own, looking at names and inside files.
         let alone: Vec<str> = [
             "", " ", "report", "Report", "é", "日本 語", "!draft", "'exact", "src/**/*.rs", "a:b", "a:b:c", ":", "::", ":a", "x,y", "\"two words\"", "\"two  spaces\"", "\"", "\"\"", "\"a", "a\"b c\"d", "  spaced    out  "
             "one two three four five six seven eight nine", "\"in:~/My Work\"", "re:^a", "path:x", "limit:3", "KIND:image", "Kind:image", "SIZE:1", "kind", "kind:"
