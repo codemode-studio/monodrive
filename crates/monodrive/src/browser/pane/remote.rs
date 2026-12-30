@@ -1104,7 +1104,7 @@ impl Pane {
         let (date, size, kind) = crate::browser::pane::rows::columns(self.chrome.width);
         let (row_height, icon_size, text_size) = cx.global::<Preferences>().row_size.metrics();
         let active = self.list_focus.contains_focused(window, cx) || self.chrome.menu_here;
-        let drops = self.drag.active();
+        let drops = self.drag.active() && self.remote_into().is_some();
         let id = cx.entity_id();
         range
             .filter_map(|ix| {

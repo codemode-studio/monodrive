@@ -453,6 +453,7 @@ fn a_phone_comes_and_goes_and_opens_without_ways_to_change_it(cx: &mut TestAppCo
     let photos = far(&world);
     let (browser, cx) = open(&world, &project, cx);
     assert!(browser.read_with(cx, |b, _| b.sidebar.devices.is_empty()));
+    press(cx, "cmd-alt-s");
 
     let pixel = Device {
         id: "usb-1a2b3c".into(),
@@ -474,6 +475,21 @@ fn a_phone_comes_and_goes_and_opens_without_ways_to_change_it(cx: &mut TestAppCo
         window.is_action_available(&NewFolder, cx) || window.is_action_available(&Rename, cx)
     });
     assert!(!changes, "nothing on a phone changes");
+    let local = browser.read_with(cx, |b, _| b.tabs[b.active].pane.clone());
+    let from = local.read_with(cx, |pane, _| pane.list_bounds.get().origin);
+    let docs = center(cx, "remote-row-0");
+    super::drag::carry(
+        from + gpui::point(gpui::px(60.), gpui::px(14.)),
+        docs,
+        "",
+        cx,
+    );
+    let said = super::drag::says(&browser, cx);
+    assert!(
+        !said.is_some_and(|said| said.starts_with("Copy")),
+        "a phone takes no drops"
+    );
+    cx.simulate_mouse_up(docs, gpui::MouseButton::Left, gpui::Modifiers::default());
 
     world.devices.unplug("usb-1a2b3c");
     world.volumes_changed.try_send(()).unwrap();
