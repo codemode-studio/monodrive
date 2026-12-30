@@ -443,65 +443,6 @@ fn new_folder_and_rename_change_the_server_and_never_replace(cx: &mut TestAppCon
 }
 
 #[gpui::test]
-fn a_phone_comes_and_goes_and_opens_without_ways_to_change_it(cx: &mut TestAppContext) {
-    use crate::commands::{NewFolder, Rename};
-    use monodrive_core::remote::devices::Device;
-    use monodrive_core::volumes::VolumeKind;
-    let (_dir, project) = folder();
-    let project = project.canonicalize().unwrap();
-    let world = world(vec![startup()], cx);
-    let photos = far(&world);
-    let (browser, cx) = open(&world, &project, cx);
-    assert!(browser.read_with(cx, |b, _| b.sidebar.devices.is_empty()));
-    press(cx, "cmd-alt-s");
-
-    let pixel = Device {
-        id: "usb-1a2b3c".into(),
-        name: "Pixel".into(),
-        kind: VolumeKind::Android,
-    };
-    world.devices.plug_in(pixel, photos);
-    world.volumes_changed.try_send(()).unwrap();
-    cx.run_until_parked();
-    let row = browser.read_with(cx, |b, _| {
-        (0..100).find(|row| b.row_at(*row) == Some(Row::Device(0)))
-    });
-    press_on(cx, &format!("place-{}", row.expect("the phone has a row")));
-    assert_eq!(listed(&browser, cx).0, ["docs", "a.txt"]);
-    assert_eq!(in_pane(&browser, cx, |pane, cx| pane.title(cx)), "Pixel");
-    press(cx, "down");
-    assert_eq!(listed(&browser, cx).1, ["docs"]);
-    let changes = cx.update(|window, cx| {
-        window.is_action_available(&NewFolder, cx) || window.is_action_available(&Rename, cx)
-    });
-    assert!(!changes, "nothing on a phone changes");
-    let local = browser.read_with(cx, |b, _| b.tabs[b.active].pane.clone());
-    let from = local.read_with(cx, |pane, _| pane.list_bounds.get().origin);
-    let docs = center(cx, "remote-row-0");
-    super::drag::carry(
-        from + gpui::point(gpui::px(60.), gpui::px(14.)),
-        docs,
-        "",
-        cx,
-    );
-    let said = super::drag::says(&browser, cx);
-    assert!(
-        !said.is_some_and(|said| said.starts_with("Copy")),
-        "a phone takes no drops"
-    );
-    cx.simulate_mouse_up(docs, gpui::MouseButton::Left, gpui::Modifiers::default());
-
-    world.devices.unplug("usb-1a2b3c");
-    world.volumes_changed.try_send(()).unwrap();
-    cx.run_until_parked();
-    assert!(!in_pane(&browser, cx, |pane, _| pane.showing_remote()));
-    assert_eq!(
-        toast(&browser, cx).map(|(said, ..)| said),
-        Some("Pixel was disconnected.".into())
-    );
-}
-
-#[gpui::test]
 fn copy_to_other_pane_downloads_from_a_server_and_uploads_to_one(cx: &mut TestAppContext) {
     let (_dir, project) = folder();
     let project = project.canonicalize().unwrap();

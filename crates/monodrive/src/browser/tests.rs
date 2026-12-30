@@ -2,6 +2,7 @@ mod batch_rename;
 #[cfg(target_os = "linux")]
 mod chooser;
 mod cloud;
+mod devices;
 pub(super) mod drag;
 mod duplicates;
 #[cfg(target_os = "macos")]
