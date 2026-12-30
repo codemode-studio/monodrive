@@ -534,27 +534,29 @@ impl Browser {
             .child(frame)
     }
 
-    /// A saved SFTP server: Eject while it's connected, and why when it
-    /// couldn't connect, on a second line.
-    pub(super) fn server_row(
+    /// A saved SFTP server or a device: why it couldn't connect, on a second
+    /// line, and a server's Disconnect while it's connected. A device goes when
+    /// it's unplugged.
+    pub(super) fn source_row(
         &self,
-        at: usize,
+        row: Row,
         ix: usize,
         here: &Here,
         cursor: Option<usize>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let source = &self.sidebar.remotes[at];
+        let (id, own) = self.source_at(row).unwrap_or_default();
         let editing = self.sidebar.editing_locations;
-        let selected = self.is_open(Row::Server(at), here);
-        let link = crate::system::link(&source.id, cx).cloned();
+        let selected = self.is_open(row, here);
+        let link = crate::system::link(id, cx).cloned();
         let failed = match &link {
             Some(crate::system::Link::Failed(error)) => Some(crate::system::short_reason(error)),
             _ => None,
         };
-        let id = source.id.clone();
+        let glyph = crate::system::source_glyph(id, cx);
+        let id = id.to_owned();
         let location = Location::Server(id.clone());
-        let name = sidebar_name(&location, &id, cx).to_owned();
+        let name = sidebar_name(&location, own, cx).to_owned();
         let row = self
             .location_frame(ix, selected, false, cursor)
             .h(px(if failed.is_some() {
@@ -566,7 +568,7 @@ impl Browser {
             .items_center()
             .gap_2()
             .children(self.location_handle(ix, &name))
-            .child(icon("server", 16.).text_color(glyph_ink("server", selected, false)))
+            .child(icon(glyph, 16.).text_color(glyph_ink(glyph, selected, false)))
             .child(
                 div()
                     .flex_1()
@@ -576,7 +578,7 @@ impl Browser {
                     .child(self.location_name(&location, &name, cx))
                     .children(failed.map(|why| {
                         div()
-                            .debug_selector(move || format!("server-failed-{at}"))
+                            .debug_selector(move || format!("source-failed-{ix}"))
                             .truncate()
                             .text_size(px(theme::TEXT_CAPTION))
                             .font_weight(FontWeight::NORMAL)
@@ -587,7 +589,7 @@ impl Browser {
             .when(link == Some(crate::system::Link::Connecting), |d| {
                 d.child(
                     div()
-                        .debug_selector(move || format!("server-connecting-{at}"))
+                        .debug_selector(move || format!("source-connecting-{ix}"))
                         .size(px(12.))
                         .flex_shrink_0()
                         .rounded_full()
@@ -595,9 +597,13 @@ impl Browser {
                         .border_color(content(0.55)),
                 )
             })
-            .when(
-                link == Some(crate::system::Link::Connected) && !editing,
-                |d| {
+            .when_some(
+                match row {
+                    Row::Server(at) if !editing => Some(at),
+                    _ => None,
+                }
+                .filter(|_| link == Some(crate::system::Link::Connected)),
+                |d, at| {
                     d.child(
                         row_button(
                             ("server-disconnect", at),
@@ -634,7 +640,9 @@ impl Browser {
                         .volume_row(vol, ix, here, cursor, cx)
                         .into_any_element(),
                     Row::Cloud(at) => self.cloud_row(at, ix, here, cursor, cx).into_any_element(),
-                    Row::Server(at) => self.server_row(at, ix, here, cursor, cx).into_any_element(),
+                    Row::Device(_) | Row::Server(_) => self
+                        .source_row(*row, ix, here, cursor, cx)
+                        .into_any_element(),
                     Row::AirDrop => {
                         let selected = self.is_open(*row, here);
                         let row = self.share_row(ix, "AirDrop", "airdrop", selected, cursor, cx);

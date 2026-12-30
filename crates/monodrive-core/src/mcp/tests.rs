@@ -9,6 +9,7 @@ use crate::Origin;
 use crate::ops;
 use crate::places;
 use crate::places::Source;
+use crate::remote::devices::made_up::MadeUpDevices;
 use crate::remote::{Connections, RemoteError};
 use crate::user_commands::{self, Ended, Run};
 use serde_json::{Value, json};
@@ -1394,14 +1395,20 @@ fn remote_paths_browse_read_and_copy_both_ways_through_the_same_tools() {
     let store = places(&root);
     let connector =
         || -> remote::Connector { Arc::new(|_: &Source| Ok(remote::fixture::transport())) };
-    let owner = ops::Owner::bind_with(paths(&root), connector()).unwrap();
+    let owner = ops::Owner::bind_with(
+        paths(&root),
+        connector(),
+        Arc::new(MadeUpDevices::default()),
+    )
+    .unwrap();
     let serving = std::thread::spawn(move || owner.serve());
     let mut server = Server::new(
         ops::Client::new(paths(&root), None),
         store.clone(),
         Profile::All,
     );
-    server.session.remote = Connections::new(store, connector());
+    server.session.remote =
+        Connections::new(store, connector(), Arc::new(MadeUpDevices::default()));
 
     let (far, near) = (root.join("far"), root.join("near"));
     std::fs::create_dir(&far).unwrap();
@@ -1566,6 +1573,91 @@ fn remote_paths_browse_read_and_copy_both_ways_through_the_same_tools() {
 }
 
 #[test]
+fn a_phone_is_listed_read_and_copied_from_and_nothing_on_it_changes() {
+    use crate::remote::devices::Device;
+    use crate::volumes::VolumeKind;
+    let dir = tempfile::tempdir().unwrap();
+    let root = crate::paths::canonical(dir.path()).unwrap();
+    let (phone, near) = (root.join("phone"), root.join("near"));
+    std::fs::create_dir_all(phone.join("DCIM")).unwrap();
+    std::fs::create_dir(&near).unwrap();
+    std::fs::write(phone.join("DCIM/one.jpg"), "a photo").unwrap();
+    std::fs::write(near.join("up.txt"), "going up").unwrap();
+    let devices = MadeUpDevices::default();
+    let pixel = Device {
+        id: "usb-1a2b3c".into(),
+        name: "Pixel".into(),
+        kind: VolumeKind::Android,
+    };
+    devices.plug_in(pixel, phone.clone());
+    let no_servers = || -> crate::remote::Connector {
+        Arc::new(|source: &Source| Err(RemoteError::UnknownSource(source.id.clone())))
+    };
+    let owner =
+        ops::Owner::bind_with(paths(&root), no_servers(), Arc::new(devices.clone())).unwrap();
+    let serving = std::thread::spawn(move || owner.serve());
+    let store = places(&root);
+    let mut server = Server::new(
+        ops::Client::new(paths(&root), None),
+        store.clone(),
+        Profile::All,
+    );
+    server.session.remote = Connections::new(store, no_servers(), Arc::new(devices.clone()));
+
+    let result = call(&mut server, "list_places", json!({}));
+    assert!(
+        text(&result).contains("usb-1a2b3c:/ (Pixel, read-only, removable, android)"),
+        "{result}"
+    );
+    let result = call(&mut server, "list_dir", json!({"path": "usb-1a2b3c:/DCIM"}));
+    assert_eq!(text(&result), "one.jpg\n");
+    let photo = "usb-1a2b3c:/DCIM/one.jpg";
+    let result = call(
+        &mut server,
+        "read_file",
+        json!({"path": photo, "offset": 2, "limit": 3}),
+    );
+    assert_eq!(text(&result), format!("{photo}: bytes 2 to 5 of 7\npho"));
+    let result = call(
+        &mut server,
+        "copy",
+        json!({"paths": ["usb-1a2b3c:/DCIM"], "into": near, "wait_seconds": 60}),
+    );
+    assert_eq!(data(&result)["state"], "completed", "{result}");
+    assert_eq!(
+        std::fs::read(near.join("DCIM/one.jpg")).unwrap(),
+        b"a photo"
+    );
+
+    for (name, arguments) in [
+        ("create_folder", json!({"path": "usb-1a2b3c:/made"})),
+        ("rename", json!({"paths": [photo], "name": "two.jpg"})),
+    ] {
+        assert_eq!(
+            code(&call(&mut server, name, arguments)),
+            "unsupported_on_source",
+            "{name}"
+        );
+    }
+    let result = call(
+        &mut server,
+        "copy",
+        json!({"paths": [near.join("up.txt")], "into": "usb-1a2b3c:/DCIM", "wait_seconds": 60}),
+    );
+    assert!(
+        text(&result).contains("changes nothing on them"),
+        "{result}"
+    );
+    let left: Vec<_> = std::fs::read_dir(phone.join("DCIM")).unwrap().collect();
+    assert_eq!(left.len(), 1);
+
+    devices.unplug("usb-1a2b3c");
+    let result = call(&mut server, "list_dir", json!({"path": photo}));
+    assert_eq!(code(&result), "not_found", "{result}");
+    stop(serving, server);
+}
+
+#[test]
 fn a_server_that_needs_a_password_says_auth_required() {
     let dir = tempfile::tempdir().unwrap();
     let store = places(dir.path());
@@ -1575,6 +1667,7 @@ fn a_server_that_needs_a_password_says_auth_required() {
     server.session.remote = Connections::new(
         store,
         Arc::new(|source: &Source| Err(RemoteError::InteractiveAuth(source.host.clone()))),
+        Arc::new(MadeUpDevices::default()),
     );
     let result = call(&mut server, "list_dir", json!({"path": "nas:/srv"}));
     assert_eq!(code(&result), "auth_required");

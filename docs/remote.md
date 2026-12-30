@@ -48,6 +48,14 @@ Saved servers are rows under Locations, after the drives. Opening one connects o
 
 The window's commands on a server folder are the ones SFTP can carry out: Open, Quick Look, New Folder, Rename, Copy Path and Copy to Other Pane between a server and a local pane. Move to Trash and Move to Other Pane have no handler there, so they're off. Dragging between a server folder and a folder here copies either way, and ⌘ doesn't make it a move. A drag from a server never leaves the window, because another app would need a real local file and none exists until the copy does. Open and Quick Look download into the preview cache first, with the download's progress and Cancel where a toast shows; the copies stay until the app quits, since an app may still have one open.
 
+## Phones and cameras
+
+Windows lists a phone or camera without giving it a path, so nothing can list or copy from it the way it does from a drive. `remote/devices.rs` lists what's plugged in, and `Connections::connect` opens one as a source when no saved server has the id. Everything above a `Connection` then works on it unchanged: the pane, previews, copies as `Request::Download` jobs, and the MCP tools, which take `usb-1a2b3c:/path`. An id is a hash of what the system knows the device by, so it stays the same between connections and gives away no serial number. On Linux GVfs mounts these devices, so they're volumes there and `remote/devices.rs` lists none.
+
+A device is read-only, by decision and not only for now: MTP has no Trash and no way to replace a file in one step, so what makes a server's writes safe doesn't hold. `Connection::server` refuses every change, and the window doesn't offer one. A device that lets nothing be read until it's unlocked reports `RemoteError::Locked`. Two items in a folder can share a name on a device, so a path can't say which; those are left out and counted, as names that can't be addressed are.
+
+`remote/devices/windows.rs` talks to Windows Portable Devices. It leaves out the drives that Windows also lists there, since they're volumes, and hears of devices coming and going through `CM_Register_Notification`, with no window.
+
 ## Verifying
 
 Tests run `/usr/libexec/sftp-server` directly over pipes, with no ssh, network or keys, and a hand-written server for malformed replies. The window's tests and the snapshot example connect the same way. A stopped connection is the test killing the server it spawned, after a set number of bytes. `examples/remote_e2e.rs` proves the real ssh path against a throwaway sshd on loopback, with its config, keys and known_hosts in a temp folder under `target/`, and refuses a changed host key. Nothing ever connects to a real machine.

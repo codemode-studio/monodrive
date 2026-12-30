@@ -12,6 +12,7 @@ use crate::preferences::{Location, LocationName, Preferences};
 use crate::system::Link;
 use gpui::{TestAppContext, VisualTestContext};
 use monodrive_core::remote::RemoteError;
+use monodrive_core::remote::devices::made_up::MadeUpDevices;
 
 /// The folder a server starts in: `docs/` holding `inner.md`, `a.txt`, and
 /// the hidden `.profile`.
@@ -229,7 +230,8 @@ fn a_server_that_wont_connect_says_why_in_the_pane_and_the_sidebar(cx: &mut Test
     cx.update(|window, _| window.refresh());
     cx.run_until_parked();
     assert!(cx.debug_bounds("remote-failed").is_some());
-    assert!(cx.debug_bounds("server-failed-0").is_some());
+    let why = row.replace("place", "source-failed");
+    assert!(cx.debug_bounds(why.leak()).is_some());
     // Back leaves it for the folder it was opened from.
     press(cx, "cmd-[");
     assert_eq!(shown(&browser, cx).0, ["docs", "zeta", "a.txt"]);
@@ -441,6 +443,49 @@ fn new_folder_and_rename_change_the_server_and_never_replace(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+fn a_phone_comes_and_goes_and_opens_without_ways_to_change_it(cx: &mut TestAppContext) {
+    use crate::commands::{NewFolder, Rename};
+    use monodrive_core::remote::devices::Device;
+    use monodrive_core::volumes::VolumeKind;
+    let (_dir, project) = folder();
+    let project = project.canonicalize().unwrap();
+    let world = world(vec![startup()], cx);
+    let photos = far(&world);
+    let (browser, cx) = open(&world, &project, cx);
+    assert!(browser.read_with(cx, |b, _| b.sidebar.devices.is_empty()));
+
+    let pixel = Device {
+        id: "usb-1a2b3c".into(),
+        name: "Pixel".into(),
+        kind: VolumeKind::Android,
+    };
+    world.devices.plug_in(pixel, photos);
+    world.volumes_changed.try_send(()).unwrap();
+    cx.run_until_parked();
+    let row = browser.read_with(cx, |b, _| {
+        (0..100).find(|row| b.row_at(*row) == Some(Row::Device(0)))
+    });
+    press_on(cx, &format!("place-{}", row.expect("the phone has a row")));
+    assert_eq!(listed(&browser, cx).0, ["docs", "a.txt"]);
+    assert_eq!(in_pane(&browser, cx, |pane, cx| pane.title(cx)), "Pixel");
+    press(cx, "down");
+    assert_eq!(listed(&browser, cx).1, ["docs"]);
+    let changes = cx.update(|window, cx| {
+        window.is_action_available(&NewFolder, cx) || window.is_action_available(&Rename, cx)
+    });
+    assert!(!changes, "nothing on a phone changes");
+
+    world.devices.unplug("usb-1a2b3c");
+    world.volumes_changed.try_send(()).unwrap();
+    cx.run_until_parked();
+    assert!(!in_pane(&browser, cx, |pane, _| pane.showing_remote()));
+    assert_eq!(
+        toast(&browser, cx).map(|(said, ..)| said),
+        Some("Pixel was disconnected.".into())
+    );
+}
+
+#[gpui::test]
 fn copy_to_other_pane_downloads_from_a_server_and_uploads_to_one(cx: &mut TestAppContext) {
     let (_dir, project) = folder();
     let project = project.canonicalize().unwrap();
@@ -459,7 +504,12 @@ fn copy_to_other_pane_downloads_from_a_server_and_uploads_to_one(cx: &mut TestAp
         trash: real.join("Trash"),
     };
     let serve = |cx: &mut VisualTestContext| {
-        let owner = ops::Owner::bind_with(paths.clone(), local_sftp(&[])).unwrap();
+        let owner = ops::Owner::bind_with(
+            paths.clone(),
+            local_sftp(&[]),
+            Arc::new(MadeUpDevices::default()),
+        )
+        .unwrap();
         let serving = std::thread::spawn(move || owner.serve());
         let client = ops::Client::new(paths.clone(), None);
         cx.update(|_, cx| cx.set_global(Operations(Arc::new(Mutex::new(client)))));
@@ -535,7 +585,12 @@ fn dragging_between_a_server_and_a_local_pane_copies_and_never_moves(cx: &mut Te
         trash: real.join("Trash"),
     };
     let serve = |cx: &mut VisualTestContext| {
-        let owner = ops::Owner::bind_with(paths.clone(), local_sftp(&[])).unwrap();
+        let owner = ops::Owner::bind_with(
+            paths.clone(),
+            local_sftp(&[]),
+            Arc::new(MadeUpDevices::default()),
+        )
+        .unwrap();
         let serving = std::thread::spawn(move || owner.serve());
         let client = ops::Client::new(paths.clone(), None);
         cx.update(|_, cx| cx.set_global(Operations(Arc::new(Mutex::new(client)))));
@@ -639,7 +694,12 @@ fn copy_and_paste_transfers_between_a_server_and_a_local_folder(cx: &mut TestApp
         trash: real.join("Trash"),
     };
     let serve = |cx: &mut VisualTestContext| {
-        let owner = ops::Owner::bind_with(paths.clone(), local_sftp(&[])).unwrap();
+        let owner = ops::Owner::bind_with(
+            paths.clone(),
+            local_sftp(&[]),
+            Arc::new(MadeUpDevices::default()),
+        )
+        .unwrap();
         let serving = std::thread::spawn(move || owner.serve());
         let client = ops::Client::new(paths.clone(), None);
         cx.update(|_, cx| cx.set_global(Operations(Arc::new(Mutex::new(client)))));
@@ -757,7 +817,12 @@ fn dragging_onto_a_server_tab_uploads_and_resting_springs_into_it(cx: &mut TestA
         trash: real.join("Trash"),
     };
     let serve = |cx: &mut VisualTestContext| {
-        let owner = ops::Owner::bind_with(paths.clone(), local_sftp(&[])).unwrap();
+        let owner = ops::Owner::bind_with(
+            paths.clone(),
+            local_sftp(&[]),
+            Arc::new(MadeUpDevices::default()),
+        )
+        .unwrap();
         let serving = std::thread::spawn(move || owner.serve());
         let client = ops::Client::new(paths.clone(), None);
         cx.update(|_, cx| cx.set_global(Operations(Arc::new(Mutex::new(client)))));

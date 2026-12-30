@@ -1,6 +1,7 @@
 use super::tests::{untrash, untrash_unfinished};
 use super::*;
 use crate::places::Source;
+use crate::remote::devices::made_up::MadeUpDevices;
 use crate::remote::fixture::{self, frame, status, version};
 use crate::remote::{Connector, RemoteError, Transport};
 use std::collections::VecDeque;
@@ -73,7 +74,8 @@ fn bench() -> Bench {
         })
     });
     let engine = Engine::open(paths(&root)).unwrap();
-    let shared = jobs::Shared::with_connector(engine, None, connector);
+    let shared =
+        jobs::Shared::with_connector(engine, None, connector, Arc::new(MadeUpDevices::default()));
     assert!(shared_slot.set(shared.clone()).is_ok());
     Bench {
         _dir: dir,
@@ -589,6 +591,7 @@ fn a_crash_leaves_an_uploads_temp_named_and_continuing_removes_only_that() {
         engine,
         None,
         Arc::new(|_: &Source| Ok(fixture::transport())),
+        Arc::new(MadeUpDevices::default()),
     );
     let submission = Submission {
         id: "after-crash".into(),
@@ -659,7 +662,7 @@ fn agents_copy_only_while_the_setting_lets_them_and_a_forgotten_source_fails() {
     };
     let job = b.run(gone);
     assert_eq!(job.state, State::Failed, "{job:?}");
-    assert!(first_failure(&job).contains("gone isn't a saved remote source"));
+    assert!(first_failure(&job).contains("gone isn't a saved server"));
 }
 
 #[test]
@@ -818,6 +821,7 @@ fn recovery_leaves_on_the_server_what_it_cant_prove_this_job_made() {
         engine,
         None,
         Arc::new(|_: &Source| Ok(fixture::transport())),
+        Arc::new(MadeUpDevices::default()),
     );
     let resume = |id: &str| {
         let submission = Submission {

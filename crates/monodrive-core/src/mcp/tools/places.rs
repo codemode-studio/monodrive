@@ -30,6 +30,7 @@ pub struct Favorite {
 
 #[derive(Serialize, JsonSchema)]
 pub struct Volume {
+    /// Where it's mounted, or `id:/` for a phone or camera that isn't.
     pub path: String,
     pub name: String,
     pub free: u64,
@@ -101,7 +102,7 @@ impl Call for ListPlaces {
                 },
             })
             .collect();
-        let volumes: Vec<Volume> = mounted
+        let mut volumes: Vec<Volume> = mounted
             .iter()
             .map(|volume| Volume {
                 path: shown(&volume.mount),
@@ -119,6 +120,18 @@ impl Call for ListPlaces {
                 }),
             })
             .collect();
+        volumes.extend(session.remote.devices().into_iter().map(|device| Volume {
+            path: format!("{}:/", device.id),
+            name: device.name,
+            free: 0,
+            total: 0,
+            startup: false,
+            read_only: true,
+            network: false,
+            removable: true,
+            device: device.kind.device(),
+            id: None,
+        }));
         let cloud: Vec<CloudFolder> = cloud::folders(&expand_home("~"))
             .iter()
             .map(|folder| CloudFolder {

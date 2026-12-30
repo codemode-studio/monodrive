@@ -18,6 +18,7 @@ use monodrive_core::entries::{Entry, Kind};
 use monodrive_core::index::Found;
 use monodrive_core::paths;
 use monodrive_core::places::{Favorite, Pinned, Store};
+use monodrive_core::remote::devices::made_up::MadeUpDevices;
 use monodrive_core::search::Search;
 use monodrive_core::servers::Cancel;
 use monodrive_core::volumes::{Volume, VolumeId, VolumeKind};
@@ -163,7 +164,8 @@ pub(super) struct World {
     pub(super) dir: tempfile::TempDir,
     pub(super) store: Store,
     pub(super) fake: Arc<Fake>,
-    volumes_changed: async_channel::Sender<()>,
+    pub(super) devices: MadeUpDevices,
+    pub(super) volumes_changed: async_channel::Sender<()>,
     lists_changed: async_channel::Sender<()>,
     volume_changes: async_channel::Receiver<()>,
     list_changes: async_channel::Receiver<()>,
@@ -184,11 +186,13 @@ pub(super) fn world(volumes: Vec<Volume>, cx: &mut TestAppContext) -> World {
         volumes: Mutex::new(volumes),
         ..Fake::default()
     });
+    let devices = MadeUpDevices::default();
     let places = Places {
         previews: real.join("previews"),
         remote: Arc::new(monodrive_core::remote::Connections::new(
             store.clone(),
             local_sftp(&["changed.example"]),
+            Arc::new(devices.clone()),
         )),
         store: store.clone(),
         trash: trash.clone(),
@@ -204,6 +208,7 @@ pub(super) fn world(volumes: Vec<Volume>, cx: &mut TestAppContext) -> World {
         dir,
         store,
         fake,
+        devices,
         volumes_changed,
         lists_changed,
         volume_changes,

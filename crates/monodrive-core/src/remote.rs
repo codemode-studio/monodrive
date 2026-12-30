@@ -1,9 +1,10 @@
-//! Remote locations over SFTP: saved sources, connections to them, and
-//! browsing. Transfers run as owner jobs, through `ops`. A remote path is a
+//! Remote locations: saved SFTP sources and plugged-in devices, connections to
+//! them, and browsing. Transfers run as owner jobs, through `ops`. A remote path is a
 //! `RemotePath`, a type of its own that nothing local accepts. All of this
 //! blocks on the network, so the window calls it off the UI thread.
 //! docs/remote.md records why.
 
+pub mod devices;
 mod sftp;
 pub mod ssh;
 
@@ -20,9 +21,10 @@ use crate::entries::Kind;
 use crate::os_ext::PermissionsExt;
 use crate::os_ext::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use crate::places::{self, Source, Store};
+use devices::{Devices, Files};
 use serde::{Deserialize, Serialize};
 use sftp::{Attrs, CHUNK, Handle, OPEN_NEW, OPEN_READ, Pending, Sftp, WINDOW};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::fs::File;
 #[cfg(unix)]
@@ -64,6 +66,8 @@ pub enum RemoteError {
     Unreachable(String, String),
     /// The host has no SFTP subsystem.
     NoSftp(String),
+    /// A device that's plugged in but isn't sharing its files yet.
+    Locked(String),
     Timeout(String),
     Disconnected(String),
     /// The server broke the protocol, which ended the connection.
@@ -90,6 +94,7 @@ impl RemoteError {
                 | Self::HostKeyUnknown(_)
                 | Self::Unreachable(..)
                 | Self::NoSftp(_)
+                | Self::Locked(_)
                 | Self::Timeout(_)
                 | Self::Disconnected(_)
                 | Self::Protocol(_)
@@ -112,7 +117,9 @@ impl RemoteError {
 impl fmt::Display for RemoteError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::UnknownSource(id) => write!(f, "{id} isn't a saved remote source."),
+            Self::UnknownSource(id) => {
+                write!(f, "{id} isn't a saved server or a connected device.")
+            }
             Self::BadPath(why)
             | Self::Disconnected(why)
             | Self::Timeout(why)
@@ -146,6 +153,11 @@ impl fmt::Display for RemoteError {
             ),
             Self::Unreachable(host, said) => write!(f, "{host}: unreachable: {said}"),
             Self::NoSftp(host) => write!(f, "{host}: SFTP isn't enabled on this server."),
+            Self::Locked(name) => write!(
+                f,
+                "{name} isn't sharing its files. Unlock it, then tap Trust or choose File transfer \
+                if it asks."
+            ),
             Self::Cancelled => write!(f, "Cancelled."),
         }
     }
@@ -457,6 +469,18 @@ impl RemoteEntry {
             link: None,
         }
     }
+
+    fn on_device(path: RemotePath, item: devices::Item) -> Self {
+        Self {
+            name: path.name().unwrap_or("/").to_string(),
+            path,
+            kind: if item.folder { Kind::Dir } else { Kind::File },
+            size: item.size,
+            modified: item.modified,
+            permissions: None,
+            link: None,
+        }
+    }
 }
 
 impl crate::entries::Sorted for RemoteEntry {
@@ -537,6 +561,7 @@ pub type Connector = Arc<dyn Fn(&Source) -> Result<Transport, RemoteError> + Sen
 pub struct Connections {
     store: places::Store,
     connector: Connector,
+    devices: Arc<dyn Devices>,
     limits: Limits,
     open: Mutex<HashMap<String, Slot>>,
 }
@@ -550,10 +575,11 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Connections {
-    pub fn new(store: places::Store, connector: Connector) -> Self {
+    pub fn new(store: places::Store, connector: Connector, devices: Arc<dyn Devices>) -> Self {
         Self {
             store,
             connector,
+            devices,
             limits: Limits::default(),
             open: Mutex::default(),
         }
@@ -561,7 +587,17 @@ impl Connections {
 
     /// The user's saved sources, through the system's ssh.
     pub fn user() -> Option<Self> {
-        Some(Self::new(places::Store::user()?, ssh::connector()))
+        Some(Self::new(
+            places::Store::user()?,
+            ssh::connector(),
+            devices::system(),
+        ))
+    }
+
+    /// The phones and cameras plugged in, each a source `connect` opens. Can
+    /// wait on the system, so call it off the UI thread.
+    pub fn devices(&self) -> Vec<devices::Device> {
+        self.devices.list()
     }
 
     /// The connection to source `id`, opened now if it has none or lost it.
@@ -573,9 +609,14 @@ impl Connections {
         if let Some(open) = slot.as_ref().filter(|open| open.alive()) {
             return Ok(open.clone());
         }
-        let source = self.store.remote(id)?;
-        let transport = (self.connector)(&source)?;
-        let open = Arc::new(Connection::open(source, transport, self.limits)?);
+        let open = Arc::new(match self.store.remote(id) {
+            Ok(source) => {
+                let transport = (self.connector)(&source)?;
+                Connection::open(source, transport, self.limits)?
+            }
+            Err(RemoteError::UnknownSource(_)) => Connection::device(id, self.devices.open(id)?),
+            Err(e) => return Err(e),
+        });
         *slot = Some(open.clone());
         Ok(open)
     }
@@ -623,7 +664,9 @@ impl Connections {
         let slot = locked(&self.open).remove(id);
         let open = slot.and_then(|slot| locked(&slot).take());
         open.is_some_and(|open| {
-            open.sftp.close();
+            if let Wire::Sftp(sftp) = &open.wire {
+                sftp.close();
+            }
             true
         })
     }
@@ -653,7 +696,12 @@ impl Connections {
 /// One live connection to a source. Dropping it ends it.
 pub struct Connection {
     source: Source,
-    sftp: Sftp,
+    wire: Wire,
+}
+
+enum Wire {
+    Sftp(Sftp),
+    Device(Box<dyn Files>),
 }
 
 impl Connection {
@@ -661,9 +709,38 @@ impl Connection {
     /// the protocol within `limits.connect`.
     pub fn open(source: Source, transport: Transport, limits: Limits) -> Result<Self, RemoteError> {
         Ok(Self {
-            sftp: Sftp::start(transport, limits.connect, limits.request)?,
+            wire: Wire::Sftp(Sftp::start(transport, limits.connect, limits.request)?),
             source,
         })
+    }
+
+    /// The device `id`, as a source that starts at its root.
+    fn device(id: &str, files: Box<dyn Files>) -> Self {
+        Self {
+            wire: Wire::Device(files),
+            source: Source {
+                id: id.into(),
+                host: String::new(),
+                start: Some("/".into()),
+            },
+        }
+    }
+
+    /// Whether anything on it can change. A device is only read: what a copy
+    /// or a rename there does can't be undone, and phones refuse most of it.
+    pub fn writable(&self) -> bool {
+        matches!(self.wire, Wire::Sftp(_))
+    }
+
+    /// The server to change something on, refusing a device.
+    fn server(&self) -> Result<&Sftp, RemoteError> {
+        match &self.wire {
+            Wire::Sftp(sftp) => Ok(sftp),
+            Wire::Device(_) => Err(RemoteError::Unsupported(format!(
+                "{}: Monodrive copies from phones and cameras, and changes nothing on them.",
+                self.source.id
+            ))),
+        }
     }
 
     pub fn source(&self) -> &Source {
@@ -671,7 +748,10 @@ impl Connection {
     }
 
     pub fn alive(&self) -> bool {
-        self.sftp.alive()
+        match &self.wire {
+            Wire::Sftp(sftp) => sftp.alive(),
+            Wire::Device(files) => files.alive(),
+        }
     }
 
     /// The source's own path for `path`, refusing another source's.
@@ -695,8 +775,10 @@ impl Connection {
 
     /// `path` as the server resolves it, links followed.
     pub fn realpath(&self, path: &str) -> Result<RemotePath, RemoteError> {
-        let real = self
-            .sftp
+        let Wire::Sftp(sftp) = &self.wire else {
+            return RemotePath::new(&self.source.id, path);
+        };
+        let real = sftp
             .realpath(path)
             .map_err(|e| e.at(&format!("{}:{path}", self.source.id)))?;
         RemotePath::new(&self.source.id, &real)
@@ -705,17 +787,27 @@ impl Connection {
     /// What's at `at`, the link itself when it's one, with where it leads.
     pub fn metadata(&self, at: &RemotePath) -> Result<RemoteEntry, RemoteError> {
         let path = self.on(at)?;
-        let attrs = self.sftp.lstat(path).map_err(|e| e.at(at))?;
+        let sftp = match &self.wire {
+            Wire::Sftp(sftp) => sftp,
+            Wire::Device(files) => {
+                let item = files.find(path).map_err(|e| e.at(at))?;
+                return Ok(RemoteEntry::on_device(at.clone(), item));
+            }
+        };
+        let attrs = sftp.lstat(path).map_err(|e| e.at(at))?;
         let mut entry = RemoteEntry::new(at.clone(), attrs);
         if entry.kind == Kind::Link {
-            entry.link = self.sftp.readlink(path).ok();
+            entry.link = sftp.readlink(path).ok();
         }
         Ok(entry)
     }
 
     /// What's at `at`, following a link.
     pub fn follow(&self, at: &RemotePath) -> Result<RemoteEntry, RemoteError> {
-        let attrs = self.sftp.stat(self.on(at)?).map_err(|e| e.at(at))?;
+        let Wire::Sftp(sftp) = &self.wire else {
+            return self.metadata(at);
+        };
+        let attrs = sftp.stat(self.on(at)?).map_err(|e| e.at(at))?;
         Ok(RemoteEntry::new(at.clone(), attrs))
     }
 
@@ -726,10 +818,17 @@ impl Connection {
         at: &RemotePath,
         mut visit: impl FnMut(RemoteEntry) -> Result<bool, RemoteError>,
     ) -> Result<u64, RemoteError> {
-        let handle = self.sftp.opendir(self.on(at)?).map_err(|e| e.at(at))?;
+        let sftp = match &self.wire {
+            Wire::Sftp(sftp) => sftp,
+            Wire::Device(files) => {
+                let items = files.list(self.on(at)?).map_err(|e| e.at(at))?;
+                return each_on_device(at, items, visit);
+            }
+        };
+        let handle = sftp.opendir(self.on(at)?).map_err(|e| e.at(at))?;
         let mut left_out = 0;
         let read = 'read: loop {
-            let names = match self.sftp.readdir(&handle) {
+            let names = match sftp.readdir(&handle) {
                 Ok(Some(names)) => names,
                 Ok(None) => break Ok(()),
                 Err(e) => break Err(e.at(at)),
@@ -753,7 +852,7 @@ impl Connection {
                 }
             }
         };
-        let closed = self.sftp.close_handle(handle);
+        let closed = sftp.close_handle(handle);
         read.and(closed.map_err(|e| e.at(at)))?;
         Ok(left_out)
     }
@@ -792,17 +891,29 @@ impl Connection {
         if entry.kind != Kind::File {
             return Err(RemoteError::Failed(format!("{at}: not a file.")));
         }
-        let handle = self.sftp.open(path, OPEN_READ, 0).map_err(|e| e.at(at))?;
         let len = len.min(MOST_READ);
         let mut out = Vec::new();
+        let sftp = match &self.wire {
+            Wire::Sftp(sftp) => sftp,
+            Wire::Device(files) => {
+                files
+                    .read(path, offset, &mut |data| {
+                        let room = len as usize - out.len();
+                        out.extend_from_slice(&data[..data.len().min(room)]);
+                        Ok(out.len() < len as usize)
+                    })
+                    .map_err(|e| e.at(at))?;
+                return Ok((out, entry.size));
+            }
+        };
+        let handle = sftp.open(path, OPEN_READ, 0).map_err(|e| e.at(at))?;
         let read = loop {
             let want = (len - out.len() as u32).min(CHUNK);
             if want == 0 {
                 break Ok(());
             }
             let at_offset = offset.saturating_add(out.len() as u64);
-            match self
-                .sftp
+            match sftp
                 .send_read(&handle, at_offset, want)
                 .and_then(|pending| pending.read(want, None))
             {
@@ -811,7 +922,7 @@ impl Connection {
                 Err(e) => break Err(e.at(at)),
             }
         };
-        let closed = self.sftp.close_handle(handle);
+        let closed = sftp.close_handle(handle);
         read.and(closed.map_err(|e| e.at(at)))?;
         Ok((out, entry.size))
     }
@@ -819,24 +930,25 @@ impl Connection {
     /// Makes the folder `at`, failing if something is there.
     pub fn mkdir(&self, at: &RemotePath) -> Result<(), RemoteError> {
         let path = self.on(at)?;
-        self.sftp.mkdir(path, 0o755).map_err(|e| e.at(at))
+        self.server()?.mkdir(path, 0o755).map_err(|e| e.at(at))
     }
 
     /// Renames an item on the source, never replacing what's at `to`.
     pub fn rename(&self, from: &RemotePath, to: &RemotePath) -> Result<(), RemoteError> {
         let (old, new) = (self.on(from)?, self.on(to)?);
+        let sftp = self.server()?;
         // A server may not keep to the protocol's no-replace rule.
-        match self.sftp.lstat(new) {
+        match sftp.lstat(new) {
             Ok(_) => return Err(RemoteError::Failed(format!("{to} already exists."))),
             Err(RemoteError::NotFound(_)) => {}
             Err(e) => return Err(e.at(to)),
         }
-        self.sftp.rename(old, new).map_err(|e| e.at(from))
+        sftp.rename(old, new).map_err(|e| e.at(from))
     }
 
     /// Whether a file can be put over another: see `place`.
     pub(crate) fn can_replace(&self) -> bool {
-        self.sftp.can_replace()
+        matches!(&self.wire, Wire::Sftp(sftp) if sftp.can_replace())
     }
 
     /// The unused name beside `to` for this copy's unfinished item.
@@ -940,7 +1052,10 @@ impl Connection {
     }
 
     fn fetch_link(&self, from: &RemotePath, to: &Path) -> Result<(), RemoteError> {
-        let target = self.sftp.readlink(self.on(from)?).map_err(|e| e.at(from))?;
+        let target = self
+            .server()?
+            .readlink(self.on(from)?)
+            .map_err(|e| e.at(from))?;
         #[cfg(unix)]
         return std::os::unix::fs::symlink(target, to).map_err(|e| local_error(to, &e));
         #[cfg(windows)]
@@ -966,8 +1081,8 @@ impl Connection {
         meter: &Meter,
     ) -> Result<(), RemoteError> {
         let path = self.on(from)?;
-        let was = self.sftp.lstat(path).map_err(|e| e.at(from))?;
-        let size = was.size.unwrap_or(0);
+        let was = self.metadata(from)?;
+        let size = was.size;
         if size > most {
             return Err(RemoteError::TooBig(format!(
                 "{from}: is {size} bytes now, more than the {most} there's room for."
@@ -980,15 +1095,34 @@ impl Connection {
             .mode(mode)
             .open(to)
             .map_err(|e| local_error(to, &e))?;
-        let handle = self.sftp.open(path, OPEN_READ, 0).map_err(|e| e.at(from))?;
-        let copied = self.read_whole(&handle, size, &mut file, to, meter);
-        let closed = self.sftp.close_handle(handle);
-        copied.map_err(|e| e.at(from))?;
-        closed.map_err(|e| e.at(from))?;
+        match &self.wire {
+            Wire::Sftp(sftp) => {
+                let handle = sftp.open(path, OPEN_READ, 0).map_err(|e| e.at(from))?;
+                let copied = read_whole(sftp, &handle, size, &mut file, to, meter);
+                let closed = sftp.close_handle(handle);
+                copied.map_err(|e| e.at(from))?;
+                closed.map_err(|e| e.at(from))?;
+            }
+            Wire::Device(files) => {
+                let mut room = size;
+                files
+                    .read(path, 0, &mut |data| {
+                        if meter.cancel.load(Ordering::Relaxed) {
+                            return Err(RemoteError::Cancelled);
+                        }
+                        let data = &data[..data.len().min(room as usize)];
+                        file.write_all(data).map_err(|e| local_error(to, &e))?;
+                        meter.copied.fetch_add(data.len() as u64, Ordering::Relaxed);
+                        room -= data.len() as u64;
+                        Ok(room > 0)
+                    })
+                    .map_err(|e| e.at(from))?;
+            }
+        }
         if meter.cancel.load(Ordering::Relaxed) {
             return Err(RemoteError::Cancelled);
         }
-        let now = self.sftp.lstat(path).map_err(|e| e.at(from))?;
+        let now = self.metadata(from)?;
         if (now.size, now.modified) != (was.size, was.modified) {
             return Err(RemoteError::Changed(format!(
                 "{from} changed during the copy."
@@ -1000,61 +1134,17 @@ impl Connection {
                 "{from}: copied {written} bytes of {size}."
             )));
         }
-        if let Some(modified) = was.modified {
-            let when = UNIX_EPOCH + Duration::from_secs(modified.into());
-            let _ = file.set_modified(when);
+        if was.modified > 0 {
+            let _ = file.set_modified(UNIX_EPOCH + Duration::from_secs(was.modified));
         }
         Ok(())
     }
 
-    fn read_whole(
-        &self,
-        handle: &Handle,
-        size: u64,
-        file: &mut File,
-        to: &Path,
-        meter: &Meter,
-    ) -> Result<(), RemoteError> {
-        let stop = Some(meter.cancel);
-        let mut on_way: VecDeque<(u64, u32, Pending<'_>)> = VecDeque::with_capacity(WINDOW);
-        let mut next = 0;
-        loop {
-            while on_way.len() < WINDOW && next < size {
-                let len = u64::from(CHUNK).min(size - next) as u32;
-                on_way.push_back((next, len, self.sftp.send_read(handle, next, len)?));
-                next += u64::from(len);
-            }
-            let Some((offset, len, pending)) = on_way.pop_front() else {
-                return Ok(());
-            };
-            let mut data = pending.read(len, stop)?;
-            let mut have = data.len() as u32;
-            // The server may answer with less than was asked. What's still
-            // missing comes before the replies already on their way.
-            loop {
-                file.write_all(&data).map_err(|e| local_error(to, &e))?;
-                meter.copied.fetch_add(data.len() as u64, Ordering::Relaxed);
-                if have == len {
-                    break;
-                }
-                let want = len - have;
-                data = self
-                    .sftp
-                    .send_read(handle, offset + u64::from(have), want)?
-                    .read(want, stop)?;
-                if data.is_empty() {
-                    return Err(RemoteError::Changed(
-                        "The file got shorter during the copy.".into(),
-                    ));
-                }
-                have += data.len() as u32;
-            }
-        }
-    }
-
     /// Makes the new folder `at`, failing if anything is there.
     pub(crate) fn make_new_folder(&self, at: &RemotePath, mode: u32) -> Result<(), RemoteError> {
-        self.sftp.mkdir(self.on(at)?, mode).map_err(|e| e.at(at))
+        self.server()?
+            .mkdir(self.on(at)?, mode)
+            .map_err(|e| e.at(at))
     }
 
     /// Copies the local item `from` to the new remote path `to`, verifying
@@ -1101,7 +1191,7 @@ impl Connection {
                 from.display()
             )));
         };
-        self.sftp
+        self.server()?
             .symlink(target, self.on(to)?)
             .map_err(|e| e.at(to))
     }
@@ -1118,12 +1208,12 @@ impl Connection {
         let path = self.on(to)?;
         let mut file = File::open(from).map_err(|e| local_error(from, &e))?;
         let was = file.metadata().map_err(|e| local_error(from, &e))?;
-        let handle = self
-            .sftp
+        let sftp = self.server()?;
+        let handle = sftp
             .open(path, OPEN_NEW, was.mode() & 0o777)
             .map_err(|e| e.at(to))?;
-        let sent = created().and_then(|()| self.write_whole(&handle, &mut file, from, meter));
-        let closed = self.sftp.close_handle(handle);
+        let sent = created().and_then(|()| write_whole(sftp, &handle, &mut file, from, meter));
+        let closed = sftp.close_handle(handle);
         let sent = sent.map_err(|e| e.at(to))?;
         closed.map_err(|e| e.at(to))?;
         let now = file.metadata().map_err(|e| local_error(from, &e))?;
@@ -1134,7 +1224,7 @@ impl Connection {
                 from.display()
             )));
         }
-        let there = self.sftp.stat(path).map_err(|e| e.at(to))?;
+        let there = sftp.stat(path).map_err(|e| e.at(to))?;
         if there.size != Some(sent) {
             return Err(RemoteError::Changed(format!(
                 "{to}: the server has {} bytes of {sent}.",
@@ -1142,41 +1232,6 @@ impl Connection {
             )));
         }
         Ok(())
-    }
-
-    fn write_whole(
-        &self,
-        handle: &Handle,
-        file: &mut File,
-        from: &Path,
-        meter: &Meter,
-    ) -> Result<u64, RemoteError> {
-        let stop = Some(meter.cancel);
-        let mut on_way: VecDeque<(usize, Pending<'_>)> = VecDeque::with_capacity(WINDOW);
-        let mut chunk = vec![0; CHUNK as usize];
-        let mut sent = 0;
-        loop {
-            let n = file.read(&mut chunk).map_err(|e| local_error(from, &e))?;
-            if n == 0 {
-                break;
-            }
-            if on_way.len() == WINDOW
-                && let Some((len, pending)) = on_way.pop_front()
-            {
-                pending.write(stop)?;
-                meter.copied.fetch_add(len as u64, Ordering::Relaxed);
-            }
-            if meter.cancel.load(Ordering::Relaxed) {
-                return Err(RemoteError::Cancelled);
-            }
-            on_way.push_back((n, self.sftp.send_write(handle, sent, &chunk[..n])?));
-            sent += n as u64;
-        }
-        for (len, pending) in on_way {
-            pending.write(stop)?;
-            meter.copied.fetch_add(len as u64, Ordering::Relaxed);
-        }
-        Ok(sent)
     }
 
     /// Puts the finished `temp` at `to`. Without `replacing`, never over
@@ -1189,13 +1244,14 @@ impl Connection {
         replacing: Option<(u64, u64)>,
     ) -> Result<(), RemoteError> {
         let (old, new) = (self.on(temp)?, self.on(to)?);
+        let sftp = self.server()?;
         let Some(seen) = replacing else {
-            match self.sftp.lstat(new) {
+            match sftp.lstat(new) {
                 Ok(_) => return Err(RemoteError::Changed(format!("{to} already exists."))),
                 Err(RemoteError::NotFound(_)) => {}
                 Err(e) => return Err(e.at(to)),
             }
-            return self.sftp.rename(old, new).map_err(|e| e.at(to));
+            return sftp.rename(old, new).map_err(|e| e.at(to));
         };
         let there = self.metadata(to)?;
         if there.kind != Kind::File || (there.size, there.modified) != seen {
@@ -1203,7 +1259,7 @@ impl Connection {
                 "{to} changed since the copy started, so it wasn't replaced."
             )));
         }
-        self.sftp.replace(old, new).map_err(|e| e.at(to))
+        sftp.replace(old, new).map_err(|e| e.at(to))
     }
 
     /// Removes a temp the server confirmed this copy made, and everything in
@@ -1229,7 +1285,7 @@ impl Connection {
     fn remove_all(&self, entry: &RemoteEntry, depth: usize) -> Result<(), RemoteError> {
         let path = self.on(&entry.path)?;
         if entry.kind != Kind::Dir {
-            return self.sftp.remove(path).map_err(|e| e.at(&entry.path));
+            return self.server()?.remove(path).map_err(|e| e.at(&entry.path));
         }
         if depth > DEEPEST {
             return Err(RemoteError::TooBig(format!(
@@ -1245,8 +1301,109 @@ impl Connection {
         for item in &inside {
             self.remove_all(item, depth + 1)?;
         }
-        self.sftp.rmdir(path).map_err(|e| e.at(&entry.path))
+        self.server()?.rmdir(path).map_err(|e| e.at(&entry.path))
     }
+}
+
+fn read_whole(
+    sftp: &Sftp,
+    handle: &Handle,
+    size: u64,
+    file: &mut File,
+    to: &Path,
+    meter: &Meter,
+) -> Result<(), RemoteError> {
+    let stop = Some(meter.cancel);
+    let mut on_way: VecDeque<(u64, u32, Pending<'_>)> = VecDeque::with_capacity(WINDOW);
+    let mut next = 0;
+    loop {
+        while on_way.len() < WINDOW && next < size {
+            let len = u64::from(CHUNK).min(size - next) as u32;
+            on_way.push_back((next, len, sftp.send_read(handle, next, len)?));
+            next += u64::from(len);
+        }
+        let Some((offset, len, pending)) = on_way.pop_front() else {
+            return Ok(());
+        };
+        let mut data = pending.read(len, stop)?;
+        let mut have = data.len() as u32;
+        // The server may answer with less than was asked. What's still
+        // missing comes before the replies already on their way.
+        loop {
+            file.write_all(&data).map_err(|e| local_error(to, &e))?;
+            meter.copied.fetch_add(data.len() as u64, Ordering::Relaxed);
+            if have == len {
+                break;
+            }
+            let want = len - have;
+            data = sftp
+                .send_read(handle, offset + u64::from(have), want)?
+                .read(want, stop)?;
+            if data.is_empty() {
+                return Err(RemoteError::Changed(
+                    "The file got shorter during the copy.".into(),
+                ));
+            }
+            have += data.len() as u32;
+        }
+    }
+}
+
+fn write_whole(
+    sftp: &Sftp,
+    handle: &Handle,
+    file: &mut File,
+    from: &Path,
+    meter: &Meter,
+) -> Result<u64, RemoteError> {
+    let stop = Some(meter.cancel);
+    let mut on_way: VecDeque<(usize, Pending<'_>)> = VecDeque::with_capacity(WINDOW);
+    let mut chunk = vec![0; CHUNK as usize];
+    let mut sent = 0;
+    loop {
+        let n = file.read(&mut chunk).map_err(|e| local_error(from, &e))?;
+        if n == 0 {
+            break;
+        }
+        if on_way.len() == WINDOW
+            && let Some((len, pending)) = on_way.pop_front()
+        {
+            pending.write(stop)?;
+            meter.copied.fetch_add(len as u64, Ordering::Relaxed);
+        }
+        if meter.cancel.load(Ordering::Relaxed) {
+            return Err(RemoteError::Cancelled);
+        }
+        on_way.push_back((n, sftp.send_write(handle, sent, &chunk[..n])?));
+        sent += n as u64;
+    }
+    for (len, pending) in on_way {
+        pending.write(stop)?;
+        meter.copied.fetch_add(len as u64, Ordering::Relaxed);
+    }
+    Ok(sent)
+}
+
+/// `Connection::each` over what a device listed. A device may hold two items of
+/// one name in a folder, where only the first can be addressed.
+fn each_on_device(
+    at: &RemotePath,
+    items: Vec<devices::Item>,
+    mut visit: impl FnMut(RemoteEntry) -> Result<bool, RemoteError>,
+) -> Result<u64, RemoteError> {
+    let mut left_out = 0;
+    let mut seen = HashSet::new();
+    for item in items {
+        let path = at.join(&item.name).ok();
+        let Some(path) = path.filter(|_| seen.insert(item.name.clone())) else {
+            left_out += 1;
+            continue;
+        };
+        if !visit(RemoteEntry::on_device(path, item))? {
+            break;
+        }
+    }
+    Ok(left_out)
 }
 
 impl RemotePath {

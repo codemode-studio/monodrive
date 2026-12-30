@@ -20,6 +20,7 @@ use crate::archives::{self, Archive, Make};
 use crate::cloud;
 use crate::disk::{self, FileId, Stamp};
 use crate::os_ext::FileTypeExt;
+use crate::remote::devices::Devices;
 use crate::remote::{Connection, Connections, Connector, RemoteError, RemotePath};
 use crate::worktrees;
 use serde::{Deserialize, Serialize};
@@ -900,16 +901,22 @@ pub(super) struct Shared {
 impl Shared {
     #[cfg(test)]
     pub(super) fn new(engine: Engine, wake: Option<UnixStream>) -> Arc<Self> {
-        Self::with_connector(engine, wake, crate::remote::ssh::connector())
+        Self::with_connector(
+            engine,
+            wake,
+            crate::remote::ssh::connector(),
+            Arc::new(crate::remote::devices::made_up::MadeUpDevices::default()),
+        )
     }
 
     pub(super) fn with_connector(
         engine: Engine,
         wake: Option<UnixStream>,
         connector: Connector,
+        devices: Arc<dyn Devices>,
     ) -> Arc<Self> {
         Arc::new(Self {
-            remote: Connections::new(engine.places(), connector),
+            remote: Connections::new(engine.places(), connector, devices),
             engine: Mutex::new(engine),
             wake,
         })

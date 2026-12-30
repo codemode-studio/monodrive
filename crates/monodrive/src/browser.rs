@@ -1369,7 +1369,7 @@ impl Browser {
     /// if it's here, and a toast offers Undo of what can be undone.
     fn job_finished(&mut self, job: Job, cx: &mut Context<Self>) {
         let undo = job.undoable.then_some(Offer::Undo(job.run));
-        self.toast(jobs::report(&job), false, undo, cx);
+        self.toast(jobs::report(&job, cx), false, undo, cx);
         if job.tasks.iter().any(|task| task.done == Some(Done::Erased)) {
             feedback::sound(Sound::EmptyTrash, cx);
         } else if jobs::trashes(&job) && job.undoable {

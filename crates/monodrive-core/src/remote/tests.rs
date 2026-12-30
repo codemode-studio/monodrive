@@ -1,5 +1,6 @@
 use super::*;
 #[cfg(unix)]
+use crate::remote::devices::made_up::MadeUpDevices;
 use crate::remote::fixture;
 use crate::remote::fixture::{Pipes, frame, request, status, string, version};
 #[cfg(unix)]
@@ -694,6 +695,7 @@ fn connections_open_once_per_source_on_demand_and_again_after_disconnecting() {
             counted.fetch_add(1, Ordering::Relaxed);
             Ok(fixture::transport())
         }),
+        Arc::new(MadeUpDevices::default()),
     );
     assert_eq!(opened.load(Ordering::Relaxed), 0);
     assert!(!connections.is_connected("box"));
@@ -760,6 +762,7 @@ fn a_connection_lost_mid_listing_reconnects_next_time() {
                 fixture::transport()
             })
         }),
+        Arc::new(MadeUpDevices::default()),
     );
     let first = connections.connect("box");
     // It died on its first bytes: during the handshake or right after.
@@ -949,6 +952,7 @@ fn adding_a_server_keeps_it_only_once_it_connected_and_wasnt_cancelled() {
             "changed.example" => Err(RemoteError::HostKeyChanged(source.host.clone())),
             _ => Ok(fixture::transport()),
         }),
+        Arc::new(MadeUpDevices::default()),
     );
     let refused = connections.add("changed.example", None, || false);
     assert_eq!(

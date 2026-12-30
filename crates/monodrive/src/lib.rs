@@ -352,8 +352,10 @@ pub fn run(launch: Launch) {
             monodrive_core::ops::Paths::user(),
         ) {
             let (heard_volumes, heard_lists) = (volumes.clone(), lists.clone());
+            let heard_devices = volumes.clone();
             place_watches = Some((
                 monodrive_core::volumes::watch(move || heard_volumes.say()).ok(),
+                monodrive_core::remote::devices::watch(move || heard_devices.say()).ok(),
                 store.watch(move || heard_lists.say()).ok(),
             ));
             cx.set_global(system::Places {
@@ -363,6 +365,7 @@ pub fn run(launch: Launch) {
                 remote: Arc::new(monodrive_core::remote::Connections::new(
                     store.clone(),
                     monodrive_core::remote::ssh::connector(),
+                    monodrive_core::remote::devices::system(),
                 )),
                 store,
                 trash: paths.trash,

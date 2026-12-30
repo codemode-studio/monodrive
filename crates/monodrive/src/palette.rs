@@ -29,6 +29,7 @@ use monodrive_core::index::Index;
 use monodrive_core::paths;
 use monodrive_core::places::Source;
 use monodrive_core::places::{Availability, Place};
+use monodrive_core::remote::devices::Device;
 use monodrive_core::servers;
 use monodrive_core::volumes::Volume;
 use std::collections::{HashMap, HashSet};
@@ -120,6 +121,7 @@ pub struct Now {
     pub scopes: Vec<Scope>,
     pub favorites: Vec<Place>,
     pub volumes: Vec<Volume>,
+    pub devices: Vec<Device>,
     pub servers: Vec<String>,
     /// What's selected, for Open With.
     pub files: Vec<PathBuf>,
@@ -638,7 +640,12 @@ impl PaletteView {
                 rows
             }
             Page::Cloud => self.cloud.iter().map(cloud_row).collect(),
-            Page::Drives => self.now.volumes.iter().map(drive_row).collect(),
+            Page::Drives => {
+                let volumes = self.now.volumes.iter().map(drive_row);
+                volumes
+                    .chain(self.now.devices.iter().map(device_row))
+                    .collect()
+            }
             Page::Favorites => self.now.favorites.iter().map(favorite_row).collect(),
             Page::CopyToTab | Page::MoveToTab => {
                 let moving = page == Page::MoveToTab;
@@ -1433,6 +1440,15 @@ fn drive_row(volume: &Volume) -> Row {
     }
 }
 
+fn device_row(device: &Device) -> Row {
+    Row::new(
+        "",
+        crate::system::volume_glyph(device.kind),
+        device.name.clone(),
+        Target::Remote(device.id.clone()),
+    )
+}
+
 fn favorite_row(place: &Place) -> Row {
     let path = &place.favorite.path;
     let row = Row::new(
@@ -1524,6 +1540,7 @@ mod tests {
             scopes: Vec::new(),
             favorites: Vec::new(),
             volumes: Vec::new(),
+            devices: Vec::new(),
             servers: vec!["smb://nas/media".into(), "smb://nas/photos".into()],
             files: Vec::new(),
             tabs: Vec::new(),

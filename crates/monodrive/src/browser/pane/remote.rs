@@ -13,12 +13,12 @@ use crate::file_icons;
 use crate::pasteboard::{ClipboardFiles, Pasteboard};
 use crate::preferences::Preferences;
 use crate::session::{RemoteAt, Shows};
-use crate::system::reach;
+use crate::system::{reach, source_glyph, source_name};
 use crate::text_field::TextField;
 use crate::theme::{self, ButtonLook, accent, content, danger, icon, on_accent, text_button};
 use chrono::Local;
 use gpui::{
-    AnyElement, ClickEvent, ClipboardItem, Context, Focusable, FontWeight, MouseButton,
+    AnyElement, App, ClickEvent, ClipboardItem, Context, Focusable, FontWeight, MouseButton,
     ScrollStrategy, Subscription, Task, UniformListScrollHandle, Window, div, prelude::*, px,
     uniform_list,
 };
@@ -55,6 +55,8 @@ pub(in crate::browser) struct RemotePage {
     more: bool,
     /// Names the server sent that Monodrive can't address.
     left_out: u64,
+    /// New items can go here and names can change: a server, not a device.
+    writable: bool,
     /// Selected entries, by name: they're all in one folder.
     selected: HashSet<String>,
     /// The entry the keys are on, and where ⇧ extends from.
@@ -85,6 +87,7 @@ impl Default for RemotePage {
             entries: Vec::new(),
             more: false,
             left_out: 0,
+            writable: false,
             selected: HashSet::new(),
             cursor: None,
             anchor: None,
@@ -234,7 +237,7 @@ impl Pane {
                                 RemoteAt::At(path) => path,
                             };
                             let page = open.list(&path, 0, MOST_SHOWN)?;
-                            Ok((path, page))
+                            Ok((path, page, open.writable()))
                         })
                         .await
                 }
@@ -243,7 +246,8 @@ impl Pane {
             let _ = this.update(cx, |this, cx| {
                 let page = &mut this.remote;
                 match listed {
-                    Ok((path, listed)) => {
+                    Ok((path, listed, writable)) => {
+                        page.writable = writable;
                         // Where the server starts is known now, for Back too.
                         let stop = &mut this.history[this.at];
                         if matches!(stop.remote, Some(RemoteAt::Start(_))) {
@@ -340,19 +344,24 @@ impl Pane {
         self.showing_remote() && !self.remote.selected.is_empty()
     }
 
-    /// The server folder on screen, if it's listed and takes new items.
+    /// The server folder on screen, if it's listed.
     pub(in crate::browser) fn remote_folder(&self) -> Option<&RemotePath> {
         (self.showing_remote() && self.remote.listing == Listing::Listed)
             .then_some(self.remote.at.as_ref())
             .flatten()
     }
 
+    /// The server folder on screen, if it takes new items.
+    pub(in crate::browser) fn remote_into(&self) -> Option<&RemotePath> {
+        self.remote_folder().filter(|_| self.remote.writable)
+    }
+
     /// What the top bar calls the server folder: its name, or the server's at
     /// its root and before its start is known.
-    pub(in crate::browser) fn remote_title(&self) -> String {
+    pub(in crate::browser) fn remote_title(&self, cx: &App) -> String {
         match (&self.remote.at, self.stop().remote.as_ref()) {
-            (Some(at), _) => at.name().unwrap_or(at.source()).to_owned(),
-            (None, Some(at)) => at.source().to_owned(),
+            (Some(at), _) => item_name(at, cx),
+            (None, Some(at)) => source_name(at.source(), cx),
             (None, None) => String::new(),
         }
     }
@@ -474,7 +483,7 @@ impl Pane {
         };
         board.write_remote_files(&chosen, cx);
         let what = match chosen.as_slice() {
-            [one] => format!("\"{}\"", one.name().unwrap_or(one.source())),
+            [one] => format!("\"{}\"", item_name(one, cx)),
             many => format!("{} items", many.len()),
         };
         self.toast(format!("Copied {what} to the clipboard"), false, None, cx);
@@ -482,7 +491,7 @@ impl Pane {
 
     /// Paste: local files on the clipboard upload into this server folder.
     fn remote_paste(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let Some(into) = self.remote_folder().cloned() else {
+        let Some(into) = self.remote_into().cloned() else {
             return;
         };
         let Some(board) = cx.try_global::<Pasteboard>() else {
@@ -515,10 +524,7 @@ impl Pane {
         }
         let said = match paths.as_slice() {
             [] => return,
-            [one] => format!(
-                "Copied the path of \"{}\"",
-                one.name().unwrap_or(one.source())
-            ),
+            [one] => format!("Copied the path of \"{}\"", item_name(one, cx)),
             many => format!("Copied {} paths", many.len()),
         };
         let text: Vec<String> = paths.iter().map(ToString::to_string).collect();
@@ -564,7 +570,7 @@ impl Pane {
     /// New Folder: makes "untitled folder", numbered if that's taken, and
     /// edits its name.
     fn remote_new_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(at) = self.remote_folder().cloned() else {
+        let Some(at) = self.remote_into().cloned() else {
             return;
         };
         let taken: HashSet<&str> = self
@@ -803,7 +809,7 @@ impl Pane {
         };
         let selected = !self.remote.selected.is_empty();
         let renaming = self.remote.renaming.is_some();
-        let listed = self.remote_folder().is_some();
+        let writable = self.remote_into().is_some();
         root.when(!sheet, |d| {
             d.on_action(cx.listener(|this, _: &Back, _, cx| this.step_history(-1, cx)))
                 .on_action(cx.listener(|this, _: &Forward, _, cx| this.step_history(1, cx)))
@@ -862,18 +868,21 @@ impl Pane {
                         cx.listener(|this, _: &OpenSelected, _, cx| this.remote_open(false, cx)),
                     )
                 })
-                .when(listed && !renaming, |d| {
+                .when(writable && !renaming, |d| {
                     d.on_action(cx.listener(|this, _: &NewFolder, window, cx| {
                         this.remote_new_folder(window, cx)
                     }))
                 })
-                .when(self.remote.selected.len() == 1 && !renaming, |d| {
-                    d.on_action(cx.listener(|this, _: &Rename, window, cx| {
-                        if let Some(name) = this.remote.selected.iter().next().cloned() {
-                            this.remote_start_rename(name, window, cx)
-                        }
-                    }))
-                })
+                .when(
+                    writable && self.remote.selected.len() == 1 && !renaming,
+                    |d| {
+                        d.on_action(cx.listener(|this, _: &Rename, window, cx| {
+                            if let Some(name) = this.remote.selected.iter().next().cloned() {
+                                this.remote_start_rename(name, window, cx)
+                            }
+                        }))
+                    },
+                )
                 .on_action(cx.listener(|this, _: &ShowContextMenu, _, cx| {
                     if this.remote.renaming.is_none() {
                         let at = this.menu_point(cx);
@@ -923,7 +932,7 @@ impl Pane {
                     .stop()
                     .remote
                     .as_ref()
-                    .map(|at| at.source().to_owned())
+                    .map(|at| source_name(at.source(), cx))
                     .unwrap_or_default();
                 remote_note(format!("Connecting to {source}…")).into_any_element()
             }
@@ -938,16 +947,16 @@ impl Pane {
         let drops = self
             .drag
             .active()
-            .then(|| self.remote_folder().cloned())
+            .then(|| self.remote_into().cloned())
             .flatten();
         let has_selection = !self.remote.selected.is_empty() && self.remote.renaming.is_none();
-        let listed = self.remote_folder().is_some() && self.remote.renaming.is_none();
+        let takes = self.remote_into().is_some() && self.remote.renaming.is_none();
         let pane = cx.entity();
         div()
             .id("remote-list")
             .when_some(drops, |d, at| {
                 let drag = self.drag.clone();
-                let name = on_server(&at);
+                let name = on_server(&at, cx);
                 let spot = Spot::Pane(pane.entity_id());
                 offers(d, move |_| {
                     drag.offer(Target::Server {
@@ -997,7 +1006,7 @@ impl Pane {
                     }
                 }))
             })
-            .when(listed, |d| {
+            .when(takes, |d| {
                 d.on_action(
                     cx.listener(|this, _: &crate::text_field::Paste, window, cx| {
                         this.remote_paste(window, cx)
@@ -1032,7 +1041,7 @@ impl Pane {
     /// Why a server folder can't show: the server's name, the reason, in red
     /// if it `failed`, then Back and Try Again.
     fn remote_failed(&self, why: String, failed: bool, cx: &mut Context<Self>) -> gpui::Div {
-        let title = self.remote_title();
+        let title = self.remote_title(cx);
         let back = self.at > 0;
         div()
             .debug_selector(|| "remote-failed".into())
@@ -1198,7 +1207,7 @@ impl Pane {
                             let target = Target::Server {
                                 spot: Spot::Row(id, ix),
                                 at: entry.path.clone(),
-                                name: on_server(&entry.path),
+                                name: on_server(&entry.path, cx),
                             };
                             offers(d, move |_| drag.offer(target.clone()))
                         })
@@ -1256,7 +1265,7 @@ impl Pane {
         let last = steps.len() - 1;
         let name = |ix: usize, step: &RemotePath| {
             if ix == 0 {
-                step.source().to_owned()
+                source_name(step.source(), cx)
             } else {
                 step.name().unwrap_or_default().to_owned()
             }
@@ -1319,7 +1328,10 @@ impl Pane {
                                     .map(crate::theme::pill)
                                     .line_height(px(18.))
                                     .when(ix == 0, |d| {
-                                        d.child(icon("server", 12.).text_color(content(0.55)))
+                                        d.child(
+                                            icon(source_glyph(at.source(), cx), 12.)
+                                                .text_color(content(0.55)),
+                                        )
                                     })
                                     .child(div().truncate().child(label))
                                     .map(|d| {
@@ -1343,7 +1355,7 @@ impl Pane {
 
     /// The path bar's status for a server folder: as a local folder's, then
     /// which server it's on.
-    pub(in crate::browser) fn remote_status(&self) -> String {
+    pub(in crate::browser) fn remote_status(&self, cx: &App) -> String {
         let page = &self.remote;
         let count = page.entries.len();
         let status = match page.selected.len() {
@@ -1376,7 +1388,9 @@ impl Pane {
             n => format!("{status}, {n} unreadable names not shown"),
         };
         match self.remote_source() {
-            Some(source) if page.listing == Listing::Listed => format!("{status} · on {source}"),
+            Some(source) if page.listing == Listing::Listed => {
+                format!("{status} · on {}", source_name(source, cx))
+            }
             _ => String::new(),
         }
     }
@@ -1396,11 +1410,18 @@ fn remote_note(text: impl Into<gpui::SharedString>) -> gpui::Div {
 }
 
 /// A server folder as a drop names it: "srv on box".
-pub(in crate::browser) fn on_server(at: &RemotePath) -> String {
+pub(in crate::browser) fn on_server(at: &RemotePath, cx: &App) -> String {
+    let source = source_name(at.source(), cx);
     match at.name() {
-        Some(name) => format!("{name} on {}", at.source()),
-        None => at.source().to_owned(),
+        Some(name) => format!("{name} on {source}"),
+        None => source,
     }
+}
+
+/// The item's name, or its server's at the root.
+fn item_name(at: &RemotePath, cx: &App) -> String {
+    at.name()
+        .map_or_else(|| source_name(at.source(), cx), str::to_owned)
 }
 
 impl Pane {

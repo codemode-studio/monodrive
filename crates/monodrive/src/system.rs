@@ -11,6 +11,7 @@ use monodrive_core::entries::{self, Entry, Kind};
 use monodrive_core::index::{Caps, Found, Index};
 use monodrive_core::ops;
 use monodrive_core::places::Store;
+use monodrive_core::remote::devices::Device;
 use monodrive_core::remote::{Connection, Connections, RemoteError};
 use monodrive_core::search::Search;
 use monodrive_core::servers::{self, Cancel, Prompt};
@@ -263,9 +264,32 @@ pub fn short_reason(error: &RemoteError) -> &'static str {
         RemoteError::AuthFailed(..) => "Authentication failed",
         RemoteError::Unreachable(..) | RemoteError::Timeout(_) => "Didn't answer",
         RemoteError::NoSftp(_) => "No SFTP",
+        RemoteError::Locked(_) => "Locked",
         RemoteError::UnknownSource(_) => "Not saved",
         _ => "Couldn't connect",
     }
+}
+
+/// The phones and cameras plugged in, as last listed.
+#[derive(Default)]
+pub struct PluggedIn(pub Vec<Device>);
+
+impl Global for PluggedIn {}
+
+pub fn plugged_in<'a>(id: &str, cx: &'a App) -> Option<&'a Device> {
+    let devices = &cx.try_global::<PluggedIn>()?.0;
+    devices.iter().find(|device| device.id == id)
+}
+
+/// What people call source `id`: a device's name, or a server's id.
+pub fn source_name(id: &str, cx: &App) -> String {
+    plugged_in(id, cx)
+        .map_or(id, |device| &device.name)
+        .to_owned()
+}
+
+pub(crate) fn source_glyph(id: &str, cx: &App) -> &'static str {
+    plugged_in(id, cx).map_or("server", |device| volume_glyph(device.kind))
 }
 
 /// Each saved server's connection in this app, by source id. A server with
