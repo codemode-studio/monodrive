@@ -358,8 +358,8 @@ fn window_shell(app: App, mut sh: ui.app.Shell<u64, Msg>) {
         let light = !app.windows.is_empty() && app.windows[0].light()
         sh.window_with(ONBOARDING_WIN, "Welcome to Monodrive", ui.app.WindowSpec {
             kind: .Standard {
-                initial_size: ui.app.Size.new(ONBOARDING_WIDTH, ONBOARDING_HEIGHT)
-                min: .Some(ui.app.Size.new(ONBOARDING_WIDTH, ONBOARDING_HEIGHT))
+                initial_size: ui.Size.new(ONBOARDING_WIDTH, ONBOARDING_HEIGHT)
+                min: .Some(ui.Size.new(ONBOARDING_WIDTH, ONBOARDING_HEIGHT))
                 toolbar: .Unified { sidebar_w: 0.0 }, close: .Ask
             }
             theme: if light { .Light } else { .Dark }
@@ -379,17 +379,17 @@ fn window_shell(app: App, mut sh: ui.app.Shell<u64, Msg>) {
                 if here == "/" { "Monodrive" } else { "$here — Monodrive" }
             }
             let init_size = if w.prefs.window_size == "last-used" && w.prefs.window_frame is .Some(f) {
-                ui.app.Size.new(f.width.clamp(720.0, 3840.0), f.height.clamp(440.0, 2160.0))
+                ui.Size.new(f.width.clamp(720.0, 3840.0), f.height.clamp(440.0, 2160.0))
             } else {
                 let full = w.prefs.window_size == "almost-full"
                 if app.screen is .Some(room) {
                     let part = if full { 0.9f32 } else { 0.7f32 }
-                    ui.app.Size.new((room.w * part).max(540.0).min(room.w), (room.h * part).max(340.0).min(room.h))
-                } else if full { ui.app.Size.new(1440.0, 900.0) } else { ui.app.Size.new(1100.0, 700.0) }
+                    ui.Size.new((room.w * part).max(540.0).min(room.w), (room.h * part).max(340.0).min(room.h))
+                } else if full { ui.Size.new(1440.0, 900.0) } else { ui.Size.new(1100.0, 700.0) }
             }
             sh.window_with(id, title, ui.app.WindowSpec {
                 kind: .Standard {
-                    initial_size: init_size, min: .Some(ui.app.Size.new(540.0, 340.0))
+                    initial_size: init_size, min: .Some(ui.Size.new(540.0, 340.0))
                     toolbar: .Unified { sidebar_w: 0.0 }, close: .Ask, tabbed: true
                 }
                 theme: if w.light() { .Light } else { .Dark }

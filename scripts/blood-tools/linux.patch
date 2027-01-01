@@ -265,7 +265,7 @@
 +
 --- shell_linux.c
 +++ shell_linux.c
-@@ -57,4 +57,12 @@
+@@ -67,4 +67,12 @@
  static uint64_t g_linux_slot_handle[UI_MAX_WINDOWS];
  static LinuxShell *g_linux_shell_at[UI_MAX_WINDOWS];
 +
@@ -278,13 +278,13 @@
 +                                    const uint8_t *text, size_t len, uint64_t focus, float scale);
  static bool g_linux_resize_synthetic[UI_MAX_WINDOWS];
  #if UI_LINUX_HAS_ATSPI && UI_LINUX_A11Y_ENABLED
-@@ -374,4 +382,5 @@
+@@ -398,4 +406,5 @@
      if (s->focused == on) return;
      s->focused = on;
 +    if (s->access) monodrive_access_focus(s->access, on);
      push(s, (HostEvent){ .kind = on ? EV_FOCUS : EV_BLUR, .t_ns = mono_ns() });
  }
-@@ -385,8 +394,75 @@
+@@ -409,8 +418,75 @@
  }
  
 +UI_LINUX_INTERNAL void push_drag(LinuxShell *s, uint32_t kind, double x_pt, double y_pt, uint32_t mods, const uint8_t *uris, size_t len);
@@ -360,7 +360,7 @@
 +
  UI_LINUX_INTERNAL float ui_scale_of(const LinuxShell *s) {
      return (s && s->ui_scale > 0.0f) ? s->ui_scale : 1.0f;
-@@ -662,10 +738,5 @@
+@@ -923,10 +999,5 @@
      if (compose_key(s, sym, mods, is_repeat, ts)) return;
      int32_t named = named_key_code(sym);
 -    // The chords the shell owns, as the Mac's menu bar owns Quit and Enter Full Screen, run here
@@ -370,15 +370,15 @@
 -        push(s, (HostEvent){ .kind = EV_QUIT, .t_ns = ts });
 -    } else if ((sym == XKB_KEY_F11 && mods == 0u) || ((mods & (MOD_PRIMARY | MOD_SUPER)) == (MOD_PRIMARY | MOD_SUPER) && (sym == XKB_KEY_f || sym == XKB_KEY_F))) {
 +    if ((sym == XKB_KEY_F11 && mods == 0u) || ((mods & (MOD_PRIMARY | MOD_SUPER)) == (MOD_PRIMARY | MOD_SUPER) && (sym == XKB_KEY_f || sym == XKB_KEY_F))) {
-         (void)toggle_fullscreen(s);
+         if (!is_repeat) (void)toggle_fullscreen(s);
      } else if (named != 0) {
-@@ -675,4 +746,5 @@
+@@ -937,4 +1008,5 @@
          uint32_t ch = xkb_keysym_to_utf32(sym);
          if (ch >= 'A' && ch <= 'Z') ch += 32u;
 +        if (ch == '>' && (mods & MOD_SHIFT)) ch = '.';
-         if (ch >= 32u && ch < 0xF700u) push(s, (HostEvent){ .kind = EV_KEY, .mods = ev_mods, .a = (int32_t)ch, .t_ns = ts });
-     } else {
-@@ -1844,4 +1916,8 @@
+         if (linux_is_chord_scalar(ch)) {
+             push(s, (HostEvent){ .kind = EV_KEY, .mods = ev_mods, .a = (int32_t)ch, .t_ns = ts });
+@@ -2223,4 +2295,8 @@
      pthread_mutex_unlock(&g_linux_a11y_mu);
  #endif
 +    if (s->access) {
@@ -387,14 +387,14 @@
 +    }
      ui_gpu_destroy(s->gpu);
      teardown_wayland(s);
-@@ -1882,5 +1958,5 @@
+@@ -2291,5 +2367,5 @@
  #endif
  #if UI_LINUX_HAS_WGPU
 -    uint64_t caps = UI_CAP_UI_SCALE;
 +    uint64_t caps = UI_CAP_UI_SCALE | UI_CAP_A11Y;
      // Before open, only an X11-only session guarantees positioning. Window.open
      // also probes the selected backend in case Wayland falls back to X11.
-@@ -1888,9 +1964,4 @@
+@@ -2297,9 +2373,4 @@
      const char *x = getenv("DISPLAY");
      if (x && *x && !(wl && *wl)) caps |= UI_CAP_PANEL_ORIGIN;
 -    // UI_CAP_A11Y stays gated off until a real org.a11y.Bus AT-SPI2 adapter with object
@@ -404,14 +404,8 @@
 -#endif
  #if UI_LINUX_HAS_TEXT_INPUT
      caps |= UI_CAP_IME;
-@@ -2227,9 +2298,23 @@
-     BORROW_SHELL(s, host);
-     if (!s || s->dead || scale_milli == 0uLL) return 0u;
--    if (scale_milli < 750uLL) scale_milli = 750uLL;
--    if (scale_milli > 1600uLL) scale_milli = 1600uLL;
-+    if (scale_milli < 500uLL) scale_milli = 500uLL;
-+    uint64_t most = s->is_panel ? 1600uLL : 2000uLL;
-+    if (scale_milli > most) scale_milli = most;
+@@ -2654,6 +2725,19 @@
+     scale_milli = ui_clamp_scale_milli(scale_milli, s->is_panel);
      float next_ui = (float)scale_milli / 1000.0f;
 -    if (fabsf(next_ui - ui_scale_of(s)) < 0.0005f) return 1u;
 +    float was = ui_scale_of(s);
@@ -430,8 +424,8 @@
 +        return 1u;
 +    }
      sync_wayland_min_size(s);
-     sync_x11_min_size(s);
-@@ -2299,25 +2384,10 @@
+     bool resized = sync_wayland_ui_scale(s);
+@@ -2724,25 +2808,10 @@
      uint64_t focus_id, uint64_t focus_changed
  ) {
 -#if UI_LINUX_HAS_ATSPI && UI_LINUX_A11Y_ENABLED
@@ -462,7 +456,7 @@
 +    return 1u;
  }
  uint64_t blood_ui_a11y_announce(uint64_t host, const uint8_t *text, uint64_t text_len, uint64_t polite) {
-@@ -2403,10 +2473,40 @@
+@@ -2849,10 +2918,40 @@
  
  #ifndef UI_LINUX_SHELL_UNITY
 -UI_LINUX_INTERNAL uint64_t wayland_clipboard_read(LinuxShell *s, uint8_t *out, uint64_t cap);
@@ -507,7 +501,7 @@
 +
  // Windowed hosts delegate to Wayland wl_data_device or X11 CLIPBOARD (with a per-window local
  // buffer while owning the selection or when the protocol is unavailable). Headless shells return 0
-@@ -2415,6 +2515,6 @@
+@@ -2861,6 +2960,6 @@
      BORROW_SHELL(s, host);
      if (!s || s->dead) return 0uLL;
 -    if (s->kind == UI_SURFACE_WAYLAND) return wayland_clipboard_read(s, out, cap);
@@ -516,7 +510,7 @@
 +    if (s->kind == UI_SURFACE_XCB) return x11_clipboard_read(s, out, cap, false);
      return 0uLL;
  }
-@@ -2424,6 +2524,6 @@
+@@ -2870,6 +2969,6 @@
      if (!s || s->dead || (len > 0uLL && !text) || len > (4uLL * 1024uLL * 1024uLL)) return 0uLL;
      if (len > 0uLL && ui_utf8_clamp(text, (size_t)len, (size_t)len) != (size_t)len) return 0uLL;
 -    if (s->kind == UI_SURFACE_WAYLAND) return wayland_clipboard_write(s, text, (size_t)len);
@@ -527,7 +521,7 @@
  }
 --- shell_linux.h
 +++ shell_linux.h
-@@ -99,5 +99,14 @@
+@@ -95,5 +95,14 @@
  } LinuxPosts;
  
 +// What a drag of files did over the window: MONODRIVE_DRAG_ENTER names its files as a uri-list.
@@ -542,14 +536,14 @@
 +    atomic_bool   drag_own;
      UiSurfaceKind kind;
      UiGpu        *gpu;
-@@ -105,4 +114,6 @@
+@@ -101,4 +110,6 @@
      float         scale;
      float         ui_scale;
 +    float         zoom_full[2]; // The size zooming keeps, unscaled, and the points it last came to.
 +    uint32_t      zoom_pt[2];
      float         min_w_pt;
      float         min_h_pt;
-@@ -163,4 +174,6 @@
+@@ -171,4 +182,6 @@
      bool                  has_active_out;
      struct wl_surface    *wl_surf;
 +    struct org_kde_kwin_blur_manager *blur_mgr;
@@ -567,41 +561,44 @@
 +#include <stdatomic.h>
  #include <string.h>
  #include <strings.h>
-@@ -39,6 +41,9 @@
- #define PATH_CAP     1024u
- #define GLYPH_MAX_PX 256u
--// The fallback face takes the slot after the last registrable one.
-+// The fallback face takes the slot after the last registrable one, and the faces found for the
-+// characters it lacks the ones after that.
+@@ -45,7 +47,10 @@
+ // Above 128 px, keep one raster per glyph instead of four subpixel bins (matches metal_mac.m).
+ #define GLYPH_SINGLE_BIN_PX 128u
+-// The fallback and color-emoji faces take the slots after the last registrable one.
++// The fallback and color-emoji faces take the slots after the last registrable one, and the faces
++// found for the characters those lack the ones after that.
  #define FALLBACK_SLOT UI_FACE_SLOTS
+ #define EMOJI_SLOT    (UI_FACE_SLOTS + 1u)
 +#define FOUND_FACES   24u
 +#define FOUND_CHARS   1024u
  
  // Where a face slot's glyphs come from: a font file and the face inside it.
-@@ -69,10 +74,11 @@
+@@ -79,10 +84,11 @@
  } GlyphEntry;
  
--// One shaped glyph: its id in its face (the fallback face when fb), its advance and offsets in pixels.
-+// One shaped glyph: its id in its face (the fallback's when fb is set, then those found), its
-+// advance and offsets in pixels.
+-// One shaped glyph: its id in its face (fallback when fb, color emoji when emoji), advance and offsets in px.
++// One shaped glyph: its id in its face (the fallback's when fb is 1, then those found; color emoji
++// when emoji), advance and offsets in px.
  typedef struct {
      uint32_t gid;
      uint32_t cluster;
      float    adv, dx, dy;
 -    bool     fb;
 +    uint8_t  fb;
- } Shaped;
- 
-@@ -113,6 +119,8 @@
+     bool     emoji;
+     bool     blank;
+@@ -131,8 +137,10 @@
      bool         atlas_full;
      hb_buffer_t *buf;
 +    hb_buffer_t *part;
-     Shaped       shaped[SHAPE_CAP];
+     hb_buffer_t *emoji_buf;
+     Shaped      *shaped;
+     uint32_t     shaped_cap;
      ShapeEntry   shapes[SHAPE_CACHE_CAP];
 +    uint32_t     family_rev;
  };
  
-@@ -165,4 +173,37 @@
+@@ -156,4 +164,37 @@
  }
  
 +// The families the app asked for, or empty for the desktop's own. The render thread and the
@@ -626,9 +623,9 @@
 +static void system_face(int weight, FaceFile *out) {
 +    const char *name;
 +    for (uint32_t i = 0; (name = ui_linux_family(i)); i++) {
-+        if (*name && fc_find(FC_FAMILY, name, weight, true, out)) return;
++        if (*name && fc_find_family(name, weight, true, out)) return;
 +    }
-+    fc_find(FC_FAMILY, "sans-serif", weight, false, out);
++    fc_find_family("sans-serif", weight, false, out);
 +}
 +
 +static void system_faces(UiText *t) {
@@ -639,28 +636,32 @@
 +
  static void forget_glyphs(UiText *t) {
      memset(t->glyphs, 0, sizeof(t->glyphs));
-@@ -191,4 +232,5 @@
+@@ -189,7 +230,9 @@
      t->atlas = calloc((size_t)UI_ATLAS_DIM * UI_ATLAS_DIM, 1);
      t->buf = hb_buffer_create();
 +    t->part = hb_buffer_create();
-     if (!t->atlas || !hb_buffer_allocation_successful(t->buf) || FT_Init_FreeType(&t->ft) != 0 || !FcInit()) {
+     t->emoji_buf = hb_buffer_create();
+     if (!t->atlas || !hb_buffer_allocation_successful(t->buf) ||
+         !hb_buffer_allocation_successful(t->emoji_buf) ||
++        !hb_buffer_allocation_successful(t->part) ||
+         FT_Init_FreeType(&t->ft) != 0 || !FcInit()) {
          ui_text_destroy(t);
-@@ -196,7 +238,6 @@
+@@ -197,7 +240,6 @@
      }
      t->scale = (isfinite(scale) && scale >= 0.25f) ? scale : 1.0f;
--    for (uint32_t w = 0; w < 4; w++) fc_find(FC_FAMILY, "sans-serif", fc_weight(w), false, &t->faces[w]);
+-    for (uint32_t w = 0; w < 4; w++) fc_find_family("sans-serif", fc_weight(w), false, &t->faces[w]);
 +    system_faces(t);
-     fc_find(FC_FAMILY, "monospace", FC_WEIGHT_REGULAR, false, &t->faces[UI_FACE_MONO]);
--    fc_find(FC_FAMILY, "sans-serif", FC_WEIGHT_LIGHT, false, &t->faces[UI_FACE_LIGHT]);
-     fc_find(FC_FAMILY, "monospace", FC_WEIGHT_REGULAR, false, &t->faces[UI_FACE_TABULAR_MONO]);
-     if (!fc_find(FC_FAMILY, "DejaVu Sans", FC_WEIGHT_REGULAR, true, &t->fallback) &&
-@@ -219,4 +260,5 @@
-     }
+     fc_find_family("monospace", FC_WEIGHT_REGULAR, false, &t->faces[UI_FACE_MONO]);
+-    fc_find_family("sans-serif", FC_WEIGHT_LIGHT, false, &t->faces[UI_FACE_LIGHT]);
+     fc_find_family("monospace", FC_WEIGHT_REGULAR, false, &t->faces[UI_FACE_TABULAR_MONO]);
+     if (!fc_find_family("DejaVu Sans", FC_WEIGHT_REGULAR, true, &t->fallback) &&
+@@ -224,4 +266,5 @@
+     if (t->emoji_buf) hb_buffer_destroy(t->emoji_buf);
      if (t->buf) hb_buffer_destroy(t->buf);
 +    if (t->part) hb_buffer_destroy(t->part);
      if (t->ft) FT_Done_FreeType(t->ft);
-     free(t->atlas);
-@@ -237,4 +279,12 @@
+     free(t->shaped);
+@@ -245,4 +288,13 @@
  
  bool ui_text_begin_frame(UiText *t) {
 +    if (t && t->family_rev != ui_linux_family_rev()) {
@@ -668,12 +669,13 @@
 +        for (uint32_t i = 0; i < FONT_CACHE; i++) {
 +            if (t->fonts[i].used) drop_font(&t->fonts[i]);
 +        }
++        t->cur_emoji = NULL;
 +        t->atlas_full = true;
 +        forget_shapes(t);
 +    }
      if (!t || !t->atlas_full) return false;
      forget_glyphs(t);
-@@ -271,4 +321,89 @@
+@@ -281,4 +333,88 @@
  }
  
 +// The fonts found for characters the interface's and the fallback lack. Drawing and measuring share
@@ -753,53 +755,37 @@
 +    if (*face == 0u) return i + 1u;
 +    uint32_t j = i + 1u;
 +    while (j < count && (info[j].cluster == info[j - 1u].cluster ||
-+           (info[j].codepoint == 0 && face_for(fallback, ui_utf8_scalar_at(s, len, info[j].cluster)) == *face))) j++;
++           (info[j].codepoint == 0 && !ui_emoji_span_end(s, len, info[j].cluster, true) &&
++            face_for(fallback, ui_utf8_scalar_at(s, len, info[j].cluster)) == *face))) j++;
 +    *from = rtl ? info[j - 1u].cluster : info[i].cluster;
 +    *to = rtl ? (i > 0u ? info[i - 1u].cluster : len) : (j < count ? info[j].cluster : len);
 +    return j;
 +}
 +
-+static SizedFont *sized_font(UiText *t, uint32_t slot, uint32_t px_q4);
-+
- // Slot 'slot' at 'size_milli', made on first use and kept in a small LRU; a slot nobody filled
- // is the regular sans.
-@@ -276,15 +411,14 @@
-     // A zero size is the invalid/non-positive sentinel: draw nothing, never clamp up to 6 pt.
-     if (!t || size_milli == 0u) return NULL;
--    const FaceFile *ff;
--    if (slot == FALLBACK_SLOT) {
--        ff = &t->fallback;
--    } else {
--        if (slot >= UI_FACE_SLOTS || !t->faces[slot].set) slot = 0;
--        ff = &t->faces[slot];
--    }
-+    if (slot != FALLBACK_SLOT && (slot >= UI_FACE_SLOTS || !t->faces[slot].set)) slot = 0;
-     float pt = (float)size_milli / 16.0f;
-     if (pt < 6.0f) pt = 6.0f;
-     float q4 = roundf(pt * t->scale * 4.0f);
--    uint32_t px_q4 = q4 < 24.0f ? 24u : (q4 > 65535.0f ? 65535u : (uint32_t)q4);
-+    return sized_font(t, slot, q4 < 24.0f ? 24u : (q4 > 65535.0f ? 65535u : (uint32_t)q4));
-+}
-+
-+static SizedFont *sized_font(UiText *t, uint32_t slot, uint32_t px_q4) {
-+    const FaceFile *ff = slot < FALLBACK_SLOT ? &t->faces[slot]
-+        : slot == FALLBACK_SLOT ? &t->fallback : &g_found[slot - FALLBACK_SLOT - 1u];
-     uint32_t key = (slot << 16) | px_q4;
-     uint32_t free_ix = FONT_CACHE, cold = FONT_CACHE;
-@@ -418,5 +552,32 @@
+ // Slot 'slot' at 'px_q4' quarter-pixels, made on first use and kept in a small LRU; a slot nobody
+ // filled is the regular sans.
+@@ -291,4 +427,6 @@
+     } else if (slot == FALLBACK_SLOT) {
+         ff = &t->fallback;
++    } else if (slot > EMOJI_SLOT) {
++        ff = &g_found[slot - EMOJI_SLOT - 1u];
+     } else {
+         if (slot >= UI_FACE_SLOTS || !t->faces[slot].set) slot = 0;
+@@ -607,5 +745,37 @@
  }
  
 -// Shapes 'len' bytes; a glyph 'f' lacks comes from the fallback face. Answers the glyph count
-+// The sized face Shaped.fb names, at the size of 'f'.
-+static SizedFont *fallback_at(UiText *t, const SizedFont *f, uint8_t fb) {
-+    uint32_t px_q4 = f->key & 0xFFFFu;
-+    return sized_font(t, FALLBACK_SLOT + fb - 1u, px_q4);
++// The sized face Shaped.fb names, at the size of 'f', which stays loaded with 'fb' beside it.
++static SizedFont *fallback_at(UiText *t, SizedFont *f, SizedFont *fb, uint8_t face) {
++    f->last_use = ++t->clock;
++    if (fb && fb->used) fb->last_use = ++t->clock;
++    return get_font_q4(t, face == 1u ? FALLBACK_SLOT : EMOJI_SLOT + face - 1u, f->key & 0xFFFFu);
 +}
 +
-+// Shapes s[from, to) in the face 'fb' names, after the 'n' glyphs already in t->shaped.
-+static uint32_t shape_missing(UiText *t, const SizedFont *f, uint8_t fb, const uint8_t *s, uint32_t from, uint32_t to, uint32_t n) {
-+    SizedFont *face = fallback_at(t, f, fb);
-+    if (!face) return n;
++// Shapes s[from, to) in the face 'id' names, after the '*n' glyphs already in t->shaped.
++static bool shape_missing(UiText *t, SizedFont *f, SizedFont *fb, uint8_t id, const uint8_t *s, uint32_t from, uint32_t to, uint32_t *n, float *w) {
++    SizedFont *face = fallback_at(t, f, fb, id);
++    if (!face) return true;
 +    hb_buffer_clear_contents(t->part);
 +    hb_buffer_add_utf8(t->part, (const char *)s, (int)to, from, (int)(to - from));
 +    hb_buffer_guess_segment_properties(t->part);
@@ -807,88 +793,57 @@
 +    unsigned int count = 0;
 +    const hb_glyph_info_t *info = hb_buffer_get_glyph_infos(t->part, &count);
 +    const hb_glyph_position_t *pos = hb_buffer_get_glyph_positions(t->part, &count);
-+    for (uint32_t i = 0; i < count && n < SHAPE_CAP; i++) {
-+        t->shaped[n++] = (Shaped){
++    for (uint32_t i = 0; i < count; i++) {
++        if (*n == UINT32_MAX || ensure_shaped(t, *n + 1u) <= *n) return false;
++        Shaped g = {
 +            .gid = info[i].codepoint, .cluster = info[i].cluster,
-+            .adv = (float)pos[i].x_advance / 64.0f,
-+            .dx = (float)pos[i].x_offset / 64.0f, .dy = (float)pos[i].y_offset / 64.0f, .fb = fb,
++            .adv = ((float)pos[i].x_advance / 64.0f) * face->bitmap_scale,
++            .dx = ((float)pos[i].x_offset / 64.0f) * face->bitmap_scale,
++            .dy = ((float)pos[i].y_offset / 64.0f) * face->bitmap_scale, .fb = id,
 +        };
++        t->shaped[(*n)++] = g;
++        *w += g.adv;
 +    }
-+    return n;
++    return true;
 +}
 +
 +// Shapes 'len' bytes; a stretch 'f' lacks comes from the first face that has it. Answers the glyph count
  // and, through width_px, their whole advance, and returns the glyphs in *out_glyphs.
  static uint32_t shape(UiText *t, SizedFont *f, SizedFont *fb, const uint8_t *s, uint32_t len, float *width_px, const Shaped **out_glyphs) {
-@@ -458,22 +619,24 @@
+@@ -642,4 +812,5 @@
      const hb_glyph_info_t *info = hb_buffer_get_glyph_infos(t->buf, &count);
      const hb_glyph_position_t *pos = hb_buffer_get_glyph_positions(t->buf, &count);
--    uint32_t n = count < SHAPE_CAP ? (uint32_t)count : SHAPE_CAP;
--    float w = 0.0f;
--    for (uint32_t i = 0; i < n; i++) {
--        Shaped g = {
--            .gid = info[i].codepoint, .cluster = info[i].cluster,
--            .adv = (float)pos[i].x_advance / 64.0f,
--            .dx = (float)pos[i].x_offset / 64.0f, .dy = (float)pos[i].y_offset / 64.0f,
--            .fb = false,
--        };
--        if (g.gid == 0 && fb) {
--            FT_UInt fg = FT_Get_Char_Index(fb->ft, ui_utf8_scalar_at(s, len, g.cluster));
--            if (fg && FT_Load_Glyph(fb->ft, fg, FT_LOAD_DEFAULT | FT_LOAD_TARGET_LIGHT) == 0) {
--                g = (Shaped){ .gid = fg, .cluster = g.cluster, .adv = (float)fb->ft->glyph->advance.x / 64.0f, .fb = true };
--            }
-+    uint32_t font_key = f->key;
 +    bool rtl = HB_DIRECTION_IS_BACKWARD(hb_buffer_get_direction(t->buf));
-+    uint32_t n = 0;
-+    for (uint32_t i = 0; i < count && n < SHAPE_CAP; ) {
-+        uint8_t face;
-+        uint32_t from, to;
-+        uint32_t next = ui_linux_missing_run(info, count, i, rtl, s, len, fb ? fb->ft : NULL, &face, &from, &to);
-+        if (face) {
-+            n = shape_missing(t, f, face, s, from, to, n);
-+        } else {
-+            t->shaped[n++] = (Shaped){
-+                .gid = info[i].codepoint, .cluster = info[i].cluster,
-+                .adv = (float)pos[i].x_advance / 64.0f,
-+                .dx = (float)pos[i].x_offset / 64.0f, .dy = (float)pos[i].y_offset / 64.0f,
-+            };
-         }
--        t->shaped[i] = g;
--        w += g.adv;
-+        i = next;
-     }
-+    float w = 0.0f;
-+    for (uint32_t i = 0; i < n; i++) w += t->shaped[i].adv;
-     *width_px = w;
-     if (cacheable && victim && count <= SHAPE_CACHE_MAX_GLYPHS) {
-@@ -487,5 +650,5 @@
-             *victim = (ShapeEntry){
-                 .hash = key_hash, .last_use = ++t->clock,
--                .font_key = f->key, .fb_key = fb_key,
-+                .font_key = font_key, .fb_key = fb_key,
-                 .byte_len = len, .glyph_count = n, .width_px = w,
-                 .buf = raw, .used = true,
-@@ -540,5 +703,6 @@
-     for (uint32_t i = i0; i < i1; i++) {
+     (void)ensure_shaped(t, (uint32_t)count);
+     bool has_emoji = t->emoji.set && t->emoji_buf != NULL;
+@@ -719,12 +890,12 @@
+                 if (ui_is_emoji_ignorable(cp)) {
+                     g = (Shaped){ .cluster = g.cluster, .adv = 0.0f, .blank = true };
+-                } else if (fb) {
+-                    FT_UInt fg = FT_Get_Char_Index(fb->ft, cp);
+-                    if (fg && FT_Load_Glyph(fb->ft, fg, FT_LOAD_DEFAULT | FT_LOAD_TARGET_LIGHT) == 0) {
+-                        g = (Shaped){
+-                            .gid = fg, .cluster = g.cluster,
+-                            .adv = ((float)fb->ft->glyph->advance.x / 64.0f) * fb->bitmap_scale,
+-                            .fb = true,
+-                        };
++                } else if (cp >= 0x20u) {
++                    uint8_t face;
++                    uint32_t from, to;
++                    uint32_t next = ui_linux_missing_run(info, (uint32_t)count, i, rtl, s, len, fb ? fb->ft : NULL, &face, &from, &to);
++                    if (face) {
++                        if (!shape_missing(t, f, fb, face, s, from, to, &n, &w)) { truncated = true; break; }
++                        i = next;
++                        continue;
+                     }
+                 }
+@@ -824,5 +995,5 @@
          const Shaped *g = &shaped[i];
--        emit_glyph(t, em, g->fb ? fb : f, g->gid, pen + g->dx, base_px, g->dy);
-+        SizedFont *face = g->fb ? fallback_at(t, f, g->fb) : f;
-+        if (face) emit_glyph(t, em, face, g->gid, pen + g->dx, base_px, g->dy);
-         pen += g->adv;
-     }
-@@ -798,4 +962,12 @@
- 
- bool ui_text_begin_frame(UiText *t) {
-+    if (t && t->family_rev != ui_linux_family_rev()) {
-+        system_faces(t);
-+        for (uint32_t i = 0; i < FONT_CACHE; i++) {
-+            if (t->fonts[i].used) drop_font(&t->fonts[i]);
-+        }
-+        t->atlas_full = true;
-+        forget_shapes(t);
-+    }
-     (void)t;
-     return false;
+         if (!g->blank) {
+-            SizedFont *gf = g->emoji ? get_emoji_font(t, f, fb) : (g->fb ? fb : f);
++            SizedFont *gf = g->emoji ? get_emoji_font(t, f, fb) : (g->fb ? fallback_at(t, f, fb, g->fb) : f);
+             if (gf) emit_glyph(t, em, gf, g->gid, pen + g->dx, base_px, g->dy);
+         }
 --- wayland_linux.c
 +++ wayland_linux.c
 @@ -12,6 +12,8 @@
@@ -900,13 +855,13 @@
 +#include "kde_blur.inc"
  #undef WL_PRIVATE
  
-@@ -67,4 +69,5 @@
-     char                  mime[WL_CLIP_MIME_CAP];
+@@ -74,4 +76,5 @@
      int                   rank;
+     uint64_t              self_token;
 +    bool                  uris;
  } WlClipOffer;
  
-@@ -78,5 +81,8 @@
+@@ -89,5 +92,8 @@
      char                           sel_mime[WL_CLIP_MIME_CAP];
      int                            sel_rank;
 +    bool                           sel_uris;
@@ -915,34 +870,48 @@
 +    bool                           dnd_files;
      WlClipOffer                    pending_offers[WL_CLIP_PENDING_CAP];
      uint32_t                       last_serial;
-@@ -94,6 +100,6 @@
- static WlClipState     g_wl_clip[UI_MAX_WINDOWS];
+@@ -108,6 +114,6 @@
+ static uint64_t        g_wl_clip_nonce = 0uLL;
  
 -UI_LINUX_INTERNAL uint64_t wayland_clipboard_read(LinuxShell *s, uint8_t *out, uint64_t cap);
 -UI_LINUX_INTERNAL uint64_t wayland_clipboard_write(LinuxShell *s, const uint8_t *text, size_t len);
 +UI_LINUX_INTERNAL uint64_t wayland_clipboard_read(LinuxShell *s, uint8_t *out, uint64_t cap, bool files);
 +UI_LINUX_INTERNAL uint64_t wayland_clipboard_write(LinuxShell *s, const uint8_t *text, size_t len, bool files);
  
- static WlClipState *wl_clip_find(const LinuxShell *s) {
-@@ -202,4 +208,5 @@
+ // Caller holds g_wl_clip_mu.
+@@ -292,5 +298,5 @@
+ // re-entrantly dispatching the peer's default-queue window or input events.
+ static bool wl_clip_copy_peer(
+-    const LinuxShell *s, const WlClipState *cs, uint8_t *out, uint64_t cap, uint64_t *copied_out
++    const LinuxShell *s, const WlClipState *cs, bool files, uint8_t *out, uint64_t cap, uint64_t *copied_out
+ ) {
+     if (!cs || cs->sel_token == 0uLL) return false;
+@@ -331,5 +337,5 @@
+     if (cs->owner == s && cs->sel_offer && cs->sel_token == token &&
+         pcs->owner == peer && wl_clip_peer_matches(pcs, s, self, token)) {
+-        copied = wl_clip_copy_out(pcs->buf, pcs->len, out, cap);
++        copied = files == pcs->files ? wl_clip_copy_out(pcs->buf, pcs->len, out, cap) : 0uLL;
+         hit = true;
+     }
+@@ -355,4 +361,5 @@
      for (uint32_t i = 0u; i < WL_CLIP_PENDING_CAP; i++) {
          if (cs->pending_offers[i].offer == offer) {
 +            if (!strcmp(mime, "text/uri-list")) cs->pending_offers[i].uris = true;
-             wl_clip_record_mime(cs->pending_offers[i].mime, WL_CLIP_MIME_CAP, &cs->pending_offers[i].rank, mime);
-             return;
-@@ -207,4 +214,5 @@
+             if (tok != 0uLL) cs->pending_offers[i].self_token = tok;
+             else wl_clip_record_mime(
+@@ -363,4 +370,5 @@
      }
      if (cs->sel_offer == offer) {
 +        if (!strcmp(mime, "text/uri-list")) cs->sel_uris = true;
-         wl_clip_record_mime(cs->sel_mime, WL_CLIP_MIME_CAP, &cs->sel_rank, mime);
-     }
-@@ -223,4 +231,5 @@
-             if (mime_out) memcpy(mime_out, cs->pending_offers[i].mime, WL_CLIP_MIME_CAP);
+         if (tok != 0uLL) cs->sel_token = tok;
+         else wl_clip_record_mime(cs->sel_mime, WL_CLIP_MIME_CAP, &cs->sel_rank, mime);
+@@ -383,4 +391,5 @@
              if (rank_out) *rank_out = cs->pending_offers[i].rank;
+             if (token_out) *token_out = cs->pending_offers[i].self_token;
 +            if (mime_out) cs->sel_uris = cs->pending_offers[i].uris;
              memset(&cs->pending_offers[i], 0, sizeof(cs->pending_offers[i]));
              return true;
-@@ -249,14 +258,84 @@
+@@ -409,14 +418,84 @@
  }
  
 +UI_LINUX_INTERNAL void push_drag(LinuxShell *s, uint32_t kind, double x_pt, double y_pt, uint32_t mods, const uint8_t *uris, size_t len);
@@ -1001,14 +970,14 @@
      if (cs->dnd_offer && cs->dnd_offer != id) wl_data_offer_destroy(cs->dnd_offer);
      cs->dnd_offer = id;
 -    if (id) {
--        (void)wl_clip_take_pending(cs, id, NULL, NULL);
+-        (void)wl_clip_take_pending(cs, id, NULL, NULL, NULL);
 -        wl_data_offer_accept(id, ser, NULL);
 +    cs->dnd_files = false;
 +    if (!id) return;
 +    for (uint32_t i = 0u; i < WL_CLIP_PENDING_CAP; i++) {
 +        if (cs->pending_offers[i].offer == id) cs->dnd_files = cs->pending_offers[i].uris;
      }
-+    (void)wl_clip_take_pending(cs, id, NULL, NULL);
++    (void)wl_clip_take_pending(cs, id, NULL, NULL, NULL);
 +    wl_data_offer_accept(id, ser, cs->dnd_files ? "text/uri-list" : NULL);
 +    if (!cs->dnd_files) return;
 +    if (wl_data_offer_get_version(id) >= WL_DATA_OFFER_SET_ACTIONS_SINCE_VERSION) {
@@ -1031,7 +1000,7 @@
 +    drag_at(cs, DRAG_MOVE, x, y);
  }
  
-@@ -265,12 +344,26 @@
+@@ -425,12 +504,26 @@
      WlClipState *cs = (WlClipState *)d;
      if (cs && cs->dnd_offer) {
 +        if (cs->dnd_files) push_drag((LinuxShell *)cs->owner, DRAG_LEAVE, 0.0, 0.0, 0u, NULL, 0u);
@@ -1060,20 +1029,24 @@
 -static void wl_clip_dd_drop(void *d, struct wl_data_device *dev) { (void)d; (void)dev; }
  
  static void wl_clip_dd_selection(void *d, struct wl_data_device *dev, struct wl_data_offer *id) {
-@@ -282,4 +375,5 @@
-     cs->sel_mime[0] = '\0';
+@@ -443,4 +536,5 @@
      cs->sel_rank = 0;
+     cs->sel_token = 0uLL;
 +    cs->sel_uris = false;
-     wl_clip_clear_pend(cs);
      if (id) {
-@@ -351,5 +445,5 @@
- static void wl_clip_ds_send(void *d, struct wl_data_source *src, const char *mime, int32_t fd) {
-     WlClipState *cs = (WlClipState *)d;
--    if (cs && cs->src == src && cs->buf && cs->len > 0u && wl_clip_mime_rank(mime) > 0) {
-+    if (cs && cs->src == src && cs->buf && cs->len > 0u && (cs->files ? !strcmp(mime, "text/uri-list") : wl_clip_mime_rank(mime) > 0)) {
-         wl_clip_write_fd(fd, cs->buf, cs->len);
-     }
-@@ -388,6 +482,20 @@
+         cs->sel_offer = id;
+@@ -634,7 +728,8 @@
+     uint8_t *snap = NULL;
+     size_t snap_len = 0u;
+-    if (cs && src && fd >= 0 && wl_clip_mime_rank(mime) > 0) {
++    if (cs && src && fd >= 0 && mime) {
+         pthread_mutex_lock(&g_wl_clip_mu);
+-        if (cs->src == src && cs->buf && cs->len > 0u) {
++        bool offered = cs->files ? !strcmp(mime, "text/uri-list") : wl_clip_mime_rank(mime) > 0;
++        if (offered && cs->src == src && cs->buf && cs->len > 0u) {
+             snap = malloc(cs->len);
+             if (snap) {
+@@ -693,6 +788,20 @@
  }
  
 +UI_LINUX_INTERNAL void wayland_blur(LinuxShell *s, bool on) {
@@ -1095,7 +1068,7 @@
 +    float ui_sc = s->is_panel ? ui_scale_of(s) : 1.0f;
      int32_t mw = s->min_w_pt > 0.0f ? (int32_t)lroundf(s->min_w_pt * ui_sc) : 0;
      int32_t mh = s->min_h_pt > 0.0f ? (int32_t)lroundf(s->min_h_pt * ui_sc) : 0;
-@@ -491,4 +599,8 @@
+@@ -796,4 +905,8 @@
          xkb_state_update_mask(s->xkb_st, dep, lat, lock, 0, 0, grp);
          ui_linux_push(s, (HostEvent){ .kind = EV_MODS, .mods = xkb_mods(s->xkb_st), .t_ns = mono_ns() });
 +        WlClipState *cs = wl_clip_find(s);
@@ -1104,58 +1077,50 @@
 +        }
      }
  }
-@@ -575,4 +687,7 @@
-         s->ptr_down = state == WL_POINTER_BUTTON_STATE_PRESSED;
-         push_point(s, s->ptr_down ? EV_DOWN : EV_UP, xkb_mods(s->xkb_st), s->ptr_x, s->ptr_y);
-+    } else if (button == 0x111u) {
-+        push_point(s, state == WL_POINTER_BUTTON_STATE_PRESSED ? EV_DOWN : EV_UP,
-+                   xkb_mods(s->xkb_st) | 1u << 16, s->ptr_x, s->ptr_y);
-     }
- }
-@@ -909,4 +1024,6 @@
+@@ -1514,4 +1627,6 @@
          s->ti_mgr = wl_registry_bind(reg, name, &zwp_text_input_manager_v3_interface, 1);
  #endif
 +    } else if (strcmp(iface, org_kde_kwin_blur_manager_interface.name) == 0) {
 +        if (!s->blur_mgr) s->blur_mgr = wl_registry_bind(reg, name, &org_kde_kwin_blur_manager_interface, 1u);
      } else if (strcmp(iface, wl_data_device_manager_interface.name) == 0) {
          WlClipState *cs = wl_clip_find(s);
-@@ -1029,4 +1146,6 @@
-     destroy_toplevel(s);
-     wayland_drop_frame(s);
+@@ -1648,4 +1763,6 @@
+     s->wl_vp_w = 0;
+     s->wl_vp_h = 0;
 +    if (s->blur) { org_kde_kwin_blur_release(s->blur); s->blur = NULL; }
 +    if (s->blur_mgr) { org_kde_kwin_blur_manager_destroy(s->blur_mgr); s->blur_mgr = NULL; }
      if (s->wl_surf) { wl_surface_destroy(s->wl_surf); s->wl_surf = NULL; }
      release_wl_keyboard(s);
-@@ -1341,5 +1460,5 @@
+@@ -2021,5 +2138,5 @@
  #endif
  
 -UI_LINUX_INTERNAL uint64_t wayland_clipboard_write(LinuxShell *s, const uint8_t *text, size_t nbytes) {
 +UI_LINUX_INTERNAL uint64_t wayland_clipboard_write(LinuxShell *s, const uint8_t *text, size_t nbytes, bool files) {
      if (!s || !s->wl_dpy || (nbytes > 0u && !text) || nbytes > WL_CLIP_MAX) return 0uLL;
      if (wl_display_get_error(s->wl_dpy) != 0) { shell_die(s); return 0uLL; }
-@@ -1379,4 +1498,5 @@
+@@ -2102,7 +2219,11 @@
+                           (unsigned long long)tok);
+         wl_data_source_add_listener(nsrc, &wl_clip_ds_l, cs);
+-        wl_data_source_offer(nsrc, "text/plain;charset=utf-8");
+-        wl_data_source_offer(nsrc, "UTF8_STRING");
+-        wl_data_source_offer(nsrc, "text/plain");
++        if (files) {
++            wl_data_source_offer(nsrc, "text/uri-list");
++        } else {
++            wl_data_source_offer(nsrc, "text/plain;charset=utf-8");
++            wl_data_source_offer(nsrc, "UTF8_STRING");
++            wl_data_source_offer(nsrc, "text/plain");
++        }
+         if (mn > 0 && (size_t)mn < sizeof(marker)) wl_data_source_offer(nsrc, marker);
+     }
+@@ -2112,4 +2233,5 @@
      cs->buf = dup;
      cs->len = nbytes;
 +    cs->files = files;
      cs->has_local = true;
      wl_clip_clear_pend(cs);
-@@ -1385,7 +1505,11 @@
-         if (nsrc) {
-             wl_data_source_add_listener(nsrc, &wl_clip_ds_l, cs);
--            wl_data_source_offer(nsrc, "text/plain;charset=utf-8");
--            wl_data_source_offer(nsrc, "UTF8_STRING");
--            wl_data_source_offer(nsrc, "text/plain");
-+            if (files) {
-+                wl_data_source_offer(nsrc, "text/uri-list");
-+            } else {
-+                wl_data_source_offer(nsrc, "text/plain;charset=utf-8");
-+                wl_data_source_offer(nsrc, "UTF8_STRING");
-+                wl_data_source_offer(nsrc, "text/plain");
-+            }
-             struct wl_data_source *old = cs->src;
-             cs->src = nsrc;
-@@ -1396,8 +1520,8 @@
-         }
+@@ -2126,8 +2248,8 @@
+         if (wl_display_flush(s->wl_dpy) < 0 && errno != EAGAIN) shell_die(s);
      }
 -    return 1uLL;
 +    return !files || cs->owns_sel;
@@ -1165,29 +1130,38 @@
 +UI_LINUX_INTERNAL uint64_t wayland_clipboard_read(LinuxShell *s, uint8_t *out, uint64_t cap, bool files) {
      if (!s || !s->wl_dpy) return 0uLL;
      if (wl_display_get_error(s->wl_dpy) != 0) { shell_die(s); return 0uLL; }
-@@ -1408,5 +1532,6 @@
-         return 0uLL;
+@@ -2142,8 +2264,9 @@
+     pthread_mutex_lock(&g_wl_clip_mu);
+     if (cs->owns_sel || cs->has_local) {
+-        uint64_t ret = wl_clip_copy_out(cs->buf, cs->len, out, cap);
++        uint64_t ret = files == cs->files ? wl_clip_copy_out(cs->buf, cs->len, out, cap) : 0uLL;
+         pthread_mutex_unlock(&g_wl_clip_mu);
+         return ret;
      }
--    if (cs->owns_sel || cs->has_local) return wl_clip_copy_out(cs->buf, cs->len, out, cap);
-+    if (cs->owns_sel || cs->has_local) return files == cs->files ? wl_clip_copy_out(cs->buf, cs->len, out, cap) : 0;
 +    if (files) wl_clip_clear_pend(cs);
      if (out && cap > 0uLL && cs->pend && cs->pend_len > 0u) {
          bool fresh = (mono_ns() - cs->pend_ns) <= WL_CLIP_PEND_TTL_NS;
-@@ -1417,5 +1542,5 @@
-         wl_clip_clear_pend(cs);
+@@ -2156,9 +2279,9 @@
+         pthread_mutex_unlock(&g_wl_clip_mu);
      }
 -    if (!cs->sel_offer || cs->sel_mime[0] == '\0') return 0uLL;
 +    if (!cs->sel_offer || (files ? !cs->sel_uris : cs->sel_mime[0] == '\0')) return 0uLL;
+     if (cs->sel_token != 0uLL) {
+         uint64_t peer_copied = 0uLL;
+-        if (wl_clip_copy_peer(s, cs, out, cap, &peer_copied)) return peer_copied;
+-        if (!cs->sel_offer || cs->sel_mime[0] == '\0') return 0uLL;
++        if (wl_clip_copy_peer(s, cs, files, out, cap, &peer_copied)) return peer_copied;
++        if (!cs->sel_offer || (files ? !cs->sel_uris : cs->sel_mime[0] == '\0')) return 0uLL;
+     }
      int fds[2];
-     if (pipe(fds) != 0) return 0uLL;
-@@ -1426,5 +1551,5 @@
+@@ -2170,5 +2293,5 @@
          if (fdfl >= 0) (void)fcntl(fds[i], F_SETFD, fdfl | FD_CLOEXEC);
      }
 -    wl_data_offer_receive(cs->sel_offer, cs->sel_mime, fds[1]);
 +    wl_data_offer_receive(cs->sel_offer, files ? "text/uri-list" : cs->sel_mime, fds[1]);
      close(fds[1]);
-     if (wl_display_flush(s->wl_dpy) < 0 && errno != EAGAIN) {
-@@ -1507,2 +1632,8 @@
+     if (!wl_clip_flush_receive(s, fds[0])) return 0uLL;
+@@ -2202,2 +2325,8 @@
  typedef int ui_linux_wayland_stub_t;
  #endif
 +
@@ -1198,7 +1172,7 @@
 +}
 --- wgpu_linux.c
 +++ wgpu_linux.c
-@@ -865,4 +865,10 @@
+@@ -917,4 +917,10 @@
  }
  
 +void ui_gpu_disable_transparency(UiGpu *g) {
@@ -1207,15 +1181,15 @@
 +    g->surface_ok = false;
 +}
 +
- uint32_t ui_gpu_max_dim(const UiGpu *g) {
-     return g ? g->max_dim : UI_MAX_IMAGE_DIM;
-@@ -2221,4 +2227,5 @@
+ void ui_gpu_set_theme(UiGpu *g, bool light) {
+     if (!g) return;
+@@ -2403,4 +2409,5 @@
      FT_Library        ft;
      hb_buffer_t      *buf;
 +    hb_buffer_t      *part;
+     hb_buffer_t      *emoji_buf;
      MeasureFaceFile   sys_faces[UI_FACE_USER];
-     MeasureFaceFile   fallback;
-@@ -2300,8 +2307,32 @@
+@@ -2460,11 +2467,36 @@
  }
  
 +extern uint32_t ui_linux_family_rev(void);
@@ -1230,9 +1204,9 @@
 +static void ui_measure_system_face(int weight, MeasureFaceFile *out) {
 +    const char *name;
 +    for (uint32_t i = 0; (name = ui_linux_family(i)); i++) {
-+        if (*name && ui_measure_fc_find(FC_FAMILY, name, weight, true, out)) return;
++        if (*name && ui_measure_fc_find(name, weight, true, out)) return;
 +    }
-+    ui_measure_fc_find(FC_FAMILY, "sans-serif", weight, false, out);
++    ui_measure_fc_find("sans-serif", weight, false, out);
 +}
 +
 +static void ui_measure_system_faces(void) {
@@ -1246,20 +1220,24 @@
      g_measure.inited = true;
      g_measure.buf = hb_buffer_create();
 +    g_measure.part = hb_buffer_create();
-     if (!hb_buffer_allocation_successful(g_measure.buf) || FT_Init_FreeType(&g_measure.ft) != 0 || !FcInit()) {
-         if (g_measure.buf) { hb_buffer_destroy(g_measure.buf); g_measure.buf = NULL; }
-@@ -2310,9 +2341,6 @@
+     g_measure.emoji_buf = hb_buffer_create();
+     if (!hb_buffer_allocation_successful(g_measure.buf) ||
+         !hb_buffer_allocation_successful(g_measure.emoji_buf) ||
++        !hb_buffer_allocation_successful(g_measure.part) ||
+         FT_Init_FreeType(&g_measure.ft) != 0 || !FcInit()) {
+         if (g_measure.emoji_buf) { hb_buffer_destroy(g_measure.emoji_buf); g_measure.emoji_buf = NULL; }
+@@ -2474,9 +2506,6 @@
          return false;
      }
 -    for (uint32_t w = 0; w < 4u; w++) {
--        ui_measure_fc_find(FC_FAMILY, "sans-serif", ui_measure_fc_weight(w), false, &g_measure.sys_faces[w]);
+-        ui_measure_fc_find("sans-serif", ui_measure_fc_weight(w), false, &g_measure.sys_faces[w]);
 -    }
 +    ui_measure_system_faces();
-     ui_measure_fc_find(FC_FAMILY, "monospace", FC_WEIGHT_REGULAR, false, &g_measure.sys_faces[UI_FACE_MONO]);
--    ui_measure_fc_find(FC_FAMILY, "sans-serif", FC_WEIGHT_LIGHT, false, &g_measure.sys_faces[UI_FACE_LIGHT]);
-     ui_measure_fc_find(FC_FAMILY, "monospace", FC_WEIGHT_REGULAR, false, &g_measure.sys_faces[UI_FACE_TABULAR_MONO]);
-     if (!ui_measure_fc_find(FC_FAMILY, "DejaVu Sans", FC_WEIGHT_REGULAR, true, &g_measure.fallback) &&
-@@ -2385,4 +2413,26 @@
+     ui_measure_fc_find("monospace", FC_WEIGHT_REGULAR, false, &g_measure.sys_faces[UI_FACE_MONO]);
+-    ui_measure_fc_find("sans-serif", FC_WEIGHT_LIGHT, false, &g_measure.sys_faces[UI_FACE_LIGHT]);
+     ui_measure_fc_find("monospace", FC_WEIGHT_REGULAR, false, &g_measure.sys_faces[UI_FACE_TABULAR_MONO]);
+     if (!ui_measure_fc_find("DejaVu Sans", FC_WEIGHT_REGULAR, true, &g_measure.fallback) &&
+@@ -2545,4 +2574,26 @@
  }
  
 +// How wide text[from, to) is in the face that answers for it.
@@ -1281,12 +1259,12 @@
 +    const hb_glyph_position_t *pos = hb_buffer_get_glyph_positions(g_measure.part, &count);
 +    double w = 0.0;
 +    for (unsigned int i = 0; i < count; i++) w += (double)pos[i].x_advance / 64.0;
-+    return w;
++    return w * (double)f->bitmap_scale;
 +}
 +
  static const MeasureRegFace *ui_measure_find_reg_locked(const UiText *t, uint8_t face) {
      for (uint32_t i = 0u; i < MEASURE_REG_CAP; i++) {
-@@ -2486,4 +2536,8 @@
+@@ -2646,4 +2697,8 @@
  
      pthread_mutex_lock(&g_measure_mu);
 +    if (g_measure.inited && g_measure_family_rev != ui_linux_family_rev()) {
@@ -1295,28 +1273,33 @@
 +    }
      const MeasureRegFace *reg = (!custom_family && face >= UI_FACE_USER)
          ? ui_measure_find_reg_locked(t, face) : NULL;
-@@ -2549,13 +2603,12 @@
-     const hb_glyph_position_t *pos = hb_buffer_get_glyph_positions(g_measure.buf, &count);
+@@ -2710,4 +2765,6 @@
+     uint32_t failed_emoji_end = 0u;
      double w_px = 0.0;
--    for (unsigned int i = 0; i < count; i++) {
--        if (info[i].codepoint == 0u && fb && fb->used) {
--            FT_UInt fg = FT_Get_Char_Index(fb->ft, ui_utf8_scalar_at(text, (uint32_t)text_len, info[i].cluster));
--            if (fg != 0u && FT_Load_Glyph(fb->ft, fg, FT_LOAD_DEFAULT | FT_LOAD_TARGET_LIGHT) == 0) {
--                w_px += (double)fb->ft->glyph->advance.x / 64.0;
--                continue;
--            }
--        }
--        w_px += (double)pos[i].x_advance / 64.0;
 +    bool rtl = HB_DIRECTION_IS_BACKWARD(hb_buffer_get_direction(g_measure.buf));
 +    FT_Face fb_face = fb && fb->used ? fb->ft : NULL;
-+    for (uint32_t i = 0; i < count; ) {
-+        uint8_t face_id;
-+        uint32_t from, to;
-+        uint32_t next = ui_linux_missing_run(info, count, i, rtl, text, (uint32_t)text_len, fb_face, &face_id, &from, &to);
-+        w_px += face_id ? ui_measure_missing_locked(face_id, px_q4, text, from, to) : (double)pos[i].x_advance / 64.0;
-+        i = next;
-     }
-     float out_pt = w_px > 0.0 ? (float)(w_px / (double)sc) : 0.0f;
+     for (unsigned int i = 0; i < count; ) {
+         uint32_t cl = info[i].cluster;
+@@ -2767,9 +2824,14 @@
+                 continue;
+             }
+-            if (fb && fb->used) {
+-                FT_UInt fg = FT_Get_Char_Index(fb->ft, cp);
+-                if (fg != 0u && FT_Load_Glyph(fb->ft, fg, FT_LOAD_DEFAULT | FT_LOAD_TARGET_LIGHT) == 0) {
+-                    w_px += ((double)fb->ft->glyph->advance.x / 64.0) * (double)fb->bitmap_scale;
+-                    i++;
++            if (cp >= 0x20u) {
++                uint8_t face_id;
++                uint32_t from, to;
++                uint32_t next = ui_linux_missing_run(info, count, i, rtl, text, tlen, fb_face, &face_id, &from, &to);
++                if (face_id) {
++                    f->last_use = ++g_measure.clock;
++                    if (fb && fb->used) fb->last_use = ++g_measure.clock;
++                    if (ef) ef->last_use = ++g_measure.clock;
++                    w_px += ui_measure_missing_locked(face_id, px_q4, text, from, to);
++                    i = next;
+                     continue;
+                 }
 --- x11_linux.c
 +++ x11_linux.c
 @@ -107,5 +107,5 @@
@@ -1352,7 +1335,21 @@
 +UI_LINUX_INTERNAL uint64_t x11_clipboard_write(LinuxShell *s, const uint8_t *text, size_t len, bool files);
  
  static X11ClipState *x11_clip_find(const LinuxShell *s) {
-@@ -340,4 +348,8 @@
+@@ -254,5 +262,5 @@
+ // self-deadlock while polling for SelectionNotify on the thread that would serve SelectionRequest.
+ static bool x11_clip_copy_peer(
+-    const LinuxShell *s, xcb_window_t owner_win, xcb_atom_t atom_clipboard,
++    const LinuxShell *s, xcb_window_t owner_win, xcb_atom_t atom_clipboard, bool files,
+     uint8_t *out, uint64_t cap, uint64_t *copied_out
+ ) {
+@@ -266,5 +274,5 @@
+         if (peer && peer != s && !atomic_load_explicit(&peer->dead, memory_order_acquire) &&
+             peer->xwin == owner_win && pcs->atom_clipboard == atom_clipboard && pcs->owns_sel) {
+-            copied = x11_clip_copy_out(pcs->buf, pcs->len, out, cap);
++            copied = files == pcs->files ? x11_clip_copy_out(pcs->buf, pcs->len, out, cap) : 0uLL;
+             hit = true;
+             break;
+@@ -365,4 +373,8 @@
                  cs->atom_targets, cs->atom_utf8, cs->atom_text_plain_utf8, cs->atom_text_plain, XCB_ATOM_STRING,
              };
 +            if (cs->files) {
@@ -1361,14 +1358,14 @@
 +            }
              xcb_atom_t atoms[5];
              uint32_t na = 0u;
-@@ -347,5 +359,5 @@
+@@ -372,5 +384,5 @@
              xcb_change_property(s->xcb, XCB_PROP_MODE_REPLACE, sr->requestor, prop, XCB_ATOM_ATOM, 32u, na, atoms);
              notify.property = prop;
 -        } else if (x11_clip_is_text_target(cs, sr->target) && cs->buf && cs->len > 0u) {
 +        } else if ((cs->files ? sr->target == cs->atom_uri : x11_clip_is_text_target(cs, sr->target)) && cs->buf && cs->len > 0u) {
              uint64_t max_bytes = (uint64_t)xcb_get_maximum_request_length(s->xcb) * 4uLL;
              if (max_bytes > 1024uLL && (uint64_t)cs->len <= max_bytes - 1024uLL) {
-@@ -1103,8 +1115,24 @@
+@@ -1446,8 +1458,24 @@
          cs->atom_targets = intern(s->xcb, "TARGETS");
          cs->atom_utf8 = utf8_str;
 +        cs->atom_uri = intern(s->xcb, "text/uri-list");
@@ -1393,7 +1390,7 @@
 +        }
      }
      if (s->wm_protocols != XCB_ATOM_NONE && s->wm_delete != XCB_ATOM_NONE) {
-@@ -1157,4 +1185,83 @@
+@@ -1536,4 +1564,83 @@
  }
  
 +UI_LINUX_INTERNAL void push_drag(LinuxShell *s, uint32_t kind, double x_pt, double y_pt, uint32_t mods, const uint8_t *uris, size_t len);
@@ -1477,7 +1474,7 @@
 +
  UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
      X11ClipState *cs = x11_clip_find(s);
-@@ -1166,5 +1273,6 @@
+@@ -1546,5 +1653,6 @@
          if (type == XCB_CLIENT_MESSAGE) {
              const xcb_client_message_event_t *cm = (const xcb_client_message_event_t *)ev;
 -            if (s->wm_protocols != XCB_ATOM_NONE && s->wm_delete != XCB_ATOM_NONE
@@ -1485,37 +1482,27 @@
 +            } else if (s->wm_protocols != XCB_ATOM_NONE && s->wm_delete != XCB_ATOM_NONE
                  && cm->type == s->wm_protocols && cm->data.data32[0] == s->wm_delete) {
                  ui_linux_push(s, (HostEvent){ .kind = EV_QUIT, .t_ns = mono_ns() });
-@@ -1219,6 +1327,7 @@
-             if (!s->ignores_mouse) {
-                 const xcb_button_press_event_t *bp = (const xcb_button_press_event_t *)ev;
--                if (bp->detail == 1) {
--                    push_point(s, type == XCB_BUTTON_PRESS ? EV_DOWN : EV_UP, x11_pointer_mods(s, bp->state),
-+                if (bp->detail == 1 || bp->detail == 3) {
-+                    push_point(s, type == XCB_BUTTON_PRESS ? EV_DOWN : EV_UP,
-+                               x11_pointer_mods(s, bp->state) | (bp->detail == 3 ? 1u << 16 : 0u),
-                                bp->event_x / effective_scale(s), bp->event_y / effective_scale(s));
-                 } else if (type == XCB_BUTTON_PRESS && (bp->detail == 4 || bp->detail == 5)) {
-@@ -1241,4 +1350,5 @@
+@@ -1659,4 +1767,5 @@
          } else if (type == XCB_SELECTION_NOTIFY) {
              const xcb_selection_notify_event_t *sn = (const xcb_selection_notify_event_t *)ev;
 +            if (cs && sn->selection == cs->dnd_selection && sn->property == cs->dnd_prop && sn->property != XCB_ATOM_NONE) x11_drag_read(s, cs);
              if (cs && cs->reading && sn->selection == cs->atom_clipboard && sn->requestor == s->xwin && sn->target == cs->read_target) {
                  if (sn->property == XCB_ATOM_NONE) {
-@@ -1316,5 +1426,5 @@
+@@ -1776,5 +1885,5 @@
  }
  
 -UI_LINUX_INTERNAL uint64_t x11_clipboard_write(LinuxShell *s, const uint8_t *text, size_t len) {
 +UI_LINUX_INTERNAL uint64_t x11_clipboard_write(LinuxShell *s, const uint8_t *text, size_t len, bool files) {
      if (!s || !s->xcb || !s->xwin || (len > 0u && !text) || len > X11_CLIP_MAX) return 0uLL;
      if (xcb_connection_has_error(s->xcb)) { shell_die(s); return 0uLL; }
-@@ -1343,4 +1453,5 @@
+@@ -1815,4 +1924,5 @@
      cs->buf = dup;
      cs->len = len;
 +    cs->files = files;
      cs->has_local = true;
      cs->owns_sel = false;
-@@ -1355,8 +1466,8 @@
-         free(own);
+@@ -1831,8 +1941,8 @@
+         pthread_mutex_unlock(&g_x11_clip_mu);
      }
 -    return 1uLL;
 +    return !files || cs->owns_sel;
@@ -1525,32 +1512,37 @@
 +UI_LINUX_INTERNAL uint64_t x11_clipboard_read(LinuxShell *s, uint8_t *out, uint64_t cap, bool files) {
      if (!s || !s->xcb || !s->xwin) return 0uLL;
      if (xcb_connection_has_error(s->xcb)) { shell_die(s); return 0uLL; }
-@@ -1365,5 +1476,6 @@
+@@ -1841,4 +1951,5 @@
      pump_x11(s);
      if (s->dead || xcb_connection_has_error(s->xcb)) { shell_die(s); return 0uLL; }
--    if (cs->owns_sel) return x11_clip_copy_out(cs->buf, cs->len, out, cap);
-+    if (cs->owns_sel) return files == cs->files ? x11_clip_copy_out(cs->buf, cs->len, out, cap) : 0;
 +    if (files) x11_clip_clear_pend(cs);
      if (out && cap > 0uLL && cs->pend && cs->pend_len > 0u) {
          bool fresh = (mono_ns() - cs->pend_ns) <= X11_CLIP_PEND_TTL_NS;
-@@ -1375,5 +1487,5 @@
+@@ -1850,5 +1961,5 @@
      }
-     if (cs->atom_clipboard == XCB_ATOM_NONE || cs->atom_prop == XCB_ATOM_NONE) {
+     if (cs->atom_clipboard == XCB_ATOM_NONE) {
 -        return cs->has_local ? x11_clip_copy_out(cs->buf, cs->len, out, cap) : 0uLL;
 +        return cs->has_local && files == cs->files ? x11_clip_copy_out(cs->buf, cs->len, out, cap) : 0uLL;
      }
      xcb_get_selection_owner_reply_t *own = xcb_get_selection_owner_reply(
-@@ -1382,7 +1494,7 @@
-     xcb_window_t owner_win = own ? own->owner : XCB_WINDOW_NONE;
-     free(own);
+@@ -1867,7 +1978,7 @@
+         pthread_mutex_unlock(&g_x11_clip_mu);
+     }
 -    if (owner_win == s->xwin) return x11_clip_copy_out(cs->buf, cs->len, out, cap);
-+    if (owner_win == s->xwin) return files == cs->files ? x11_clip_copy_out(cs->buf, cs->len, out, cap) : 0;
++    if (owner_win == s->xwin) return files == cs->files ? x11_clip_copy_out(cs->buf, cs->len, out, cap) : 0uLL;
      if (owner_win == XCB_WINDOW_NONE) {
 -        return cs->has_local ? x11_clip_copy_out(cs->buf, cs->len, out, cap) : 0uLL;
 +        return cs->has_local && files == cs->files ? x11_clip_copy_out(cs->buf, cs->len, out, cap) : 0uLL;
      }
      // Another client owns CLIPBOARD; discard any local fallback so stale text is never pasted.
-@@ -1395,6 +1507,6 @@
+@@ -1881,5 +1992,5 @@
+     }
+     uint64_t peer_copied = 0uLL;
+-    if (x11_clip_copy_peer(s, owner_win, cs->atom_clipboard, out, cap, &peer_copied)) {
++    if (x11_clip_copy_peer(s, owner_win, cs->atom_clipboard, files, out, cap, &peer_copied)) {
+         return peer_copied;
+     }
+@@ -1887,6 +1998,6 @@
      xcb_atom_t targets[3] = { cs->atom_utf8, cs->atom_text_plain_utf8, XCB_ATOM_STRING };
      int xfd = xcb_get_file_descriptor(s->xcb);
 -    for (uint32_t ti = 0u; ti < 3u; ti++) {
@@ -1559,7 +1551,7 @@
 +        xcb_atom_t tgt = files ? cs->atom_uri : targets[ti];
          if (tgt == XCB_ATOM_NONE) continue;
          xcb_delete_property(s->xcb, s->xwin, cs->atom_prop);
-@@ -1663,2 +1775,14 @@
+@@ -2283,2 +2394,14 @@
  typedef int ui_linux_x11_stub_t;
  #endif
 +

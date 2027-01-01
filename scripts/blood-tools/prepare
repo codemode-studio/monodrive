@@ -4,7 +4,7 @@ cd "$(dirname "$0")"
 root=$(cd ../.. && pwd)
 "$1" pkg fetch >&2
 
-# Blood 0.0.22 needs local fixes for native events, file clipboard formats
+# Blood 0.0.30 needs local fixes for native events, file clipboard formats
 # and accessible control names. Keep the verified package cache pristine.
 stamp=$(cat package.lock *.patch prepare | cksum)
 pkg="$root/app/pkg"
@@ -14,7 +14,7 @@ fi
 stage=$(mktemp -d "$root/app/.blood-stage.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
 while read -r hash path; do
-  src=".blood/pkgs/$hash"
+  src="$BLOOD_CACHE_DIR/v1/pkgs/$hash"
   dest="$stage/$path"
   mkdir -p "$dest"
   cp -R "$src/." "$dest/"
@@ -24,8 +24,7 @@ while read -r hash path; do
 done < <(awk -F'"' '/hash: /{hash=substr($2,8)} /path: "pkg\//{print hash, $2}' package.lock)
 chmod -R u+w "$stage/pkg"
 find "$stage/pkg" -name '*_tests.blood' -delete
-patch -s -d "$stage/pkg/ui" -p0 --no-backup-if-mismatch < accessibility.patch
-patch -s -d "$stage/pkg/ui" -p0 --no-backup-if-mismatch < pointer.patch
+patch -s -d "$stage/pkg/ui" -p0 --no-backup-if-mismatch < ui.patch
 patch -s -d "$stage/pkg/ui/app" -p0 --no-backup-if-mismatch < runner.patch
 patch -s -d "$stage/pkg/ui/linux" -p0 --no-backup-if-mismatch < linux.patch
 patch -s -d "$stage/pkg/ui/mac" -p0 --no-backup-if-mismatch < macos.patch

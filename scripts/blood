@@ -7,19 +7,21 @@ root=$PWD
 build=$root/target/blood
 mkdir -p "$build/tmp"
 export TMPDIR=$build/tmp BLOOD_HOME=${BLOOD_HOME:-$build/home}
-version=0.0.22
+# Blood refuses a package cache inside the checkout.
+export BLOOD_CACHE_DIR=${BLOOD_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/blood}
+version=0.0.30
 case "$(uname -sm)" in
   "Linux x86_64")
     host=linux-x86_64
-    compiler_sha=f2189452575967f00d754e8a9c67dc6a915f9d8e8110b65514dcf52547e20b7b
+    compiler_sha=634709a5df3dcea0b6922ad6d48c426cfe92987f1457c4a13e678ab4915cf1ab
     gpu_sha=95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a ;;
   "Linux aarch64")
     host=linux-arm64
-    compiler_sha=2a40114ff137097ea3910351f8859762712af567d5d4387ccf92ed15071da468
+    compiler_sha=db755c912a1de54152ba1cb7bebcc0cf7266356416df4f29e650df3bae96a387
     gpu_sha=015fcdf1dbae82e614a783cc38017e5399ae0927a889fe9b69c9b664bc61b47a ;;
   "Darwin arm64")
     host=macos-arm64
-    compiler_sha=c25990eff1787df0a1be04a66173f5f46c32d0c9c90766ec3b28a70d6f17d5c4 ;;
+    compiler_sha=302e8fa1c7cdf15822870f8c4577eb7fd1f4796f06beedba6f545f2ac55007ed ;;
   *) echo "No Blood $version toolchain for $(uname -sm)" >&2; exit 1 ;;
 esac
 
@@ -91,7 +93,7 @@ case "$verb" in
     cd "$caller"
     exec "$build/monodrive" "$@" ;;
   build) exec "$tools/blood" build "${db[@]}" ${flags[@]+"${flags[@]}"} monodrive.main -o "$build/monodrive" "$@" ;;
-  lint) exec "$tools/blood" lint "${db[@]}" monodrive "$@" ;;
+  check|lint) exec "$tools/blood" "$verb" "${db[@]}" monodrive "$@" ;;
   test)
     if [[ $# -eq 0 ]]; then set -- monodrive; fi
     exec "$tools/blood" test "${db[@]}" --release "$@" ;;

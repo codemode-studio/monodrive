@@ -10,7 +10,7 @@ enum Tip { Above, Below }
 /// The control the pointer is over, for the card that names it.
 struct Hint { id: ui.Id, title: str, keys: str, at: Tip, over: ui.Rect }
 
-priv const TIP_REST: ui.motion.Spring = ui.motion.Spring { duration: 0.6, bounce: 0.0 }
+priv const TIP_REST: motion.Spring = motion.Spring { duration: 0.6, bounce: 0.0 }
 
 /// Names the control just closed: `title`, and the shortcut after it.
 fn hinted(mut v: ui.View<Intent>, t: Theme, title: str, keys: str, at: Tip) {

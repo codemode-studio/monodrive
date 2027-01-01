@@ -451,6 +451,7 @@ pub fn mac_form_for(key: ui.KeyIn, mods: ui.Mods, os: std.os.Os) -> Option<str> 
         .Escape => "escape"
         .Backspace => "backspace"
         .Space => "space"
+        .Insert => "insert"
         .Delete => "delete"
         .Home => "home"
         .End => "end"
@@ -705,6 +706,7 @@ priv fn parse_named_key(raw: str, start: u64, end: u64) -> Option<ui.KeyIn> {
     if eq_ascii_ci(raw, start, end, "escape") { return .Some(ui.KeyIn.Escape) }
     if eq_ascii_ci(raw, start, end, "backspace") { return .Some(ui.KeyIn.Backspace) }
     if eq_ascii_ci(raw, start, end, "space") { return .Some(ui.KeyIn.Space) }
+    if eq_ascii_ci(raw, start, end, "insert") { return .Some(ui.KeyIn.Insert) }
     if eq_ascii_ci(raw, start, end, "delete") { return .Some(ui.KeyIn.Delete) }
     if eq_ascii_ci(raw, start, end, "home") { return .Some(ui.KeyIn.Home) }
     if eq_ascii_ci(raw, start, end, "end") { return .Some(ui.KeyIn.End) }
@@ -821,6 +823,7 @@ priv fn push_mac_label(mut out: str, key: ui.KeyIn, m: PhysMods) {
         .Escape => out.push("⎋")
         .Tab => out.push("⇥")
         .Backspace => out.push("⌫")
+        .Insert => out.push("Insert")
         .Delete => out.push("⌦")
         .Space => out.push("Space")
         .PageUp => out.push("⇞")
@@ -852,6 +855,7 @@ priv fn push_non_mac_label(mut out: str, key: ui.KeyIn, m: PhysMods, is_win: boo
         .Escape => out.push("Esc")
         .Tab => out.push("Tab")
         .Backspace => out.push("Backspace")
+        .Insert => out.push("Insert")
         .Delete => out.push("Delete")
         .Space => out.push("Space")
         .PageUp => out.push("Page Up")

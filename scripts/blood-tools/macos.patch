@@ -1,6 +1,6 @@
 --- shell_mac.m
 +++ shell_mac.m
-@@ -1355,13 +1355,88 @@
+@@ -1479,8 +1479,11 @@
  #endif
  
 -@interface UiMetalView : NSView <NSTextInputClient> {
@@ -11,9 +11,10 @@
 +// The press a drag of files out of the window starts from, and whether one is under way.
 +@property (nonatomic, strong) NSEvent *lastPress;
 +@property (nonatomic, assign) BOOL dragsFiles;
+ - (void)pushNonPanelMouseDown:(NSEvent *)e button:(uint32_t)button;
  @end
- 
- static uint32_t translate_mods(NSEventModifierFlags flags);
+@@ -1544,5 +1547,77 @@
+ static void shell_restore_traffic_lights(MacShell *s, NSWindow *win);
  
 +extern void monodrive_drag_event(uint64_t host, uint32_t kind, float x, float y, uint32_t mods,
 +                                 const uint8_t *uris, size_t len);
@@ -90,13 +91,13 @@
 +}
  - (CALayer *)makeBackingLayer { return [CAMetalLayer layer]; }
  - (BOOL)isFlipped { return YES; }
-@@ -1388,4 +1463,5 @@
- 
+@@ -1586,4 +1661,5 @@
+ }
  - (void)mouseDown:(NSEvent *)e {
 +    self.lastPress = e;
-     {
-         BORROW_SHELL(s, self.shellHandle);
-@@ -1861,4 +1937,19 @@
+     [self pushNonPanelMouseDown:e button:UI_BUTTON_LEFT];
+     [super mouseDown:e];
+@@ -2144,4 +2220,19 @@
  }
  
 +extern uint8_t monodrive_send(const uint8_t *bytes, size_t len);
@@ -116,7 +117,7 @@
 +
  // Process-wide application delegate initialized once across all open shells.
  @interface UiAppDelegate : NSObject <NSApplicationDelegate>
-@@ -1867,4 +1958,14 @@
+@@ -2152,4 +2243,14 @@
  
  @implementation UiAppDelegate
 +- (void)application:(NSApplication *)sender openURLs:(NSArray<NSURL *> *)urls {
@@ -131,80 +132,23 @@
 +}
  - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender {
      (void)sender;
-@@ -2201,5 +2302,5 @@
- }
- 
--static void ensure_app_initialized(NSString *title) {
-+static void ensure_app_initialized(void) {
-     if (g_app_inited) return;
-     [NSApplication sharedApplication];
-@@ -2208,5 +2309,9 @@
+@@ -3057,4 +3158,6 @@
      g_app_delegate = [[UiAppDelegate alloc] init];
      [NSApp setDelegate:g_app_delegate];
--    build_native_menus(g_app_delegate, title);
-+    NSString *bundleID = NSBundle.mainBundle.bundleIdentifier;
++    NSString *bundleID = bundle.bundleIdentifier;
 +    if (bundleID.length) NSRegisterServicesProvider(g_app_delegate, bundleID);
-+    NSString *appName = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleDisplayName"]
-+        ?: [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleName"] ?: @"Monodrive";
-+    build_native_menus(g_app_delegate, appName);
+     build_native_menus(g_app_delegate, resolve_app_name(bundle));
      [NSApp finishLaunching];
-     NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
-@@ -2340,5 +2445,5 @@
-         // A title that is not UTF-8 still names the window: the process's own name stands in.
-         if (!tstr || tstr.length == 0) tstr = [[NSProcessInfo processInfo] processName];
--        ensure_app_initialized(tstr);
-+        ensure_app_initialized();
-         s->launch_prev_pid = g_launch_prev_pid;
- 
-@@ -2445,4 +2550,5 @@
+@@ -3316,4 +3419,5 @@
          // contentsGravity to top-left instead of kCAGravityResize (preventing frame stretch).
          UiMetalView *mv = [[UiMetalView alloc] initWithFrame:rect];
 +        [mv registerForDraggedTypes:@[NSPasteboardTypeFileURL]];
          mv.shellHandle = handle;
          mv.layerContentsPlacement = NSViewLayerContentsPlacementTopLeft;
-@@ -2960,5 +3066,5 @@
-                                 dst->pointer_on_sibling = false;
-                                 NSPoint pt = [dst->metal_view convertPoint:e.locationInWindow fromView:nil];
--                                inbox_push(dst, (HostEvent){ .kind = 3u, .a = (int32_t)lround(pt.x * inv_ui * 16.0), .b = (int32_t)lround(pt.y * inv_ui * 16.0), .t_ns = ts });
-+                                inbox_push(dst, (HostEvent){ .kind = 3u, .mods = translate_mods(e.modifierFlags), .a = (int32_t)lround(pt.x * inv_ui * 16.0), .b = (int32_t)lround(pt.y * inv_ui * 16.0), .t_ns = ts });
-                             }
-                             // Forward standard-window motion to AppKit (matching LeftMouseDown/Up and
-@@ -3036,5 +3142,5 @@
-                             if (dst->metal_view) {
-                                 NSPoint pt = [dst->metal_view convertPoint:e.locationInWindow fromView:nil];
--                                inbox_push(dst, (HostEvent){ .kind = 5u, .a = (int32_t)lround(pt.x * inv_ui * 16.0), .b = (int32_t)lround(pt.y * inv_ui * 16.0), .t_ns = ts });
-+                                inbox_push(dst, (HostEvent){ .kind = 5u, .mods = translate_mods(e.modifierFlags), .a = (int32_t)lround(pt.x * inv_ui * 16.0), .b = (int32_t)lround(pt.y * inv_ui * 16.0), .t_ns = ts });
-                                 if (!NSPointInRect(pt, dst->metal_view.bounds)) {
-                                     inbox_push(dst, (HostEvent){ .kind = 3u, .a = -16, .b = -16, .t_ns = ts });
-@@ -3064,5 +3170,5 @@
-                                 dst->pointer_on_sibling = false;
-                                 NSPoint pt = [dst->metal_view convertPoint:e.locationInWindow fromView:nil];
--                                inbox_push(dst, (HostEvent){ .kind = 3u, .a = (int32_t)lround(pt.x * inv_ui * 16.0), .b = (int32_t)lround(pt.y * inv_ui * 16.0), .t_ns = ts });
-+                                inbox_push(dst, (HostEvent){ .kind = 3u, .mods = translate_mods(e.modifierFlags), .a = (int32_t)lround(pt.x * inv_ui * 16.0), .b = (int32_t)lround(pt.y * inv_ui * 16.0), .t_ns = ts });
-                             }
-                             bool precise = e.hasPreciseScrollingDeltas;
-@@ -3078,6 +3184,17 @@
-                         }
-                     } else if (t == NSEventTypeRightMouseDown || t == NSEventTypeRightMouseUp || t == NSEventTypeRightMouseDragged) {
-+                        bool handled = false;
-+                        if (dst->metal_view && !has_sibling) {
-+                            NSPoint pt = [dst->metal_view convertPoint:e.locationInWindow fromView:nil];
-+                            handled = NSPointInRect(pt, dst->metal_view.bounds);
-+                            if (handled && t != NSEventTypeRightMouseDragged) {
-+                                inbox_push(dst, (HostEvent){ .kind = t == NSEventTypeRightMouseDown ? 4u : 5u,
-+                                    .mods = translate_mods(e.modifierFlags) | (1u << 16),
-+                                    .a = (int32_t)lround(pt.x * inv_ui * 16.0),
-+                                    .b = (int32_t)lround(pt.y * inv_ui * 16.0), .t_ns = ts });
-+                            }
-+                        }
-                         bool over_overlay = overlay_active && shell_hit_view(dst, e.locationInWindow) == dst->overlay_metal_view;
--                        if (!over_overlay) {
-+                        if (!handled && !over_overlay) {
-                             end_shell_borrow(dst);
-                             dst = NULL;
-@@ -3616,4 +3733,87 @@
+@@ -4628,4 +4732,87 @@
+     }
  }
- 
++
 +static NSInteger monodrive_pasteboard_change = -1;
 +
 +uint64_t monodrive_files_owned(uint64_t host) {
@@ -287,13 +231,5 @@
 +        return data.length;
 +    }
 +}
-+
+ 
  uint64_t blood_ui_clipboard_read(uint64_t host, uint8_t *out, uint64_t cap) {
-     BORROW_SHELL(s, host);
-@@ -4102,5 +4302,5 @@
-     BORROW_SHELL(s, host);
-     if (!s || scale_milli == 0uLL) return 0u;
--    if (scale_milli < 750uLL) scale_milli = 750uLL;
-+    if (scale_milli < 500uLL) scale_milli = 500uLL;
-     // Panels resize to their logical content. Document windows zoom in place.
-     if (s->is_panel) {

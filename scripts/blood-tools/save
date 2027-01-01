@@ -3,18 +3,25 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 pkg=../../app/pkg/ui
-hash=$(awk -F'"' '/hash: /{h=substr($2,8)} /path: /{if($2=="pkg/ui")print h}' package.lock)
-for pair in linux:linux macos:mac; do
-  name=${pair%%:*} dir=${pair##*:}
-  src=.blood/pkgs/$hash/$dir
-  : > "$name.patch"
+cache=${BLOOD_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/blood}/v1/pkgs
+
+# save <patch> <locked path> <folder in it> <find options>
+save() {
+  local hash src dir file old
+  hash=$(awk -F'"' -v path="$2" '/hash: /{h=substr($2,8)} /path: /{if($2==path)print h}' package.lock)
+  src=$cache/$hash/$3 dir=../../app/$2/$3
+  : > "$1"
   while read -r file; do
     if [[ -e "$src/$file" ]]; then old=$src/$file; else old=/dev/null; fi
-    diff -U2 "$old" "$pkg/$dir/$file" | sed "1s#.*#--- $file#;2s#.*#+++ $file#" >> "$name.patch" || true
-  done < <(cd "$pkg/$dir" && find . -maxdepth 1 -type f ! -name '*.orig' ! -name '*.rej' | sed 's#^\./##' | sort)
-done
-# The runner is a package of its own.
-hash=$(awk -F'"' '/hash: /{h=substr($2,8)} /path: /{if($2=="pkg/ui/app")print h}' package.lock)
-diff -U2 ".blood/pkgs/$hash/runner.blood" "$pkg/app/runner.blood" | sed '1s#.*#--- runner.blood#;2s#.*#+++ runner.blood#' > runner.patch || true
+    diff -U2 "$old" "$dir/$file" | sed "1s#.*#--- $file#;2s#.*#+++ $file#" >> "$1" || true
+  done < <(cd "$dir" && find . "${@:4}" -type f ! -name package.blood ! -name '*.orig' ! -name '*.rej' | sed 's#^\./##' | sort)
+}
+save linux.patch pkg/ui linux -maxdepth 1
+save macos.patch pkg/ui mac -maxdepth 1
+# The packages nested in it are separate, with sources of their own.
+nested=()
+while read -r path; do nested+=(! -path "./${path#pkg/ui/}/*"); done < <(awk -F'"' '/path: "pkg\/ui\//{print $2}' package.lock)
+save ui.patch pkg/ui . ! -path './linux/*' ! -path './mac/*' "${nested[@]}"
+save runner.patch pkg/ui/app . -maxdepth 1
 stamp=$(cat package.lock *.patch prepare | cksum)
 echo "$stamp" > ../../app/pkg/.monodrive

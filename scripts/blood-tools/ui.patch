@@ -1,0 +1,87 @@
+--- a11y.blood
++++ a11y.blood
+@@ -1063,5 +1063,6 @@
+         let raw_llen = if k is .Text || k is .Button { decl.text_len[i] } else { 0u32 }
+         let (label_at, label_len) = explicit_label
+-            ?? (field_label ?? (alt_label ?? (decl.text_at[i], raw_llen)))
++            ?? (field_label ?? (alt_label ?? (if clickable && raw_llen == 0u32 { (vat, vlen) } else { (decl.text_at[i], raw_llen) })))
++        if clickable && label_len > 0u32 && label_len == vlen && label_at == vat { vlen = 0u32 }
+         if decl.has_routes && (k is ui.engine.Kind.Text) && label_len > 0u32
+             && !is_interactive && a.vis_text.len() < ui.NO_NODE.to_u64() {
+--- host/abi.blood
++++ host/abi.blood
+@@ -279,5 +279,5 @@
+ 
+ /// Minimum UI scale accepted by `WindowHost.set_ui_scale` (milli-units; `1000` = `1.0x`).
+-pub const UI_SCALE_MIN_MILLI: u64 = 750u64
++pub const UI_SCALE_MIN_MILLI: u64 = 500u64
+ /// Maximum UI scale for floating panels and overlays (`FloatingPanel` and `OverlayHud`).
+ pub const UI_SCALE_PANEL_MAX_MILLI: u64 = 1600u64
+--- step.blood
++++ step.blood
+@@ -2754,4 +2754,13 @@
+ }
+ 
++priv fn captured_event<Msg>(w: ui.Scene<Msg>, move kind: ui.InputKind, x: f32, y: f32, rect: ui.Rect, mods: ui.Mods, time_ns: u64) -> ui.InputEvent {
++    let ev = make_pos_ev(move kind, x, y, rect, mods, time_ns)
++    ev.captured_over = .Some(match w.pick(.Control, x, y) {
++        .Some(pick) => ui.Id { bits: pick.target.owner.key }
++        .None => ui.Id.none()
++    })
++    move ev
++}
++
+ priv fn make_focus_ev(move kind: ui.InputKind, rect: ui.Rect, mods: ui.Mods, time_ns: u64) -> ui.InputEvent {
+     ui.InputEvent { kind: move kind, x: 0.0, y: 0.0, rect, mods, time_ns }
+@@ -3623,4 +3632,7 @@
+                     w.eph.pointer_x = x
+                     w.eph.pointer_y = y
++                    let dx = x - w.eph.input_clicks.last_x
++                    let dy = y - w.eph.input_clicks.last_y
++                    if dx * dx + dy * dy >= 16.0 { w.eph.input_clicks.reset() }
+                     if member_wants_input(w.members, ig.owner, ui.InputMask.of(.Move)) {
+                         let rect = match w.input_rect_for(ig.owner.key) {
+@@ -3628,5 +3640,6 @@
+                             .None => ig.rect
+                         }
+-                        let p = start_probe(mut d, mut w, ig.owner.key, .MoveCaptured, make_pos_ev(.Move, x, y, rect, meta.mods, meta.time_ns))
++                        let event = captured_event(w, .Move, x, y, rect, meta.mods, meta.time_ns)
++                        let p = start_probe(mut d, mut w, ig.owner.key, .MoveCaptured, move event)
+                         return (move d, move p)
+                     }
+@@ -3678,5 +3691,6 @@
+                             .None => ig.rect
+                         }
+-                        let p = start_probe(mut d, mut w, ig.owner.key, .UpCaptured { target, button: meta.button, started_on_top: ig.started_on_top, x, y }, make_pos_ev(.Up { button: meta.button }, x, y, rect, meta.mods, meta.time_ns))
++                        let event = captured_event(w, .Up { button: meta.button }, x, y, rect, meta.mods, meta.time_ns)
++                        let p = start_probe(mut d, mut w, ig.owner.key, .UpCaptured { target, button: meta.button, started_on_top: ig.started_on_top, x, y }, move event)
+                         return (move d, move p)
+                     }
+--- ui_host_abi.h
++++ ui_host_abi.h
+@@ -98,5 +98,5 @@
+ // UI_SCALE_PANEL_MAX_MILLI; standard document windows allow up to UI_SCALE_MAX_MILLI.
+ // Matches ui.UI_SCALE_{MIN,PANEL_MAX,MAX}_MILLI in pkg/ui/host/abi.blood.
+-#define UI_SCALE_MIN_MILLI       750uLL
++#define UI_SCALE_MIN_MILLI       500uLL
+ #define UI_SCALE_PANEL_MAX_MILLI 1600uLL
+ #define UI_SCALE_MAX_MILLI       2000uLL
+--- view.blood
++++ view.blood
+@@ -1769,4 +1769,5 @@
+ @derive(Eq)
+ pub struct InputEvent {
++    pub captured_over: Option<ui.Id> = .None
+     pub kind: ui.InputKind
+     pub x: f32
+--- window/shell.blood
++++ window/shell.blood
+@@ -1170,5 +1170,7 @@
+ 
+ priv fn stage_a11y(mut sh: ui.Window, a: ui.engine.Access) {
+-    let focus = if sh.a11y_dirty {
++    let focus = if std.os.target() == .Linux {
++        a.pack_full(mut sh.a11y_nodes, mut sh.a11y_removed, mut sh.a11y_bytes)
++    } else if sh.a11y_dirty {
+         a.pack_coalesced(mut sh.a11y_nodes, mut sh.a11y_removed, mut sh.a11y_bytes)
+     } else {

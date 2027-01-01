@@ -1,6 +1,6 @@
 --- runner.blood
 +++ runner.blood
-@@ -799,4 +799,13 @@
+@@ -812,4 +812,13 @@
  }
  
 +/// The control drawn at a point of window `id`, and where it is; none off every control.
@@ -14,12 +14,3 @@
 +
  /// Invokes `body` with the mutable `ui.Window` for `id` (e.g. for GPU media cleanup or
  /// host-specific window knobs). Returns `false` if `id` is not open.
-@@ -1995,4 +2004,8 @@
-         let .Some(ix) = find_live_seq(r, seq) else { continue }
-         if ev.kind == ui.engine.EV_QUIT {
-+            if (ev.mods & ui.QUIT_APP) != 0u32 && r.sh.quit_msg.is_some() {
-+                let _ = queue_on_quit_once(mut r)
-+                continue
-+            }
-             let wid = r.live[ix].id
-             let slot_seq = r.live[ix].seq

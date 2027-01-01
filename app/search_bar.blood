@@ -202,7 +202,7 @@ fn Browser.handle_search_bar(mut b: Browser, move intent: SearchBarIntent) {
         }
         .BackIntoChips => {
             let f = b.overlays.search_bar.field
-            if b.overlays.search_bar.terms.is_empty() || !f.selection.empty() || f.selection.caret != 0 { return }
+            if b.overlays.search_bar.terms.is_empty() || !f.selection.is_empty() || f.selection.caret != 0 { return }
             b.overlays.search_bar.selected_chip = .Some(b.overlays.search_bar.terms.len() - 1)
             b.overlays.search_bar.chip_menu = .None
             b.overlays.search_bar.completions = SearchCompletions {}
@@ -653,7 +653,7 @@ fn draw_search_field(mut v: ui.View<Intent>, b: Browser, t: Theme, p: Pane) {
                 v.key(.Enter, ui.Mods {}, .Overlay(.SearchBar(.AcceptCompletion(.None))))
                 v.key(.Escape, ui.Mods {}, .Overlay(.SearchBar(.DismissCompletions)))
             }
-            if !sb.terms.is_empty() && sb.field.selection.empty() && sb.field.selection.caret == 0 {
+            if !sb.terms.is_empty() && sb.field.selection.is_empty() && sb.field.selection.caret == 0 {
                 v.key(.Left, ui.Mods {}, .Overlay(.SearchBar(.BackIntoChips)))
                 v.key(.Backspace, ui.Mods {}, .Overlay(.SearchBar(.BackIntoChips)))
             }
