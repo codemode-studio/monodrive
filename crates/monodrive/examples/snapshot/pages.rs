@@ -230,7 +230,11 @@ pub(super) fn worktrees_fixture(home: &Path, empty: bool) -> gpui::Result<Places
         home: home.to_path_buf(),
         applications: Vec::new(),
         drives: Arc::new(MadeUp),
-        remote: Arc::new(Connections::new(store.clone(), local_sftp())),
+        remote: Arc::new(Connections::new(
+            store.clone(),
+            local_sftp(),
+            Arc::new(MadeUpDevices::default()),
+        )),
         previews: support.join("previews"),
         root: support.join("disk"),
     };
@@ -622,7 +626,11 @@ pub(super) fn overview_fixture(
     });
     std::fs::write(home.join("overview.json"), serde_json::to_vec(&saved)?)?;
     Ok(Places {
-        remote: Arc::new(Connections::new(store.clone(), local_sftp())),
+        remote: Arc::new(Connections::new(
+            store.clone(),
+            local_sftp(),
+            Arc::new(MadeUpDevices::default()),
+        )),
         previews: home.join("previews"),
         store,
         trash,

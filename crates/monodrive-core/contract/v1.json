@@ -5430,6 +5430,7 @@
                   "type": "boolean"
                 },
                 "path": {
+                  "description": "Where it's mounted, or `id:/` for a phone or camera that isn't.",
                   "type": "string"
                 },
                 "read_only": {

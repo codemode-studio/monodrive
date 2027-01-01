@@ -10,6 +10,7 @@
 use crate::downloads::{self, State as DownloadState};
 use crate::format::{format_bytes, grouped, short_reason};
 use crate::menu;
+use crate::system::source_name;
 use crate::theme::{
     self, ButtonLook, accent, circle_button, content, danger, icon, progress_fill, progress_track,
     row_icon_button, text_button,
@@ -469,7 +470,7 @@ impl Jobs {
                         .items_center()
                         .gap_2()
                         .text_size(px(theme::TEXT_BODY))
-                        .child(div().flex_1().min_w_0().truncate().child(title(job)))
+                        .child(div().flex_1().min_w_0().truncate().child(title(job, cx)))
                         .children(close.map(|label| {
                             theme::tip(
                                 row_icon_button(
@@ -792,7 +793,7 @@ impl Render for Jobs {
 
 /// "Copying 3 items to Inbox", or "Copied" once it's done: what it does,
 /// to what, and where.
-pub fn title(job: &Job) -> String {
+pub fn title(job: &Job, cx: &App) -> String {
     if job.kind == JobKind::Erase {
         return match job.state {
             State::Completed => "Emptied the Trash",
@@ -828,12 +829,12 @@ pub fn title(job: &Job) -> String {
     if job.kind == JobKind::Worktree {
         return format!("{verb} {what}");
     }
-    // The server's side prints as `source:/path`.
+    // A server's or device's side prints as `source:/path`.
     let on_server = |label: &Path| {
         let label = label.to_string_lossy();
         let (source, path) = label.split_once(':').unwrap_or((&label, ""));
         let name = path.rsplit('/').find(|part| !part.is_empty());
-        (source.to_owned(), name.map(str::to_owned))
+        (source_name(source, cx), name.map(str::to_owned))
     };
     match job.transfer() {
         Some(Transfer::Upload) => match on_server(&job.into) {
@@ -911,7 +912,7 @@ fn emptied(job: &Job) -> String {
 
 /// What a job's toast says once it ends: its title, and for a stopped one
 /// what it left in the Trash.
-pub fn report(job: &Job) -> String {
+pub fn report(job: &Job, cx: &App) -> String {
     if job.kind == JobKind::Erase {
         return emptied(job);
     }
@@ -927,7 +928,7 @@ pub fn report(job: &Job) -> String {
             items(job.tasks.len())
         );
     }
-    let said = title(job);
+    let said = title(job, cx);
     // Core's words for an unfinished item it trashed, the only way a task
     // says so.
     let trashed = job.tasks.iter().any(

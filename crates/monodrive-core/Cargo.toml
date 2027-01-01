@@ -77,6 +77,8 @@ windows-sys = { version = "0.61", features = ["Wdk_Storage_FileSystem", "Win32_F
 # Unix sockets, which Windows has but std doesn't offer there: the operation
 # owner's.
 uds_windows = "1.2"
+# Lists and reads phones and cameras, through the COM API Explorer uses.
+windows = { version = "0.62", features = ["Win32_Devices_DeviceAndDriverInstallation", "Win32_Devices_PortableDevices", "Win32_Foundation", "Win32_System_Com_StructuredStorage", "Win32_System_Variant"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # Asks GVfs which phones and shares are mounted; the app already builds it.

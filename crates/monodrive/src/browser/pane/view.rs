@@ -818,7 +818,7 @@ impl Pane {
             return None;
         }
         if self.showing_remote() {
-            let status = self.remote_status();
+            let status = self.remote_status(cx);
             let most = (self.chrome.width - PATH_BAR_CHROME).max(0.);
             let taken =
                 text_width(&status, theme::TEXT_SMALL, FontWeight::NORMAL, window) + 2. * 12.;

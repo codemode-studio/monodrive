@@ -173,6 +173,7 @@ impl Browser {
             scopes: self.pane().update(cx, |pane, _| pane.scopes()),
             favorites: self.sidebar.places.clone(),
             volumes: self.sidebar.all_volumes.clone(),
+            devices: self.sidebar.devices.clone(),
             servers: self.sidebar.servers.clone(),
             files: self.pane().read(cx).chosen(),
             tabs: self.tab_choices(cx),
@@ -202,7 +203,7 @@ impl Browser {
             .map(|(ix, tab)| {
                 let pane = tab.focused().read(cx);
                 let title = tab.title(cx);
-                if let Some(at) = pane.remote_folder() {
+                if let Some(at) = pane.remote_into() {
                     let why_no_copy = from_server.then(|| {
                         concat!(
                             "Copy between a server and ",

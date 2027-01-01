@@ -9,6 +9,7 @@ use crate::disk::{Watch, lock, try_lock};
 use crate::os_ext::CommandExt as _;
 #[cfg(unix)]
 use crate::os_ext::{MetadataExt, PermissionsExt};
+use crate::remote::devices::{self, Devices};
 use crate::remote::{Connector, ssh};
 use crate::user_commands::{self, Run, Runs};
 use serde::{Deserialize, Serialize};
@@ -81,11 +82,16 @@ impl Owner {
     /// Takes ownership of `paths.state`, settles what the last owner left
     /// unfinished, and listens. Fails while another owner has it.
     pub fn bind(paths: Paths) -> Result<Self, String> {
-        Self::bind_with(paths, ssh::connector())
+        Self::bind_with(paths, ssh::connector(), devices::system())
     }
 
-    /// `bind`, with remote jobs reaching their sources through `connector`.
-    pub fn bind_with(paths: Paths, connector: Connector) -> Result<Self, String> {
+    /// `bind`, with remote jobs reaching their sources through `connector` and
+    /// `devices`.
+    pub fn bind_with(
+        paths: Paths,
+        connector: Connector,
+        devices: Arc<dyn Devices>,
+    ) -> Result<Self, String> {
         let dir = paths.state.clone();
         private_dir(&dir)?;
         let lock = try_lock(&dir.join(LOCK)).map_err(|e| {
@@ -113,7 +119,7 @@ impl Owner {
         woken.set_nonblocking(true).map_err(|e| e.to_string())?;
         Ok(Self {
             runs: Runs::new(wake.try_clone().ok()),
-            shared: Shared::with_connector(engine, Some(wake), connector),
+            shared: Shared::with_connector(engine, Some(wake), connector, devices),
             paths,
             woken,
             listener,

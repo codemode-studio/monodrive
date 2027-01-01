@@ -221,10 +221,10 @@ impl Browser {
         // and resting on any inactive tab switches to it.
         let target = self.drag.active().then(|| &self.tabs[ix]).and_then(|tab| {
             let pane = tab.focused().read(cx);
-            if let Some(at) = pane.remote_folder().cloned() {
+            if let Some(at) = pane.remote_into().cloned() {
                 Some(Target::Server {
                     spot: Spot::Tab(ix),
-                    name: super::pane::remote::on_server(&at),
+                    name: super::pane::remote::on_server(&at, cx),
                     at,
                 })
             } else if pane.takes_files(cx) {

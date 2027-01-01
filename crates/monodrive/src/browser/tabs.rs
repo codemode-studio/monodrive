@@ -173,7 +173,7 @@ impl Browser {
                 .other()
                 .map_or((false, false), |other| {
                     let other = other.read(cx);
-                    let on_server = other.remote_folder().is_some();
+                    let on_server = other.remote_into().is_some();
                     (other.takes_files(cx) || on_server, on_server)
                 });
         // Nothing moves to or from a server: there's no Trash to recover from.
@@ -183,7 +183,7 @@ impl Browser {
                 return false;
             }
             let pane = tab.focused().read(cx);
-            pane.takes_files(cx) || (!from_server && pane.remote_folder().is_some())
+            pane.takes_files(cx) || (!from_server && pane.remote_into().is_some())
         });
         let tab_move = !from_server
             && self
@@ -237,7 +237,7 @@ impl Browser {
         cx: &mut Context<Self>,
     ) {
         let from_server = focused.read(cx).showing_remote();
-        let to_server = other.read(cx).remote_folder().cloned();
+        let to_server = other.read(cx).remote_into().cloned();
         // Move isn't offered across a server: there's no Trash to recover from.
         if moving && (from_server || to_server.is_some()) {
             return;

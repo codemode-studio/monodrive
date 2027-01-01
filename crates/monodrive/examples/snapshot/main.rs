@@ -126,6 +126,7 @@ use monodrive_core::info::{self, Info};
 use monodrive_core::ops::{self, Conflict, Request};
 use monodrive_core::places::Source;
 use monodrive_core::places::{Favorite, Pinned, RecentSearch, SavedSearch, Store};
+use monodrive_core::remote::devices::made_up::MadeUpDevices;
 use monodrive_core::remote::{Connections, RemoteError, Transport};
 use monodrive_core::search::{Looks, Scope, Search};
 use monodrive_core::servers::Cancel;

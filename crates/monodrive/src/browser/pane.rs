@@ -701,7 +701,7 @@ impl Pane {
         } else if self.showing_duplicates() {
             format!("Duplicates in {}", level_name(self.folder()))
         } else if self.showing_remote() {
-            self.remote_title()
+            self.remote_title(cx)
         } else if self.showing_recents() {
             "Recents".to_string()
         } else if self.in_trash(cx) {

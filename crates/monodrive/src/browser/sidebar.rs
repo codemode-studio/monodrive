@@ -24,8 +24,8 @@ use crate::palettes::Syntax;
 use crate::preferences::{self, Collapsed, Drive, Location, LocationName, NamedDrive, Preferences};
 use crate::session::RemoteAt;
 use crate::session::Shows;
-use crate::system::disconnect;
 use crate::system::{Places, glyph_of, label_of};
+use crate::system::{PluggedIn, disconnect};
 use crate::text_field::TextField;
 use crate::theme::drag_area;
 use crate::theme::{self, ButtonLook, accent, content, icon, icon_button};
@@ -38,6 +38,7 @@ use gpui::{
 use monodrive_core::cloud::{CloudFolder, Quota};
 use monodrive_core::places::Source;
 use monodrive_core::places::{Availability, Place, Store};
+use monodrive_core::remote::devices::Device;
 use monodrive_core::volumes::Volume;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -65,6 +66,8 @@ pub(super) struct Sidebar {
     pub(super) servers: Vec<String>,
     /// The saved SFTP servers.
     pub(super) remotes: Vec<Source>,
+    /// The phones and cameras plugged in that no volume stands for.
+    pub(super) devices: Vec<Device>,
     /// Locations' rows in the order they're drawn, each a volume, cloud
     /// folder, server, AirDrop or LocalSend.
     pub(super) locations: Vec<Row>,
@@ -87,6 +90,7 @@ pub(super) struct Sidebar {
     /// The sections folded under their headings, whose rows the keys skip.
     pub(super) collapsed: Collapsed,
     load_volumes: Option<Task<()>>,
+    load_devices: Option<Task<()>>,
     load_lists: Option<Task<()>>,
     _heard: Vec<Task<()>>,
 }
@@ -131,6 +135,7 @@ pub(super) enum Row {
     Volume(usize),
     AirDrop,
     LocalSend,
+    Device(usize),
     Server(usize),
 }
 
@@ -307,6 +312,7 @@ impl Browser {
         let Some(places) = cx.try_global::<Places>().cloned() else {
             return;
         };
+        self.load_devices(&places, cx);
         let drives = places.drives.clone();
         let listed = cx
             .background_executor()
@@ -378,6 +384,48 @@ impl Browser {
                 cx.notify();
             });
         }));
+    }
+
+    /// Lists the phones and cameras off the UI thread, apart from the volumes,
+    /// which don't wait on a phone. A pane on one that's gone goes Home.
+    fn load_devices(&mut self, places: &Places, cx: &mut Context<Self>) {
+        let remote = places.remote.clone();
+        let listed = cx
+            .background_executor()
+            .spawn(async move { remote.devices() });
+        self.sidebar.load_devices = Some(cx.spawn(async move |this, cx| {
+            let devices = listed.await;
+            let _ = this.update(cx, |this, cx| {
+                let kept = this.cursor_location();
+                let before = std::mem::replace(&mut this.sidebar.devices, devices.clone());
+                cx.set_global(PluggedIn(devices.clone()));
+                for gone in before.iter().filter(|old| !devices.contains(old)) {
+                    disconnect(&gone.id, cx);
+                    this.leave_device(gone, cx);
+                }
+                this.arrange_locations_keeping(kept, cx);
+                cx.notify();
+            });
+        }));
+    }
+
+    fn leave_device(&mut self, gone: &Device, cx: &mut Context<Self>) {
+        let panes: Vec<_> = self
+            .tabs
+            .iter()
+            .flat_map(|tab| tab.panes())
+            .filter(|pane| pane.read(cx).remote_source() == Some(&gone.id))
+            .cloned()
+            .collect();
+        if panes.is_empty() {
+            return;
+        }
+        let location = Location::Server(gone.id.clone());
+        let name = sidebar_name(&location, &gone.name, cx);
+        self.toast(format!("{name} was disconnected."), false, None, cx);
+        for pane in panes {
+            pane.update(cx, |pane, cx| pane.navigate(home(), cx));
+        }
     }
 
     /// Reads the favorites and saved servers off the UI thread, checking
@@ -605,6 +653,7 @@ impl Browser {
             .map(Row::Volume)
             .chain((0..sidebar.cloud.len()).map(Row::Cloud))
             .chain((startup..sidebar.volumes.len()).map(Row::Volume))
+            .chain((0..sidebar.devices.len()).map(Row::Device))
             .chain((0..sidebar.remotes.len()).map(Row::Server))
             .chain(crate::sharing::AVAILABLE.then_some(Row::AirDrop))
             .chain(sidebar.localsend.then_some(Row::LocalSend))
@@ -633,6 +682,7 @@ impl Browser {
         Some(match row {
             Row::Volume(ix) => Location::Drive(Drive::of(sidebar.volumes.get(ix)?)),
             Row::Cloud(ix) => Location::Drive(Drive::Path(sidebar.cloud.get(ix)?.path.clone())),
+            Row::Device(ix) => Location::Server(sidebar.devices.get(ix)?.id.clone()),
             Row::Server(ix) => Location::Server(sidebar.remotes.get(ix)?.id.clone()),
             Row::AirDrop => Location::AirDrop,
             Row::LocalSend => Location::LocalSend,
@@ -672,18 +722,32 @@ impl Browser {
                 name: folder.name.clone(),
                 drive: Drive::Path(folder.path.clone()),
             }),
-            Row::Server(_) | Row::AirDrop | Row::LocalSend => None,
+            Row::Device(_) | Row::Server(_) | Row::AirDrop | Row::LocalSend => None,
             Row::Overview | Row::Recents | Row::Worktrees | Row::Favorite(_) => None,
+        }
+    }
+
+    /// The source a server's or device's row opens, by id, and its own name.
+    pub(super) fn source_at(&self, row: Row) -> Option<(&str, &str)> {
+        match row {
+            Row::Server(ix) => {
+                let id = &self.sidebar.remotes.get(ix)?.id;
+                Some((id, id))
+            }
+            Row::Device(ix) => {
+                let device = self.sidebar.devices.get(ix)?;
+                Some((&device.id, &device.name))
+            }
+            _ => None,
         }
     }
 
     /// The location `row` stands for, by its own name, to rename.
     fn renameable(&self, row: Row) -> Option<LocationName> {
-        if let Row::Server(ix) = row {
-            let id = self.sidebar.remotes.get(ix)?.id.clone();
+        if let Some((id, name)) = self.source_at(row) {
             return Some(LocationName {
-                name: id.clone(),
-                location: Location::Server(id),
+                name: name.to_owned(),
+                location: Location::Server(id.to_owned()),
             });
         }
         let drive = self.drive(row)?;
@@ -741,6 +805,7 @@ impl Browser {
             }
             row @ (Row::Cloud(_)
             | Row::Volume(_)
+            | Row::Device(_)
             | Row::Server(_)
             | Row::AirDrop
             | Row::LocalSend) => RowTarget::Location(self.location(row)?),
@@ -847,8 +912,8 @@ impl Browser {
             Some(Row::LocalSend) => self
                 .pane()
                 .update(cx, |pane, cx| pane.open_page(Shows::LocalSend, window, cx)),
-            Some(Row::Server(ix)) => {
-                if let Some(id) = self.sidebar.remotes.get(ix).map(|s| s.id.clone()) {
+            Some(row @ (Row::Device(_) | Row::Server(_))) => {
+                if let Some(id) = self.source_at(row).map(|(id, _)| id.to_owned()) {
                     self.pane()
                         .update(cx, |pane, cx| pane.open_server(&id, window, cx));
                 }
@@ -919,12 +984,12 @@ impl Browser {
                 stop.shows = Shows::LocalSend;
                 stop
             }
-            Some(Row::Server(ix)) => {
-                let Some(source) = self.sidebar.remotes.get(ix) else {
+            Some(row @ (Row::Device(_) | Row::Server(_))) => {
+                let Some((id, _)) = self.source_at(row) else {
                     return;
                 };
                 let folder = self.pane().read(cx).folder().to_path_buf();
-                Stop::remote(folder, RemoteAt::Start(source.id.clone()))
+                Stop::remote(folder, RemoteAt::Start(id.to_owned()))
             }
             Some(Row::AirDrop) => {
                 let mut stop = Stop::folder(self.pane().read(cx).disk_folder().to_path_buf());
@@ -985,8 +1050,8 @@ impl Browser {
             Row::Favorite(ix) => folder(sidebar.places.get(ix).and_then(|place| place.at())),
             Row::Cloud(ix) => folder(sidebar.cloud.get(ix).map(|c| c.path.as_path())),
             Row::Volume(ix) => folder(sidebar.volumes.get(ix).map(|v| v.mount.as_path())),
-            Row::Server(ix) => {
-                let id = sidebar.remotes.get(ix).map(|source| source.id.as_str());
+            Row::Device(_) | Row::Server(_) => {
+                let id = self.source_at(row).map(|(id, _)| id);
                 id.is_some() && here.server.as_deref() == id
             }
         }

@@ -231,7 +231,8 @@ impl From<RemoteError> for ToolError {
             RemoteError::InteractiveAuth(_)
             | RemoteError::AuthFailed(..)
             | RemoteError::HostKeyChanged(_)
-            | RemoteError::HostKeyUnknown(_) => Code::AuthRequired,
+            | RemoteError::HostKeyUnknown(_)
+            | RemoteError::Locked(_) => Code::AuthRequired,
             RemoteError::Unreachable(..)
             | RemoteError::Timeout(_)
             | RemoteError::Disconnected(_) => Code::Unreachable,

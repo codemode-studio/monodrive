@@ -413,7 +413,11 @@ pub(super) fn made_up_places(dir: &Path, trash: &Path) -> gpui::Result<Places> {
         store.opened(&opened).map_err(std::io::Error::other)?;
     }
     Ok(Places {
-        remote: Arc::new(Connections::new(store.clone(), local_sftp())),
+        remote: Arc::new(Connections::new(
+            store.clone(),
+            local_sftp(),
+            Arc::new(MadeUpDevices::default()),
+        )),
         previews: dir.join("previews"),
         store,
         trash: trash.into(),

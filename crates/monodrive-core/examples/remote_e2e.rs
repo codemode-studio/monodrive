@@ -141,7 +141,12 @@ fn owner(
         settings: store.places.with_file_name("settings.json"),
         trash: root.join("Trash"),
     };
-    let owner = ops::Owner::bind_with(paths.clone(), connector).unwrap();
+    let owner = ops::Owner::bind_with(
+        paths.clone(),
+        connector,
+        monodrive_core::remote::devices::system(),
+    )
+    .unwrap();
     let serving = std::thread::spawn(move || {
         let _ = owner.serve();
     });
@@ -198,7 +203,11 @@ fn measure(name: &str, connector: Connector, source: &str, store: &places::Store
             file.write_all(&chunk).unwrap();
         }
     }
-    let connections = Connections::new(store.clone(), connector.clone());
+    let connections = Connections::new(
+        store.clone(),
+        connector.clone(),
+        monodrive_core::remote::devices::system(),
+    );
     let started = Instant::now();
     let open = connections.connect(source).unwrap();
     let connected = started.elapsed();
@@ -403,7 +412,11 @@ fn main() {
     };
 
     println!("sshd on 127.0.0.1:{port}, pid {}", sshd.0.id());
-    let connections = Connections::new(store.clone(), real.clone());
+    let connections = Connections::new(
+        store.clone(),
+        real.clone(),
+        monodrive_core::remote::devices::system(),
+    );
     let expect = |alias: &str, check: fn(&RemoteError) -> bool| match connections.connect(alias) {
         Ok(_) => panic!("{alias} connected"),
         Err(error) => {
